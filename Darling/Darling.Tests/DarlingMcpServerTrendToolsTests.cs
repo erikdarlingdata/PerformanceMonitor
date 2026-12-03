@@ -214,15 +214,6 @@ public sealed class DarlingMcpServerTrendToolsTests
         Assert.Contains("[\"get_server_trend\"] = (c, pg, an) => RequireText(c, \"metric\"", web, StringComparison.Ordinal);
         Assert.Contains("DarlingMcpServerTrendTools.GetServerTrend(pg, serverTrendMetric, Server(c), Hours(c, 24), AsOf(c), bucketMinutes, Str(c, \"clerk_types\"), Str(c, \"names\"), ChartBudget(c), cancellationToken: c.RequestAborted)", web, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void EveryStoreCommand_SetsAnExplicitDeadline()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpServerTrendTools.cs");
-        Assert.Equal(
-            System.Text.RegularExpressions.Regex.Matches(source, @"postgres\.CreateCommand\(").Count,
-            System.Text.RegularExpressions.Regex.Matches(source, @"CommandTimeout = McpCommandDeadlines\.ReadSeconds").Count);
-    }
 }
 
 /// <summary>

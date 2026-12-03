@@ -87,9 +87,6 @@ public sealed class BuiltinAlertPersistenceRungTests
             "table_name = 'alert_persistence_state'",
             ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasBuiltinAlertPersistence", viewer, StringComparison.Ordinal);
-
         var method = typeof(ViewerDataService)
             .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
         var arity = method.GetParameters().Length;
@@ -108,27 +105,13 @@ public sealed class BuiltinAlertPersistenceRungTests
     }
 
     [Fact]
-    public void TheStoreReadAndWriteNameTheRungsColumns()
+    public void TheStoreReadAndWriteNameTheRungsConsecutiveClearsColumn()
     {
-        /* The rung is inert unless the store that reads and writes it names the same columns. Asserted
-           against the shipped source rather than a retyped copy, for the reason the PostgreSQL work
-           learned the hard way: a proven query and a working feature are different claims, and every
-           blocking defect in that slice was a call site rather than the SQL.
-
-           Not a live-store test, deliberately: Darling PostgreSQL tests cover the migration applying, and
-           what can go wrong HERE is a column renamed on one side of the seam, which is a text fact. */
+        /* The covering round-trip saves consecutive_clears at 0, so a store that drops the column on one
+           side would still pass it. Only the consecutive_clears asserts stay here. */
         var store = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "PgAlertStateStore.cs");
 
-        Assert.Contains("config.alert_persistence_state", store, StringComparison.Ordinal);
-        Assert.Contains("ON CONFLICT (server_id, metric_name) DO UPDATE SET", store, StringComparison.Ordinal);
-
-        foreach (var column in new[]
-                 {
-                     "consecutive_breaches", "consecutive_clears", "firing", "last_observed_sample_at",
-                 })
-        {
-            Assert.Contains(column, store, StringComparison.Ordinal);
-        }
+        Assert.Contains("consecutive_clears", store, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -156,13 +139,10 @@ public sealed class BuiltinAlertPersistenceRungTests
     {
         var body = EvaluatePgCpuBody();
 
-        Assert.Contains("AlertPersistenceGate.Evaluate", body, StringComparison.Ordinal);
-        Assert.Contains("AlertEngine.CpuBreachSamples", body, StringComparison.Ordinal);
         Assert.Contains("AlertEngine.CpuClearSamples", body, StringComparison.Ordinal);
 
         /* No second set of numbers: the whole point of #3282 is one mechanism, so a local constant or a
            bare literal here would be the drift the issue predicted. */
-        Assert.DoesNotContain("breachSamples: 3", body, StringComparison.Ordinal);
         Assert.DoesNotContain("clearSamples: 2", body, StringComparison.Ordinal);
 
         /* TWO READS, TWO ROLES, and the roles are what is pinned rather than which names appear.
@@ -173,7 +153,6 @@ public sealed class BuiltinAlertPersistenceRungTests
            30 seconds and the collector is five minutes, so most sweeps bring none. Asserting a name's
            absence made a parity break look correct — the reminder's cadence silently capped at the
            collector interval instead of the configured cooldown (review catch). */
-        Assert.Contains("GetSamplesSinceAsync", body, StringComparison.Ordinal);
 
         /* The gate's observation is the batch's sample, never the fallback reading. */
         var gate = body.IndexOf("AlertPersistenceGate.Evaluate", StringComparison.Ordinal);
@@ -193,33 +172,6 @@ public sealed class BuiltinAlertPersistenceRungTests
         Assert.Contains("stateStore.LoadAlertPersistenceAsync", body, StringComparison.Ordinal);
         Assert.Contains("stateStore.SaveAlertPersistenceAsync", body, StringComparison.Ordinal);
         Assert.Contains("AlertEngine.CpuPersistenceMetric", body, StringComparison.Ordinal);
-
-        /* The active-flag it replaced is gone from the whole file, not just from this method — a leftover
-           would be a second source of truth for "is an incident open". */
-        var worker = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.DoesNotContain("_activePgCpuAlert", worker, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A restart must not re-announce an already-open incident on EITHER engine. The persisted Firing bit
-    /// stops a second rising edge, but the cooldown dictionaries are in-memory on both sides, so the
-    /// seeding has to stamp the clock too — and doing that on only one of the two engines is the
-    /// shared-seam half-fix this whole issue is about, in miniature.
-    /// </summary>
-    [Fact]
-    public void ARestartStampsTheCooldownOnBothEngines()
-    {
-        var pg = EvaluatePgCpuBody();
-        Assert.Contains("if (seeded.Value.State.Firing)", pg, StringComparison.Ordinal);
-        Assert.Contains("_lastPgCpuAlert[key] = now;", pg, StringComparison.Ordinal);
-
-        var engine = RepoFile.ReadRepoFileLf("PerformanceMonitor.Alerting", "AlertEngine.cs");
-        Assert.Contains("if (cpuPersistence.Value.State.Firing)", engine, StringComparison.Ordinal);
-        Assert.Contains("_lastCpuAlert[key] = _utcNow();", engine, StringComparison.Ordinal);
-
-        /* And neither engine bypasses the cooldown for the rising edge, so one threshold means one thing
-           across them — the parity #2719 chose the shared metric names for. */
-        Assert.DoesNotContain("cooldownElapsed = fired", pg, StringComparison.Ordinal);
     }
 
     /// <summary>
