@@ -1,0 +1,80 @@
+name: Newest SDK build
+
+# #10384: a person who builds from source on the newest .NET SDK must get a clean build, the same as on the SDK that
+# global.json names. Two things can break that. global.json can refuse the newer SDK ("A compatible .NET SDK was not
+# found"), and a newer SDK can bring analyzer or compiler warnings that fail the build, because Directory.Build.props
+# turns warnings into errors. This job installs the newest released SDK line (11.0.x), asks `dotnet` which SDK it picked
+# from the repo root, and builds. The version check is the test of global.json: with a global.json that only accepts
+# 10.0.4xx, the runner's own 10.0 SDK wins or `dotnet --version` fails, and the job stops there with a message that
+# says so.
+#
+# Advisory, not a merge gate: it is not a required check. The release builds are self-contained, so only a build from
+# source is affected. When a new .NET major ships, move `dotnet-version` below to it, and raise the AnalysisLevel pin
+# in Directory.Build.props together with global.json.
+#
+# The build is Debug, with no tests and no publish: the three projects the build docs name (Lite, the Darling service
+# and the Darling viewer) plus the two test projects, which are the biggest consumers of the analyzer rules.
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - '**/*.csproj'
+      - '**/*.props'
+      - '.github/workflows/newest-sdk-build.yml'
+  schedule:
+    # Mondays, off the hour, after the Dependabot sweep. A scheduled run executes the default branch's copy of this file.
+    - cron: '41 15 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels that pull request's earlier run. Other triggers queue behind a running one.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('newest-sdk-build-{0}', github.event.pull_request.number) || 'newest-sdk-build' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  newest-sdk-build:
+    name: Builds on the newest .NET SDK
+    # Lite is WPF, so the build needs Windows.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup the newest .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      # Run from the repo root so global.json applies. This is the behaviour test of global.json's rollForward.
+      - name: global.json must let the newest SDK build
+        shell: bash
+        run: |
+          set +e
+          sdk_version="$(dotnet --version 2>&1)"
+          status=$?
+          set -e
+          echo "dotnet --version exit code ${status}, output: ${sdk_version}"
+          case "${sdk_version}" in
+            11.*) echo "SDK ${sdk_version} is the one the build will use." ;;
+            *)
+              echo "::error title=global.json does not let the newest SDK build::Expected an 11.x SDK from the repo root, got exit code ${status} and '${sdk_version}'. global.json must keep its minimum version and use rollForward latestMajor so any newer SDK is accepted (#10384)."
+              exit 1
+              ;;
+          esac
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info | head -n 12
+          dotnet build Lite/PerformanceMonitorLite.csproj -c Debug -nologo
+          dotnet build Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj -c Debug -nologo
+          dotnet build Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj -c Debug -nologo
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Debug -nologo
+          dotnet build Lite.Tests/Lite.Tests.csproj -c Debug -nologo
