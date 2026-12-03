@@ -95,8 +95,9 @@ public sealed partial class DarlingMcpAlertTools
         [Description("Add streak_days to each row: days in a row (up to 7) this metric fired at this time of day before the alert, muted fires counting. Default false: rows are unchanged.")] bool include_streak = false,
         McpDataDetailSetting? maskSetting = null,
         [Description("Return each row's whole detail_text instead of a 400-character preview. Default false.")] bool full_text = false,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetAlertHistory(postgres, server_name, hours_back, limit, as_of, include_dismissed, metric_name, family, include_streak, maskSetting, full_text, McpResponseBudget.DefaultBytes, cancellationToken);
+        GetAlertHistory(postgres, server_name, hours_back, limit, as_of, include_dismissed, metric_name, family, include_streak, maskSetting, full_text, McpResponseBudget.DefaultBytes, logger, cancellationToken);
 
     /// <summary>Characters of <c>detail_text</c> a default row carries (#8568). One digest's text ran past 7,000
     /// characters, a quarter of the response budget in one field of one row.</summary>
@@ -110,7 +111,7 @@ public sealed partial class DarlingMcpAlertTools
     internal static async Task<string> GetAlertHistory(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, bool include_dismissed,
         string? metric_name, string? family, bool include_streak, McpDataDetailSetting? maskSetting, bool full_text,
-        int? responseByteBudget, CancellationToken cancellationToken)
+        int? responseByteBudget, ILogger? logger, CancellationToken cancellationToken)
     {
         /* #5562 ruling R8: the alert table keeps 90 days and the read is capped by its row limit (DarlingAlertReader LIMIT), so it reaches the retention. */
         var hoursError = DarlingReadWindow.Validate(hours_back, as_of, WebReadReach.MaxHoursFor("get_alert_history"), out var windowEnd);
@@ -169,7 +170,7 @@ public sealed partial class DarlingMcpAlertTools
             };
             var notice = DarlingServerResolver.WebAllowedServerIds is not null ? McpWindowNotice.Unavailable : await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.ProbeScoped(postgres, fleetFloorSources, null, since, windowEnd, cancellationToken),
-                since, windowEnd, "wait_stats or pg_database_stats", emptyAnswer: page.Count == 0, cancellationToken: cancellationToken);
+                since, windowEnd, "wait_stats or pg_database_stats", emptyAnswer: page.Count == 0, logger: logger, cancellationToken: cancellationToken);
 
             if (page.Count == 0)
             {

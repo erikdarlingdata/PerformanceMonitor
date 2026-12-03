@@ -43,7 +43,7 @@ public sealed class AnalysisReadCoverageTableEngineLiveTests
             var json = await DarlingMcpTools.GetAnalysisFindings(analysisService, postgres, PgServerName, 24, cancellationToken: ct);
             using var doc = JsonDocument.Parse(json);
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
-            var hints = doc.RootElement.GetProperty("hints");
+            var hints = HintsOf(doc.RootElement, json);
             Assert.False(hints.GetProperty("window_truncated").GetBoolean(), json);
             Assert.DoesNotContain("wait_stats", json, StringComparison.Ordinal);
         });
@@ -61,7 +61,7 @@ public sealed class AnalysisReadCoverageTableEngineLiveTests
             var findings = await DarlingMcpTools.GetAnalysisFindings(analysisService, postgres, PgServerName, 24, cancellationToken: ct);
             using (var doc = JsonDocument.Parse(findings))
             {
-                var note = doc.RootElement.GetProperty("hints").GetProperty("truncation_note").GetString();
+                var note = HintsOf(doc.RootElement, findings).GetProperty("truncation_note").GetString();
                 Assert.Contains("pg_database_stats", note, StringComparison.Ordinal);
                 Assert.DoesNotContain("wait_stats", note, StringComparison.Ordinal);
             }
@@ -70,7 +70,7 @@ public sealed class AnalysisReadCoverageTableEngineLiveTests
             using (var doc = JsonDocument.Parse(facts))
             {
                 Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
-                var note = doc.RootElement.GetProperty("hints").GetProperty("truncation_note").GetString();
+                var note = HintsOf(doc.RootElement, facts).GetProperty("truncation_note").GetString();
                 Assert.Contains("pg_database_stats", note, StringComparison.Ordinal);
                 Assert.DoesNotContain("wait_stats", note, StringComparison.Ordinal);
             }
@@ -85,7 +85,7 @@ public sealed class AnalysisReadCoverageTableEngineLiveTests
             var findings = await DarlingMcpTools.GetAnalysisFindings(analysisService, postgres, SqlServerName, 24, cancellationToken: ct);
             using (var doc = JsonDocument.Parse(findings))
             {
-                var hints = doc.RootElement.GetProperty("hints");
+                var hints = HintsOf(doc.RootElement, findings);
                 Assert.True(hints.GetProperty("window_truncated").GetBoolean(), findings);
                 Assert.Contains("wait_stats", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
             }
@@ -94,7 +94,7 @@ public sealed class AnalysisReadCoverageTableEngineLiveTests
             using (var doc = JsonDocument.Parse(facts))
             {
                 Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
-                Assert.Contains("wait_stats", doc.RootElement.GetProperty("hints").GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+                Assert.Contains("wait_stats", HintsOf(doc.RootElement, facts).GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
             }
         });
     }
@@ -109,7 +109,7 @@ public sealed class AnalysisReadCoverageTableEngineLiveTests
             var json = await DarlingMcpAlertTools.GetAlertHistory(postgres, null, 24, 50, cancellationToken: ct);
             using var doc = JsonDocument.Parse(json);
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
-            Assert.False(doc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), json);
+            Assert.False(HintsOf(doc.RootElement, json).GetProperty("window_truncated").GetBoolean(), json);
             Assert.DoesNotContain("may have stopped", json, StringComparison.Ordinal);
         });
     }
@@ -137,7 +137,7 @@ VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD', 5, 50)", connection);
             var json = await DarlingMcpAlertTools.GetAlertHistory(postgres, null, 24, 50, cancellationToken: ct);
             using var doc = JsonDocument.Parse(json);
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
-            Assert.False(doc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), json);
+            Assert.False(HintsOf(doc.RootElement, json).GetProperty("window_truncated").GetBoolean(), json);
         });
     }
 
@@ -151,7 +151,7 @@ VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD', 5, 50)", connection);
 
             var json = await DarlingMcpAlertTools.GetAlertHistory(postgres, null, 24, 50, cancellationToken: ct);
             using var doc = JsonDocument.Parse(json);
-            var hints = doc.RootElement.GetProperty("hints");
+            var hints = HintsOf(doc.RootElement, json);
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), json);
             Assert.Contains("collection may have stopped", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
@@ -164,6 +164,12 @@ VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD', 5, 50)", connection);
     [InlineData("aurora-postgres", "pg_database_stats")]
     public void CoverageTableFor_FollowsTheEngineMapping(string? engineKind, string expected) =>
         Assert.Equal(expected, DarlingAnalysisService.CoverageTableFor(engineKind));
+
+    /* #10363: a missing hints object used to surface as a bare KeyNotFoundException with no answer to read. The whole answer rides in the failure now. */
+    private static JsonElement HintsOf(JsonElement root, string answer) =>
+        root.TryGetProperty("hints", out var hints)
+            ? hints
+            : throw new Xunit.Sdk.XunitException("The answer carries no hints object: " + answer);
 
     private static async Task RunAsync(Func<NpgsqlDataSource, DarlingAnalysisService, CancellationToken, Task> body)
     {
