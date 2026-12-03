@@ -450,8 +450,10 @@ SELECT
                         cancellationToken.ThrowIfCancellationRequested();
 
                         /* The next slice starts at the bucket of the source's newest row below it: a stretch the source holds no row in has
-                           nothing to materialize, and walking it slice by slice would spend every pass's slice cap on it. */
-                        if (await NewestSourceBelowAsync(connection, target, end, cancellationToken) is not DateTime below)
+                           nothing to materialize, and walking it slice by slice would spend every pass's slice cap on it. A newest row below
+                           the plan's start reached the source after the plan was made: the plan's range holds no row below this slice, and
+                           a slice stepped down to that row would open on the plan's start after its own end (TimescaleDB's 22023). */
+                        if (await NewestSourceBelowAsync(connection, target, end, cancellationToken) is not DateTime below || below < plan.FromUtc)
                         {
                             break;
                         }

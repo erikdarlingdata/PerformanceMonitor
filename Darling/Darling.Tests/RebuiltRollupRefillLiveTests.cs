@@ -989,10 +989,13 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
             "the sweep must rebuild the dropped hourly WITH NO DATA");
     }
 
-    /// <summary>One raw row an hour over <see cref="RawHours"/> hours. Returns the hour-aligned "now" the rows were placed against.</summary>
+    /// <summary>One raw row an hour over <see cref="RawHours"/> hours. Returns the hour-aligned "now" the rows were placed against:
+    /// <see cref="LiveClock.AnchoredEndNotAfterNow"/>, which the product's own clock has passed. The refill plans an empty rollup up to
+    /// the service's clock, so a row seeded after it (a test clock pinned ahead of the real one) is the refresh policy's live edge, never
+    /// the refill's. The anchor is the same hour of the day at any clock, so the slices land on the same buckets every run.</summary>
     private static async Task<DateTime> SeedRawAsync(NpgsqlConnection connection)
     {
-        var now = TimescaleSupport.AlignDown(LiveClock.Now(), TimeSpan.FromHours(1));
+        var now = LiveClock.AnchoredEndNotAfterNow();
         await SeedRawHoursAsync(connection, now, 1, RawHours);
         return now;
     }
