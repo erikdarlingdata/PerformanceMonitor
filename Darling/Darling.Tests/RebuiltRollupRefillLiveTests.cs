@@ -84,6 +84,41 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>A store volume whose free space cannot be read: the preflight cannot pass on any pass, so the refill says plainly it is
+    /// off on this store until the verb runs with <c>--free-space</c>, once per UTC day, and never tells the operator to make room.</summary>
+    [Fact]
+    public async Task FreeSpaceUnknown_TheRefillRunsNoSlice_AndSaysItIsOffUntilTheVerbRunsWithFreeSpace()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var logger = new ListLogger();
+            var warnings = new RebuiltRollupRefillWarnings();
+            for (var pass = 0; pass < 2; pass++)
+            {
+                var slices = new List<string>();
+                await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
+                    _ => Task.FromResult((0L, (string?)"the store is on another host")), Budget, default, warnings,
+                    afterSlice: (view, from, to) => slices.Add($"{view} [{from:O}, {to:O})"));
+                Assert.True(slices.Count == 0, $"a refill with unknown free space must refresh nothing; it ran {string.Join("; ", slices)}");
+                Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).SetEquals(RebuiltChain()),
+                    "a refill with unknown free space must leave every marker");
+            }
+
+            var unknown = logger.Warnings.Where(w => w.Contains(Dropped, StringComparison.Ordinal)).ToList();
+            Assert.True(
+                unknown.Count == 1
+                && unknown[0].Contains("cannot be read (the store is on another host)", StringComparison.Ordinal)
+                && unknown[0].Contains("the automatic refill is off here", StringComparison.Ordinal)
+                && unknown[0].Contains("--backfill-rollups with --free-space", StringComparison.Ordinal)
+                && !unknown[0].Contains("Make room", StringComparison.Ordinal),
+                $"two passes with unknown free space must warn once that the refill is off until the verb runs with --free-space; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
     /// <summary>The slice runner's 55P03 wait ends at the caller's budget, not at its attempt cap. Raw is held in ACCESS EXCLUSIVE and the
     /// slice's session gives up a lock wait at once, so every attempt answers 55P03, the state the runner waits out. The budget is
     /// scripted, not a clock: 12 s left at the first 55P03 (room for one 5 s wait, so it waits), 4 s at the second (no room, so the

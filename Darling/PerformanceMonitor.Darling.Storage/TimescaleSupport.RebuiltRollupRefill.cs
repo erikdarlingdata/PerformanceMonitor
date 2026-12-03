@@ -348,6 +348,18 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                 if (!plan.IsComplete)
                 {
                     var (freeBytes, freeError) = await freeSpace(cancellationToken);
+                    if (freeError is not null)
+                    {
+                        /* The verb's own free-space read is the only source the store has, so with it unanswered no pass can clear the
+                           preflight: the refill is off here until the operator runs the verb with the figure. */
+                        deferred++;
+                        logger?.Log(
+                            Daily(target.View, "disk-unknown"),
+                            "Rebuilt rollup refill: {View} is not refilled on this store: the free space on the store volume cannot be read ({Error}), so the disk preflight cannot pass and the automatic refill is off here. The marker stays. Run --backfill-rollups with --free-space to refill it.",
+                            target.View, freeError);
+                        continue;
+                    }
+
                     if (RebuiltRollupRefillDiskRefusal(plan.EstimatedBytes, freeBytes, freeError) is string noRoom)
                     {
                         deferred++;
