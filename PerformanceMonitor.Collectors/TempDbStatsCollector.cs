@@ -142,13 +142,13 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
-    /* #10370: the user-object net of one session row, in pages. Measured on SQL Server 2022 with 16 MB temp tables
+    /* #10370, #10383: the user-object net of one session row, in pages. Measured on SQL Server 2022 with 16 MB temp tables
        dropped by one session (2048 data pages each):
        - Windows (2019, 2022, 2025): user_objects_dealloc_page_count never credits deferred pages, so
          alloc - dealloc - deferred is the pages still held. user_objects_deferred_dealloc_page_count counts one IAM
          page per tempdb data file the dropped table spans (the alloc and dealloc counts leave IAM pages out), so
          the net reads that many pages low per big drop (2022 with 8 files: 8 pages per drop, 2025: none).
-       - Linux (2019, 2022, 2025 images): user_objects_dealloc_page_count is credited a timing-dependent share of the
+       - Linux (2019, 2022, 2025): user_objects_dealloc_page_count is credited a timing-dependent share of the
          deferred pages as well (97% of them in a fast loop of 50 drops in one batch, 3% when each drop has its own
          batch), and the deferred count has them too, so the net subtracts them twice and goes below zero (about
          -538 MB after 50 drops of 16 MB). No formula over these three counters tells the credited share apart from
@@ -157,9 +157,11 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
          the pages the session keeps, never above them: low by up to the pages the session churned through deferred
          drops on Linux, and by (data files the table spans x big drops) on Windows. Measured on SQL Server 2022 on
          Linux, the session's internal-object dealloc also runs past its alloc after deferred drops (about 2 pages per
-         16 MB drop), so that net is clamped at zero too (InternalObjectsNet). The task row keeps its sign. The fallback
-         without the deferred column clamps the internal-object net but not the user-object net, which stays the plain
-         alloc - dealloc. */
+         16 MB drop), so that net is clamped at zero too (InternalObjectsNet). The task row keeps its sign, and a running
+         request keeps a dropped table's pages in it until the request ends, so the top-session query caps the
+         user-object part at the file-level user_object_reserved_page_count (see the comment before the top-session
+         batch below). The fallback without the deferred column clamps the internal-object net but not the user-object
+         net, which stays the plain alloc - dealloc, and caps the same way. */
     internal const string UserObjectsNetWithDeferred = @"CASE
                               WHEN ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count < 0
                               THEN 0
@@ -177,34 +179,53 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
     private const string TopSessionQueryTemplate = @"WITH held AS
           (
               SELECT
-                  x.session_id,
-                  page_count = SUM(x.page_count)
+                  u.session_id,
+                  page_count =
+                      CASE
+                          WHEN u.user_pages > f.user_pages
+                          THEN f.user_pages
+                          ELSE u.user_pages
+                      END
+                      + u.internal_pages
               FROM
               (
                   SELECT
-                      ssu.session_id,
-                      page_count =
-                          __USER_OBJECTS_NET__
-                          + __INTERNAL_OBJECTS_NET__
-                  FROM sys.dm_db_session_space_usage AS ssu
+                      x.session_id,
+                      user_pages = SUM(x.user_pages),
+                      internal_pages = SUM(x.internal_pages)
+                  FROM
+                  (
+                      SELECT
+                          ssu.session_id,
+                          user_pages =
+                              __USER_OBJECTS_NET__,
+                          internal_pages =
+                              __INTERNAL_OBJECTS_NET__
+                      FROM sys.dm_db_session_space_usage AS ssu
 
-                  UNION ALL
+                      UNION ALL
 
+                      SELECT
+                          tsu.session_id,
+                          user_pages = tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count,
+                          internal_pages = tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count
+                      FROM sys.dm_db_task_space_usage AS tsu
+                  ) AS x
+                  GROUP BY x.session_id
+              ) AS u
+              CROSS JOIN
+              (
                   SELECT
-                      tsu.session_id,
-                      page_count =
-                          (tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count)
-                          + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)
-                  FROM sys.dm_db_task_space_usage AS tsu
-              ) AS x
-              GROUP BY x.session_id
-              HAVING SUM(x.page_count) > 0
+                      user_pages = SUM(CONVERT(bigint, dsu.user_object_reserved_page_count))
+                  FROM tempdb.sys.dm_db_file_space_usage AS dsu
+              ) AS f
           )
           SELECT /* PerformanceMonitorLite */ TOP (1)
               session_id = h.session_id,
               tempdb_mb = CONVERT(decimal(18,2), h.page_count * 8 / 1024.0),
               total_sessions = COUNT_BIG(*) OVER ()
           FROM held AS h
+          WHERE h.page_count > 0
           ORDER BY h.page_count DESC, h.session_id ASC
           OPTION(RECOMPILE);";
 
@@ -256,9 +277,15 @@ OPTION(RECOMPILE);
    SQL Server DMV limitation: sys.dm_db_task_space_usage has no deferred-dealloc column, so deferred drops inside an
    in-flight batch (including a loop that repeatedly creates and drops > 8 MB temp tables within one task) remain
    counted in task space until the task completes and rolls into sys.dm_db_session_space_usage, even after the
-   background task has freed them (#10370). We deliberately do not
-   cap per-session MB against dm_db_file_space_usage here because the two DMVs are separate snapshots and capping would
-   mask real attribution rather than fix the missing task-level column.
+   background task has freed them. Measured on SQL Server 2022: +2048 pages per 16 MB table dropped, for the whole
+   request (#10383).
+   The user-object part of a session (session net plus task net) is therefore capped at tempdb's file-level
+   SUM(user_object_reserved_page_count), read once per query by the derived table f. The two reads are separate
+   snapshots, and that does not make the cap unsafe: the file level counts every session's user-object pages plus the
+   pages still waiting for deferred deallocation, so no session can hold more than it, and the cap cuts only what is
+   allocated between the two reads in one batch. The stale task row can overstate by hundreds of MB. The cap is applied
+   to the figure after the session clamp, so it bounds what this query reports. The internal-object part and its
+   clamp are unchanged. With several busy sessions the cap is loose and the figure can still be high.
    The TRY/CATCH + sp_executesql falls back to the non-deferred formula only on error 207 (invalid column name on older
    SQL Server builds that lack user_objects_deferred_dealloc_page_count) and re-throws any other error so transient
    failures do not silently over-report. A session is a consumer only while its held page count is above zero; an idle

@@ -657,6 +657,133 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", session) 
     }
 
     /// <summary>
+    /// #10383: a running request keeps every temp table it dropped in <c>sys.dm_db_task_space_usage</c> until the request
+    /// ends, because that view has no deferred-deallocation column (+2048 pages per 16 MB table dropped, measured on SQL
+    /// Server 2022). One batch here creates and drops ten 16 MB temp tables, fills a kept 16 MB <c>#kept</c> table, and
+    /// blocks on an applock, so its task row reads 11 x 16 MB = 176 MB while it holds 16 MB. Both collectors cap the
+    /// user-object part of the figure at tempdb's file-level <c>user_object_reserved_page_count</c>, which still counts the
+    /// kept table and every pending deferred drop. Each must read the kept table (16 MB less 0.5) up to the file-level
+    /// figure (plus 0.25), and no more than 16.5 MB when nothing but this session holds user objects in tempdb.
+    /// </summary>
+    [Fact]
+    public async Task DroppedTables_InARunningRequest_AreCappedAtTheFileLevelUserObjects_InEitherCollector()
+    {
+        Assert.SkipWhen(ConnectionString("probe") is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live tempdb task-row cap test.");
+        var ct = TestContext.Current.CancellationToken;
+        var lockResource = $"pm_10383_cap_{Guid.NewGuid():N}";
+        const int dropCount = 10;
+        var keptMb = HoldPages * 8m / 1024m;
+
+        await using var session = new SqlConnection(ConnectionString("pm-10383-cap-session"));
+        await using var locker = new SqlConnection(ConnectionString("pm-10383-cap-locker"));
+        await using var collector = new SqlConnection(ConnectionString("pm-10383-cap-collector"));
+        await session.OpenAsync(ct);
+        await locker.OpenAsync(ct);
+        await collector.OpenAsync(ct);
+
+        int sessionSpid;
+        await using (var scmd = new SqlCommand("SELECT @@SPID;", session))
+        {
+            sessionSpid = Convert.ToInt32(await scmd.ExecuteScalarAsync(ct));
+        }
+
+        var userReservedBefore = await ReadTempDbUserObjectReservedPagesAsync(collector, ct);
+
+        await AcquireSessionAppLockAsync(locker, lockResource, ct);
+        Task? blockedRequest = null;
+        try
+        {
+            /* Every table is created and dropped inside this one batch, so all of their pages are task pages until it ends.
+               The counts are interpolated rather than passed as SqlParameters, as in the tests above. */
+            blockedRequest = Task.Run(async () =>
+            {
+                await using var batchCmd = new SqlCommand($@"
+DECLARE @i integer = 0;
+WHILE @i < {dropCount}
+BEGIN
+    SELECT TOP ({HoldPages}) pad = CONVERT(char(8000), N'd')
+    INTO #dropped
+    FROM sys.all_objects AS a
+    CROSS JOIN sys.all_objects AS b;
+    DROP TABLE #dropped;
+    SET @i += 1;
+END;
+SELECT TOP ({HoldPages}) pad = CONVERT(char(8000), N'k')
+INTO #kept
+FROM sys.all_objects AS a
+CROSS JOIN sys.all_objects AS b;
+EXEC sys.sp_getapplock @Resource = @res, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 30000;
+EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", session) { CommandTimeout = 300 };
+                batchCmd.Parameters.AddWithValue("@res", lockResource);
+                await batchCmd.ExecuteNonQueryAsync(ct);
+            }, ct);
+
+            await TestWait.UntilAsync(
+                () => IsSessionWaitingOnLockAsync(collector, sessionSpid, ct),
+                $"session {sessionSpid} to drop {dropCount} temp tables, fill #kept and block on applock {lockResource}",
+                TimeSpan.FromSeconds(120),
+                ct);
+
+            /* The session keeps one table, so wait until the file-level reserved user pages are back to less than half of
+               one dropped table above where they started plus that table, which means no drop is still pending. */
+            var pendingLimit = userReservedBefore + HoldPages + (HoldPages / 2);
+            await TestWait.UntilAsync(
+                async () => await ReadTempDbUserObjectReservedPagesAsync(collector, ct) <= pendingLimit,
+                $"tempdb dm_db_file_space_usage.user_object_reserved_page_count to fall to {pendingLimit} pages or fewer (from {userReservedBefore} before the batch, plus the kept table) once the deferred drops of session {sessionSpid} finish",
+                TimeSpan.FromSeconds(120),
+                ct);
+
+            /* The file level is read on both sides of the collectors, so the bound is the larger of the two. */
+            var fileLevelPagesBefore = await ReadTempDbUserObjectReservedPagesAsync(collector, ct);
+            var counters = await ReadSessionCountersAsync(collector, sessionSpid, ct);
+            var tempDbRow = await RunCollectorAsync(collector, ct);
+            var snapshotRows = await RunQuerySnapshotsCollectorAsync(collector, ct);
+            var snapshot = Assert.Single(snapshotRows, r => r.SessionId == sessionSpid);
+            var snapshotMb = snapshot.TempdbCurrentMb ?? 0d;
+            var fileLevelPagesAfter = await ReadTempDbUserObjectReservedPagesAsync(collector, ct);
+
+            var fileLevelPages = Math.Max(fileLevelPagesBefore, fileLevelPagesAfter);
+            var fileLevelMb = fileLevelPages * 8m / 1024m;
+            var lowerMb = keptMb - 0.5m;
+            var upperMb = fileLevelMb + 0.25m;
+            var nothingElseHolds = fileLevelPages <= HoldPages + 64;
+            if (nothingElseHolds)
+            {
+                upperMb = Math.Min(upperMb, keptMb + 0.5m);
+            }
+
+            var tempDbInRange = tempDbRow.TopSessionId == sessionSpid && tempDbRow.TopSessionMb >= lowerMb && tempDbRow.TopSessionMb <= upperMb;
+            var snapshotInRange = snapshotMb >= (double)lowerMb && snapshotMb <= (double)upperMb;
+            Assert.True(
+                tempDbInRange && snapshotInRange,
+                $"session {sessionSpid} keeps {keptMb} MB after {dropCount} drops of 16 MB in one running request, so each figure must read {lowerMb} to {upperMb} MB. "
+                + $"TempDbStatsCollector names session {tempDbRow.TopSessionId} at {tempDbRow.TopSessionMb} MB. "
+                + $"QuerySnapshotsCollector reported tempdb_current_mb={snapshot.TempdbCurrentMb} MB for the session. "
+                + $"File-level user_object_reserved_page_count: {fileLevelPagesBefore} pages before and {fileLevelPagesAfter} after the collectors ({userReservedBefore} before the batch). "
+                + $"Session counters: {counters}.");
+
+            await ReleaseSessionAppLockAsync(locker, lockResource, ct);
+            await blockedRequest;
+            blockedRequest = null;
+        }
+        finally
+        {
+            await TryReleaseSessionAppLockAsync(locker, lockResource, ct);
+            if (blockedRequest is not null)
+            {
+                try
+                {
+                    await blockedRequest;
+                }
+                catch (Exception)
+                {
+                    /* Observed so the background task completes before session is disposed. */
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// #10349: allocations made by an active task live in <c>sys.dm_db_task_space_usage</c> until the task completes
     /// and rolls them into <c>sys.dm_db_session_space_usage</c>. <see cref="TempDbStatsCollector"/> must include
     /// <c>dm_db_task_space_usage</c> so an active request holding tempdb pages is attributed while it runs.
