@@ -84,6 +84,46 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>The slice runner's 55P03 wait ends at the caller's budget, not at its attempt cap. Raw is held in ACCESS EXCLUSIVE and the
+    /// slice's session gives up a lock wait at once, so every attempt answers 55P03, the state the runner waits out. The budget is
+    /// scripted, not a clock: 12 s left at the first 55P03 (room for one 5 s wait, so it waits), 4 s at the second (no room, so the
+    /// 55P03 propagates). Without the bound the runner never asks and waits out every attempt.</summary>
+    [Fact]
+    public async Task AConcurrentRefreshWait_EndsAtTheBudget_NotAtTheAttemptCap()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            var now = DateTime.SpecifyKind(await SeedRawAsync(connection), DateTimeKind.Unspecified);
+
+            await using var blocker = new NpgsqlConnection(connectionString);
+            await blocker.OpenAsync();
+            await using var hold = await blocker.BeginTransactionAsync();
+            await using (var lockRaw = new NpgsqlCommand($"LOCK TABLE collect.{Raw} IN ACCESS EXCLUSIVE MODE", blocker, hold))
+            {
+                await lockRaw.ExecuteNonQueryAsync();
+            }
+
+            await ExecuteAsync(connection, "SET lock_timeout = '100ms'");
+            var left = new Queue<TimeSpan>([TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(4)]);
+            var reads = 0;
+            var failure = await Assert.ThrowsAsync<PostgresException>(() => RollupBackfill.RunSliceAsync(
+                connection, Dropped, now.AddHours(-2), now.AddHours(-1),
+                new RefreshDisclosure(message => Assert.Fail($"the refresh degraded unexpectedly: {message}")), default,
+                concurrentRefreshAttempts: 4, force: true,
+                budgetLeft: () =>
+                {
+                    reads++;
+                    return left.Count > 0 ? left.Dequeue() : TimeSpan.Zero;
+                }));
+            await ExecuteAsync(connection, "RESET lock_timeout");
+            await hold.RollbackAsync();
+
+            Assert.Equal(RollupBackfill.ConcurrentRefreshSqlState, failure.SqlState);
+            Assert.True(reads == 2,
+                $"the wait must be asked of the budget at each 55P03 and end once less than one wait is left (two asks); it asked {reads} time(s)");
+        });
+    }
+
     [Fact]
     public async Task ACutMidSlice_WithTheFloorUnmoved_HalvesTheWidth_AndThePassesStillFillEveryBucket()
     {
