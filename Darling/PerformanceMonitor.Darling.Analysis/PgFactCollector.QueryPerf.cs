@@ -1090,7 +1090,7 @@ latest_plan AS MATERIALIZED
     -- hash group holds comes first (#10260), then the group's newest-run plan stands for the latest group and its most-executed plan
     -- for the best group; ties break on plan_id so the pick is the same on every read. #8570: picked here, from the plan_agg rows
     -- of the 100 candidates at most, and not by an ordered array_agg inside plan_dedup, which would sort and run a per-group
-    -- tuplesort for every hash group of the window to keep 100. A candidate is one row per (database, query, replica), so one
+    -- tuplesort for every hash group of the window to keep 100. A candidate is one row per (database, query, statement hash, replica), so one
     -- DISTINCT ON row per candidate is its plan_id. A NULL last_exec is the oldest (NULLS LAST on the DESC order), as in Lite's reads.
     -- MATERIALIZED, here and in best_plan: each is referenced once, so it would otherwise run as a subquery on the inner side of
     -- the join to the candidates, which the planner estimates at one row, and so once per candidate, each run joining every candidate
