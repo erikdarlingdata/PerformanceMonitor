@@ -58,17 +58,9 @@ public sealed class ViewerQueryTrendsSqlTests
         Assert.Contains("CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second", sql, StringComparison.Ordinal);
         Assert.Contains("GROUP BY collection_time", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY 1", sql, StringComparison.Ordinal);
-
-        /* And the shared reader DROPS a NULL-rate row rather than reading it as 0 — the C# half of the idiom.
-           #3653: one loop (ReadTrendPointsAsync) serves every trend here, including the execution-count one
-           that used to coerce its NULL to 0 in a loop of its own, so the file has no `IsDBNull(n) ? 0` left. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs");
-        var reader = source[source.IndexOf("private async Task<List<QueryTrendPoint>> ReadTrendPointsAsync(", StringComparison.Ordinal)..];
-        reader = reader[..reader.IndexOf("return items;", StringComparison.Ordinal)];
-        Assert.Contains("if (reader.IsDBNull(valueOrdinal))", reader, StringComparison.Ordinal);
-        Assert.Contains("continue;", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("reader.IsDBNull(1) ? 0", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsDBNull(valueOrdinal) ? 0", source, StringComparison.Ordinal);
+        /* The shared reader's drop of a NULL-rate row (never read as 0) is run by
+           DeltaFamilyIntervalCompletionLivePostgresTests.ProcedureDurationTrend_DropsTheUnknowableCollection...: its restart
+           collection carries a NULL rate and must be absent from the points. */
     }
 
     /// <summary>

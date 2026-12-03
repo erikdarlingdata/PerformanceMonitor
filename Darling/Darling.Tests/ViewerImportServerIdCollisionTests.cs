@@ -110,24 +110,21 @@ public sealed class ViewerImportServerIdCollisionTests
     }
 
     /// <summary>
-    /// Both imports write through the guarded add and not the bare insert. Held at the source level because the
-    /// suite cannot stand up a store here, and a swap back to <c>InsertMonitoredServerIfAbsentAsync</c> is
-    /// invisible to every other store-free test.
+    /// The migration writes through the guarded add and not the bare insert. Held at the source level because
+    /// <c>MigrateAsync</c> returns only the imported count, so no store-backed test can tell a swap back to
+    /// <c>InsertMonitoredServerIfAbsentAsync</c> from the guarded add. The import from a store reports the collided
+    /// count, which a bare insert cannot, so <c>ViewerImportServerIdCollisionLiveTests</c> runs that half.
     /// </summary>
     [Fact]
-    public void TheMigration_AndTheImportFromAStore_AddThroughTheGuardedAdd_NotTheBareInsert()
+    public void TheMigration_AddsThroughTheGuardedAdd_NotTheBareInsert()
     {
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerMigration.cs");
 
         var migrate = BodyBetween(source, "public async Task<int> MigrateAsync(", "public static async Task<ViewerServerImportResult> ImportFromStoreAsync(");
-        var import = BodyBetween(source, "public static async Task<ViewerServerImportResult> ImportFromStoreAsync(", "public (MonitoredServerRow? Row, string? SkipReason) TryProjectEntry(");
 
-        foreach (var body in new[] { migrate, import })
-        {
-            Assert.Contains("AddMonitoredServerAsync(row, cancellationToken)", body, StringComparison.Ordinal);
-            Assert.Contains("Record(", body, StringComparison.Ordinal);
-            Assert.DoesNotContain("InsertMonitoredServerIfAbsentAsync", body, StringComparison.Ordinal);
-        }
+        Assert.Contains("AddMonitoredServerAsync(row, cancellationToken)", migrate, StringComparison.Ordinal);
+        Assert.Contains("Record(", migrate, StringComparison.Ordinal);
+        Assert.DoesNotContain("InsertMonitoredServerIfAbsentAsync", migrate, StringComparison.Ordinal);
     }
 
     [Fact]
