@@ -779,6 +779,36 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         });
 
     /// <summary>
+    /// A store that was never frozen loses the legacy hourly's refresh policy and then reaches the milestone before any copy. No freeze
+    /// latch: the verdict is NotReached (not Frozen), the ensure sweep attaches the policy again, and the copy's first marker is the cut
+    /// of a first copy that runs newest first from F, not a done marker for a lost one.
+    /// </summary>
+    [Fact]
+    public Task ANeverFrozenStore_AtTheMilestoneWithNoPolicy_CopiesFromTheStart_AndGetsThePolicyBack()
+        => RunLiveAsync("never frozen at milestone", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Null(await MarkerAsync(connection, ct));
+            await using (var remove = new NpgsqlCommand($"SELECT remove_continuous_aggregate_policy('collect.{LegacyHourly}')", connection))
+            {
+                await remove.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+            Assert.True(TimescaleSupport.LegacyQueryStoreHourlyFreezes(await FloorAsync(connection, CorrectedHourly, ct), Reached));
+            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, Reached, ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1));
+            var marker = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(QueryStoreDailyCopyMarker.Copying, marker.State);
+            Assert.True(marker.Low < marker.Floor);
+            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
+        });
+
+    /// <summary>
     /// The freeze latch governs only a store with no whole copy. A detached policy with a done marker is Frozen with or without the latch
     /// row (a store frozen before the latch existed, or one that lost it), at the milestone and with the milestone slipped, and the
     /// ensure sweep attaches nothing.
@@ -836,6 +866,124 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, third, Reached, ct));
             Assert.Contains("so this pass checks nothing", third.Joined, StringComparison.Ordinal);
         });
+
+    /// <summary>
+    /// The work after the copy's batches runs on its own budget, not the pass's. The pass that makes the copy whole, on a pass token of its
+    /// own and a finish budget that is already spent, returns Done without throwing, keeps the [Low, F) ANALYZE pending in the marker, and
+    /// the freeze after it still runs on the pass token. The next pass analyzes the pending chunks (the oldest copied chunk gets its
+    /// statistics), clears the pending edge and stamps the heal check, and the pass after that takes the done shortcut.
+    /// </summary>
+    [Fact]
+    public Task ACutFinishBudget_LeavesTheAnalyzePending_TheFreezeStillRuns_AndALaterPassFinishesIt()
+        => RunLiveAsync("finish budget", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            using var pass = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, passToken: pass.Token, finishBudget: TimeSpan.Zero));
+            var cut = (await MarkerAsync(connection, ct))!;
+            Assert.True(cut.IsDone);
+            Assert.True(cut.Low < cut.Floor);
+            Assert.Equal(cut.Low, cut.AnalyzeFrom);
+            Assert.Null(cut.HealedDay);
+            Assert.False(pass.IsCancellationRequested);
+            Assert.Null(await OldestCopiedChunkAnalyzedAsync(connection, cut, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, pass.Token));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            var later = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, later, Reached, ct, passToken: pass.Token));
+            Assert.DoesNotContain("so this pass checks nothing", later.Joined, StringComparison.Ordinal);
+            var finished = (await MarkerAsync(connection, ct))!;
+            Assert.Null(finished.AnalyzeFrom);
+            Assert.Equal(Reached.Date, finished.HealedDay);
+            Assert.NotNull(await OldestCopiedChunkAnalyzedAsync(connection, cut, ct));
+
+            var next = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, next, Reached, ct));
+            Assert.Contains("so this pass checks nothing", next.Joined, StringComparison.Ordinal);
+        });
+
+    /// <summary>
+    /// The done gate's oldest-bucket read plans the oldest chunk alone. On a done copy whose corrected daily spans many chunks, the read
+    /// inside a transaction holds a lock on one chunk of the materialization (a min(bucket) over the whole materialization plans, and so
+    /// locks, every chunk), and it answers what min(bucket) over every chunk answers, also once the oldest chunk is emptied.
+    /// </summary>
+    [Fact]
+    public Task TheOldestBucketRead_PlansTheOldestChunkAlone_WithTheSameAnswer()
+        => RunLiveAsync("oldest chunk read", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            var mat = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedDaily, ct))!.Value;
+            Assert.True(await ChunkCountAsync(connection, mat, ct) > 2);
+
+            await using (var tx = await connection.BeginTransactionAsync(ct))
+            {
+                var oldest = await TimescaleSupport.ReadMaterializationOldestBucketAsync(connection, mat, ct);
+                Assert.Equal(1L, await ChunkLocksHeldAsync(connection, mat, ct));
+                Assert.Equal(await WholeMinAsync(connection, mat, ct), oldest);
+                await tx.RollbackAsync(ct);
+            }
+
+            /* The oldest chunk emptied (the heal's delete can leave one so): the read falls back to every chunk and still agrees. */
+            await using (var empty = new NpgsqlCommand(
+                $"DELETE FROM \"{mat.Schema}\".\"{mat.Name}\" WHERE bucket < (SELECT range_end::timestamp FROM timescaledb_information.chunks WHERE hypertable_schema = $1 AND hypertable_name = $2 ORDER BY range_start LIMIT 1)", connection))
+            {
+                empty.Parameters.AddWithValue(mat.Schema);
+                empty.Parameters.AddWithValue(mat.Name);
+                Assert.True(await empty.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            Assert.Equal(await WholeMinAsync(connection, mat, ct), await TimescaleSupport.ReadMaterializationOldestBucketAsync(connection, mat, ct));
+            Assert.NotNull(await WholeMinAsync(connection, mat, ct));
+        });
+
+    private static async Task<long> ChunkCountAsync(NpgsqlConnection connection, (string Schema, string Name) mat, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand("SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = $1 AND hypertable_name = $2", connection);
+        read.Parameters.AddWithValue(mat.Schema);
+        read.Parameters.AddWithValue(mat.Name);
+        return (long)(await read.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>The relation locks this session holds on chunks of <paramref name="mat"/>.</summary>
+    private static async Task<long> ChunkLocksHeldAsync(NpgsqlConnection connection, (string Schema, string Name) mat, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(@"
+SELECT count(*)
+FROM pg_locks AS l
+JOIN timescaledb_information.chunks AS c ON l.relation = format('%I.%I', c.chunk_schema, c.chunk_name)::regclass
+WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' AND c.hypertable_schema = $1 AND c.hypertable_name = $2", connection);
+        read.Parameters.AddWithValue(mat.Schema);
+        read.Parameters.AddWithValue(mat.Name);
+        return (long)(await read.ExecuteScalarAsync(ct))!;
+    }
+
+    private static async Task<DateTime?> WholeMinAsync(NpgsqlConnection connection, (string Schema, string Name) mat, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(TimescaleSupport.MaterializationOldestBucketSql(mat), connection);
+        return await read.ExecuteScalarAsync(ct) is DateTime at ? at : null;
+    }
+
+    /// <summary>When a manual ANALYZE last ran on the corrected daily's oldest chunk in the marker's [Low, F), or null when none has.</summary>
+    private static async Task<DateTime?> OldestCopiedChunkAnalyzedAsync(NpgsqlConnection connection, QueryStoreDailyCopyMarker marker, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand($@"
+SELECT s.last_analyze
+FROM timescaledb_information.chunks AS c
+JOIN timescaledb_information.continuous_aggregates AS ca
+  ON ca.materialization_hypertable_schema = c.hypertable_schema AND ca.materialization_hypertable_name = c.hypertable_name
+JOIN pg_stat_user_tables AS s ON s.schemaname = c.chunk_schema AND s.relname = c.chunk_name
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{CorrectedDaily}'
+AND c.range_end > $1::timestamp AND c.range_start < $2::timestamp
+ORDER BY c.range_start
+LIMIT 1", connection);
+        read.Parameters.AddWithValue(marker.Low);
+        read.Parameters.AddWithValue(marker.Floor);
+        var value = await read.ExecuteScalarAsync(ct);
+        return value is DateTime at ? at : null;
+    }
 
     /// <summary>The heal gate reads a rebuilt corrected daily (a new materialization at the same oldest bucket, the same day) as a reason
     /// to check again.</summary>

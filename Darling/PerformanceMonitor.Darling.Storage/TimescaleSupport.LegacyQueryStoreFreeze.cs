@@ -129,8 +129,9 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
     /// the first detach the store is <see cref="LegacyQueryStoreFreeze.Frozen"/> at the milestone once the corrected daily copy's marker
     /// is done, and <see cref="LegacyQueryStoreFreeze.NotReached"/> while the copy is not whole. Once the legacy hourly's policy is
     /// detached it stays <see cref="LegacyQueryStoreFreeze.Frozen"/> while the marker is done (read before the four views are checked,
-    /// so a sweep rebuilding one of them does not re-attach the policy) or the milestone holds, and is
-    /// <see cref="LegacyQueryStoreFreeze.Unknown"/> with no marker and a milestone that has slipped.
+    /// so a sweep rebuilding one of them does not re-attach the policy) or, with the freeze latch written, the milestone holds, and is
+    /// <see cref="LegacyQueryStoreFreeze.Unknown"/> with the latch, no whole copy and a milestone that has slipped. A detached policy
+    /// with no latch and no whole copy was never frozen: <see cref="LegacyQueryStoreFreeze.NotReached"/>.
     /// <see cref="LegacyQueryStoreFreeze.NotReached"/> when the store has no TimescaleDB or lacks any of the four views (nothing
     /// to freeze, or nothing to stitch to). <see cref="LegacyQueryStoreFreeze.Unknown"/> when a read fails: an answer that cannot
     /// be measured is not an answer, and no consumer acts on it. A cancelled read throws.
@@ -169,17 +170,21 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
             var correctedOldest = await ReadOldestBucketAsync(connection, QueryStoreStatsCorrectedHourlyView, cancellationToken);
             var milestone = LegacyQueryStoreHourlyFreezes(correctedOldest, utcNow);
 
-            /* Once the policy is detached the store stays Frozen while the milestone holds, so a lost marker never re-attaches the
-               policy. A detached policy short of a whole copy and of the milestone is Unknown where the freeze latch says this store was
-               frozen before (the first detach writes it): neither the start-path sweep nor a pass attaches the policy, whether the
+            /* A detached policy short of a whole copy reads the freeze latch (the first detach writes it). With the latch the store was
+               frozen before and lost its marker: it stays Frozen while the milestone holds, so a lost marker never re-attaches the policy,
+               and is Unknown once the milestone slips, so neither the start-path sweep nor a pass attaches the policy, whether the
                corrected hourly holds buckets or was emptied. With no latch the store was never frozen (a policy add that failed, or an
-               operator who removed the policy), and NotReached lets the sweep attach it again. The milestone and the whole copy
-               together gate only the first detach, so the router never reads a legacy daily that stopped. */
+               operator who removed the policy): NotReached at the milestone or short of it, so the sweep attaches the policy again and
+               the copy runs whole before the first detach. The milestone and the whole copy together gate only the first detach, so the
+               router never reads a legacy daily that stopped. */
             if (detached)
             {
-                return milestone ? LegacyQueryStoreFreeze.Frozen
-                    : await ReadLegacyQueryStoreFreezeLatchAsync(connection, cancellationToken) ? LegacyQueryStoreFreeze.Unknown
-                    : LegacyQueryStoreFreeze.NotReached;
+                if (!await ReadLegacyQueryStoreFreezeLatchAsync(connection, cancellationToken))
+                {
+                    return LegacyQueryStoreFreeze.NotReached;
+                }
+
+                return milestone ? LegacyQueryStoreFreeze.Frozen : LegacyQueryStoreFreeze.Unknown;
             }
 
             return milestone && copyDone ? LegacyQueryStoreFreeze.Frozen : LegacyQueryStoreFreeze.NotReached;
