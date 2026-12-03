@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -120,6 +121,28 @@ public sealed class DefaultTraceTempDbAutoGrowsDroppedTests : IClassFixture<Shar
         using var tempDoc = JsonDocument.Parse(tempDb);
         Assert.Equal(0, appDoc.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
         Assert.Equal(10, tempDoc.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
+    }
+
+    /// <summary>
+    /// The window is start exclusive and end inclusive, like every instant-row read here: a cycle stamped exactly on the start belongs to
+    /// the window before it, and one stamped exactly on the end belongs to this one. The window is pinned through the tool's own
+    /// <c>as_of</c>, so no clock read moves its edges.
+    /// </summary>
+    [Fact]
+    public async Task ACycleOnTheWindowStart_IsLeftOut_AndOneOnTheWindowEnd_IsCounted()
+    {
+        var now = DateTime.UtcNow;
+        var anchor = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        await SeedCycleAsync(_serverId, ServerName, anchor.AddHours(-4), stored: 0, dropped: 1000);
+        await SeedCycleAsync(_serverId, ServerName, anchor, stored: 0, dropped: 10);
+        /* Stored rows inside the window, so the answer is not the empty one that carries no count. */
+        await SeedCycleAsync(_serverId, ServerName, anchor.AddHours(-1), stored: 3, dropped: 0);
+
+        var json = await McpDefaultTraceTools.GetDefaultTraceEvents(
+            _dataService, _serverManager, ServerName, hours_back: 4, as_of: anchor.ToString("o", CultureInfo.InvariantCulture));
+
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(10, doc.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
     }
 
     private int AddServer(string name)

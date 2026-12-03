@@ -121,6 +121,50 @@ VALUES ($1, $2, $3, $4, $5, 'Data File Auto Grow', 'AppDb', 2000000, 9001)",
         });
     }
 
+    [Fact]
+    public async Task ASelectionThatExcludesTempdb_CountsNoDroppedGrows_AndOneThatExcludesAnotherDatabaseCountsThem()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await SeedCycleAsync(connection, ServerId, ServerName, AsOf.AddHours(-1), stored: 50, dropped: 10, ct);
+
+            var asOf = AsOf.ToString("o", CultureInfo.InvariantCulture);
+            var withoutTempDb = await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(
+                postgres, ServerName, 4, 100, DatabaseFilter.Excluding(new[] { "tempdb" }), asOf);
+            var withoutAppDb = await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(
+                postgres, ServerName, 4, 100, DatabaseFilter.Excluding(new[] { "AppDb" }), asOf);
+
+            using var withoutTempDbDoc = JsonDocument.Parse(withoutTempDb);
+            using var withoutAppDbDoc = JsonDocument.Parse(withoutAppDb);
+            Assert.Equal(0, withoutTempDbDoc.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
+            Assert.Equal(JsonValueKind.Null, withoutTempDbDoc.RootElement.GetProperty("tempdb_autogrows_note").ValueKind);
+            Assert.Equal(10, withoutAppDbDoc.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
+        });
+    }
+
+    /// <summary>
+    /// The window is start exclusive and end inclusive, like every instant-row read here: a cycle stamped exactly on the start belongs to
+    /// the window before it, and one stamped exactly on the end belongs to this one. The window is pinned through the tool's own
+    /// <c>as_of</c>, so no clock read moves its edges.
+    /// </summary>
+    [Fact]
+    public async Task ACycleOnTheWindowStart_IsLeftOut_AndOneOnTheWindowEnd_IsCounted()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await SeedCycleAsync(connection, ServerId, ServerName, AsOf.AddHours(-4), stored: 0, dropped: 1000, ct);
+            await SeedCycleAsync(connection, ServerId, ServerName, AsOf, stored: 0, dropped: 10, ct);
+            /* Stored rows inside the window, so the answer is not the empty one that carries no count. */
+            await SeedCycleAsync(connection, ServerId, ServerName, AsOf.AddHours(-1), stored: 3, dropped: 0, ct);
+
+            var json = await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(
+                postgres, ServerName, hours_back: 4, limit: 100, as_of: AsOf.ToString("o", CultureInfo.InvariantCulture));
+
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal(10, doc.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
+        });
+    }
+
     /// <summary>One collection cycle: <paramref name="stored"/> tempdb auto-grow rows the cap kept, and the cycle's log row carrying the
     /// collector's own measurement for <paramref name="dropped"/> (none when 0), rendered by the same note grammar the runner writes.</summary>
     private static async Task SeedCycleAsync(
