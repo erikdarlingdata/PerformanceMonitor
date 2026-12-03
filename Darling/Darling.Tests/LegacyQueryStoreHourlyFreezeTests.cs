@@ -759,7 +759,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     public Task ANeverFrozenStore_WhosePolicyWasRemoved_GetsItBackFromTheSweep()
         => RunLiveAsync("never frozen re-attach", async (connection, ct) =>
         {
-            var recent = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-2), DateTimeKind.Unspecified);
+            var recent = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-2), DateTimeKind.Unspecified);
             await InsertRowAsync(connection, recent.AddHours(6).AddMinutes(30), 1, ct);
             await RefreshCorrectedAsync(connection, recent.AddDays(-1), recent.AddDays(1), ct);
             await RefreshLegacyAsync(connection, recent.AddDays(-1), recent.AddDays(1), ct);
@@ -773,7 +773,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             }
 
             Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
-            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, LiveClock.Now(), ct));
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
         });
