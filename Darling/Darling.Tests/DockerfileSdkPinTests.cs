@@ -51,7 +51,7 @@ public sealed class DockerfileSdkPinTests
         Assert.True(
             string.Equals(pinned, tag, StringComparison.Ordinal),
             $"global.json pins SDK {pinned} but Darling/Dockerfile builds on sdk:{tag}. Move the Dockerfile's FROM line " +
-            "to the same version in the same pull request. Under rollForward latestPatch, an image older than " +
-            "global.json fails every container build with exit code 155, and one from another feature band does too.");
+            "to the same version in the same pull request. An image older than " +
+            "global.json fails every container build with exit code 155.");
     }
 }
