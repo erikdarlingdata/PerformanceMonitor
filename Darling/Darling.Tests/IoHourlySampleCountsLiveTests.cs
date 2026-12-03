@@ -168,6 +168,54 @@ SELECT count(*) FROM (
         }
     }
 
+    /// <summary>
+    /// The children's floors cost a full coverage cycle one statement, the earlier-floor read it runs anyway (<see cref="TimescaleSupport.EarlierFloorMarker"/>),
+    /// and never a <c>min(bucket)</c> round trip per child. Counted on the product's real command stream (<see cref="NpgsqlCommandCounter"/>, scoped to the scratch
+    /// database), after a control command proves the listener sees it.
+    /// </summary>
+    [Fact]
+    public async Task AFullCoverageCycle_ReadsBothChildFloors_InOneStatement_NotOnePerChild()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V330 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PrepareStoreAsync(connection, ct);
+            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
+            var childStart = WindowStart.AddHours(2);
+            await RefreshAsync(connection, IoHourlySampleCounts.QueryStatsView, ct, childStart);
+            await RefreshAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            _ = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            using var childReads = new NpgsqlCommandCounter(scratch.DatabaseName, "_io_hour_counts", "min(");
+            using var control = new NpgsqlCommandCounter(scratch.DatabaseName, "io_child_probe_count_control");
+            await ExecuteAsync(connection, "SELECT 1 AS io_child_probe_count_control", ct);
+            Assert.True(control.Count == 1, $"The Npgsql activity listener counted {control.Count} control commands instead of 1, so its child-read count would mean nothing.");
+
+            var warm = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            Assert.Equal(childStart, warm.IoChildFloors[IoHourlySampleCounts.QueryStatsView]);
+            Assert.Equal(WindowStart, warm.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
+            Assert.Equal(1, childReads.Count);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
+        }
+    }
+
     [Fact]
     public async Task AStoreWithoutTimescaleDb_GetsNoIoChildren_ReadsAsTheTopRung_AndTheRunnerProbeFindsNoChild()
     {

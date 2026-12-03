@@ -12644,9 +12644,26 @@ LEFT JOIN LATERAL (
     /// count to prove the cold probe is not re-run (the alias spelling is no longer what keeps them apart).
     /// </summary>
     internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views)
+        => RollupEarlierFloorProbeSql(views, Array.Empty<string>());
+
+    /// <summary>
+    /// #10226: <see cref="RollupEarlierFloorProbeSql(IReadOnlyList{string})"/> with one more column per io sample-count child in
+    /// <paramref name="ioChildren"/>, after the views' columns: the child's <c>min(bucket)</c> (<see cref="RollupCoverage.IoChildFloors"/>). The
+    /// children's floors ride the coverage cycle's earlier-floor read, so they cost the cycle no round trip of their own. With no view to check, the
+    /// statement reads the children only and carries <see cref="IoChildFloorMarker"/> instead of <see cref="EarlierFloorMarker"/>.
+    /// </summary>
+    internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views, IReadOnlyList<string> ioChildren)
         => "SELECT " + string.Join(", ", views.Select((view, i) =>
-            string.Create(CultureInfo.InvariantCulture, $"(SELECT min(m.bucket) FROM collect.{view} AS m WHERE m.bucket < ${i + 1}::timestamp)")))
-           + " " + EarlierFloorMarker;
+                string.Create(CultureInfo.InvariantCulture, $"(SELECT min(m.bucket) FROM collect.{view} AS m WHERE m.bucket < ${i + 1}::timestamp)"))
+            .Concat(ioChildren.Select(child => $"(SELECT min(c.bucket) FROM collect.{child} AS c)")))
+           + " " + (views.Count > 0 ? EarlierFloorMarker : IoChildFloorMarker);
+
+    /// <summary>#10226: the marker of the statement that reads the io children's floors alone (no view's earlier floor to check).</summary>
+    internal const string IoChildFloorMarker = "/* coverage-floor:io-child */";
+
+    /// <summary>#10226: the io sample-count children whose floors a full coverage cycle reads: each child of an io hourly the store has.</summary>
+    private static string[] IoChildrenToProbe(RollupAvailability availability)
+        => IoHourlySampleCounts.Pairs.Where(pair => availability.Has(pair.Parent)).Select(pair => pair.Child).ToArray();
 
     /// <summary>
     /// #5329: runs <see cref="RollupEarlierFloorProbeSql"/> for <paramref name="views"/> against their cached floors and
@@ -12654,21 +12671,23 @@ LEFT JOIN LATERAL (
     /// is kept, the conservative direction (a later floor never claims coverage a rollup lacks), and the hour's
     /// re-measure still applies.
     /// </summary>
-    private static async Task<Dictionary<string, DateTime>> ReadEarlierRollupFloorsAsync(
+    private static async Task<(Dictionary<string, DateTime> Moved, Dictionary<string, DateTime> IoChildFloors)> ReadEarlierRollupFloorsAsync(
         NpgsqlDataSource dataSource,
         List<string> views,
         Dictionary<string, RollupFloorCacheEntry> cached,
+        IReadOnlyList<string> ioChildren,
         CancellationToken cancellationToken)
     {
         var moved = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        if (views.Count == 0)
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        if (views.Count == 0 && ioChildren.Count == 0)
         {
-            return moved;
+            return (moved, childFloors);
         }
 
         try
         {
-            await using var command = dataSource.CreateCommand(RollupEarlierFloorProbeSql(views));
+            await using var command = dataSource.CreateCommand(RollupEarlierFloorProbeSql(views, ioChildren));
             command.CommandTimeout = JobCatalogReadTimeoutSeconds;
             foreach (var view in views)
             {
@@ -12685,15 +12704,32 @@ LEFT JOIN LATERAL (
                         moved[views[i]] = reader.GetDateTime(i);
                     }
                 }
+
+                for (var j = 0; j < ioChildren.Count; j++)
+                {
+                    if (!await reader.IsDBNullAsync(views.Count + j, cancellationToken))
+                    {
+                        childFloors[ioChildren[j]] = reader.GetDateTime(views.Count + j);
+                    }
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             moved.Clear();
+            childFloors.Clear();
             _ = ex;
+
+            /* A child the store cannot read (absent between the rung and the ensure sweep) fails the shared statement. The two halves are read
+               apart then, so that child alone goes without a floor and the views' earlier-floor check still runs. */
+            if (ioChildren.Count > 0)
+            {
+                (moved, _) = await ReadEarlierRollupFloorsAsync(dataSource, views, cached, Array.Empty<string>(), cancellationToken);
+                childFloors = await ReadIoChildFloorsAsync(dataSource, ioChildren, cancellationToken);
+            }
         }
 
-        return moved;
+        return (moved, childFloors);
     }
 
     /// <summary>
@@ -13046,7 +13082,10 @@ LEFT JOIN LATERAL (
                 && (id.RangeStart is not DateTime start || kv.Value.Floor > start))
             .Select(kv => kv.Key)
             .ToList();
-        var movedEarlier = await ReadEarlierRollupFloorsAsync(dataSource, checkEarlier, cachedSnapshot, cancellationToken);
+        /* #10226: a caller that reads the floors of some views only (inlineViews) does not route the compose raw edges, which is what the io children's
+           floors serve, so only a full cycle reads them, in the same statement as the earlier-floor check. */
+        var ioChildren = inlineViews is null ? IoChildrenToProbe(availability) : Array.Empty<string>();
+        var (movedEarlier, ioChildFloors) = await ReadEarlierRollupFloorsAsync(dataSource, checkEarlier, cachedSnapshot, ioChildren, cancellationToken);
         foreach (var (view, earlier) in movedEarlier)
         {
             catalogHits[view] = earlier;
@@ -13184,11 +13223,6 @@ LEFT JOIN LATERAL (
 
         var lastBuckets = await ReadLegacyDailyLastBucketsAsync(dataSource, cache, availability, floors, ceilings, chunksNow, databaseOid, inlineViews, now, cancellationToken);
 
-        /* A caller that reads the floors of some views only (inlineViews) does not route the compose raw edges, which is what the children's floors serve. */
-        var ioChildFloors = inlineViews is null
-            ? await ReadIoChildFloorsAsync(dataSource, availability, cancellationToken)
-            : new Dictionary<string, DateTime>(StringComparer.Ordinal);
-
         return new RollupCoverage(floors, rawOldest, availability, ceilings)
         {
             FloorsPending = floorsPending,
@@ -13199,21 +13233,18 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #10226: the first hour each io hourly's sample-count child holds a row for (<see cref="RollupCoverage.IoChildFloors"/>), one <c>min(bucket)</c> per child over its
-    /// small materialization (one row per server and hour), for every io hourly the store has. A child that is absent (a store between the rung and the ensure sweep), empty
-    /// or unreadable has no entry, which <see cref="RollupCoverage.IoChildCovers"/> reads as "the child does not cover the window", so the interval hourly keeps the panel.
+    /// #10226: the first hour each io sample-count child in <paramref name="ioChildren"/> holds a row for (<see cref="RollupCoverage.IoChildFloors"/>), one
+    /// <c>min(bucket)</c> per child over its small materialization (one row per server and hour). The coverage cycle reads the children in its earlier-floor
+    /// statement; this is its fallback when that statement fails, so one unreadable child costs only its own floor. A child that is absent (a store between the
+    /// rung and the ensure sweep), empty or unreadable has no entry, which <see cref="RollupCoverage.IoChildCovers"/> reads as "the child does not cover the window",
+    /// so the interval hourly keeps the panel.
     /// </summary>
     private static async Task<Dictionary<string, DateTime>> ReadIoChildFloorsAsync(
-        NpgsqlDataSource dataSource, RollupAvailability availability, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, IReadOnlyList<string> ioChildren, CancellationToken cancellationToken)
     {
         var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
+        foreach (var child in ioChildren)
         {
-            if (!availability.Has(parent))
-            {
-                continue;
-            }
-
             try
             {
                 await using var command = dataSource.CreateCommand($"SELECT min(bucket) FROM collect.{child}");
