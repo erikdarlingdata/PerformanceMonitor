@@ -667,9 +667,15 @@ internal sealed class QueryStoreReducedSource
        and write time: the same paths, lengths and write times are the same verdicts, whatever the windows and the hot part hold. A call that
        finds its set here runs no partials-only check, and reads as it does without partials when the verdicts leave nothing to read from them.
        The sets are kept per store object, so two stores never share one and a store's sets go with it. */
-    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<string, Dictionary<string, ClaimVerdict>>> s_partialsOnlyVerdicts = new();
+    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<string, KeptVerdicts>> s_partialsOnlyVerdicts = new();
 
-    private const int MaxKeptVerdictSets = 16;
+    /// <summary>The most sets a store keeps: a store at the limit drops the set kept first for the next one, so the sets of the other servers stay.</summary>
+    internal const int MaxKeptVerdictSets = 16;
+
+    /// <summary>One kept set of verdicts and the place it was kept in, so a store at its limit drops the oldest.</summary>
+    private sealed record KeptVerdicts(long Order, Dictionary<string, ClaimVerdict> Verdicts);
+
+    private static long s_keptOrder;
 
     /// <summary>Forgets the partials-only verdicts kept for <paramref name="store"/>, so a test reads them again.</summary>
     internal static void ForgetKeptVerdictsForTests(DuckDbInitializer store) => s_partialsOnlyVerdicts.Remove(store);
@@ -694,7 +700,7 @@ internal sealed class QueryStoreReducedSource
         if (sets.TryGetValue(key, out var kept))
         {
             if (tally is not null) Interlocked.Increment(ref tally.KeptVerdictReuses);
-            return kept;
+            return kept.Verdicts;
         }
 
         if (tally is not null)
@@ -704,8 +710,8 @@ internal sealed class QueryStoreReducedSource
         }
 
         var verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
-        if (sets.Count >= MaxKeptVerdictSets) sets.Clear();
-        sets[key] = verdicts;
+        if (sets.Count >= MaxKeptVerdictSets && sets.OrderBy(e => e.Value.Order).Select(e => e.Key).FirstOrDefault() is { } oldest) sets.TryRemove(oldest, out _);
+        sets[key] = new KeptVerdicts(Interlocked.Increment(ref s_keptOrder), verdicts);
         return verdicts;
     }
 
