@@ -102,6 +102,10 @@ internal static class DarlingDefaultTraceReader
     /// never changes with the selection): <c>database_name = ANY($5)</c>, a residual filter inside the window. An event
     /// with no database name (a server-level event) is not in any chosen database, as on the desktop. Like the
     /// window, it is applied in SQL before the tool's page limit, so the page is the top N of the chosen databases.</para>
+    ///
+    /// <para>#10378: $6 is the databases left out as ONE <c>text[]</c> (SQL NULL = none), the shape #7725 gave the other readers:
+    /// <c>database_name &lt;&gt; ALL($6)</c>. An event with no database name (a server-level event) is not a dropped database,
+    /// so it stays under an exclusion, the NULL rule of <see cref="DatabaseFilter.ExcludeClause(string, int)"/>.</para>
     /// </summary>
     public const string EventsByWindowSql = """
         WITH svr AS (
@@ -136,6 +140,7 @@ internal static class DarlingDefaultTraceReader
         AND   dte.event_time - make_interval(mins => svr.offset_minutes) <= $3 + interval '1 hour'
         AND   dte.collection_time >= $4
         AND   ($5::text[] IS NULL OR dte.database_name = ANY($5))
+        AND   ($6::text[] IS NULL OR dte.database_name IS NULL OR dte.database_name <> ALL($6))
         ORDER BY event_time_local DESC
         """;
 
@@ -158,6 +163,8 @@ internal static class DarlingDefaultTraceReader
         DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
         DarlingMcpReadParameters.AddTimestamp(command, EventWindowFloor.For(startUtc));
         command.Parameters.Add(databases.Parameter());
+        /* #10378: $6, the databases this read leaves out (NULL = none), as #7725 binds it for the other readers. */
+        command.Parameters.Add(databases.ExcludeParameter());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await ReadEventRowsAsync(reader, clock, startUtc, endUtc, cancellationToken);
     }
