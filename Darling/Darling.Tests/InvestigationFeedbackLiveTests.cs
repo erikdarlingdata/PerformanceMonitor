@@ -275,7 +275,8 @@ public sealed class InvestigationFeedbackLiveTests
     /// Waits for <paramref name="gate"/> to be free. The export route gives its one-export gate back in a finally that runs after the work
     /// file is deleted and, for a client that goes away, after the client's own call has returned, so a request sent the moment the
     /// file is gone can still be told 429 "already running". A step that needs the next export not to be told busy calls this first,
-    /// bounded at <see cref="ExportGateWait"/>; it fails naming the gate when the gate is still held (#10284).
+    /// bounded at <see cref="ExportGateWait"/>; it fails naming the gate when the gate is still held (#10284). A free gate also means
+    /// the work file is gone, so a step that reads or deletes the work folder after an export calls it first too.
     /// </summary>
     internal static Task ExportGateIsFreeAsync(InvestigationExportGate gate, CancellationToken ct)
     {

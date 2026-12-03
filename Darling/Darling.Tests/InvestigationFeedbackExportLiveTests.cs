@@ -535,6 +535,9 @@ public sealed class InvestigationFeedbackExportLiveTests
             var exact = await Send("GET", "/api/investigation-export?server=" + InvestigationFeedbackLiveTests.ServerName.ToLowerInvariant(), null, null);
             Assert.Equal(200, exact.Status);
             Assert.Contains(request.ToString(), Encoding.UTF8.GetString(exact.Raw), StringComparison.Ordinal);
+
+            /* The route gives the gate back after it deletes the work file, so the folder is deleted below only once the gate is free. */
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
         }, gate);
 
         if (Directory.Exists(folder))

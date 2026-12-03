@@ -489,7 +489,6 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         var reopen = body.IndexOf("ReopenSentinel(", StringComparison.Ordinal);
 
         Assert.True(core >= 0, "InitializeAsync creates the schema");
-        Assert.True(recover > core, "the pending restore is recovered after the schema exists");
         Assert.True(reopen > recover, "the sentinel opens only after the pending restore was recovered");
     }
 

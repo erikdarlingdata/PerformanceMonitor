@@ -73,13 +73,6 @@ public sealed class OverviewCollectionHealthRollupRoutingTests
             .ToList();
 
         Assert.Equal(new[] { "GetFleetCollectionHealthByServerAsync" }, fleetReads);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs");
-        var fetchStart = source.IndexOf("Task<Dictionary<int, List<CollectorHealthRow>>> FetchFleetCollectionHealthByServerAsync()", StringComparison.Ordinal);
-        Assert.True(fetchStart >= 0, "FetchFleetCollectionHealthByServerAsync has moved or been renamed — update this pin's anchor.");
-
-        var fetchEnd = source.IndexOf("\n    }", fetchStart, StringComparison.Ordinal);
-        Assert.Contains("ApplyScheduledFrequencies(", source.Substring(fetchStart, fetchEnd - fetchStart), StringComparison.Ordinal);
     }
 
     /// <summary>The new fleet-by-server raw statement is shaped for

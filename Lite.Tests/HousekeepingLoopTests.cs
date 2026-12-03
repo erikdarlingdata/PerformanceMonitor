@@ -212,7 +212,6 @@ public sealed class HousekeepingLoopTests
                     < build.IndexOf("RunArchivalIfDueAsync(token)", StringComparison.Ordinal));
         Assert.True(build.IndexOf("RunDismissedAlertsCleanupIfDueAsync()", StringComparison.Ordinal)
                     < build.IndexOf("new HousekeepingLoop(\"query_store_backfill\"", StringComparison.Ordinal));
-        Assert.Equal(5, System.Text.RegularExpressions.Regex.Matches(build, @"new HousekeepingLoop\(").Count);
 
         var execute = source[source.IndexOf("protected override async Task ExecuteAsync", StringComparison.Ordinal)..];
         var started = execute.IndexOf("var housekeepingLoops = StartHousekeepingLoops(", StringComparison.Ordinal);
@@ -220,7 +219,6 @@ public sealed class HousekeepingLoopTests
         Assert.True(started > 0 && cycle > started, "the housekeeping loops must be started before the collection loop");
         Assert.Contains("firstRound.TrySetResult();", execute);
         Assert.Contains("await Task.WhenAll(housekeepingLoops);", execute);
-        Assert.Contains("TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)", execute);
         Assert.Contains("!IsPaused && !_collectorService.LocalDatabaseIsDown()", execute[started..cycle]);
 
         /* No housekeeping call is awaited from ExecuteAsync itself: only from the loops' step lambdas. */

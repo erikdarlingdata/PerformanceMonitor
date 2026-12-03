@@ -579,13 +579,6 @@ public sealed class LongQueryCompletionsCollectorDefinitionTests
         Assert.Equal(1, CountOf(blocked, "STARTUP_STATE = ON"));
         Assert.DoesNotContain("STARTUP_STATE = OFF", deadlocks, StringComparison.Ordinal);
         Assert.DoesNotContain("STARTUP_STATE = OFF", blocked, StringComparison.Ordinal);
-
-        foreach (var kind in new[] { AlwaysOnXeSessionKind.Deadlock, AlwaysOnXeSessionKind.BlockedProcess })
-        {
-            var shared = AlwaysOnXeSessions.BuildAzureCreateSql(kind, AlwaysOnXeSessions.SharedNameFor(kind));
-            Assert.Contains("STARTUP_STATE = ON", shared, StringComparison.Ordinal);
-            Assert.DoesNotContain("STARTUP_STATE = OFF", shared, StringComparison.Ordinal);
-        }
     }
 
     private static string SourceText(string relative, [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "") =>

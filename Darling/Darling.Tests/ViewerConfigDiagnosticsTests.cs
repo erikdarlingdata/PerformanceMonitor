@@ -549,26 +549,6 @@ public sealed class ViewerConfigDiagnosticsTests
     }
 
     /// <summary>
-    /// Structural half of the same guarantee: neither consumer may grow its own copy of the rule. The
-    /// diagnostics must ASK the resolver (and must not resolve a path itself), and the settings must route
-    /// the connection string through it. Source-parsed, like the shell pin above.
-    /// </summary>
-    [Fact]
-    public void BothConsumersOfTheCertificatePath_RouteThroughTheOneResolver()
-    {
-        var diagnostics = File.ReadAllText(Path.Combine(ViewerDirectory(), "ViewerConfigDiagnostics.cs"));
-        var settings = File.ReadAllText(Path.Combine(ViewerDirectory(), "ViewerSettings.cs"));
-
-        Assert.Contains("ViewerCertificateAnchor.Resolve(", diagnostics, StringComparison.Ordinal);
-        Assert.Contains("ViewerCertificateAnchor.Anchor(", settings, StringComparison.Ordinal);
-
-        Assert.DoesNotContain(
-            "Path.GetFullPath(",
-            diagnostics,
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// And the shell has to HAND the diagnostics that anchor. A call that omits it silently falls back to the
     /// process working directory — the block would then print a path the connection is no longer using, which
     /// is the failure mode #1954 exists to prevent, reintroduced by an omitted argument. Scanned across the

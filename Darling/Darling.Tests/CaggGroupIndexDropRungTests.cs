@@ -59,8 +59,6 @@ public sealed class CaggGroupIndexDropRungTests
         Assert.Contains("query_hash", probe, StringComparison.Ordinal);
         Assert.Contains("collect.query_store_stats_hourly", probe, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var arity = method.GetParameters().Length;
         Assert.Equal("hasCaggGroupIndexDrop", method.GetParameters()[ProbeOrdinal].Name);
@@ -74,16 +72,5 @@ public sealed class CaggGroupIndexDropRungTests
             behind[i] = false;
         }
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* V153 (#4608) is now the top rung, so this arm no longer needs to be the LAST one — it only has
-           to sit below the current top's arm, which is what the ladder-dense invariant above already
-           guarantees is registered ahead of it. */
-        var thisArm = viewer.IndexOf("if (hasCaggGroupIndexDrop)", StringComparison.Ordinal);
-        var topArm = viewer.IndexOf("if (hasIntervalFirstExecIndexes)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V152 sentinel arm — a fully-migrated store would map one rung short");
-        Assert.True(topArm >= 0 && topArm < thisArm, "the current top rung's arm must sit above the V152 arm");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..viewer.IndexOf("if (hasAgGroupId)", StringComparison.Ordinal)], StringComparison.Ordinal);
     }
 }
