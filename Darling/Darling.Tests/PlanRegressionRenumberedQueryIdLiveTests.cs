@@ -189,8 +189,8 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
     /// left them, and days 9 to 11 carry the hash. "cheap-then-dear": the cheap plan ran on NULL days only and the dear plan on hashed days
     /// only, a regression the table read raises and the daily read must raise too. "cheap-dear-cheap": cheap, then dear, both on NULL days,
     /// then cheap again on hashed days, a resolved regression the table read does not raise and the daily read must not raise either. The
-    /// drill-down's daily route lists what its table route lists. Then the builder's own tick runs: it leaves the NULL days as they are (they
-    /// are valid builds), and the daily read still equals the table read.
+    /// drill-down's daily route lists what its table route lists. Then the builder's own tick runs again: it leaves the NULL days as they are
+    /// (they are valid builds), and the daily read still equals the table read.
     /// </summary>
     [Theory]
     [InlineData("cheap-then-dear")]
@@ -214,6 +214,8 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
                (9, 400, "0xQD", 4001, "0xD1", 600, 400), (10, 400, "0xQD", 4001, "0xD1", 600, 400)];
         /* Query 300 (0xQC, cheap on days 1 and 2, dear on days 8 and 9) rides along in both shapes: a regression whose days straddle the cut. */
         await SeedAndBuildAsync(connection, postgres, [.. seeds, .. Seeds.Where(x => x.Query == 300)], ct);
+        /* The builder's own tick first, so every day carries the builder's own stamps, as a store's days do. */
+        await PlanRegressionDaily.RunTickAsync(postgres, TimeRangeStart, NullLogger.Instance, ct);
 
         await ExecAsync(connection, "UPDATE collect.plan_regression_daily SET query_hash = NULL WHERE server_id = @s AND day < @d", ct, ("d", T0.AddDays(9)));
         const string nullDays = "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND query_hash IS NULL";
