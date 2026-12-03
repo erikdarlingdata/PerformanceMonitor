@@ -40,6 +40,10 @@ public static class PlanRegressionDaily
     /// <summary>The per-day totals table, as its siblings spell theirs (<c>QueryStoreTextStore.TableName</c>).</summary>
     public const string TableName = "collect.plan_regression_daily";
 
+    /// <summary>The builder's per-day stamps: one row per server and built day, with the sequences that say whether the day's
+    /// build is valid and <c>rehash_due</c> (V330).</summary>
+    public const string BuiltTableName = "collect.plan_regression_daily_built";
+
     /// <summary>The window PLAN_REGRESSION describes, in days; also how far back the builder fills closed days.</summary>
     public const int WindowDays = 14;
 
