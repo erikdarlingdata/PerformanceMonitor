@@ -342,6 +342,49 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>A lock held on raw past each pass's lock wait defers the hourly on a 55P03 pass after pass. The pass that makes it six in a
+    /// row warns, once that UTC day, and the passes before and after it do not. The day is the test's: no host clock is read.</summary>
+    [Fact]
+    public async Task ARollupDeferredOnALockSixPassesInARow_WarnsOnce_OnTheSixth()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var warnings = new RebuiltRollupRefillWarnings(() => new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc));
+            await using var blocker = new NpgsqlConnection(connectionString);
+            await blocker.OpenAsync();
+            await using var hold = await blocker.BeginTransactionAsync();
+            await using (var lockRaw = new NpgsqlCommand($"LOCK TABLE collect.{Raw} IN ACCESS EXCLUSIVE MODE", blocker, hold))
+            {
+                await lockRaw.ExecuteNonQueryAsync();
+            }
+
+            await ExecuteAsync(connection, "SET lock_timeout = '200ms'");
+            try
+            {
+                for (var pass = 1; pass <= TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning + 1; pass++)
+                {
+                    var logger = new ListLogger();
+                    var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                        connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings);
+                    Assert.Equal(0, summary.SlicesRun);
+                    var said = logger.Warnings.Where(w => w.Contains("passes in a row", StringComparison.Ordinal)).ToList();
+                    var expected = pass == TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning ? 1 : 0;
+                    Assert.True(said.Count == expected && said.All(w => w.Contains(Dropped, StringComparison.Ordinal)),
+                        $"pass {pass} of lock deferrals in a row must warn {expected} time(s); warned: {string.Join(" | ", logger.Warnings)}");
+                }
+            }
+            finally
+            {
+                await ExecuteAsync(connection, "RESET lock_timeout");
+            }
+
+            Assert.Contains(Dropped, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
     /// <summary>The probe each pass runs reads no more rows over the hourly the refill filled than over the empty one the sweep rebuilt,
     /// plus its fixed sample window (one row a bucket here): its plan, run, is counted row by row, not timed. Its calibration divides by
     /// the distinct buckets of that window.</summary>
@@ -500,16 +543,17 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>After the plan is made, raw gains a row two days below its oldest: the pass stops at the plan's start with that row still
+    /// to refill, so the marker stands, nothing claims every slice ran, and the next pass plans again from the new oldest row and reaches
+    /// that row's hour.</summary>
     [Fact]
-    public async Task ASourceRowOlderThanThePlan_EndsInTheShortfallWarning_AndClearsTheMarker()
+    public async Task ASourceRowOlderThanThePlan_KeepsTheMarker_AndTheNextPassReachesIt()
     {
         await RunAsync(async (connection, _) =>
         {
             var now = await SeedRawAsync(connection);
             await DropAndSweepAsync(connection);
 
-            /* After the plan is made, raw gains a row two days below its oldest: every slice of the plan runs, and the floor still stops
-               short of the source's oldest row. */
             var older = now.AddHours(-RawHours - 48);
             var inserted = false;
             var logger = new ListLogger();
@@ -526,10 +570,12 @@ public sealed class RebuiltRollupRefillLiveTests
                 });
 
             Assert.True(inserted);
-            var shortfall = logger.Warnings.Where(w => w.Contains("--backfill-rollups repairs the rest", StringComparison.Ordinal)).ToList();
-            Assert.True(shortfall.Count == 1 && shortfall[0].Contains(Dropped, StringComparison.Ordinal),
-                $"a plan that ran every slice and stops short must say so once, naming the verb; warned: {string.Join(" | ", logger.Warnings)}");
-            Assert.DoesNotContain(Dropped, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+            Assert.True(logger.Warnings.All(w => !w.Contains("after every slice", StringComparison.Ordinal)),
+                $"a pass that stopped at the plan's start with a row below it must not say every slice ran; warned: {string.Join(" | ", logger.Warnings)}");
+            Assert.Contains(Dropped, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+
+            await RunPassesAsync(connection, TimescaleSupport.RebuiltRollupRefillSlicesPerPass);
+            Assert.Contains(older, await DistinctAsync(connection, $"SELECT DISTINCT bucket FROM collect.{Dropped}"));
         });
     }
 
@@ -767,11 +813,14 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
     /// <summary>One pass of the dropped hourly's first slice under a raw lock its session gives up after <paramref name="lockTimeout"/>, so
     /// the CALL answers 55P03 and the runner waits 5 s before it tries again. The pass's clock is the test's: it reads zero until the cut,
     /// then <paramref name="cutAt"/>, so the budget never runs out under a slow host. <paramref name="cutInTheRetry"/> cuts the pass once
-    /// the retried CALL waits, otherwise as soon as the first 55P03 is seen, inside the 5 s wait after it (a shutdown mid-wait).</summary>
+    /// the retried CALL waits, otherwise once the runner has read the first 55P03 (its second clock read in the slice, the wait's budget
+    /// check), so the cut lands in the 5 s wait after it (a shutdown mid-wait) and never before the runner hears the 55P03.</summary>
     private static async Task CutAroundAConcurrentRefreshAsync(
         NpgsqlConnection connection, string connectionString, ListLogger logger, TimeSpan budget, string lockTimeout, bool cutInTheRetry, TimeSpan cutAt)
     {
         var clockTicks = 0L;
+        var clockReads = 0;
+        var read55P03 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var blocker = new NpgsqlConnection(connectionString);
         await blocker.OpenAsync();
         await using var watcher = new NpgsqlConnection(connectionString);
@@ -786,20 +835,33 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
                 connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, budget, cut.Token, new RebuiltRollupRefillWarnings(),
-                clock: () => TimeSpan.FromTicks(Interlocked.Read(ref clockTicks)),
+                clock: () =>
+                {
+                    if (Interlocked.Increment(ref clockReads) == 2)
+                    {
+                        read55P03.TrySetResult();
+                    }
+
+                    return TimeSpan.FromTicks(Interlocked.Read(ref clockTicks));
+                },
                 beforeSlice: (_, _, _) =>
                 {
                     slices++;
+                    Interlocked.Exchange(ref clockReads, 0);
                     hold = blocker.BeginTransaction();
                     using var lockRaw = new NpgsqlCommand($"LOCK TABLE collect.{Raw} IN ACCESS EXCLUSIVE MODE", blocker, hold);
                     lockRaw.ExecuteNonQuery();
                     watch = Task.Run(async () =>
                     {
                         await WaitForTheCallAsync(watcher, refillPid, waiting: true);
-                        await WaitForTheCallAsync(watcher, refillPid, waiting: false);
                         if (cutInTheRetry)
                         {
+                            await WaitForTheCallAsync(watcher, refillPid, waiting: false);
                             await WaitForTheCallAsync(watcher, refillPid, waiting: true);
+                        }
+                        else
+                        {
+                            await read55P03.Task.WaitAsync(TimeSpan.FromSeconds(60));
                         }
 
                         Interlocked.Exchange(ref clockTicks, cutAt.Ticks);
@@ -821,16 +883,16 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
         }
     }
 
-    /// <summary>The rows <see cref="TimescaleSupport.RebuiltRollupRefillProbeSql"/> reads for <paramref name="target"/>: every node of its
-    /// plan, run, rows times loops.</summary>
-    private static async Task<long> ProbeRowsReadAsync(NpgsqlConnection connection, RollupBackfillTarget target)
-    {
-        await using var explain = new NpgsqlCommand(
-            "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF, COSTS OFF) " + TimescaleSupport.RebuiltRollupRefillProbeSql(target.View, target.Source, target.SourceTimeColumn),
-            connection) { CommandTimeout = SetupTimeoutSeconds };
-        using var plan = JsonDocument.Parse((string)(await explain.ExecuteScalarAsync())!);
-        return RowsRead(plan.RootElement[0].GetProperty("Plan"));
-    }
+    /// <summary>The rows <see cref="TimescaleSupport.RebuiltRollupRefillProbeSql"/> reads for <paramref name="target"/>, run the way the
+    /// refill runs it (<see cref="TimescaleSupport.RunRebuiltRollupRefillProbeAsync"/>, its window's start bound), counted by
+    /// <see cref="RowsRead"/> over its plan, run.</summary>
+    private static Task<long> ProbeRowsReadAsync(NpgsqlConnection connection, RollupBackfillTarget target)
+        => TimescaleSupport.RunRebuiltRollupRefillProbeAsync(connection, target, async (probe, _, token) =>
+        {
+            probe.CommandText = "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF, COSTS OFF) " + probe.CommandText;
+            using var plan = JsonDocument.Parse((string)(await probe.ExecuteScalarAsync(token))!);
+            return RowsRead(plan.RootElement[0].GetProperty("Plan"));
+        }, default);
 
     /// <summary>The rows the plan's scans read: each leaf node's rows over its loops, plus what its filter removed. Inner nodes are not
     /// counted, so a row passing up through an append or a subquery is read once, whatever plan shape the host's planner picks.</summary>

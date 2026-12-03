@@ -156,7 +156,7 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     public static string RebuiltRollupRefillNote(DateTime floorUtc) =>
         "The rollup is being rebuilt from raw below its floor, " +
         floorUtc.ToString("o", CultureInfo.InvariantCulture) +
-        ", so points before that instant are missing, not zero, until it is refilled. The service refills it each hour, down to the oldest raw row, where it can read the store's free space and the space is enough. An operator running " +
+        ", so points before that instant are missing, not zero, until it is refilled. The service works the refill each hour where it can read the store's free space and the space is enough, and its log says when a pass cannot go on (a plan it refuses, or a slice that does not finish inside the pass's budget). An operator running " +
         OperatorVerbForm.CommandHere("--backfill-rollups") + " fills it now.";
 
     /// <summary>True when <paramref name="view"/> or any rollup in its source chain is in <paramref name="marked"/> (#10320).</summary>
@@ -237,6 +237,10 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     /// shutdown) neither halves the width nor counts as a stall.</summary>
     public static bool RebuiltRollupRefillCutBlamesWidth(TimeSpan ran, TimeSpan budget) => ran >= budget / 4;
 
+    /// <summary>Passes in a row a rollup may be deferred by a refresh holding its lock before the refill warns (#10320), once per UTC
+    /// day: at the hourly pass, six hours.</summary>
+    public const int RebuiltRollupRefillLockDeferralsBeforeWarning = 6;
+
     /// <summary>How far back from the rollup's newest bucket the refill's probe samples its calibration (#10320): a fixed window, so the
     /// rows it reads do not grow with what the refill has filled.</summary>
     public static readonly TimeSpan RebuiltRollupRefillSampleWindow = TimeSpan.FromDays(7);
@@ -246,7 +250,9 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     /// rollup's materialized bytes and its approximate row count from the chunk statistics. The verb's <see cref="RollupBackfill.ProbeSql"/>
     /// counts every distinct bucket, a scan that grows with every slice the refill adds. The sample reads a fixed window, and
     /// <see cref="RebuiltRollupRefillCalibrate"/> turns it into bytes per real bucket, so a rollup with holes is not calibrated over the
-    /// buckets it does not hold.</summary>
+    /// buckets it does not hold. <c>$1</c> is the window's start, read in its own statement
+    /// (<see cref="RebuiltRollupRefillNewestBucketSql"/>) and bound as a value, so the planner excludes every chunk below it when it plans;
+    /// a start computed inside the statement excludes none, and a chunk wider than the window is then read whole.</summary>
     public static string RebuiltRollupRefillProbeSql(string view, string source, string sourceTimeColumn) => $@"
 WITH mat AS (
     SELECT format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass AS ht
@@ -262,15 +268,21 @@ SELECT
 FROM (
     SELECT count(DISTINCT bucket) AS sample_buckets, count(*) AS sample_rows
     FROM collect.{view}
-    WHERE bucket > (SELECT max(bucket) FROM collect.{view}) - INTERVAL '{(int)RebuiltRollupRefillSampleWindow.TotalDays} days') AS w";
+    WHERE bucket > $1) AS w";
+
+    /// <summary>The rollup's newest bucket, the end the probe's sample window is measured back from: one ordered index read.</summary>
+    public static string RebuiltRollupRefillNewestBucketSql(string view) => $"SELECT max(bucket) FROM collect.{view}";
 
     /// <summary>The calibration the refill hands <see cref="RollupBackfill.Plan"/> (#10320): bytes per bucket the rollup really holds.
     /// The sample's distinct buckets are the divisor, never the span between the oldest and newest bucket, which counts the holes too
     /// and so under-estimates, the one direction the preflight must not err. The bytes are the sample's share of the materialized bytes
     /// by rows. With no usable row statistics (a rollup never analyzed, or one the sample covers whole) every byte is charged to the
-    /// sample, which over-estimates.</summary>
+    /// sample, which over-estimates. When the rollup's whole span, from <paramref name="coverageOldestUtc"/> to
+    /// <paramref name="newestBucketUtc"/> at <paramref name="bucketWidth"/>, holds more bytes per bucket than the sample (older days that
+    /// held more rows than the newest week), the span's density is taken instead, so a store whose fleet shrank is not under-estimated.</summary>
     public static RollupBackfillProbe RebuiltRollupRefillCalibrate(
-        DateTime? sourceOldestUtc, DateTime? coverageOldestUtc, long sampleBuckets, long sampleRows, long materializedRows, long materializedBytes)
+        DateTime? sourceOldestUtc, DateTime? coverageOldestUtc, long sampleBuckets, long sampleRows, long materializedRows, long materializedBytes,
+        DateTime? newestBucketUtc = null, TimeSpan bucketWidth = default)
     {
         if (sampleBuckets <= 0 || materializedBytes <= 0)
         {
@@ -280,29 +292,71 @@ FROM (
         var bytes = sampleRows > 0 && materializedRows > sampleRows
             ? (long)Math.Ceiling((double)materializedBytes * sampleRows / materializedRows)
             : materializedBytes;
+        if (coverageOldestUtc is DateTime oldest && newestBucketUtc is DateTime newest && bucketWidth > TimeSpan.Zero && newest >= oldest)
+        {
+            var spanBuckets = (newest - oldest).Ticks / bucketWidth.Ticks + 1;
+            if ((double)materializedBytes * sampleBuckets > (double)bytes * spanBuckets)
+            {
+                return new RollupBackfillProbe(sourceOldestUtc, coverageOldestUtc, spanBuckets, materializedBytes);
+            }
+        }
+
         return new RollupBackfillProbe(sourceOldestUtc, coverageOldestUtc, sampleBuckets, bytes);
     }
 
     /// <summary>Runs <see cref="RebuiltRollupRefillProbeSql"/> for <paramref name="target"/>.</summary>
-    public static async Task<RollupBackfillProbe> RebuiltRollupRefillProbeAsync(
+    public static Task<RollupBackfillProbe> RebuiltRollupRefillProbeAsync(
         NpgsqlConnection connection, RollupBackfillTarget target, CancellationToken cancellationToken)
+        => RunRebuiltRollupRefillProbeAsync(connection, target, async (command, newest, token) =>
+        {
+            await using var reader = await command.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token))
+            {
+                return new RollupBackfillProbe(null, null, 0, 0);
+            }
+
+            DateTime? At(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetDateTime(ordinal);
+            long Count(int ordinal) => reader.IsDBNull(ordinal) ? 0 : reader.GetInt64(ordinal);
+            return RebuiltRollupRefillCalibrate(At(0), At(1), Count(2), Count(3), Count(4), Count(5), newest, target.BucketWidth);
+        }, cancellationToken);
+
+    /// <summary>The probe's statements for <paramref name="target"/>, in one short transaction: the newest bucket
+    /// (<see cref="RebuiltRollupRefillNewestBucketSql"/>), then <see cref="RebuiltRollupRefillProbeSql"/> with the window's start bound,
+    /// which <paramref name="read"/> runs and reads. The probe's transaction plans without sequential scans: a chunk wider than the window
+    /// that the window's start cannot exclude is then read by its bucket index from the start, never whole, at any planner's costing.
+    /// An empty rollup binds no start, and the sample counts nothing.</summary>
+    public static async Task<T> RunRebuiltRollupRefillProbeAsync<T>(
+        NpgsqlConnection connection, RollupBackfillTarget target, Func<NpgsqlCommand, DateTime?, CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(read);
 
-        using var command = new NpgsqlCommand(RebuiltRollupRefillProbeSql(target.View, target.Source, target.SourceTimeColumn), connection)
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        DateTime? newest;
+        using (var max = new NpgsqlCommand(RebuiltRollupRefillNewestBucketSql(target.View), connection, transaction) { CommandTimeout = SetupTimeoutSeconds })
+        {
+            newest = await max.ExecuteScalarAsync(cancellationToken) is DateTime bucket ? bucket : null;
+        }
+
+        using (var plan = new NpgsqlCommand("SET LOCAL enable_seqscan = off", connection, transaction) { CommandTimeout = SetupTimeoutSeconds })
+        {
+            await plan.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        using var probe = new NpgsqlCommand(RebuiltRollupRefillProbeSql(target.View, target.Source, target.SourceTimeColumn), connection, transaction)
         {
             CommandTimeout = SetupTimeoutSeconds,
         };
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        probe.Parameters.Add(new NpgsqlParameter
         {
-            return new RollupBackfillProbe(null, null, 0, 0);
-        }
-
-        DateTime? At(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetDateTime(ordinal);
-        long Count(int ordinal) => reader.IsDBNull(ordinal) ? 0 : reader.GetInt64(ordinal);
-        return RebuiltRollupRefillCalibrate(At(0), At(1), Count(2), Count(3), Count(4), Count(5));
+            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp,
+            Value = newest is DateTime n ? DateTime.SpecifyKind(n - RebuiltRollupRefillSampleWindow, DateTimeKind.Unspecified) : DBNull.Value,
+        });
+        var result = await read(probe, newest, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
     }
 
     /// <summary>
@@ -417,6 +471,7 @@ FROM (
             var width = 0;
             var estimate = 0L;
             var cleared = false;
+            var lockDeferred = false;
             try
             {
                 var probe = await RebuiltRollupRefillProbeAsync(connection, target, cancellationToken);
@@ -482,11 +537,19 @@ FROM (
                         cancellationToken.ThrowIfCancellationRequested();
 
                         /* The next slice starts at the bucket of the source's newest row below it: a stretch the source holds no row in has
-                           nothing to materialize, and walking it slice by slice would spend every pass's slice cap on it. A newest row below
-                           the plan's start reached the source after the plan was made: the plan's range holds no row below this slice, and
-                           a slice stepped down to that row would open on the plan's start after its own end (TimescaleDB's 22023). */
-                        if (await NewestSourceBelowAsync(connection, target, end, cancellationToken) is not DateTime below || below < plan.FromUtc)
+                           nothing to materialize, and walking it slice by slice would spend every pass's slice cap on it. */
+                        if (await NewestSourceBelowAsync(connection, target, end, cancellationToken) is not DateTime below)
                         {
+                            break;
+                        }
+
+                        /* A newest row below the plan's start reached the source after the plan was made: the plan's range holds no row
+                           below this slice, and a slice stepped down to that row would open on the plan's start after its own end
+                           (TimescaleDB's 22023). The rows below the start are still the refill's, so the marker stays and the next pass
+                           plans again from the source's new oldest row. */
+                        if (below < plan.FromUtc)
+                        {
+                            ranAll = false;
                             break;
                         }
 
@@ -569,13 +632,25 @@ FROM (
                 /* The rollup's own refresh policy holds it and the budget left cannot wait it out: not now, next pass, at the width
                    this pass learned. */
                 deferred++;
+                lockDeferred = true;
                 if (width > 0 && width != startWidth)
                 {
                     await KeepWidthAfterCutAsync(connection, logger, target.View, width);
                 }
 
-                logger?.LogInformation(
-                    "Rebuilt rollup refill: {View} is being refreshed by its policy; it resumes next pass from the measured floor.", target.View);
+                var inARow = warnings?.DeferredOnALock(target.View) ?? 0;
+                if (inARow >= RebuiltRollupRefillLockDeferralsBeforeWarning)
+                {
+                    logger?.Log(
+                        Daily(target.View, "lock"),
+                        "Rebuilt rollup refill: {View} has been deferred {Passes} passes in a row, each time by a refresh of it holding its lock past the time the pass had left. The marker stays, and --backfill-rollups refills it without the pass's budget.",
+                        target.View, inARow);
+                }
+                else
+                {
+                    logger?.LogInformation(
+                        "Rebuilt rollup refill: {View} is being refreshed by its policy; it resumes next pass from the measured floor.", target.View);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -589,6 +664,12 @@ FROM (
                 if (cleared && marked.Contains(target.View))
                 {
                     pendingBytes += estimate;
+                }
+
+                /* A pass that worked the rollup and did not end on a lock ends its run of lock deferrals. */
+                if (!lockDeferred)
+                {
+                    warnings?.LockDeferralsEnded(target.View);
                 }
             }
         }
@@ -690,6 +771,29 @@ public sealed class RebuiltRollupRefillWarnings
 
             _warnedOn[(view, kind)] = today;
             return true;
+        }
+    }
+
+    private readonly Dictionary<string, int> _lockDeferrals = new(StringComparer.Ordinal);
+
+    /// <summary>Counts a pass that deferred <paramref name="view"/> on a refresh holding its lock, and returns how many passes in a row
+    /// have.</summary>
+    public int DeferredOnALock(string view)
+    {
+        lock (_lockDeferrals)
+        {
+            var inARow = (_lockDeferrals.TryGetValue(view, out var n) ? n : 0) + 1;
+            _lockDeferrals[view] = inARow;
+            return inARow;
+        }
+    }
+
+    /// <summary>A pass worked <paramref name="view"/> and did not defer it on a lock: its run of lock deferrals starts again.</summary>
+    public void LockDeferralsEnded(string view)
+    {
+        lock (_lockDeferrals)
+        {
+            _lockDeferrals.Remove(view);
         }
     }
 }

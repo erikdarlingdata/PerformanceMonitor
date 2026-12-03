@@ -74,6 +74,23 @@ public sealed class RebuiltRollupRefillRulesTests
         Assert.Equal((168L, 10 * GiB), (unanalyzed.MaterializedBuckets, unanalyzed.MaterializedBytes));
     }
 
+    /// <summary>A fleet that shrank: the newest week holds a third of the rows per bucket the week before it did, so the sample alone
+    /// would charge each bucket half of what the whole span holds per bucket. The span's density is taken, the one that does not
+    /// under-estimate.</summary>
+    [Fact]
+    public void Calibration_WhereOlderDaysHeldMoreRowsPerBucket_TakesTheSpansDensity()
+    {
+        var newest = new DateTime(2026, 3, 14, 23, 0, 0, DateTimeKind.Unspecified);
+        var oldest = newest.AddHours(-335);
+        var probe = TimescaleSupport.RebuiltRollupRefillCalibrate(
+            null, oldest, sampleBuckets: 168, sampleRows: 1000, materializedRows: 4000, materializedBytes: 4 * GiB, newest, TimeSpan.FromHours(1));
+        Assert.Equal((336L, 4 * GiB), (probe.MaterializedBuckets, probe.MaterializedBytes));
+
+        var steady = TimescaleSupport.RebuiltRollupRefillCalibrate(
+            null, oldest, sampleBuckets: 168, sampleRows: 2000, materializedRows: 4000, materializedBytes: 4 * GiB, newest, TimeSpan.FromHours(1));
+        Assert.Equal((168L, 2 * GiB), (steady.MaterializedBuckets, steady.MaterializedBytes));
+    }
+
     /// <summary>The marker read the trend and the fleet summary ride on answers false on a store it cannot reach, so the disclosure never
     /// fails the read: nothing listens on port 1.</summary>
     [Fact]

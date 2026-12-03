@@ -219,6 +219,11 @@ public sealed class QueryStoreTrendRoutingLiveTests
         Assert.Contains("where it can read the store's free space and the space is enough", rebuildingNote, StringComparison.Ordinal);
         Assert.Contains("--backfill-rollups fills it now", rebuildingNote, StringComparison.Ordinal);
 
+        /* A refused plan or a stalled slice stops the hourly refill short, so the note promises no refill down to raw's oldest row and
+           says the log tells when a pass cannot go on. */
+        Assert.DoesNotContain("refills it each hour", rebuildingNote, StringComparison.Ordinal);
+        Assert.Contains("its log says when a pass cannot go on", rebuildingNote, StringComparison.Ordinal);
+
         /* A window that ends before the floor, the marker standing: the empty answer carries the same note, not "an operator runs". */
         var belowFloorRebuilding = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(
             postgres, ServerName, hours_back: 1, as_of: "2026-03-04T09:30:00Z")).RootElement;
