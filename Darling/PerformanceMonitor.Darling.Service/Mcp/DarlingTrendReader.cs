@@ -989,7 +989,7 @@ internal static class DarlingTrendReader
     public sealed record DurationTrendRoute(
         RetentionTier Tier, string RawTable, string HourlyView, bool HourlyAvailable, TierCoverage Coverage,
         bool RawRetentionApplies, DateTime ResolvedAtUtc, string? HourlyFromClause = null,
-        string? ProbeHourlyView = null)
+        string? ProbeHourlyView = null, string? ProbeIoHourlyView = null)
     {
         /// <summary>The payload's <c>source</c> word: <c>raw</c> or <c>hourly</c>, get_query_trend's vocabulary
         /// — <see cref="DurationTrendRouting.SourceWord"/>, the one spelling the viewer's chart title also
@@ -1090,6 +1090,13 @@ internal static class DarlingTrendReader
             ? probed
             : null;
 
+        /* #10226: the interval hourly is frozen behind the io hourly, so a server first seen after the freeze holds rows in the io hourly only. Where the
+           probe names the interval hourly and the store has its io hourly with rows, the "has any sample" fallback reads the io hourly too. */
+        var probeIoHourlyView = probeHourlyView is not null && TimescaleSupport.IoSuccessorOf(probeHourlyView) is string probeIo
+            && rollups.Has(probeIo) && coverage.FloorOf(probeIo) is not null
+            ? probeIo
+            : null;
+
         return new DurationTrendRoute(
             ResolveTier(startUtc, nowUtc, hourlyAvailable, tierCoverage),
             /* Tier over the legacy pair's coverage; relation by the supply rule (#3653, Q12) — see the record. */
@@ -1101,7 +1108,8 @@ internal static class DarlingTrendReader
                bare name for probes/logs, and this is StitchedRelationSql's splice-ready answer for the same
                window the tier above was decided over. */
             HourlyFromClause: coverage.StitchedRelationSql(served, "h", startUtc, RollupCoverage.StitchTier.Hourly),
-            ProbeHourlyView: probeHourlyView);
+            ProbeHourlyView: probeHourlyView,
+            ProbeIoHourlyView: probeIoHourlyView);
     }
 
     /// <summary>
@@ -2010,9 +2018,20 @@ internal static class DarlingTrendReader
             return true;
         }
 
-        return route.HourlyAvailable
-            && await HasAnySampleAsync(
-                postgres, $"SELECT 1 FROM {route.ProbeHourlyViewOrDefault} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken);
+        if (!route.HourlyAvailable)
+        {
+            return false;
+        }
+
+        if (await HasAnySampleAsync(
+                postgres, $"SELECT 1 FROM {route.ProbeHourlyViewOrDefault} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken))
+        {
+            return true;
+        }
+
+        /* #10226: a server first seen after the interval hourly's freeze holds rows in its io hourly only (DurationTrendRoute.ProbeIoHourlyView). */
+        return route.ProbeIoHourlyView is string io
+            && await HasAnySampleAsync(postgres, $"SELECT 1 FROM {io} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken);
     }
 
     /// <summary>

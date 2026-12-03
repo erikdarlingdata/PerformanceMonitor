@@ -350,6 +350,69 @@ public sealed class IoHourlyThreeWayStitchLiveTests
         }
     }
 
+    [Fact]
+    public async Task AnHourlyWindowBelowTheIntervalHourlysFloor_WhereTheIoHourlyReachesAsFarBack_ButLacksAnHourTheIntervalHourlyHolds_ReadsThatHourFromTheIntervalHourly()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #10226 hourly three-way stitch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PrepareAsync(connection, ct);
+
+            /* The io hourly starts where the frozen interval hourly does (day 10 before D0) but lacks day 5's hour, which the interval hourly holds. The legacy
+               hourly holds days 20 to 10 (it holds the interval hourly's first day whole), the interval hourly days 10 to 3 and the io hourly days 10 to 6 and
+               4 to 0, all at 01:00. */
+            var today = D0;
+            var dayFive = today.AddDays(-5);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsHourlyView, today, firstDaysAgo: 10, lastDaysAgo: 20, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, today, firstDaysAgo: 3, lastDaysAgo: 10, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, today, firstDaysAgo: 6, lastDaysAgo: 10, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, today, firstDaysAgo: 0, lastDaysAgo: 4, hourOffset: 1, ct);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, await TimescaleSupport.DetectRollupsAsync(dataSource, ct), ct);
+            var end = today.AddDays(1);
+            var start = end.AddDays(-21);
+            Assert.True(coverage.FloorOf(TimescaleSupport.QueryStatsIoHourlyView) <= coverage.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView),
+                "the fixture needs the io hourly's floor at or below the interval hourly's");
+
+            /* The Top Queries grid's read: each day's distinct queries from the FROM item the Viewer's and the MCP's hourly reads share. */
+            var served = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, start);
+            var from = coverage.StitchedRelationSql(served, "f", start, RollupCoverage.StitchTier.Hourly);
+            var grid = new List<CalendarRow>();
+            await using (var read = new NpgsqlCommand(
+                $"SELECT date_trunc('day', f.bucket), count(DISTINCT f.query_hash) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket >= {Literal(start)} AND f.bucket < {Literal(end)} GROUP BY 1 ORDER BY 1",
+                connection))
+            {
+                await using var reader = await read.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    grid.Add(new CalendarRow(reader.GetDateTime(0), reader.GetInt64(1)));
+                }
+            }
+
+            Assert.True(grid.Contains(new CalendarRow(dayFive, 1L)) && grid.Count == 21,
+                $"the 21-day hourly read must hold day 5's hour, which only the interval hourly holds, and every seeded day (21), found {grid.Count} days (from {from})");
+
+            var calendar = await ReadCalendarAsync(connection, DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, start), start, end, ct);
+            Assert.True(grid.SequenceEqual(calendar),
+                "the Daily Summary hourly tier must list day 5 and count each day's queries from the hours the Top Queries grid reads, grid "
+                + string.Join(", ", grid.Select(r => FormattableString.Invariant($"{r.Day:MM-dd}={r.UniqueQueries}")))
+                + ", Daily Summary " + string.Join(", ", calendar.Select(r => FormattableString.Invariant($"{r.Day:MM-dd}={r.UniqueQueries}"))));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     private static async Task PrepareAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await PgMigrations.MigrateAsync(connection, ct);

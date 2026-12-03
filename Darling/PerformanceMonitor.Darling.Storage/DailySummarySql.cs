@@ -1256,18 +1256,14 @@ public static class DailySummarySql
             ? coverage.HourlyStitchSuccessorOf(legacy)!
             : coverage.DailyStitchSuccessorOf(legacy)!;
 
-        /* #10226: the successor half reads the io hourly where it reaches the stitch boundary. The window starts below the boundary, so the gate
-           asks the io view to reach the interval view's own floor, the boundary the stitch splits at. The boundary and the interval daily the held
-           days come from are the interval view's, as the io hourly holds the same buckets as the interval hourly from that floor up. */
-        successor = tier == RetentionTier.Hourly
-            ? coverage.IoHourlyFor(successor, windowStartUtc)
-            : coverage.IoDailyFor(successor, windowStartUtc);
-
-        /* #10226: an hourly window below the frozen interval hourly's floor reads the io hourly above it, the three relations StitchedRelationSql splits,
-           and its closed days come from the stitched daily the io hourly pairs with (HeldDailyFor). */
+        /* #10226: the successor half reads what StitchedRelationSql reads above the legacy boundary: the io rollup alone where its leg starts at the
+           boundary, the interval rollup below the leg's boundary and the io rollup from it where the leg starts later, and the interval rollup where
+           there is no leg (RollupCoverage refuses one, for instance an io ceiling not measured where the interval ceiling is), so the Daily Summary and
+           the grids end at the same ceiling. */
         var hourlyIoLeg = tier == RetentionTier.Hourly ? coverage.HourlyStitchIoLegOf(legacy, windowStartUtc) : null;
-        if (hourlyIoLeg is { } hourlyLeg && string.Equals(hourlyLeg.IoHourly, successor, StringComparison.Ordinal))
+        if (hourlyIoLeg is { } hourlyLeg && hourlyLeg.Boundary <= successorFloor.Value)
         {
+            successor = hourlyLeg.IoHourly;
             hourlyIoLeg = null;
         }
 
@@ -1277,8 +1273,9 @@ public static class DailySummarySql
 
         /* #10226: a daily window below the frozen interval daily's floor reads the io daily above it, the three relations StitchedRelationSql splits. */
         var ioLeg = tier == RetentionTier.Daily ? coverage.DailyStitchIoLegOf(legacy, windowStartUtc) : null;
-        if (ioLeg is { } leg && string.Equals(leg.IoDaily, successor, StringComparison.Ordinal))
+        if (ioLeg is { } leg && leg.Boundary <= successorFloor.Value)
         {
+            successor = leg.IoDaily;
             ioLeg = null;
         }
 

@@ -20781,9 +20781,9 @@ public sealed class RollupCoverage
     /// relations: the legacy rollup below <paramref name="legacyBoundary"/>, the interval rollup up to the io boundary and the io rollup from it. Null when
     /// <paramref name="successor"/> has no io rollup, the io rollup does not start after <paramref name="legacyBoundary"/>, or its ceiling is in an earlier
     /// hour (or day) than the interval rollup's (<see cref="IoStitchServes"/>), or is not measured where the interval rollup's is (as <see cref="IoServedHourlyFor"/>
-    /// refuses it). An io rollup that reaches as far back as the interval rollup holds every row the interval rollup does, so it is the successor itself: the
-    /// boundary is <paramref name="legacyBoundary"/>, and the stitch reads the legacy rollup below it and the io rollup from it, as <see cref="HourlyStitchSuccessor"/>
-    /// swaps the io hourly in for an interval hourly that holds no row.
+    /// refuses it). For an io rollup that reaches as far back as the interval rollup, the boundary is the interval hourly's ceiling hour (the day holding it for
+    /// the daily tier, which also needs the io hourly to reach the interval hourly's floor), so every hour the frozen interval rollup holds is read from it. The
+    /// boundary is <paramref name="legacyBoundary"/> (the legacy rollup below it and the io rollup from it) when that ceiling is not measured or not above it.
     /// </summary>
     private (string Io, DateTime Boundary)? IoLegAbove(string successor, StitchTier tier, DateTime legacyBoundary, DateTime windowStartUtc)
     {
@@ -20795,7 +20795,52 @@ public sealed class RollupCoverage
 
         if (FloorOf(successor) is DateTime intervalFloor && FloorOf(io) is DateTime ioFloor && ioFloor <= intervalFloor)
         {
-            return IoCeilingServes(successor, io, tier) ? (io, legacyBoundary) : null;
+            if (!IoCeilingServes(successor, io, tier))
+            {
+                return null;
+            }
+
+            /* The floors are store-wide, so they do not show that the io rollup holds each hour the interval rollup holds. The interval rollup keeps the
+               hours below its frozen ceiling's hour, and the io rollup reads from that hour, one literal on both sides (`<` / `>=`), so the ceiling hour is
+               read once, from the io rollup, which is still refreshed. */
+            if (tier == StitchTier.Hourly)
+            {
+                return CeilingOf(successor) is DateTime ceiling && FloorToHour(ceiling) > legacyBoundary
+                    ? (io, FloorToHour(ceiling))
+                    : (io, legacyBoundary);
+            }
+
+            var intervalHourly = TimescaleSupport.SupersededDailyRollups
+                .FirstOrDefault(p => string.Equals(p.SuccessorDaily, successor, StringComparison.Ordinal)).SuccessorHourly;
+            var ioHourly = intervalHourly is null ? null : TimescaleSupport.IoSuccessorOf(intervalHourly);
+            if (intervalHourly is null || ioHourly is null || FloorOf(intervalHourly) is not DateTime intervalHourlyFloor
+                || FloorOf(ioHourly) is not DateTime ioHourlyFloor)
+            {
+                return null;
+            }
+
+            /* Equal daily floors alone do not make the io daily the successor: an io hourly that starts later leaves the io daily's first day partial, so
+               the io daily reads from DailyStitchBoundary's day, the one it holds whole. */
+            if (ioHourlyFloor > intervalHourlyFloor)
+            {
+                var ioDay = DailyStitchBoundary(ioFloor, ioHourlyFloor, LastBucketOf(successor));
+                return ioDay > legacyBoundary ? (io, ioDay) : null;
+            }
+
+            /* The daily cut is the day that holds the hourly cut: the interval daily holds that day at most up to the frozen hour, and the io daily holds
+               it whole, so the cut day reads from the io daily. An interval daily whose ceiling is an earlier day hands the io daily the days it lacks. */
+            if (CeilingOf(intervalHourly) is not DateTime hourlyCeiling)
+            {
+                return (io, legacyBoundary);
+            }
+
+            var cutDay = FloorToHour(hourlyCeiling).Date;
+            if (CeilingOf(successor) is DateTime dailyCeiling && dailyCeiling.Date < cutDay)
+            {
+                cutDay = dailyCeiling.Date;
+            }
+
+            return cutDay > legacyBoundary ? (io, cutDay) : (io, legacyBoundary);
         }
 
         if (IoStitchBoundary(io, tier, windowStartUtc) is not DateTime ioBoundary
