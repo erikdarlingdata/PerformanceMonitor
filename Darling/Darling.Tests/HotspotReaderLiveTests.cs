@@ -168,10 +168,11 @@ public sealed class HotspotReaderLiveTests
         var end = End;
         var start = end.AddHours(-3);
 
-        /* Server 1: retention reaches back past the window start. Server 2: retention starts an hour after it. */
-        await SeedTempDbAsync(postgres, ct, ServerId, start.AddHours(-30), -8_000_001);
+        /* Server 1: retention reaches back past the window start (a row within the probe's one-day bound before it).
+           Server 2: retention starts an hour after it. */
+        await SeedTempDbAsync(postgres, ct, ServerId, start.AddHours(-12), -8_000_001);
         await SeedTempDbAsync(postgres, ct, ServerId, start.AddHours(1), -8_000_002);
-        await SeedOneQuerySnapshotAsync(postgres, ct, ServerId, start.AddHours(-30), -8_000_003, 51, 1, "0xA");
+        await SeedOneQuerySnapshotAsync(postgres, ct, ServerId, start.AddHours(-12), -8_000_003, 51, 1, "0xA");
         await SeedOneQuerySnapshotAsync(postgres, ct, ServerId, start.AddHours(1), -8_000_004, 51, 1, "0xA");
         await SeedTempDbAsync(postgres, ct, OtherServerId, start.AddHours(1), -8_000_005);
         await SeedTempDbAsync(postgres, ct, OtherServerId, start.AddHours(2), -8_000_006);
@@ -192,6 +193,12 @@ public sealed class HotspotReaderLiveTests
         /* A row exactly on the start is retention reaching it, as the payload's "earliest later than start" test reads it. */
         var onStart = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, OtherServerId, start.AddHours(1), ct);
         Assert.True(onStart <= start.AddHours(1));
+
+        /* The probe stops a day before the start: a row older than that does not count as retention reaching it, so a start more
+           than a day after the newest row has no coverage to report (no row at or after it either). */
+        var farPastEveryRow = start.AddHours(1 + 25);
+        Assert.Null(await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, ServerId, farPastEveryRow, ct));
+        Assert.Null(await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestQuerySnapshotTimeSql, ServerId, farPastEveryRow, ct));
 
         /* A server with no rows at all is still null, not a start. */
         var none = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, 777_777, start, ct);

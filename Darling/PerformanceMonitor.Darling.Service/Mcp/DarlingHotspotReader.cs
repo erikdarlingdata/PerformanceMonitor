@@ -58,14 +58,19 @@ internal static class DarlingHotspotReader
     /* #10373 item 4: the retention probes ask whether retention reaches the window start instead of reading the whole history.
        A row at or before the start answers with the start itself (every caller only compares the answer with the start).
        No such row means retention begins inside or after the window, and only then is the real earliest time read, from
-       the rows after the start. NULL still means the server has no rows in that table at all. */
+       the rows after the start. NULL still means the server has no rows in that table at all.
+       The "at or before the start" probe also stops a day before the start: the hypertable holds other servers' chunks, so with
+       no row for this server at or before the start the unbounded probe visits every older chunk. Both tables sample about
+       every minute, so a row within a day of the start means retention reaches it. A collection gap of over a day before the
+       start reads as coverage starting at the first row after the start, which is true for the window. */
     public const string EarliestTempDbTimeSql = """
         SELECT CASE
             WHEN EXISTS (
                 SELECT 1
                 FROM v_tempdb_stats
                 WHERE server_id = $1
-                AND   collection_time <= $2)
+                AND   collection_time <= $2
+                AND   collection_time > $2 - INTERVAL '1 day')
             THEN CAST($2 AS timestamp)
             ELSE (
                 SELECT MIN(collection_time)
@@ -81,7 +86,8 @@ internal static class DarlingHotspotReader
                 SELECT 1
                 FROM v_query_snapshots
                 WHERE server_id = $1
-                AND   collection_time <= $2)
+                AND   collection_time <= $2
+                AND   collection_time > $2 - INTERVAL '1 day')
             THEN CAST($2 AS timestamp)
             ELSE (
                 SELECT MIN(collection_time)

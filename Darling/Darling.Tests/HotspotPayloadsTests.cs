@@ -202,8 +202,9 @@ public sealed class HotspotPayloadsTests
             new HotspotPayloads.TempDbFileGrowthState(
                 start, "tempdev", "ROWS", TotalSizeMb: 1000, UsedSizeMb: 920,
                 AutoGrowthMb: 256, MaxSizeMb: 1024, IsPercentGrowth: false, GrowthPct: null,
-                VolumeMountPoint: "T:\\", VolumeTotalMb: 2000, VolumeFreeMb: 100),
+                VolumeMountPoint: "T:\\", VolumeTotalMb: 2000, VolumeFreeMb: 10),
         };
+        // The max is 24 MB away, so the next step is cut to 24 MB (TempDbGrowthFit.NextGrowthMb). 10 MB of volume is under that.
 
         var buckets = HotspotPayloads.ScoreTempDbHotspots(
             samples, files, start, AnchorEnd, bucketMinutes: 5, focus: "DATA", padMinutes: 1,
@@ -780,7 +781,9 @@ public sealed class HotspotPayloadsTests
         var timeline = new System.Text.Json.Nodes.JsonArray();
         for (int i = 0; i < 200; i++)
         {
-            timeline.Add(new System.Text.Json.Nodes.JsonObject { ["t"] = i, ["pad"] = "xxxxxxxxxxxxxxxxxxxx" });
+            /* Free space is flat except at t=101, the one low point. An odd index is a position a plain drop-every-second-point thin
+               removes, so it survives every halving only when the worse point of each pair is kept. */
+            timeline.Add(new System.Text.Json.Nodes.JsonObject { ["t"] = i, ["unallocated_mb"] = i == 101 ? 5.0 : 500.0, ["pad"] = "xxxxxxxxxxxxxxxxxxxx" });
         }
 
         var embedded = new System.Text.Json.Nodes.JsonObject { ["area"] = "tempdb", ["capacity_timeline"] = timeline };
@@ -798,6 +801,7 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(199, kept[^1]);
         Assert.Equal(0, kept[0]);
         Assert.True(kept.Count < 200);
+        Assert.Contains(101, kept);
     }
 
     [Fact]

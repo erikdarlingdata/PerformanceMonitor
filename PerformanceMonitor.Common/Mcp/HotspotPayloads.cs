@@ -73,10 +73,12 @@ public static class HotspotPayloads
     }
 
     /// <summary>
-    /// Drops every second point of a timeline but keeps the first and the newest, so the window's start and end both stay. One point left
-    /// is the newest. Always shrinks a non-empty array.
+    /// Halves a timeline by pairs (0 and 1, 2 and 3, and so on). From each pair it keeps the point with the lower <c>unallocated_mb</c>,
+    /// the timeline's headline pressure measure, so a peak never drops out because it sat on the dropped position. A tie, or a point with
+    /// no <c>unallocated_mb</c>, keeps the earlier one. The newest point is always kept, and an odd count leaves the unpaired newest as it is.
+    /// Kept points are real samples with their real times, never merged. One point left is the newest. Always shrinks a non-empty array.
     /// </summary>
-    private static void ThinTimelineKeepingEnds(JsonArray timeline)
+    private static void ThinTimelineKeepingTheWorsePoint(JsonArray timeline)
     {
         if (timeline.Count <= 1)
         {
@@ -84,19 +86,37 @@ public static class HotspotPayloads
             return;
         }
 
-        if (timeline.Count == 2)
+        var drop = new List<int>();
+        for (var a = 0; a + 1 < timeline.Count; a += 2)
         {
-            timeline.RemoveAt(0);
-            return;
+            var b = a + 1;
+            var keepLater = b == timeline.Count - 1
+                || (TimelineUnallocatedMb(timeline[b]) is { } later && TimelineUnallocatedMb(timeline[a]) is { } earlier && later < earlier);
+            drop.Add(keepLater ? a : b);
         }
 
-        for (var i = timeline.Count - 2; i >= 1; i--)
+        for (var i = drop.Count - 1; i >= 0; i--)
         {
-            if (i % 2 == 1)
+            timeline.RemoveAt(drop[i]);
+        }
+    }
+
+    private static double? TimelineUnallocatedMb(JsonNode? point)
+    {
+        if (point is JsonObject obj && obj["unallocated_mb"] is JsonValue v)
+        {
+            if (v.TryGetValue<double>(out var d))
             {
-                timeline.RemoveAt(i);
+                return d;
+            }
+
+            if (v.TryGetValue<int>(out var n))
+            {
+                return n;
             }
         }
+
+        return null;
     }
 
     private static int NextCoarserBucketMinutes(int current, double windowSpanMinutes)
@@ -1025,7 +1045,7 @@ public static class HotspotPayloads
                         {
                             /* #10373: coarsen the timeline the way analyze_window does (fewer, wider points over the whole window)
                                instead of cutting its newest half off. */
-                            ThinTimelineKeepingEnds(arr);
+                            ThinTimelineKeepingTheWorsePoint(arr);
                         }
                         else
                         {
@@ -1600,7 +1620,7 @@ public static class HotspotPayloads
             if (querySnapshotsCapped)
             {
                 root["query_snapshots_truncated_note"] =
-                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; the snapshots with the least tempdb use in this window were omitted, so the peak snapshots are kept but the sample counts and first_seen_utc and last_seen_utc of lighter sessions can be short. Narrow start_utc..end_utc for complete attribution.";
+                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; the snapshots with the least tempdb use in this window were omitted, so the peak snapshots are kept but the sample counts and first_seen_utc and last_seen_utc of lighter sessions can be short. The lightest snapshot kept at the cut can be missing sessions, so its concurrent count can read low. Narrow start_utc..end_utc for complete attribution.";
             }
 
             if (truncationNote != null)

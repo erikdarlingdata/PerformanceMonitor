@@ -278,13 +278,28 @@ VALUES ($1, $2, $3, 'HotspotServer', $2, $4, 'tempdb')";
     }
 
     /// <summary>
-    /// #10373 item 7: an analyze_window over a window with no tempdb, query snapshot or trace rows answers a status word
-    /// (<c>empty</c>, <c>precondition</c> or <c>not_collected</c>), never a payload of zeros and never an error.
+    /// #10373 item 7: an analyze_window over a window with no tempdb, query snapshot or trace rows answers the status word
+    /// <c>empty</c> when the tempdb collector ran and found nothing, never a payload of zeros and never an error. The collector's run is
+    /// seeded because a read that finds nothing from a collector with no logged run answers <c>unavailable</c>, not <c>empty</c>.
     /// </summary>
     [Fact]
     public async Task AnalyzeWindow_EmptyWindow_AnswersAStatusWord()
     {
         var anchor = Naive(DateTime.UtcNow.AddMinutes(-2));
+
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var conn = _duckDb.CreateConnection())
+        {
+            await conn.OpenAsync();
+            using var seed = conn.CreateCommand();
+            seed.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+VALUES ($1, $2, 'HotspotServer', 'tempdb_stats', $3, 12, 'SUCCESS')";
+            seed.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+            seed.Parameters.Add(new DuckDBParameter { Value = _serverId });
+            seed.Parameters.Add(new DuckDBParameter { Value = anchor.AddMinutes(-1) });
+            await seed.ExecuteNonQueryAsync();
+        }
 
         var json = await McpHotspotTools.AnalyzeWindow(
             _data, _serverManager, area: "tempdb",
@@ -294,7 +309,7 @@ VALUES ($1, $2, $3, 'HotspotServer', $2, $4, 'tempdb')";
 
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.TryGetProperty("status", out var status), $"an empty window must answer a status word: {json}");
-        Assert.Contains(status.GetString()!, new[] { "empty", "precondition", "not_collected" });
+        Assert.Equal("empty", status.GetString());
     }
 
     /// <summary>#10373 item 3: 21 quiet snapshots of 1000 sessions (more rows than the 20,000-row cap), then one newest snapshot holding the peak.</summary>
@@ -363,7 +378,7 @@ FROM range(1, 22) AS t(g), range(1, 1001) AS u(s)";
     public async Task RetentionProbes_AnswerTheStartWhenRetentionReachesIt_AndTheRealEarliestWhenItDoesNot()
     {
         var start = Naive(DateTime.UtcNow.AddHours(-6));
-        var early = start.AddHours(-30);
+        var early = start.AddHours(-12); // within the probe's one-day bound before the start
         var late = start.AddHours(1);
 
         await SeedTempDbAsync(early, reservedMb: 200, unallocatedMb: 800);
@@ -389,6 +404,14 @@ FROM range(1, 22) AS t(g), range(1, 1001) AS u(s)";
             LocalDataService.HotspotEarliestQuerySnapshotHotSql, LocalDataService.HotspotEarliestQuerySnapshotTimeSql, _serverId, beforeEverything);
         Assert.Equal(early, lateTempDb);
         Assert.Equal(early, lateSnapshots);
+
+        /* The probe stops a day before the start: rows older than that do not count as retention reaching it, so a start more
+           than a day after the newest row has no coverage to report (no row at or after it either). */
+        var farPastEveryRow = late.AddHours(25);
+        Assert.Null(await _data.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestTempDbHotSql, LocalDataService.HotspotEarliestTempDbTimeSql, _serverId, farPastEveryRow));
+        Assert.Null(await _data.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestQuerySnapshotHotSql, LocalDataService.HotspotEarliestQuerySnapshotTimeSql, _serverId, farPastEveryRow));
 
         /* A server with no rows at all is still null, not a start. */
         var none = await _data.GetHotspotEarliestTimeAsync(

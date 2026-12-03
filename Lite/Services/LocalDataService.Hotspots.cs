@@ -54,12 +54,17 @@ ORDER BY collection_time";
 
     /* #10373 item 4: the retention probes ask whether retention reaches the window start instead of reading the whole history.
        The hot-table probe only says whether a row exists at or before the start. When it does not, the archive view answers
-       the same question, and only when no row reaches the start does it read the real earliest time from the rows after it. */
+       the same question, and only when no row reaches the start does it read the real earliest time from the rows after it.
+       The "at or before the start" probes also stop a day before the start. Both tables sample about every minute, so a row
+       within a day of the start means retention reaches it, and a server with no such row no longer scans every older row. A
+       collection gap of over a day before the start reads as coverage starting at the first row after the start, which is
+       true for the window. */
     internal const string HotspotEarliestTempDbHotSql = @"
 SELECT 1
 FROM tempdb_stats
 WHERE server_id = $1
 AND   collection_time <= $2
+AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL '1 day'
 LIMIT 1";
 
     internal const string HotspotEarliestTempDbTimeSql = @"
@@ -68,7 +73,8 @@ SELECT CASE
         SELECT 1
         FROM v_tempdb_stats
         WHERE server_id = $1
-        AND   collection_time <= $2)
+        AND   collection_time <= $2
+        AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL '1 day')
     THEN CAST($2 AS TIMESTAMP)
     ELSE (
         SELECT MIN(collection_time)
@@ -82,6 +88,7 @@ SELECT 1
 FROM query_snapshots
 WHERE server_id = $1
 AND   collection_time <= $2
+AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL '1 day'
 LIMIT 1";
 
     internal const string HotspotEarliestQuerySnapshotTimeSql = @"
@@ -90,7 +97,8 @@ SELECT CASE
         SELECT 1
         FROM v_query_snapshots
         WHERE server_id = $1
-        AND   collection_time <= $2)
+        AND   collection_time <= $2
+        AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL '1 day')
     THEN CAST($2 AS TIMESTAMP)
     ELSE (
         SELECT MIN(collection_time)

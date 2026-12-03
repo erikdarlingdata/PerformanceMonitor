@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -21,6 +22,8 @@ using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
+
+/* #1776 own-store: each test mints its own scratch store database through ScratchPostgres. */
 
 /// <summary>
 /// Live PostgreSQL store tests for Darling's <c>find_hotspots</c> and <c>analyze_window</c> (#10353, Part 1(e) of #10346).
@@ -255,13 +258,22 @@ public sealed class HotspotToolsLiveTests
     });
 
     /// <summary>
-    /// #10373 item 7: an analyze_window over a window with no tempdb, query snapshot or trace rows answers a status word
-    /// (<c>empty</c>, <c>precondition</c> or <c>not_collected</c>), never a payload of zeros and never an error.
+    /// #10373 item 7: an analyze_window over a window with no tempdb, query snapshot or trace rows answers the status word
+    /// <c>empty</c> when the tempdb collector ran and found nothing, never a payload of zeros and never an error. The collector's run is
+    /// seeded because a read that finds nothing from a collector with no logged run answers <c>unavailable</c>, not <c>empty</c>.
     /// </summary>
     [Fact]
     public Task AnalyzeWindow_EmptyWindow_AnswersAStatusWord() => RunAsync(async (postgres, ct) =>
     {
         var anchor = End;
+        await using (var conn = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(conn, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, $2, $3, 'tempdb_stats', $4, 12, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(anchor.AddMinutes(-1)));
+        }
+
         var json = await DarlingMcpHotspotTools.AnalyzeWindow(
             postgres, area: "tempdb",
             start_utc: HotspotPayloads.FormatUtc(anchor.AddMinutes(-15)),
@@ -270,6 +282,6 @@ public sealed class HotspotToolsLiveTests
 
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.TryGetProperty("status", out var status), $"an empty window must answer a status word: {json}");
-        Assert.Contains(status.GetString()!, new[] { "empty", "precondition", "not_collected" });
+        Assert.Equal("empty", status.GetString());
     });
 }
