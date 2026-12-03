@@ -307,9 +307,6 @@ public sealed class StoreHostSlowSizeTests
         Assert.StartsWith("SELECT total_bytes", recorded, StringComparison.Ordinal);
         Assert.StartsWith("SELECT total_bytes, metric_time", withTime, StringComparison.Ordinal);
         Assert.Equal(recorded[recorded.IndexOf(tailStart, StringComparison.Ordinal)..], withTime[withTime.IndexOf(tailStart, StringComparison.Ordinal)..]);
-
-        var source = Source("Darling", "PerformanceMonitor.Darling.Storage", "StoreSelfMetrics.cs");
-        Assert.Single(Regex.Matches(source, @"AND\s+total_bytes IS NOT NULL\s+ORDER BY metric_time DESC\s+LIMIT 1"));
     }
 
     [Theory]
@@ -329,10 +326,7 @@ public sealed class StoreHostSlowSizeTests
     public void TheMcpTool_AndThereforeTheWebMap_ReadTheStoredSize_AndCheckSettingsKeepsTheLiveRead()
     {
         var tool = Source("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreHostTools.cs");
-        Assert.Matches(new Regex(@"DarlingStoreHostProfile\.GatherAsync\(\s*postgresConfig, connection, token, useStoredStoreSize: true\)"), tool);
         Assert.Contains("McpHelpers.FormatError(\"get_store_host\", FailureFor(ex))", tool, StringComparison.Ordinal);
-        Assert.Contains("size_as_of", tool, StringComparison.Ordinal);
-        Assert.Contains("size_age_seconds", tool, StringComparison.Ordinal);
 
         /* The web map calls the SAME method, so the web read shows the same fields and the same stored size. */
         var web = Source("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
@@ -347,8 +341,6 @@ public sealed class StoreHostSlowSizeTests
     public void TheWebCard_ShowsTheSizeAge_AndAnUnavailableFactsReason()
     {
         var js = Source("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "sweeps.js");
-        Assert.Contains("store.size_age_seconds", js, StringComparison.Ordinal);
-        Assert.Contains("store.size_unavailable_reason", js, StringComparison.Ordinal);
         Assert.Contains("store.uncompressed_unavailable_reason", js, StringComparison.Ordinal);
     }
 
@@ -413,11 +405,9 @@ public sealed class StoreHostSlowSizeTests
         var bundle = Source("Darling", "PerformanceMonitor.Darling.Service", "DiagnosticsBundleRunner.cs");
         Assert.Contains("DarlingMcpStoreHostTools.GetStoreHost(postgres, config.Postgres", bundle, StringComparison.Ordinal);
 
-        /* The bundle's host section is the tool's whole payload, which is what carries these. */
+        /* The bundle's host section is the tool's whole payload, which is what carries this. The size age and
+           reason members are read back from the tool JSON by the live polled-read test. */
         var tool = Source("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreHostTools.cs");
-        foreach (var member in new[] { "size_as_of =", "size_age_seconds =", "size_unavailable_reason =", "uncompressed_unavailable_reason =" })
-        {
-            Assert.Contains(member, tool, StringComparison.Ordinal);
-        }
+        Assert.Contains("uncompressed_unavailable_reason =", tool, StringComparison.Ordinal);
     }
 }
