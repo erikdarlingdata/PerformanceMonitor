@@ -224,7 +224,7 @@ public sealed class OfflineServerStatusTextTests
     /// <summary>Each counter's text, its tooltip, and whether its text needs more than the width it shows in.</summary>
     private static (string Name, string Text, object? ToolTip, bool Trimmed)[] Tips(MainWindow w) =>
         Parts.Select(n => (TextBlock)w.FindName(n))
-            .Select(t => (t.Name, t.Text, t.ToolTip, Measure(t, t.Text).WidthIncludingTrailingWhitespace > t.ActualWidth + 0.01))
+            .Select(t => (t.Name, t.Text, (object?)t.ToolTip, Measure(t, t.Text).WidthIncludingTrailingWhitespace > t.ActualWidth + 0.01))
             .ToArray();
 
     /// <summary>The text in <paramref name="t"/>'s font, in the text formatting mode the window lays it out in.</summary>
