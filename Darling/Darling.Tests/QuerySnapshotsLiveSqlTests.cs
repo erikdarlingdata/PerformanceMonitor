@@ -125,12 +125,21 @@ public sealed class QuerySnapshotsLiveSqlTests
 
         private string Table(int statement) => "tempdb.dbo.[pm9529_" + _suffix + MarkerFor(statement);
 
-        /// <summary>One session per entry of <paramref name="statements"/>, each running the statement of that number.</summary>
+        /// <summary>The batch a session of <paramref name="statement"/> runs, which is also the batch that statement's plan is warmed with.</summary>
+        private string StatementText(int statement) => "SELECT COUNT(*) FROM " + Table(statement) + ";";
+
+        /// <summary>
+        /// One session per entry of <paramref name="statements"/>, each running the statement of that number. Each distinct statement has run to
+        /// completion once, on a session of the same connection settings, before any session starts, so the plan of every statement is in the plan
+        /// cache and the sessions given one statement number all run that one cached plan and share one plan key. Sessions that start a batch whose
+        /// plan is not cached yet each compile it, and the plan handles they end up with can differ, which gives one statement more than one plan key.
+        /// </summary>
         public static async Task<Pileup> StartAsync(string baseConnectionString, IReadOnlyList<int> statements, CancellationToken ct)
         {
             var suffix = Guid.NewGuid().ToString("N")[..8];
             var programName = "pm-9529-live-" + suffix;
             var admin = new SqlConnectionStringBuilder(baseConnectionString) { ApplicationName = "pm-9529-live-admin-" + suffix }.ConnectionString;
+            var sessionString = new SqlConnectionStringBuilder(baseConnectionString) { ApplicationName = programName }.ConnectionString;
             var tables = statements.Distinct().ToArray();
 
             var holder = new SqlConnection(admin);
@@ -142,6 +151,17 @@ public sealed class QuerySnapshotsLiveSqlTests
                     string.Concat(tables.Select(t => "CREATE TABLE " + pileup.Table(t) + " (c int NOT NULL); INSERT " + pileup.Table(t) + " (c) VALUES (1);")),
                     ct);
 
+                /* Before the holder takes its row locks: a statement run now finishes. */
+                await using (var warm = new SqlConnection(sessionString))
+                {
+                    await warm.OpenAsync(ct);
+                    foreach (var table in tables)
+                    {
+                        await using var warming = new SqlCommand(pileup.StatementText(table), warm) { CommandTimeout = 60 };
+                        await warming.ExecuteScalarAsync(ct);
+                    }
+                }
+
                 await holder.OpenAsync(ct);
                 await using (var hold = new SqlCommand(
                     "BEGIN TRANSACTION; " + string.Concat(tables.Select(t => "UPDATE " + pileup.Table(t) + " SET c = c WHERE c = 1;")), holder))
@@ -149,14 +169,13 @@ public sealed class QuerySnapshotsLiveSqlTests
                     await hold.ExecuteNonQueryAsync(ct);
                 }
 
-                var sessionString = new SqlConnectionStringBuilder(baseConnectionString) { ApplicationName = programName }.ConnectionString;
                 foreach (var statement in statements)
                 {
                     var connection = new SqlConnection(sessionString);
                     pileup._sessions.Add(connection);
                     await connection.OpenAsync(ct);
 
-                    var command = new SqlCommand("SELECT COUNT(*) FROM " + pileup.Table(statement) + ";", connection) { CommandTimeout = 300 };
+                    var command = new SqlCommand(pileup.StatementText(statement), connection) { CommandTimeout = 300 };
                     pileup._running.Add(Task.Run(async () =>
                     {
                         await using (command)
@@ -312,6 +331,14 @@ public sealed class QuerySnapshotsLiveSqlTests
                programs.Where(program => program != pileupProgram).Select(program => program ?? "(no program name)").Distinct(StringComparer.Ordinal).OrderBy(program => program, StringComparer.Ordinal))
            + ".";
 
+    /// <summary>Each plan key the rows carry, with the statement marker of its requests and how many requests have it.</summary>
+    private static string PlanKeys(IEnumerable<RawRow> rows)
+        => string.Join(
+            "; ",
+            rows.GroupBy(row => (MarkerIn(row.QueryText) ?? "(no marker)") + " " + (row.PlanKey ?? "(no plan key)"), StringComparer.Ordinal)
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => group.Count() + " x " + group.Key));
+
     private static CollectorContext MakeContext(QuerySnapshotPlanCache? cache = null, IReadOnlyList<string>? excludedDatabases = null) => new()
     {
         ServerId = 1,
@@ -337,8 +364,12 @@ public sealed class QuerySnapshotsLiveSqlTests
         return (rows, context);
     }
 
-    /// <summary>What the target returned for one request, before <c>ReadAsync</c> gave any row a shared or held plan.</summary>
-    private sealed record RawRow(int SessionId, string? ProgramName, string? QueryText, string? QueryPlan, string? LiveQueryPlan, int? PlanState);
+    /// <summary>
+    /// What the target returned for one request, before <c>ReadAsync</c> gave any row a shared or held plan. <c>PlanKey</c> is the
+    /// column the batch ranks the requests by: the plan handle, the statement's two offsets and the plan hash, which the requests that share
+    /// one cached plan have in common.
+    /// </summary>
+    private sealed record RawRow(int SessionId, string? ProgramName, string? QueryText, string? QueryPlan, string? LiveQueryPlan, int? PlanState, string? PlanKey);
 
     /// <summary>The collector's own query read column by column, the way the live snapshot button reads its query.</summary>
     private static Task<List<RawRow>> RunRawAsync(string connectionString, string sql, CancellationToken ct)
@@ -360,7 +391,8 @@ public sealed class QuerySnapshotsLiveSqlTests
                 reader.IsDBNull(3) ? null : reader.GetString(3),
                 reader.IsDBNull(4) ? null : reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetValue(5).ToString(),
-                reader.FieldCount > 35 && !reader.IsDBNull(35) ? Convert.ToInt32(reader.GetValue(35), CultureInfo.InvariantCulture) : null));
+                reader.FieldCount > 35 && !reader.IsDBNull(35) ? Convert.ToInt32(reader.GetValue(35), CultureInfo.InvariantCulture) : null,
+                reader.FieldCount > 37 && !reader.IsDBNull(37) ? reader.GetString(37) : null));
         }
 
         return rows;
@@ -461,6 +493,18 @@ public sealed class QuerySnapshotsLiveSqlTests
         var raw = await ReadUntilQuietAsync(() => RunRawCollectorAsync(connectionString!, ct), read => read.Select(r => r.ProgramName), pileup.ProgramName, ct);
         Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(raw.Select(r => r.ProgramName), pileup.ProgramName));
         Assert.Equal(6, raw.Count);
+
+        /* The premise, asserted before any plan is counted: the five requests of statement 1 run one cached plan, so they share one plan key, and
+           the request of statement 2 has its own. Requests left on more than one plan handle make more than two keys, and the counts below are
+           then counts of those keys, which say nothing about the sharing. */
+        var statementOne = raw.Where(r => MarkerIn(r.QueryText) == Pileup.MarkerFor(1)).ToList();
+        Assert.True(
+            statementOne.Count == 5
+            && statementOne.Select(r => r.PlanKey ?? string.Empty).Distinct(StringComparer.Ordinal).Count() == 1
+            && raw.Select(r => r.PlanKey ?? string.Empty).Distinct(StringComparer.Ordinal).Count() == 2,
+            "The premise of this test is not met: the five requests of statement 1 share one plan key and the request of statement 2 has another. Plan keys read: "
+            + PlanKeys(raw) + ".");
+
         Assert.Equal(2, raw.Count(r => r.QueryPlan is not null));
         Assert.Equal(2, raw.Count(r => r.PlanState == 0));
         Assert.Equal(4, raw.Count(r => r.PlanState == 4));
