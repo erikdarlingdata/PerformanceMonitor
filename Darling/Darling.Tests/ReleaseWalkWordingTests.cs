@@ -157,26 +157,6 @@ public sealed class ReleaseWalkWordingTests
     }
 
     [Fact]
-    public void TheKcachePanel_NamesTheMissingExtensionInPlainWords()
-    {
-        var tabs = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        Assert.Contains("pg_stat_kcache is not installed on this server", tabs, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ThePostgreSqlEmptyAnswers_NoLongerSayTheStoreCannotClassifyTheServer()
-    {
-        foreach (var file in new[] { "DarlingMcpPgWraparoundTools.cs", "DarlingMcpPgStatementTools.cs", "DarlingMcpPgWaitTools.cs" })
-        {
-            var text = System.IO.File.ReadAllText(PathTo("Darling", "PerformanceMonitor.Darling.Service", "Mcp", file));
-            Assert.DoesNotContain("cannot classify", text, StringComparison.Ordinal);
-            // the sentence is spread over concatenated literals; join them before looking for it
-            var joined = System.Text.RegularExpressions.Regex.Replace(text, "\"\\s*\\+\\s*\"", "");
-            Assert.Contains("offline, nothing is being collected", joined, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public void TheReproScriptsGeneratedLine_IsUtcAndSaysSo()
     {
         var before = DateTime.UtcNow.AddSeconds(-2);

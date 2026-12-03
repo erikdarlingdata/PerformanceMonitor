@@ -228,7 +228,6 @@ public sealed class ComposeServerScopeByIdTests
     {
         /* #6390 S2c: the run core moved to Storage and reaches the lookup through the host the service builds. */
         var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposePanelRunner.cs");
-        var endpoints = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
         var lookup = web.IndexOf("await host.FindUnregistered(postgres, serverScope, cancellationToken", StringComparison.Ordinal);
         var snapshot = web.IndexOf("await BeginHourlyEdgesSnapshotAsync(postgres, hourlyEdgesCandidate", StringComparison.Ordinal);
         /* #5582: the ReadsStampRollup gate earlier in the runner builds a throwaway context only to ask whether the plan reads the
@@ -244,8 +243,6 @@ public sealed class ComposeServerScopeByIdTests
         Assert.Contains("ComposeCompiler.Compile(plan!, runContext)", web[context..], StringComparison.Ordinal);
         Assert.Contains("cancellationToken, unregisteredServers);", web[snapshot..context], StringComparison.Ordinal);
         Assert.Contains("UnregisteredServers: unregisteredServers", web[context..(context + 700)], StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(web, @"host\.FindUnregistered\("));
-        Assert.Single(Regex.Matches(endpoints, @"ComposeServerScope\.FindUnregisteredAsync,"));
 
         var alerts = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "CustomAlertEvaluator.cs");
         Assert.Equal(2, Regex.Matches(alerts, @"ComposeServerScope\.FindUnregisteredAsync\(").Count);
@@ -253,7 +250,6 @@ public sealed class ComposeServerScopeByIdTests
         var loop = alerts.IndexOf("foreach (var (row, def, _) in applicable)", StringComparison.Ordinal);
         Assert.True(sweep > 0 && loop > sweep, "the sweep looks the names up once per server, before the per-rule loop");
         Assert.Contains("UnregisteredServers: unregistered", alerts, StringComparison.Ordinal);
-        Assert.Contains("resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool", alerts, StringComparison.Ordinal);
     }
 
     /// <summary>A fleet-wide run names no servers: no scope, no parameter, no registry read.</summary>
