@@ -140,6 +140,10 @@ public static partial class SensitiveStatements
             _timedOut = timedOut ?? TimedOutMemo.Shared;
         }
 
+        /// <summary>The timed-out memo this session consults: <see cref="TimedOutMemo.Shared"/> for a session the collectors
+        /// start, a private one for a test seam.</summary>
+        internal TimedOutMemo TimedOutVerdicts => _timedOut;
+
         /// <summary>Non-empty values presented to this session.</summary>
         public long Values { get; private set; }
 

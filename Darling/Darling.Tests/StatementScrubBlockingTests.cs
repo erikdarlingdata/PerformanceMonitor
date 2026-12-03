@@ -119,14 +119,17 @@ public sealed partial class StatementCollectionCensusTests
     }
 
     /// <summary>Reads the reports and writes each row. <paramref name="afterRow"/> runs after every written row: the
-    /// timing guard's self-test plants a collector-level cost there.</summary>
+    /// timing guard's self-test plants a collector-level cost there. A cancelled <paramref name="cancellation"/> stops the
+    /// read and the write at the next row.</summary>
     internal static async Task<(List<BlockedProcessReportCollector.Row> Rows, StatementScrubRecordingWriter Writer)> RunBprAsync(
-        CollectorContext context, DataTableReader reader, Action<StatementScrubRecordingWriter>? afterRow = null)
+        CollectorContext context, DataTableReader reader, Action<StatementScrubRecordingWriter>? afterRow = null,
+        CancellationToken cancellation = default)
     {
-        var rows = await BlockedProcessReportCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+        var rows = await BlockedProcessReportCollector.Instance.ReadAsync(reader, context, cancellation);
         var writer = new StatementScrubRecordingWriter();
         foreach (var row in rows)
         {
+            cancellation.ThrowIfCancellationRequested();
             BlockedProcessReportCollector.Instance.WritePayload(row, writer, context);
             afterRow?.Invoke(writer);
         }
@@ -136,12 +139,14 @@ public sealed partial class StatementCollectionCensusTests
 
     /// <summary>The deadlock-graph twin of <see cref="RunBprAsync"/>.</summary>
     internal static async Task<(List<DeadlocksCollector.Row> Rows, StatementScrubRecordingWriter Writer)> RunDeadlocksAsync(
-        CollectorContext context, DataTableReader reader, Action<StatementScrubRecordingWriter>? afterRow = null)
+        CollectorContext context, DataTableReader reader, Action<StatementScrubRecordingWriter>? afterRow = null,
+        CancellationToken cancellation = default)
     {
-        var rows = await DeadlocksCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+        var rows = await DeadlocksCollector.Instance.ReadAsync(reader, context, cancellation);
         var writer = new StatementScrubRecordingWriter();
         foreach (var row in rows)
         {
+            cancellation.ThrowIfCancellationRequested();
             DeadlocksCollector.Instance.WritePayload(row, writer, context);
             afterRow?.Invoke(writer);
         }
@@ -459,10 +464,13 @@ public sealed partial class StatementCollectionCensusTests
         return context;
     }
 
-    /// <summary>The kind of session <paramref name="context"/> starts for a read: true for the product's own (the 15 second
-    /// budget and the shared timed-out memo), false when a test seam supplies one, as <see cref="CountedContext"/> does.
-    /// A test reads it from the context a run used, so it reports what ran and not what the source says.</summary>
-    internal static bool StartsTheDefaultSession(CollectorContext context) => context.ScrubSessionFactory is null;
+    /// <summary>The kind of session <paramref name="context"/> starts for a read: true when the session
+    /// <see cref="CollectorContext.BeginStatementScrub"/> hands out judges against the shared timed-out memo, as the
+    /// product's own does, false when a test seam supplies a session with a memo of its own, as <see cref="CountedContext"/>
+    /// does. It starts a session the way a collector does and reads the memo that session holds, so it reports what the
+    /// product starts and not whether a factory is set.</summary>
+    internal static bool StartsTheDefaultSession(CollectorContext context) =>
+        ReferenceEquals(context.BeginStatementScrub().TimedOutVerdicts, SensitiveStatements.TimedOutMemo.Shared);
 
     /// <summary>The work the <paramref name="sessions"/> of one run did, with the run's size and output.</summary>
     internal static JudgingRun CountedRun(
