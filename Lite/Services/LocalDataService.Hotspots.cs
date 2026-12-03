@@ -52,25 +52,60 @@ AND   collection_time > $2
 AND   collection_time <= $3
 ORDER BY collection_time";
 
+    /* #10373 item 4: the retention probes ask whether retention reaches the window start instead of reading the whole history.
+       The hot-table probe only says whether a row exists at or before the start. When it does not, the archive view answers
+       the same question, and only when no row reaches the start does it read the real earliest time from the rows after it.
+       The "at or before the start" probes also stop a day before the start. Both tables sample about every minute, so a row
+       within a day of the start means retention reaches it, and a server with no such row no longer scans every older row. A
+       collection gap of over a day before the start reads as coverage starting at the first row after the start, which is
+       true for the window. */
     internal const string HotspotEarliestTempDbHotSql = @"
-SELECT MIN(collection_time)
+SELECT 1
 FROM tempdb_stats
-WHERE server_id = $1";
+WHERE server_id = $1
+AND   collection_time <= $2
+AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL '1 day'
+LIMIT 1";
 
     internal const string HotspotEarliestTempDbTimeSql = @"
-SELECT MIN(collection_time)
-FROM v_tempdb_stats
-WHERE server_id = $1";
+SELECT CASE
+    WHEN EXISTS (
+        SELECT 1
+        FROM v_tempdb_stats
+        WHERE server_id = $1
+        AND   collection_time <= $2
+        AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL '1 day')
+    THEN CAST($2 AS TIMESTAMP)
+    ELSE (
+        SELECT MIN(collection_time)
+        FROM v_tempdb_stats
+        WHERE server_id = $1
+        AND   collection_time > $2)
+END";
 
     internal const string HotspotEarliestQuerySnapshotHotSql = @"
-SELECT MIN(collection_time)
+SELECT 1
 FROM query_snapshots
-WHERE server_id = $1";
+WHERE server_id = $1
+AND   collection_time <= $2
+AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL '1 day'
+LIMIT 1";
 
     internal const string HotspotEarliestQuerySnapshotTimeSql = @"
-SELECT MIN(collection_time)
-FROM v_query_snapshots
-WHERE server_id = $1";
+SELECT CASE
+    WHEN EXISTS (
+        SELECT 1
+        FROM v_query_snapshots
+        WHERE server_id = $1
+        AND   collection_time <= $2
+        AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL '1 day')
+    THEN CAST($2 AS TIMESTAMP)
+    ELSE (
+        SELECT MIN(collection_time)
+        FROM v_query_snapshots
+        WHERE server_id = $1
+        AND   collection_time > $2)
+END";
 
     internal const string HotspotNearestTempDbSizeBeforeSql = @"
 SELECT MAX(collection_time)
@@ -99,9 +134,11 @@ SELECT
     max_size_mb,
     is_percent_growth,
     growth_pct,
-    volume_mount_point,
+    " + VolumeKey.Sql + @" AS volume_mount_point,
     volume_total_mb,
-    volume_free_mb
+    volume_free_mb,
+    file_id,
+    is_autogrow_all_files
 FROM v_database_size_stats
 WHERE server_id = $1
 AND   database_name = 'tempdb'
@@ -126,6 +163,11 @@ ORDER BY collection_time";
     /// <summary>
     /// Reads <c>v_query_snapshots</c> collapsed to one row per <c>(collection_time, session_id)</c> via
     /// <c>ROW_NUMBER()</c> to prevent MARS double-counting. Deliberately omits <c>tran_start_time</c> (ServerLocal).
+    /// <para>#10373 item 3: the 20,000-row cap cuts the quietest snapshots, not the newest. Snapshots come heaviest first
+    /// (sum of tempdb use across the snapshot's sessions, then sum of transaction log use, then newest), and sessions
+    /// inside a snapshot by tempdb use, so a peak late in a long window survives the cut and a snapshot that straddles the
+    /// cut loses its lightest sessions. The payload only groups and takes maxima, so row order does not change its
+    /// counts, and its own <c>Take(cap)</c> drops the same tail. Twin of <c>DarlingHotspotReader.CollapsedQuerySnapshotsSql</c>.</para>
     /// </summary>
     internal static readonly string HotspotCollapsedQuerySnapshotsSql = $@"
 WITH ranked AS (
@@ -160,28 +202,46 @@ WITH ranked AS (
     AND   collection_time <= $3
     AND   session_id IS NOT NULL
     AND   {MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
+),
+collapsed AS (
+    SELECT *
+    FROM ranked
+    WHERE rn = 1
+),
+snapshot_load AS (
+    SELECT
+        collection_time,
+        SUM(COALESCE(tempdb_current_mb, 0)) AS load_tempdb_mb,
+        SUM(COALESCE(tran_log_used_mb, 0)) AS load_tran_log_mb
+    FROM collapsed
+    GROUP BY collection_time
 )
 SELECT
-    collection_time,
-    session_id,
-    database_name,
-    login_name,
-    host_name,
-    program_name,
-    status,
-    wait_type,
-    blocking_session_id,
-    total_elapsed_time_ms,
-    cpu_time_ms,
-    tempdb_current_mb,
-    tempdb_allocations_mb,
-    tran_log_used_mb,
-    open_transaction_count,
-    query_hash,
-    query_text
-FROM ranked
-WHERE rn = 1
-ORDER BY collection_time, session_id
+    c.collection_time,
+    c.session_id,
+    c.database_name,
+    c.login_name,
+    c.host_name,
+    c.program_name,
+    c.status,
+    c.wait_type,
+    c.blocking_session_id,
+    c.total_elapsed_time_ms,
+    c.cpu_time_ms,
+    c.tempdb_current_mb,
+    c.tempdb_allocations_mb,
+    c.tran_log_used_mb,
+    c.open_transaction_count,
+    c.query_hash,
+    c.query_text
+FROM collapsed AS c
+JOIN snapshot_load AS l
+  ON l.collection_time = c.collection_time
+ORDER BY l.load_tempdb_mb DESC,
+         l.load_tran_log_mb DESC,
+         c.collection_time DESC,
+         COALESCE(c.tempdb_current_mb, 0) DESC,
+         c.session_id
 LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
 
     internal async Task<List<HotspotPayloads.TempDbHotspotSample>> GetHotspotTempDbSamplesAsync(
@@ -225,6 +285,10 @@ LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
         return items;
     }
 
+    /// <summary>
+    /// Answers where retention starts relative to <paramref name="windowStartUtc"/> (#10373 item 4): the window start itself
+    /// when a row exists at or before it, the real earliest time when retention begins after it, null when the server has no rows.
+    /// </summary>
     internal async Task<DateTime?> GetHotspotEarliestTimeAsync(string hotSql, string archiveSql, int serverId, DateTime windowStartUtc)
     {
         using var connection = await OpenConnectionAsync();
@@ -232,20 +296,17 @@ LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
         {
             hotCmd.CommandText = hotSql;
             hotCmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-            var hotResult = await hotCmd.ExecuteScalarAsync();
-            if (hotResult is DateTime hotDt)
+            hotCmd.Parameters.Add(new DuckDBParameter { Value = windowStartUtc });
+            if (await hotCmd.ExecuteScalarAsync() is not null)
             {
-                var hotUtc = DateTime.SpecifyKind(hotDt, DateTimeKind.Utc);
-                if (hotUtc <= windowStartUtc)
-                {
-                    return hotUtc;
-                }
+                return windowStartUtc;
             }
         }
 
         using var command = connection.CreateCommand();
         command.CommandText = archiveSql;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = windowStartUtc });
         var result = await command.ExecuteScalarAsync();
         return result is DateTime dt ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : null;
     }
@@ -327,7 +388,9 @@ LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
                 GrowthPct: reader.IsDBNull(8) ? null : ToDouble(reader.GetValue(8)),
                 VolumeMountPoint: reader.IsDBNull(9) ? null : reader.GetString(9),
                 VolumeTotalMb: reader.IsDBNull(10) ? null : ToDouble(reader.GetValue(10)),
-                VolumeFreeMb: reader.IsDBNull(11) ? null : ToDouble(reader.GetValue(11))));
+                VolumeFreeMb: reader.IsDBNull(11) ? null : ToDouble(reader.GetValue(11)),
+                FileId: reader.IsDBNull(12) ? 0 : Convert.ToInt32(reader.GetValue(12), System.Globalization.CultureInfo.InvariantCulture),
+                IsAutogrowAllFiles: reader.IsDBNull(13) ? null : Convert.ToBoolean(reader.GetValue(13))));
         }
 
         return files;
@@ -403,7 +466,8 @@ LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
             serverId, fromDate: startUtc, toDate: endUtc, databaseNames: ["tempdb"], serverClock: serverClock);
 
         return rows
-            .Where(r => DefaultTraceEventSignificance.Classify(r.EventName) == DefaultTraceEventCategory.AutoGrowShrink)
+            .Where(r => DefaultTraceEventSignificance.Classify(r.EventName) == DefaultTraceEventCategory.AutoGrowShrink
+                && r.EventName?.Contains("Auto Grow", StringComparison.OrdinalIgnoreCase) == true)
             .Select(r => new HotspotPayloads.TempDbDefaultTraceGrowthEvent(
                 EventTimeUtc: r.EventTimeUtc,
                 EventName: r.EventName,

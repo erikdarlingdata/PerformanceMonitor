@@ -12,13 +12,18 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
+
+/* #1776 own-store: each test mints its own scratch store database through ScratchPostgres. */
 
 /// <summary>
 /// Live PostgreSQL store tests for Darling's <c>find_hotspots</c> and <c>analyze_window</c> (#10353, Part 1(e) of #10346).
@@ -213,5 +218,70 @@ public sealed class HotspotToolsLiveTests
         Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.TryGetProperty("window_analysis", out _));
+    });
+
+    /// <summary>
+    /// #10373: the web registration reads <c>auto_analyze_single</c> through the shared boolean parser, and <c>?auto_analyze_single=0</c>
+    /// used to read as the default true, so the embedded <c>window_analysis</c> came back after the caller turned it off. One hotspot
+    /// qualifies, so the default answer embeds it, and both <c>false</c> and <c>0</c> must leave it out.
+    /// </summary>
+    [Theory]
+    [InlineData("false")]
+    [InlineData("0")]
+    public Task FindHotspotsWebRegistration_AutoAnalyzeSingleOff_OmitsWindowAnalysis(string value) => RunAsync(async (postgres, ct) =>
+    {
+        var anchor = End;
+        await SeedTempDbAsync(postgres, ct, anchor.AddMinutes(-4), 900, 100);
+        await SeedQuerySnapshotAsync(postgres, ct, anchor.AddMinutes(-4), 100, 0, 300, 50, "0xH100", "SELECT 1");
+
+        async Task<string> WebFindHotspotsAsync(string? autoAnalyzeSingle)
+        {
+            var query = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string?>>
+            {
+                new("area", "tempdb"), new("server", ServerName), new("hours_back", "1"),
+                new("as_of", HotspotPayloads.FormatUtc(anchor)), new("bucket_minutes", "5"), new("focus", "DATA"),
+            };
+            if (autoAnalyzeSingle is not null) query.Add(new("auto_analyze_single", autoAnalyzeSingle));
+            var context = new DefaultHttpContext();
+            context.Request.QueryString = QueryString.Create(query);
+            return await DarlingWebEndpoints.BuildReadDispatch()["find_hotspots"](context, postgres, null!);
+        }
+
+        using (var defaulted = JsonDocument.Parse(await WebFindHotspotsAsync(null)))
+        {
+            Assert.True(defaulted.RootElement.TryGetProperty("window_analysis", out _), "the seed must qualify one hotspot, so the default embeds it");
+        }
+
+        using var off = JsonDocument.Parse(await WebFindHotspotsAsync(value));
+        Assert.True(off.RootElement.GetProperty("buckets").GetArrayLength() > 0);
+        Assert.False(off.RootElement.TryGetProperty("window_analysis", out _), $"auto_analyze_single={value} must turn the embed off");
+    });
+
+    /// <summary>
+    /// #10373 item 7: an analyze_window over a window with no tempdb, query snapshot or trace rows answers the status word
+    /// <c>empty</c> when the tempdb collector ran and found nothing, never a payload of zeros and never an error. The collector's run is
+    /// seeded because a read that finds nothing from a collector with no logged run answers <c>unavailable</c>, not <c>empty</c>.
+    /// </summary>
+    [Fact]
+    public Task AnalyzeWindow_EmptyWindow_AnswersAStatusWord() => RunAsync(async (postgres, ct) =>
+    {
+        var anchor = End;
+        await using (var conn = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(conn, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, $2, $3, 'tempdb_stats', $4, 12, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(anchor.AddMinutes(-1)));
+        }
+
+        var json = await DarlingMcpHotspotTools.AnalyzeWindow(
+            postgres, area: "tempdb",
+            start_utc: HotspotPayloads.FormatUtc(anchor.AddMinutes(-15)),
+            end_utc: HotspotPayloads.FormatUtc(anchor),
+            server_name: ServerName, cancellationToken: ct);
+
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("status", out var status), $"an empty window must answer a status word: {json}");
+        Assert.Equal("empty", status.GetString());
     });
 }
