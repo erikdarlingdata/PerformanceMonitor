@@ -191,10 +191,10 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
             var connectionString = RemediationConnection.BuildPostgresConnectionString(_server, login);
             if (ConnectionStringSeam.Value is { } seamString)
                 connectionString = seamString(connectionString);
-            await using var connection = PostgresTlsChainPolicy.CreateConnection(connectionString);
-            var notOpened = await OpenAsync(connection, name, dryRun, login, ct);
-            if (notOpened is not null)
-                return Log(notOpened);
+            var (opened, notOpened) = await OpenAsync(connectionString, name, dryRun, login, _logger, ct);
+            if (opened is null)
+                return Log(notOpened!);
+            await using var connection = opened;
 
             var row = await ReadRowAsync(connection, pid, ct);
             var refusal = KillRefusal(name, dryRun, pid, startEpoch, row, _monitoringUserName);
@@ -264,16 +264,25 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
         }
     }
 
+    /// <summary>The clock the open's connect budget is measured on. Null for the system clock; a test sets its own so the budget never depends on elapsed time.</summary>
+    internal static readonly AsyncLocal<TimeProvider?> OpenClockSeam = new();
+
     /// <summary>
-    /// Opens the remediation connection. Null means it is open. A sign-in the connection's own rules refuse
-    /// (<see cref="RemediationConnection.BuildPostgresConnectionString"/>: SCRAM-SHA-256 only, with channel binding unless the certificate is
+    /// Opens the remediation connection from its connection string and returns it open, or the refusal that says why it is not (the connection is
+    /// then already disposed). A sign-in the connection's own rules refuse
+    /// (<see cref="RemediationConnection.BuildPostgresConnectionString"/>: SCRAM-SHA-256 only, over TLS, with channel binding unless the certificate is
     /// verified) and a <c>postgres</c> database the login may not open are refusals that say what to change; nothing was sent but the sign-in.
+    /// An open that fails with a transport error is opened once more (<see cref="PostgresConnectionOpen"/>), so the server's answer is read unless the
+    /// connection is lost twice. The first error is logged when the second open gets past it. The helper makes the connection from the string this
+    /// method passes it and builds the second open's string from that same string, so the password is on the second open.
     /// </summary>
-    private static async Task<RemediationResult?> OpenAsync(NpgsqlConnection connection, string name, bool dryRun, RemediationLogin login, CancellationToken ct)
+    private static async Task<(NpgsqlConnection? Connection, RemediationResult? NotOpened)> OpenAsync(
+        string connectionString, string name, bool dryRun, RemediationLogin login, ILogger logger, CancellationToken ct)
     {
+        NpgsqlConnection? connection = null;
         try
         {
-            await connection.OpenAsync(ct);
+            connection = await PostgresConnectionOpen.OpenAsync(connectionString, logger, OpenClockSeam.Value, ct);
 
             /* #6143: type loading is off, so this is the first statement on the connection. The sign-in sends search_path=pg_catalog,pg_temp; a
                connection pooler can drop that option without an error, and then the server's own setting for the role or database applies. The
@@ -282,25 +291,32 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
             var observed = await searchPath.ExecuteScalarAsync(ct) as string;
             if (!PostgresSearchPathPin.IsPinned(observed))
             {
-                return RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.SearchPathNotPinned,
+                return (null, RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.SearchPathNotPinned,
                     $"The remediation connection did not get the search_path this service sends when it signs in ('pg_catalog, pg_temp'): it has '{CleanSearchPath(observed)}'. "
                     + "The usual cause is a connection pooler that drops the startup 'options' parameter, as PgBouncer does when 'options' is listed in ignore_startup_parameters. "
-                    + "The kill needs a direct connection to the PostgreSQL server: point the server entry at the server's own host and port. Nothing was run.");
+                    + "The kill needs a direct connection to the PostgreSQL server: point the server entry at the server's own host and port. Nothing was run."));
             }
 
-            return null;
+            var opened = connection;
+            connection = null;
+            return (opened, null);
         }
         catch (PostgresException ex) when (ex.SqlState is "3D000" or "42501")
         {
             /* 3D000: no such database; 42501: no CONNECT privilege on it. */
-            return RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.SignInFailed,
+            return (null, RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.SignInFailed,
                 $"The remediation login could not open the database {RemediationConnection.PostgresDatabase} on this server: {SqlServerRemediationExecutor.ErrorText([], ex.MessageText, login.Secret)}. "
-                + $"The kill always connects to {RemediationConnection.PostgresDatabase}; a person can run GRANT CONNECT ON DATABASE {RemediationConnection.PostgresDatabase} TO the remediation login. Nothing was run.");
+                + $"The kill always connects to {RemediationConnection.PostgresDatabase}; a person can run GRANT CONNECT ON DATABASE {RemediationConnection.PostgresDatabase} TO the remediation login. Nothing was run."));
         }
-        catch (NpgsqlException ex) when (ex is not PostgresException && IsSignInRuleRefusal(ex))
+        catch (NpgsqlException ex) when (PostgresConnectionOpen.IsSignInRuleRefusal(ex))
         {
-            return RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.SignInNotStrongEnough,
-                $"The remediation connection did not sign in: {SqlServerRemediationExecutor.ErrorText([], ex.Message, login.Secret).TrimEnd('.')}. {SignInRule} Nothing was run.");
+            return (null, RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.SignInNotStrongEnough,
+                $"The remediation connection did not sign in: {SqlServerRemediationExecutor.ErrorText([], ex.Message, login.Secret).TrimEnd('.')}. {SignInRule} Nothing was run."));
+        }
+        finally
+        {
+            if (connection is not null)
+                await connection.DisposeAsync();
         }
     }
 
@@ -352,18 +368,9 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     /// <summary>What the remediation connection needs from the server's sign-in, and what to change when the server does not offer it.</summary>
     internal const string SignInRule =
         "The remediation login signs in with SCRAM-SHA-256 only (set password_encryption = 'scram-sha-256', set the login's password again, "
-        + "and give it a scram-sha-256 line in pg_hba.conf). Unless the server entry verifies the server's certificate in full (encryption not "
-        + "Optional and Trust server certificate off), it also needs SCRAM channel binding, which needs TLS turned on at the server (ssl = on).";
-
-    /// <summary>
-    /// Npgsql's own refusals of a sign-in the connection string rules out: the server asked for a method other than SCRAM-SHA-256
-    /// (<c>RequireAuth</c>), or offered SCRAM without channel binding when it is required (<c>ChannelBinding=Require</c>, which is what a
-    /// server without TLS offers). Npgsql raises both as a plain <see cref="NpgsqlException"/>, so the text is what tells them apart.
-    /// </summary>
-    internal static bool IsSignInRuleRefusal(NpgsqlException ex) =>
-        ex.InnerException is null
-        && (ex.Message.Contains("authentication method is not allowed", StringComparison.Ordinal)
-            || ex.Message.Contains(nameof(ChannelBinding), StringComparison.Ordinal));
+        + "and give it a scram-sha-256 line in pg_hba.conf). It always signs in over TLS, so TLS must be turned on at the server (ssl = on): "
+        + "channel binding needs TLS, and so does a certificate verified in full. Unless the server entry verifies the server's certificate in full "
+        + "(encryption not Optional and Trust server certificate off), the sign-in also needs SCRAM channel binding.";
 
     private static async Task<PgBackendRow?> ReadRowAsync(NpgsqlConnection connection, int pid, CancellationToken ct)
     {

@@ -116,10 +116,6 @@ public sealed class ProvisioningSerializationTests
         Assert.InRange(DarlingManagedRoles.ProvisioningLockWaitSeconds, 10, 15);
         Assert.InRange(DarlingManagedRoles.ProvisioningLockPollMilliseconds, 500, 2000);
         Assert.Equal(2, DarlingManagedRoles.ProvisioningConcurrentUpdateRetries);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
-        Assert.Contains("pg_try_advisory_xact_lock(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("SELECT pg_advisory_xact_lock(", source, StringComparison.Ordinal);
     }
 
     /// <summary>

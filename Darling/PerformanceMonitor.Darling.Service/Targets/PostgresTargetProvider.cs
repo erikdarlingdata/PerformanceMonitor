@@ -84,7 +84,10 @@ public sealed class PostgresTargetProvider : ITargetProvider
                 async connection =>
                 {
                     await using var command = new NpgsqlCommand(PgOwnStatement.Mark(SearchPathSql), connection);
-                    DarlingServerConnector.EnsureSearchPathPinned(await command.ExecuteScalarAsync() as string, label);
+                    /* The initializer runs inside the open and has no token of its own: it runs under the token of the open that is running it, so
+                       the connect budget of PostgresConnectionOpen ends it (CancellationToken.None for an open made any other way). */
+                    DarlingServerConnector.EnsureSearchPathPinned(
+                        await command.ExecuteScalarAsync(PostgresConnectionOpen.CurrentOpenToken) as string, label);
                 });
         }
 
