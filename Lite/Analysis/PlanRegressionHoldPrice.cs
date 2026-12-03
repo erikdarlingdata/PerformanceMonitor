@@ -99,9 +99,10 @@ internal sealed class PlanRegressionHoldPrice
     /// it neither extends nor ends the run of overruns and adds nothing to the factor, which the clock ages first at every hold. That
     /// rate keeps a later hold inside its target whatever a row costs, except that a hold takes at least one database: a later hold
     /// whose largest database alone is past what the rate allows runs past its target, as the hold after a first hold with
-    /// <paramref name="noRoom"/> does. A first hold with <paramref name="noRoom"/> had no room for any database and read the smallest
-    /// alone, so its time says nothing of what the read's rows cost: it is noted as neither a fit nor an overrun, and the clock only
-    /// ages the factor. A hold that faulted or was cancelled carries no time, so its read never notes it and the run stays as it was.
+    /// <paramref name="noRoom"/> does. Only a read in batches has <paramref name="noRoom"/>: its first hold had no room for any
+    /// database and read the smallest alone, so its time says nothing of what the read's rows cost, and it is noted as neither a fit
+    /// nor an overrun while the clock only ages the factor. A read of one database is never in batches: its first hold reads every row,
+    /// so it is noted whether or not it had room. A hold that faulted or was cancelled carries no time, so its read never notes it and the run stays as it was.
     /// </para>
     /// </summary>
     internal double Note(TimeSpan priced, TimeSpan took, bool overran, bool firstHold, bool noRoom = false)

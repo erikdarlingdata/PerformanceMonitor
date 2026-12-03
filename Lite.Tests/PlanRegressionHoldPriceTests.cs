@@ -279,6 +279,28 @@ public sealed class PlanRegressionHoldPriceTests
     }
 
     /// <summary>
+    /// A priced first batch with a budget above zero that the smallest database is still past has no room for any database: a
+    /// budget of 5 rows over databases of 100 and 10 rows takes the 10-row database alone and leaves the 100-row one for the holds
+    /// after it, as a budget of zero does.
+    /// </summary>
+    [Fact]
+    public void ThePricedFirstBatch_WithABudgetAboveZeroThatTheSmallestDatabaseIsPast_TakesTheSmallestAlone()
+    {
+        var pending = new List<DuckDbFactCollector.PlanRegressionDatabase>
+        {
+            new("hundred", 100),
+            new("ten", 10),
+        };
+
+        Assert.True(DuckDbFactCollector.NoDatabaseFits(pending, 5));
+        var (databases, rows) = DuckDbFactCollector.TakeBatch(pending, 5, foldRemainder: false, onlyWhatFits: true);
+
+        Assert.Equal(["ten"], databases);
+        Assert.Equal(10, rows);
+        Assert.Equal(["hundred"], pending.Select(d => d.Name));
+    }
+
+    /// <summary>
     /// A batch that is not the priced first batch takes the largest database first, and always at least one, whatever the budget:
     /// the holds after the first are sized from its measured rate, and a database is never split.
     /// </summary>

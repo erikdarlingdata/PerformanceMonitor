@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using DuckDB.NET.Data;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace Lite.Tests;
@@ -67,6 +69,102 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Equal(read.Full, read.Rows);
             /* The first hold fit (every hold counts as having run no time), but it had no room for any database, so it is not noted as a
                fit: the factor is still the largest, where a first hold noted as a fit would move it back toward 1. */
+            Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Factor);
+        }
+        finally
+        {
+            DuckDbFactCollector.SetHoldActualForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+        }
+    }
+
+    /// <summary>How many recent snapshots of Db1's costly plan <see cref="NewStoreOfThreeDatabasesWithALargeDb1Async"/> adds, each its own interval.</summary>
+    private const long LargeDb1Rows = 200_000;
+
+    /// <summary>
+    /// The store of three databases with <see cref="LargeDb1Rows"/> more recent snapshots of query 1's costly plan in Db1, staged in one
+    /// statement and published as the collector publishes. A first hold then has rows enough that it can be split with a row budget
+    /// above zero: that needs the listed rows past the budget to be more than half the target at the row price.
+    /// </summary>
+    private async Task<DuckDbInitializer> NewStoreOfThreeDatabasesWithALargeDb1Async()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        rows.AddRange(Query(5, "Db3", 350_000));
+        Publish(store, rows);
+        using (var readLock = store.AcquireReadLock())
+        using (var connection = store.CreateConnection())
+        {
+            connection.Open();
+            var plan = TextDimensionWriter.PlanFor(connection, Table);
+            TextDimensionWriter.CreateStage(connection, Table);
+            try
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = $@"
+INSERT INTO {TextDimensionWriter.StageName(Table)}
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_duration_us, min_duration_us,
+     max_duration_us, avg_cpu_time_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, replica_role, avg_rowcount)
+SELECT 10000000 + i, $1, {ServerId}, 'SRV', 'Db1', 1, 12, 'Regular', $2, $3, 'SELECT 1', '0xH', 60, 220000, 1, 20, 200000,
+       '0xCOSTLY1', false, 0, 1000 + i, NULL, 10
+FROM range({LargeDb1Rows}) t(i)";
+                cmd.Parameters.Add(new DuckDBParameter { Value = Recent.AddMinutes(1) });
+                cmd.Parameters.Add(new DuckDBParameter { Value = Now.AddDays(-20) });
+                cmd.Parameters.Add(new DuckDBParameter { Value = Recent });
+                cmd.ExecuteNonQuery();
+                TextDimensionWriter.Publish(connection, Table, plan);
+            }
+            finally
+            {
+                TextDimensionWriter.DropStage(connection, Table);
+            }
+        }
+
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        return store;
+    }
+
+    /// <summary>
+    /// At the largest factor, a first hold whose statement starts with room for one row of the compare's 1.3 s target, over a store
+    /// whose listed rows are past what one hold can read, has a row budget above zero that the smallest database (Db3) is still past.
+    /// It has no room for any database: it reads Db3 alone, leaves Db1 and Db2 for the holds after it, and is not noted as a fit, so
+    /// the factor is still the largest. The read returns the rows, in the order, of one statement over every raw row.
+    /// </summary>
+    [Fact]
+    public async Task AtTheLargestFactor_AFirstHoldWithRoomForARowButNotForTheSmallestDatabase_ReadsItAlone_AndLeavesTheFactorAsItWas()
+    {
+        var store = await NewStoreOfThreeDatabasesWithALargeDb1Async();
+        /* At factor 4 the hold has 2 microseconds left for rows after the fixed cost: room for one row at 1.25 each. */
+        var spent = HoldTarget - PlanRegressionHoldPrice.MaxFactor * DuckDbFactCollector.PlanRegressionStatementFixedCost - TimeSpan.FromMicroseconds(8);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(spent);
+        try
+        {
+            var price = PlanRegressionHoldPrice.ReplaceForTests(store, new PlanRegressionHoldPriceTests.ManualTime());
+            Assert.Equal(1.0, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), overran: true, firstHold: true));
+            Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), overran: true, firstHold: true));
+
+            var batches = new List<IReadOnlyList<string>?>();
+            /* Every hold of the read counts as having run no time, so no hold of it is an overrun whatever a loaded host makes it take. */
+            DuckDbFactCollector.SetHoldActualForTests(TimeSpan.Zero);
+            var read = await ReadPairInTheListHoldAsync(store, HoldTarget, batches);
+
+            var pricing = Assert.NotNull(read.Time.FirstBatch);
+            Assert.Equal(PlanRegressionHoldPrice.MaxFactor, pricing.PriceFactor);
+            Assert.True(pricing.ListedRows > LargeDb1Rows, $"the list returned {pricing.ListedRows} rows");
+            Assert.False(DuckDbFactCollector.FitsOneHold(pricing.ListedRows, spent, HoldTarget, pricing.PriceFactor));
+            /* Room for one row: above zero, and below Db3's rows (one query, two recent intervals). */
+            Assert.Equal(1, DuckDbFactCollector.FirstBatchRows(pricing.ListedRows, spent, HoldTarget, pricing.PriceFactor));
+            var firstBatch = batches[0];
+            Assert.NotNull(firstBatch);
+            Assert.Equal(["Db3"], firstBatch);
+            Assert.True(read.Statements > 1);
+            /* Not vacuous: the one statement finds the regressed queries of all three databases. */
+            Assert.Equal(["Db1", "Db2", "Db3"], read.Full.Select(r => r.Row.Candidate.DatabaseName).Distinct().Order());
+            Assert.Equal(read.Full, read.Rows);
+            /* The first hold fit, but it had no room for any database, so it is not noted as a fit: the factor is still the largest. */
             Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Factor);
         }
         finally
