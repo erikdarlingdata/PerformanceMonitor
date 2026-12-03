@@ -976,9 +976,13 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now < floor)
                 {
+                    /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
+                    var remedy = rebuilding
+                        ? TimescaleSupport.RebuiltRollupRefillNote(floor)
+                        : "To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".";
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
-                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".",
+                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. " + remedy,
                         disclosure, databases), cancellationToken, startUtc);
                 }
 

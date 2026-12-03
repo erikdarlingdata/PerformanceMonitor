@@ -45,9 +45,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// and a slice cut before any of it commits leaves the floor where it was. So the width halves after a pass cut mid-slice with the
 /// floor unmoved (down to one bucket), and doubles after a slice that took under a quarter of the budget (up to one day). A cut at one
 /// bucket with the floor unmoved is a WARNING once per UTC day. Only a cut slice that ran a quarter of the budget itself counts, with
-/// its 55P03 attempts and the waits after them taken out, so a rollup reached with seconds left, a retry after a policy refresh or a
-/// shutdown keeps the width and says nothing. The slice runner's 55P03 wait is bounded by what is left of the
-/// budget, so a collision with the rollup's own refresh policy defers the rollup to the next pass rather than spending the budget.</para>
+/// its 55P03 attempts and the waits after them taken out, so a rollup reached with seconds left or a retry after a policy refresh keeps
+/// the width and says nothing. A shutdown is held to the same rule: one that lands after a quarter of the budget of the slice's own run
+/// halves the width, and at one bucket warns once per UTC day that the slice did not finish. The slice runner's 55P03 wait stops while
+/// a quarter of the budget and one wait are still left, so a slice that gets its lock has a quarter of the budget to run, and a
+/// collision with the rollup's own refresh policy defers the rollup to the next pass at the width it learned.</para>
 ///
 /// <para><b>What a slice refreshes.</b> Every slice lies below the rollup's measured floor, so it holds no materialized bucket. A
 /// plain refresh materializes only the part of its window the invalidation log still covers, so a slice runs plain only when the log
@@ -148,12 +150,14 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     }
 
     /// <summary>The note a read whose window reaches below <paramref name="floorUtc"/> carries while the rollup it routes to, or a rollup
-    /// in that rollup's source chain, still has a refill marker (#10320). It replaces the pointer at <c>--backfill-rollups</c>: the
-    /// service is already filling those hours back from raw.</summary>
+    /// in that rollup's source chain, still has a refill marker (#10320). The service refills only where the disk preflight can pass
+    /// (the store's free space can be read and is enough), so the note says that and keeps <c>--backfill-rollups</c>, which fills it
+    /// at once and is the only way where the refill is off.</summary>
     public static string RebuiltRollupRefillNote(DateTime floorUtc) =>
-        "The rollup is being rebuilt from raw: the service refills it each hour from its floor, " +
+        "The rollup is being rebuilt from raw below its floor, " +
         floorUtc.ToString("o", CultureInfo.InvariantCulture) +
-        ", down to the oldest raw row, so points before that instant are missing, not zero, until the refill reaches them.";
+        ", so points before that instant are missing, not zero, until it is refilled. The service refills it each hour, down to the oldest raw row, where it can read the store's free space and the space is enough. An operator running " +
+        OperatorVerbForm.CommandHere("--backfill-rollups") + " fills it now.";
 
     /// <summary>True when <paramref name="view"/> or any rollup in its source chain is in <paramref name="marked"/> (#10320).</summary>
     public static bool RebuiltRollupRefillPending(string view, IReadOnlySet<string> marked)
@@ -233,24 +237,51 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     /// shutdown) neither halves the width nor counts as a stall.</summary>
     public static bool RebuiltRollupRefillCutBlamesWidth(TimeSpan ran, TimeSpan budget) => ran >= budget / 4;
 
-    /// <summary>The refill's probe of one rollup (#10320): the source's oldest row, the rollup's oldest and newest buckets and its
-    /// materialized bytes. The verb's <see cref="RollupBackfill.ProbeSql"/> counts the rollup's distinct buckets, a scan that grows
-    /// with every slice the refill adds. Here the bucket count is the span from the oldest to the newest bucket
-    /// (<see cref="RebuiltRollupRefillBucketsSpanned"/>), read as two index lookups, so the probe a pass runs costs the same over a
-    /// rollup the refill has filled as over an empty one. The span counts time buckets, the same unit as the buckets the plan adds.</summary>
+    /// <summary>How far back from the rollup's newest bucket the refill's probe samples its calibration (#10320): a fixed window, so the
+    /// rows it reads do not grow with what the refill has filled.</summary>
+    public static readonly TimeSpan RebuiltRollupRefillSampleWindow = TimeSpan.FromDays(7);
+
+    /// <summary>The refill's probe of one rollup (#10320): the source's oldest row, the rollup's oldest bucket, and a calibration sample
+    /// over <see cref="RebuiltRollupRefillSampleWindow"/> back from its newest bucket (the distinct buckets and the rows in it), with the
+    /// rollup's materialized bytes and its approximate row count from the chunk statistics. The verb's <see cref="RollupBackfill.ProbeSql"/>
+    /// counts every distinct bucket, a scan that grows with every slice the refill adds. The sample reads a fixed window, and
+    /// <see cref="RebuiltRollupRefillCalibrate"/> turns it into bytes per real bucket, so a rollup with holes is not calibrated over the
+    /// buckets it does not hold.</summary>
     public static string RebuiltRollupRefillProbeSql(string view, string source, string sourceTimeColumn) => $@"
+WITH mat AS (
+    SELECT format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass AS ht
+    FROM timescaledb_information.continuous_aggregates AS c
+    WHERE c.view_schema = 'collect' AND c.view_name = '{view}')
 SELECT
     (SELECT min({sourceTimeColumn}) FROM collect.{source}) AS source_oldest,
     (SELECT min(bucket) FROM collect.{view}) AS coverage_oldest,
-    (SELECT max(bucket) FROM collect.{view}) AS coverage_newest,
-    (SELECT hypertable_size(format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass)
-     FROM timescaledb_information.continuous_aggregates AS c
-     WHERE c.view_schema = 'collect' AND c.view_name = '{view}') AS materialized_bytes";
+    w.sample_buckets,
+    w.sample_rows,
+    (SELECT approximate_row_count(ht) FROM mat) AS materialized_rows,
+    (SELECT hypertable_size(ht) FROM mat) AS materialized_bytes
+FROM (
+    SELECT count(DISTINCT bucket) AS sample_buckets, count(*) AS sample_rows
+    FROM collect.{view}
+    WHERE bucket > (SELECT max(bucket) FROM collect.{view}) - INTERVAL '{(int)RebuiltRollupRefillSampleWindow.TotalDays} days') AS w";
 
-    /// <summary>The buckets of <paramref name="width"/> from <paramref name="oldest"/> to <paramref name="newest"/>, both counted, or 0 when
-    /// the rollup holds nothing.</summary>
-    public static long RebuiltRollupRefillBucketsSpanned(DateTime? oldest, DateTime? newest, TimeSpan width)
-        => oldest is DateTime from && newest is DateTime to && to >= from && width > TimeSpan.Zero ? ((to - from).Ticks / width.Ticks) + 1 : 0;
+    /// <summary>The calibration the refill hands <see cref="RollupBackfill.Plan"/> (#10320): bytes per bucket the rollup really holds.
+    /// The sample's distinct buckets are the divisor, never the span between the oldest and newest bucket, which counts the holes too
+    /// and so under-estimates, the one direction the preflight must not err. The bytes are the sample's share of the materialized bytes
+    /// by rows. With no usable row statistics (a rollup never analyzed, or one the sample covers whole) every byte is charged to the
+    /// sample, which over-estimates.</summary>
+    public static RollupBackfillProbe RebuiltRollupRefillCalibrate(
+        DateTime? sourceOldestUtc, DateTime? coverageOldestUtc, long sampleBuckets, long sampleRows, long materializedRows, long materializedBytes)
+    {
+        if (sampleBuckets <= 0 || materializedBytes <= 0)
+        {
+            return new RollupBackfillProbe(sourceOldestUtc, coverageOldestUtc, 0, 0);
+        }
+
+        var bytes = sampleRows > 0 && materializedRows > sampleRows
+            ? (long)Math.Ceiling((double)materializedBytes * sampleRows / materializedRows)
+            : materializedBytes;
+        return new RollupBackfillProbe(sourceOldestUtc, coverageOldestUtc, sampleBuckets, bytes);
+    }
 
     /// <summary>Runs <see cref="RebuiltRollupRefillProbeSql"/> for <paramref name="target"/>.</summary>
     public static async Task<RollupBackfillProbe> RebuiltRollupRefillProbeAsync(
@@ -270,22 +301,17 @@ SELECT
         }
 
         DateTime? At(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetDateTime(ordinal);
-        var oldest = At(1);
-        return new RollupBackfillProbe(
-            At(0), oldest, RebuiltRollupRefillBucketsSpanned(oldest, At(2), target.BucketWidth), reader.IsDBNull(3) ? 0 : reader.GetInt64(3));
+        long Count(int ordinal) => reader.IsDBNull(ordinal) ? 0 : reader.GetInt64(ordinal);
+        return RebuiltRollupRefillCalibrate(At(0), At(1), Count(2), Count(3), Count(4), Count(5));
     }
 
     /// <summary>
     /// The verb's disk preflight on the refill's plan (#10320): null when the store volume has room for
-    /// <paramref name="estimatedBytes"/> (<see cref="RollupBackfill.HasRoom"/>), otherwise why not, with the shortfall.
+    /// <paramref name="estimatedBytes"/> (<see cref="RollupBackfill.HasRoom"/>), otherwise why not, with the shortfall. A free space that
+    /// cannot be read never reaches here: the refill is off on that store, and says so itself.
     /// </summary>
-    public static string? RebuiltRollupRefillDiskRefusal(long estimatedBytes, long freeBytes, string? freeError)
+    public static string? RebuiltRollupRefillDiskRefusal(long estimatedBytes, long freeBytes)
     {
-        if (freeError is not null)
-        {
-            return "the free space on the store volume is unknown: " + freeError;
-        }
-
         if (RollupBackfill.HasRoom(estimatedBytes, freeBytes))
         {
             return null;
@@ -331,7 +357,8 @@ SELECT
     /// volume, or why they are unknown). <paramref name="budget"/> is the caller's time budget for the pass: it sets the width rule and
     /// bounds the 55P03 wait, and the caller's <paramref name="cancellationToken"/> enforces it. <paramref name="warnings"/> keeps each
     /// kind of WARNING to once per UTC day per rollup (null warns every time). <paramref name="beforeSlice"/> and
-    /// <paramref name="afterSlice"/> are called around each slice with the view and the slice's bounds. Failure-isolated per rollup: a
+    /// <paramref name="afterSlice"/> are called around each slice with the view and the slice's bounds. <paramref name="clock"/> answers
+    /// the time since the pass began (a stopwatch unless given), which the width rule and the 55P03 wait read. Failure-isolated per rollup: a
     /// throw other than cancellation logs, counts, and the next rollup goes on. Cancellation propagates, and the markers stay for the
     /// next pass.
     /// </summary>
@@ -340,12 +367,14 @@ SELECT
         Func<CancellationToken, Task<(long FreeBytes, string? Error)>> freeSpace, TimeSpan budget, CancellationToken cancellationToken,
         RebuiltRollupRefillWarnings? warnings = null,
         Action<string, DateTime, DateTime>? afterSlice = null,
-        Action<string, DateTime, DateTime>? beforeSlice = null)
+        Action<string, DateTime, DateTime>? beforeSlice = null,
+        Func<TimeSpan>? clock = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(freeSpace);
 
         var passClock = Stopwatch.StartNew();
+        var elapsed = clock ?? (() => passClock.Elapsed);
         var widths = new Dictionary<string, int>(await ReadRebuiltRollupWidthsAsync(connection, cancellationToken), StringComparer.Ordinal);
         var marked = new HashSet<string>(widths.Keys, StringComparer.Ordinal);
         if (marked.Count == 0)
@@ -355,7 +384,7 @@ SELECT
 
         var disclosure = new RefreshDisclosure(message => logger?.LogWarning("Rebuilt rollup refill: {Message}", message));
         var slicesRun = 0;
-        /* What the standing markers already worked this pass still have to write: a later rollup's preflight counts it too. */
+        /* What the standing markers that passed their preflight this pass still have to write: a later rollup's preflight counts it too. */
         var pendingBytes = 0L;
         var completed = 0;
         var deferred = 0;
@@ -387,6 +416,7 @@ SELECT
             var startWidth = 0;
             var width = 0;
             var estimate = 0L;
+            var cleared = false;
             try
             {
                 var probe = await RebuiltRollupRefillProbeAsync(connection, target, cancellationToken);
@@ -419,11 +449,11 @@ SELECT
                         continue;
                     }
 
-                    if (RebuiltRollupRefillDiskRefusal(plan.EstimatedBytes + pendingBytes, freeBytes, freeError) is string noRoom)
+                    if (RebuiltRollupRefillDiskRefusal(plan.EstimatedBytes + pendingBytes, freeBytes) is string noRoom)
                     {
                         deferred++;
                         var earlier = pendingBytes > 0
-                            ? " The estimate includes " + RollupBackfillPlan.FormatBytes(pendingBytes) + " the rollups before it in this pass still have to write."
+                            ? " The estimate includes " + RollupBackfillPlan.FormatBytes(pendingBytes) + " that rollups which passed this check earlier in the pass still have to write."
                             : "";
                         logger?.Log(
                             Daily(target.View, "disk"),
@@ -432,6 +462,8 @@ SELECT
                         continue;
                     }
 
+                    /* Only a rollup that passed its own preflight may write, so only its remainder counts against a later one. */
+                    cleared = true;
                     var maxWidth = RebuiltRollupRefillMaxWidthBuckets(target.BucketWidth);
                     startWidth = widths[target.View];
                     width = Math.Clamp(startWidth, 1, maxWidth);
@@ -481,24 +513,26 @@ SELECT
                         var force = !PendingOverWholeWindow(invalidations, start, end);
                         beforeSlice?.Invoke(target.View, start, end);
                         var waited = TimeSpan.Zero;
-                        var sliceClock = Stopwatch.StartNew();
+                        var sliceStart = elapsed();
                         try
                         {
+                            /* The 55P03 wait stops while a quarter of the budget and one wait are still left: a slice that gets its lock
+                               has a quarter of the budget to run, and one that cannot defers the rollup at the width this pass learned. */
                             await RollupBackfill.RunSliceAsync(
                                 connection, target.View, start, end, disclosure, cancellationToken, force: force,
-                                budgetLeft: () => budget - passClock.Elapsed, concurrentWait: w => waited += w);
+                                budgetLeft: () => budget - elapsed() - (budget / 4), concurrentWait: w => waited += w);
                         }
                         catch (OperationCanceledException)
                         {
                             /* Only the slice's own run is held against the width: the 55P03 attempts and the waits after them are not. */
-                            var blamed = RebuiltRollupRefillCutBlamesWidth(sliceClock.Elapsed - waited, budget);
+                            var blamed = RebuiltRollupRefillCutBlamesWidth(elapsed() - sliceStart - waited, budget);
                             await AfterCutMidSliceAsync(connection, logger, target.View, floorAtStart, width, blamed, Daily);
                             throw;
                         }
 
                         slicesRun++;
                         afterSlice?.Invoke(target.View, start, end);
-                        width = RebuiltRollupRefillWidthAfterSlice(width, sliceClock.Elapsed, budget, maxWidth);
+                        width = RebuiltRollupRefillWidthAfterSlice(width, elapsed() - sliceStart, budget, maxWidth);
                         end = start;
                     }
 
@@ -552,7 +586,7 @@ SELECT
             }
             finally
             {
-                if (marked.Contains(target.View))
+                if (cleared && marked.Contains(target.View))
                 {
                     pendingBytes += estimate;
                 }

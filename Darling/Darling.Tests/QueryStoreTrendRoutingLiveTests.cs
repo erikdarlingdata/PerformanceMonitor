@@ -214,13 +214,33 @@ public sealed class QueryStoreTrendRoutingLiveTests
         Assert.StartsWith("2026-03-04T10:00:00", rebuilding.GetProperty("unserved_before").GetString()!, StringComparison.Ordinal);
         Assert.Contains("being rebuilt from raw", rebuildingNote, StringComparison.Ordinal);
         Assert.Contains("2026-03-04T10:00:00", rebuildingNote, StringComparison.Ordinal);
-        Assert.DoesNotContain("--backfill-rollups", rebuildingNote, StringComparison.Ordinal);
+
+        /* The note is true where the refill is off too: it says when the service refills, and keeps the verb, which fills it now. */
+        Assert.Contains("where it can read the store's free space and the space is enough", rebuildingNote, StringComparison.Ordinal);
+        Assert.Contains("--backfill-rollups fills it now", rebuildingNote, StringComparison.Ordinal);
+
+        /* A window that ends before the floor, the marker standing: the empty answer carries the same note, not "an operator runs". */
+        var belowFloorRebuilding = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(
+            postgres, ServerName, hours_back: 1, as_of: "2026-03-04T09:30:00Z")).RootElement;
+        Assert.Equal("empty", belowFloorRebuilding.GetProperty("status").GetString());
+        var belowFloorRebuildingMessage = belowFloorRebuilding.GetProperty("message").GetString()!;
+        Assert.Contains("being rebuilt from raw", belowFloorRebuildingMessage, StringComparison.Ordinal);
+        Assert.Contains("2026-03-04T10:00:00", belowFloorRebuildingMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("an operator runs", belowFloorRebuildingMessage, StringComparison.Ordinal);
 
         /* The fleet summary answers with rows or with its empty message, and both carry its Query Store note. */
         var fleetRebuilding = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(
             postgres, "0xROUTE", hours_back: 6, as_of: "2026-03-04T13:00:00Z");
         Assert.Contains("being rebuilt from raw", fleetRebuilding, StringComparison.Ordinal);
         Assert.Contains("2026-03-04T10:00:00", fleetRebuilding.Split("being rebuilt from raw")[1], StringComparison.Ordinal);
+
+        /* The empty branch: a hash with no rows anywhere answers "empty" and carries the same note. */
+        var fleetEmpty = JsonDocument.Parse(await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(
+            postgres, "0xABSENT", hours_back: 6, as_of: "2026-03-04T13:00:00Z")).RootElement;
+        Assert.Equal("empty", fleetEmpty.GetProperty("status").GetString());
+        Assert.Contains("being rebuilt from raw", fleetEmpty.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("query_hash", fleetRebuilding, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"status\":\"empty\"", fleetRebuilding.Replace(" ", "", StringComparison.Ordinal), StringComparison.Ordinal);
 
         await using (var clear = new NpgsqlCommand(
             "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = 'rebuilt_rollup_refill'", connection))

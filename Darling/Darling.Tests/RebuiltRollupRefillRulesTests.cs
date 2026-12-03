@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -29,7 +31,7 @@ public sealed class RebuiltRollupRefillRulesTests
         var required = RollupBackfill.RequiredBytes(estimate);
         Assert.True(required > free);
 
-        var refusal = TimescaleSupport.RebuiltRollupRefillDiskRefusal(estimate, free, null);
+        var refusal = TimescaleSupport.RebuiltRollupRefillDiskRefusal(estimate, free);
 
         Assert.NotNull(refusal);
         Assert.Contains("short by " + RollupBackfillPlan.FormatBytes(required - free), refusal, StringComparison.Ordinal);
@@ -39,15 +41,46 @@ public sealed class RebuiltRollupRefillRulesTests
     public void DiskRefusal_WithRoom_Passes()
     {
         var estimate = 4 * GiB;
-        Assert.Null(TimescaleSupport.RebuiltRollupRefillDiskRefusal(estimate, RollupBackfill.RequiredBytes(estimate), null));
+        Assert.Null(TimescaleSupport.RebuiltRollupRefillDiskRefusal(estimate, RollupBackfill.RequiredBytes(estimate)));
     }
 
+    /// <summary>A rollup whose span has holes is calibrated over the buckets it holds, the way the verb's distinct count does it, never
+    /// over the span: 50 real hourly buckets of 1,000 bytes over a 100-bucket span, all inside the sample window.</summary>
     [Fact]
-    public void DiskRefusal_WhenTheFreeSpaceIsUnknown_Refuses()
+    public void Calibration_OverAGappySpan_MatchesTheDistinctCount_NotTheSpan()
     {
-        var refusal = TimescaleSupport.RebuiltRollupRefillDiskRefusal(1, 500 * GiB, "the store is on another host");
-        Assert.NotNull(refusal);
-        Assert.Contains("the store is on another host", refusal, StringComparison.Ordinal);
+        var sourceOldest = new DateTime(2026, 11, 1);
+        var floor = new DateTime(2026, 11, 20);
+        const long Real = 50;
+        const long Span = 100;
+        const long Bytes = Real * 1000;
+        var probe = TimescaleSupport.RebuiltRollupRefillCalibrate(sourceOldest, floor, sampleBuckets: Real, sampleRows: Real, materializedRows: Real, materializedBytes: Bytes);
+
+        long Estimate(long buckets, long bytes) =>
+            RollupBackfill.Plan("view", sourceOldest, floor, buckets, bytes, rawBytes: 0, TimeSpan.FromHours(1)).EstimatedBytes;
+        var refill = Estimate(probe.MaterializedBuckets, probe.MaterializedBytes);
+        Assert.True(refill == Estimate(Real, Bytes) && refill > Estimate(Span, Bytes),
+            $"the refill's estimate must match the distinct count's {Estimate(Real, Bytes)} and exceed the span's {Estimate(Span, Bytes)}; it is {refill}");
+    }
+
+    /// <summary>The sample's share of the bytes is by rows: a sample of a tenth of the rollup's rows carries a tenth of its bytes, and with
+    /// no row statistics every byte is charged to it.</summary>
+    [Fact]
+    public void Calibration_TakesTheSamplesShareOfTheBytesByRows()
+    {
+        var shared = TimescaleSupport.RebuiltRollupRefillCalibrate(null, null, sampleBuckets: 168, sampleRows: 1000, materializedRows: 10_000, materializedBytes: 10 * GiB);
+        Assert.Equal((168L, GiB), (shared.MaterializedBuckets, shared.MaterializedBytes));
+        var unanalyzed = TimescaleSupport.RebuiltRollupRefillCalibrate(null, null, sampleBuckets: 168, sampleRows: 1000, materializedRows: 0, materializedBytes: 10 * GiB);
+        Assert.Equal((168L, 10 * GiB), (unanalyzed.MaterializedBuckets, unanalyzed.MaterializedBytes));
+    }
+
+    /// <summary>The marker read the trend and the fleet summary ride on answers false on a store it cannot reach, so the disclosure never
+    /// fails the read: nothing listens on port 1.</summary>
+    [Fact]
+    public async Task ThePendingRead_OnAStoreItCannotReach_AnswersFalse()
+    {
+        await using var unreachable = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=refill;Timeout=5;Pooling=false");
+        Assert.False(await TimescaleSupport.RebuiltRollupRefillPendingAsync(unreachable, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, default));
     }
 
     [Fact]

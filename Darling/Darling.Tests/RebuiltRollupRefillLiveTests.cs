@@ -241,8 +241,9 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
-    /// <summary>The retried CALL after a 55P03 runs with under 5 s of a 12 s budget left and is cut while it waits. The 55P03 attempt and
-    /// the 5 s wait after it are the policy's, not the slice's, so the width stays at 6 and nothing warns.</summary>
+    /// <summary>The retried CALL after a 55P03 is cut while it waits, the pass's clock reading 8 s of a 12 s budget. The 55P03 attempt and
+    /// the 5 s wait after it (7 s at least) are the policy's, not the slice's, so the slice ran under a quarter of the budget, the width
+    /// stays at 6 and nothing warns. The clock is the test's, so how fast the host runs moves nothing.</summary>
     [Fact]
     public async Task ACutInTheRetryAfterAConcurrentRefresh_WithUnderFiveSecondsLeft_KeepsTheWidth()
     {
@@ -253,15 +254,15 @@ public sealed class RebuiltRollupRefillLiveTests
 
             var logger = new ListLogger();
             await CutAroundAConcurrentRefreshAsync(
-                connection, connectionString, logger, TimeSpan.FromSeconds(12), "2s", cutInTheRetry: true, cutAfter: TimeSpan.Zero);
+                connection, connectionString, logger, TimeSpan.FromSeconds(12), "2s", cutInTheRetry: true, cutAt: TimeSpan.FromSeconds(8));
             Assert.Null(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default));
             Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
             Assert.True(logger.Warnings.Count == 0, $"a cut in the retry after a 55P03 must not warn; warned: {string.Join(" | ", logger.Warnings)}");
         });
     }
 
-    /// <summary>A shutdown lands 1 s into the 5 s wait after a 55P03, past a quarter of the 8 s budget since the slice began. All of it was
-    /// the policy's time, so the width stays at 6.</summary>
+    /// <summary>A shutdown lands in the 5 s wait after a 55P03, the pass's clock reading 2.5 s, past a quarter of the 8 s budget since the
+    /// slice began. The 55P03 attempt alone is 2 s of it, the policy's time, so the width stays at 6. The clock is the test's.</summary>
     [Fact]
     public async Task AShutdownDuringTheWaitAfterAConcurrentRefresh_KeepsTheWidth()
     {
@@ -272,17 +273,79 @@ public sealed class RebuiltRollupRefillLiveTests
 
             var logger = new ListLogger();
             await CutAroundAConcurrentRefreshAsync(
-                connection, connectionString, logger, TimeSpan.FromSeconds(8), "2s", cutInTheRetry: false, cutAfter: TimeSpan.FromSeconds(1));
+                connection, connectionString, logger, TimeSpan.FromSeconds(8), "2s", cutInTheRetry: false, cutAt: TimeSpan.FromMilliseconds(2500));
             Assert.Null(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default));
             Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
             Assert.True(logger.Warnings.Count == 0, $"a shutdown during the wait after a 55P03 must not warn; warned: {string.Join(" | ", logger.Warnings)}");
         });
     }
 
-    /// <summary>The probe each pass runs reads no more rows over the hourly the refill filled than over the empty one the sweep
-    /// rebuilt: its plan, run, is counted row by row, not timed.</summary>
+    /// <summary>The first slice runs at once (the test's clock reads zero, so the width doubles from 6 to 12). The second meets a 55P03 with
+    /// a quarter of the budget and 4 s more left: the wait after it would leave the retry under a quarter of the budget to run, so it is
+    /// not started. The rollup defers on the 55P03 and keeps the width the pass learned, nothing is cut, and the clock is read twice for
+    /// the first slice and twice for the second (as it starts and at its one 55P03). The raw lock is held to the end.</summary>
     [Fact]
-    public async Task TheRefillProbe_ReadsNoMoreRowsOverTheFilledRollupThanOverTheEmptyOne()
+    public async Task A55P03WithUnderAQuarterOfTheBudgetAndOneWaitLeft_DefersTheRollup_WithoutWaiting_AtTheWidthItLearned()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var budget = TimeSpan.FromSeconds(40);
+            var stillAt = budget - (budget / 4) - TimeSpan.FromSeconds(4);
+            var reads = 0;
+            var slices = 0;
+            await using var blocker = new NpgsqlConnection(connectionString);
+            await blocker.OpenAsync();
+            NpgsqlTransaction? hold = null;
+            var logger = new ListLogger();
+            await ExecuteAsync(connection, "SET lock_timeout = '2s'");
+            try
+            {
+                var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, budget, default, new RebuiltRollupRefillWarnings(),
+                    clock: () =>
+                    {
+                        Interlocked.Increment(ref reads);
+                        return Volatile.Read(ref slices) < 2 ? TimeSpan.Zero : stillAt;
+                    },
+                    beforeSlice: (_, _, _) =>
+                    {
+                        if (Interlocked.Increment(ref slices) == 2)
+                        {
+                            hold = blocker.BeginTransaction();
+                            using var lockRaw = new NpgsqlCommand($"LOCK TABLE collect.{Raw} IN ACCESS EXCLUSIVE MODE", blocker, hold);
+                            lockRaw.ExecuteNonQuery();
+                        }
+                    });
+
+                Assert.Equal(1, summary.SlicesRun);
+                Assert.True(summary.Deferred >= 1, $"the 55P03 must defer the rollup; the pass deferred {summary.Deferred}");
+                Assert.True(reads == 4,
+                    $"the 55P03 wait must stop while a quarter of the budget and one wait are left: two reads for the first slice, one as the second starts and one at its 55P03; the clock was read {reads} time(s)");
+            }
+            finally
+            {
+                if (hold is not null)
+                {
+                    await hold.RollbackAsync();
+                }
+
+                await ExecuteAsync(connection, "RESET lock_timeout");
+            }
+
+            Assert.True(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default) is not null, "the first slice must have committed");
+            Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets * 2, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
+            Assert.True(logger.Warnings.Count == 0, $"a deferral on a 55P03 must not warn; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
+    /// <summary>The probe each pass runs reads no more rows over the hourly the refill filled than over the empty one the sweep rebuilt,
+    /// plus its fixed sample window (one row a bucket here): its plan, run, is counted row by row, not timed. Its calibration divides by
+    /// the distinct buckets of that window.</summary>
+    [Fact]
+    public async Task TheRefillProbe_ReadsAtMostItsSampleWindow_HoweverFullTheRollup()
     {
         await RunAsync(async (connection, _) =>
         {
@@ -294,12 +357,16 @@ public sealed class RebuiltRollupRefillLiveTests
             await RunPassesAsync(connection, TimescaleSupport.RebuiltRollupRefillSlicesPerPass);
             var buckets = (await DistinctAsync(connection, $"SELECT DISTINCT bucket FROM collect.{Dropped}")).Count;
             Assert.True(buckets >= RawHours - 1, $"the refill must fill the hourly before the probe is read again; it holds {buckets} bucket(s)");
+            var window = (long)(TimescaleSupport.RebuiltRollupRefillSampleWindow / target.BucketWidth);
+            Assert.True(buckets > window + 20, $"the hourly must hold more than the sample window for the bound to mean anything; it holds {buckets}");
             var filled = await ProbeRowsReadAsync(connection, target);
-            Assert.True(filled <= empty + 20,
-                $"the refill's probe must not read more rows as the rollup fills: {empty} over the empty hourly, {filled} over {buckets} buckets");
+            Assert.True(filled <= empty + window + 20,
+                $"the refill's probe must read at most its sample window more as the rollup fills: {empty} over the empty hourly, {filled} over {buckets} buckets, window {window}");
 
+            var inWindow = (await DistinctAsync(connection,
+                $"SELECT DISTINCT bucket FROM collect.{Dropped} WHERE bucket > (SELECT max(bucket) FROM collect.{Dropped}) - INTERVAL '{(int)TimescaleSupport.RebuiltRollupRefillSampleWindow.TotalDays} days'")).Count;
             var probe = await TimescaleSupport.RebuiltRollupRefillProbeAsync(connection, target, default);
-            Assert.True(probe.MaterializedBuckets >= buckets, $"the bucket span must count every bucket held; it counts {probe.MaterializedBuckets} of {buckets}");
+            Assert.True(probe.MaterializedBuckets == inWindow, $"the calibration must divide by the window's distinct buckets; it counts {probe.MaterializedBuckets} of {inWindow}");
         });
     }
 
@@ -353,6 +420,53 @@ public sealed class RebuiltRollupRefillLiveTests
             Assert.True(!sliced.Contains(Second), $"the second rollup must not run a slice past the first's remainder; slices ran for {string.Join(", ", sliced)}");
             Assert.True(logger.Warnings.Any(w => w.Contains(Second, StringComparison.Ordinal) && w.Contains("still have to write", StringComparison.Ordinal)),
                 $"the second rollup's refusal must name the first's remainder; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
+    /// <summary>A rollup refused for room writes nothing, so a later rollup that fits alone runs: the first preflight is answered with
+    /// one byte under what the first rollup needs, every later one with exactly what the second needs alone.</summary>
+    [Fact]
+    public async Task ARollupRefusedForRoom_AddsNothing_AndTheNextRollupThatFitsAloneRuns()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            /* The hourly alone: the pass is cut as the first rollup on it starts. */
+            using (var cut = new CancellationTokenSource())
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, cut.Token,
+                    beforeSlice: (view, _, _) =>
+                    {
+                        if (view != Dropped)
+                        {
+                            cut.Cancel();
+                        }
+                    }));
+            }
+
+            const string First = TimescaleSupport.QueryStoreStatsCorrectedHourlyView;
+            const string Second = TimescaleSupport.QueryStoreStatsCorrectedDailyView;
+            var first = await EstimateAsync(connection, First);
+            var second = await EstimateAsync(connection, Second);
+            var asks = 0;
+            var logger = new ListLogger();
+            var sliced = new List<string>();
+            await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
+                _ => Task.FromResult((++asks == 1 ? RollupBackfill.RequiredBytes(first) - 1 : RollupBackfill.RequiredBytes(second), (string?)null)),
+                Budget, default,
+                beforeSlice: (view, _, _) => sliced.Add(view));
+
+            Assert.True(!sliced.Contains(First), $"the first rollup must be refused for room; slices ran for {string.Join(", ", sliced)}");
+            Assert.True(logger.Warnings.Any(w => w.Contains(First, StringComparison.Ordinal) && w.Contains("is not refilled this pass", StringComparison.Ordinal)),
+                $"the first rollup's refusal must be said; warned: {string.Join(" | ", logger.Warnings)}");
+            Assert.True(sliced.Contains(Second),
+                $"a rollup refused for room adds nothing to the next one's preflight, so the second, which fits alone, must run; slices ran for {string.Join(", ", sliced)}; warned: {string.Join(" | ", logger.Warnings)}");
+            Assert.True(logger.Warnings.All(w => !w.Contains("still have to write", StringComparison.Ordinal)),
+                $"no refusal may count the remainder of a rollup that wrote nothing; warned: {string.Join(" | ", logger.Warnings)}");
         });
     }
 
@@ -494,10 +608,18 @@ public sealed class RebuiltRollupRefillLiveTests
 
             var logger = new ListLogger();
             var warnings = new RebuiltRollupRefillWarnings();
+            var hourlySlices = 0;
             for (var pass = 1; pass <= MaxPasses; pass++)
             {
                 var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
-                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings);
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings,
+                    afterSlice: (view, _, _) =>
+                    {
+                        if (view == Dropped)
+                        {
+                            hourlySlices++;
+                        }
+                    });
                 if (summary.MarkersLeft == 0)
                 {
                     break;
@@ -506,6 +628,9 @@ public sealed class RebuiltRollupRefillLiveTests
 
             var left = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default);
             Assert.True(left.Count == 0, $"the refill must step over the gap and finish inside {MaxPasses} passes; markers left: {string.Join(", ", left)}");
+
+            /* Ten days and one day of raw at up to a day a slice is under 20 slices. Walking the 60-day gap a day a slice would add 60. */
+            Assert.True(hourlySlices <= 30, $"the hourly's slices must not walk the gap: {hourlySlices} slice(s) for eleven days of raw");
             var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default);
             Assert.True(floor is DateTime reached && reached <= now.AddHours(-70 * 24), $"the hourly must reach the day seventy days back; its floor is {floor:O}");
             Assert.True(logger.Warnings.Any(w => w.Contains(Dropped, StringComparison.Ordinal) && w.Contains("steps over", StringComparison.Ordinal)),
@@ -639,12 +764,13 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
     }
 
     /// <summary>One pass of the dropped hourly's first slice under a raw lock its session gives up after <paramref name="lockTimeout"/>, so
-    /// the CALL answers 55P03 and the runner waits 5 s before it tries again. <paramref name="cutInTheRetry"/> cuts the pass once the
-    /// retried CALL waits (the retry runs with what is left of <paramref name="budget"/>), otherwise <paramref name="cutAfter"/> into the
-    /// wait after the first 55P03 (a shutdown mid-wait).</summary>
+    /// the CALL answers 55P03 and the runner waits 5 s before it tries again. The pass's clock is the test's: it reads zero until the cut,
+    /// then <paramref name="cutAt"/>, so the budget never runs out under a slow host. <paramref name="cutInTheRetry"/> cuts the pass once
+    /// the retried CALL waits, otherwise as soon as the first 55P03 is seen, inside the 5 s wait after it (a shutdown mid-wait).</summary>
     private static async Task CutAroundAConcurrentRefreshAsync(
-        NpgsqlConnection connection, string connectionString, ListLogger logger, TimeSpan budget, string lockTimeout, bool cutInTheRetry, TimeSpan cutAfter)
+        NpgsqlConnection connection, string connectionString, ListLogger logger, TimeSpan budget, string lockTimeout, bool cutInTheRetry, TimeSpan cutAt)
     {
+        var clockTicks = 0L;
         await using var blocker = new NpgsqlConnection(connectionString);
         await blocker.OpenAsync();
         await using var watcher = new NpgsqlConnection(connectionString);
@@ -659,6 +785,7 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
                 connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, budget, cut.Token, new RebuiltRollupRefillWarnings(),
+                clock: () => TimeSpan.FromTicks(Interlocked.Read(ref clockTicks)),
                 beforeSlice: (_, _, _) =>
                 {
                     slices++;
@@ -673,11 +800,8 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
                         {
                             await WaitForTheCallAsync(watcher, refillPid, waiting: true);
                         }
-                        else
-                        {
-                            await Task.Delay(cutAfter);
-                        }
 
+                        Interlocked.Exchange(ref clockTicks, cutAt.Ticks);
                         await cut.CancelAsync();
                     });
                 }));
