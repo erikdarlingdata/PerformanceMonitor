@@ -1221,6 +1221,7 @@ public sealed class DatabaseProtectionStoreLiveTests
 /// pointed at a session temp table, so a copy_only backup (which counts, #8771) and a backup older than the 60-day window can be put in front of the real
 /// query, which the fake-reader tests cannot reach.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class DatabaseProtectionLiveSqlTests
 {
     private static string? ConnectionString()

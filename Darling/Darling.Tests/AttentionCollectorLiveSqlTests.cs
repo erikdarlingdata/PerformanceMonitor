@@ -40,6 +40,7 @@ namespace Darling.Tests;
 /// drops nothing: it runs the collector's read-only batch against the existing shared session, and skips when there is none.</description></item>
 /// </list>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class AttentionCollectorLiveSqlTests
 {
     private static readonly DateTime Now = DateTime.UtcNow;

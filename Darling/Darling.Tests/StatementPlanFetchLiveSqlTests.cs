@@ -27,6 +27,7 @@ namespace Darling.Tests;
 /// <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it skips where the runner has no SQL Server. It creates nothing: the
 /// batches are selects over a system view, which leave plan cache entries and no object.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class StatementPlanFetchLiveSqlTests
 {
     private const string SkipReason =
