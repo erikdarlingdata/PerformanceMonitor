@@ -142,6 +142,30 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
+    /* #10370: the user-object net of one session row, in pages. Measured on SQL Server 2022 with 16 MB temp tables
+       dropped by one session (2048 data pages each):
+       - Windows (2019, 2022, 2025): user_objects_dealloc_page_count never credits deferred pages, so
+         alloc - dealloc - deferred is the pages still held. user_objects_deferred_dealloc_page_count counts one IAM
+         page per tempdb data file the dropped table spans (the alloc and dealloc counts leave IAM pages out), so
+         the net reads that many pages low per big drop (2022 with 8 files: 8 pages per drop, 2025: none).
+       - Linux (2019, 2022, 2025 images): user_objects_dealloc_page_count is credited a timing-dependent share of the
+         deferred pages as well (97% of them in a fast loop of 50 drops in one batch, 3% when each drop has its own
+         batch), and the deferred count has them too, so the net subtracts them twice and goes below zero (about
+         -538 MB on the nightly leg after 50 drops of 16 MB, -760 to -775 MB in a local run of its image). No formula over these three counters tells the credited share apart from
+         the immediate frees. The bounds that do hold are max(0, alloc - dealloc - deferred) <= pages kept <=
+         alloc - dealloc, so the net is clamped at zero: a negative hold is never true. The figure is a lower bound of
+         the pages the session keeps, never above them: low by up to the pages the session churned through deferred
+         drops on Linux, and by (data files the table spans x big drops) on Windows. The clamp is on the user-object
+         net alone, so the internal-object and task terms keep their sign. The fallback without the deferred column
+         is the plain alloc - dealloc and is not clamped. */
+    internal const string UserObjectsNetWithDeferred = @"CASE
+                              WHEN ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count < 0
+                              THEN 0
+                              ELSE ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count
+                          END";
+
+    private const string UserObjectsNetWithoutDeferred = "(ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count)";
+
     private const string TopSessionQueryTemplate = @"WITH held AS
           (
               SELECT
@@ -152,7 +176,7 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
                   SELECT
                       ssu.session_id,
                       page_count =
-                          (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count__DEFERRED_DEALLOC_TERM__)
+                          __USER_OBJECTS_NET__
                           + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
                   FROM sys.dm_db_session_space_usage AS ssu
 
@@ -211,11 +235,18 @@ OPTION(RECOMPILE);
    per session_id attributes active-request tempdb holds (such as running queries, sorts, or temp tables created inside
    an active batch) as well as completed-task session holds.
    Subtracting user_objects_deferred_dealloc_page_count accounts for dropped > 8 MB temp tables whose deallocation was
-   deferred to a background task: SQL Server never folds those pages back into user_objects_dealloc_page_count, so
-   without subtracting it a session that dropped a large temp table would read as permanently holding those pages.
+   deferred to a background task: on Windows SQL Server does not fold those pages back into
+   user_objects_dealloc_page_count, so without subtracting it a session that dropped a large temp table would read as
+   permanently holding those pages.
+   #10370, measured: on Windows the deferred count also carries one IAM page per tempdb data file the dropped table
+   spans, so the user-object net reads up to that many pages low per big drop. On Linux user_objects_dealloc_page_count
+   is credited a timing-dependent share of the deferred pages too, so the net can go below zero. The user-object net
+   is therefore clamped at zero (see UserObjectsNetWithDeferred) and reads as a lower bound of what the session keeps,
+   never above it; no formula over these counters is exact on Linux.
    SQL Server DMV limitation: sys.dm_db_task_space_usage has no deferred-dealloc column, so deferred drops inside an
    in-flight batch (including a loop that repeatedly creates and drops > 8 MB temp tables within one task) remain
-   counted in task space until the task completes and rolls into sys.dm_db_session_space_usage. We deliberately do not
+   counted in task space until the task completes and rolls into sys.dm_db_session_space_usage, even after the
+   background task has freed them (#10370). We deliberately do not
    cap per-session MB against dm_db_file_space_usage here because the two DMVs are separate snapshots and capping would
    mask real attribution rather than fix the missing task-level column.
    The TRY/CATCH + sp_executesql falls back to the non-deferred formula only on error 207 (invalid column name on older
@@ -340,11 +371,11 @@ SELECT /* PerformanceMonitorLite */
     holder_log_bytes_reserved = @holder_log_bytes_reserved;
 ".Replace(
         "__TOP_SESSION_WITH_DEFERRED__",
-        TopSessionQueryTemplate.Replace("__DEFERRED_DEALLOC_TERM__", " - ssu.user_objects_deferred_dealloc_page_count", StringComparison.Ordinal),
+        TopSessionQueryTemplate.Replace("__USER_OBJECTS_NET__", UserObjectsNetWithDeferred, StringComparison.Ordinal),
         StringComparison.Ordinal)
      .Replace(
         "__TOP_SESSION_WITHOUT_DEFERRED__",
-        TopSessionQueryTemplate.Replace("__DEFERRED_DEALLOC_TERM__", string.Empty, StringComparison.Ordinal),
+        TopSessionQueryTemplate.Replace("__USER_OBJECTS_NET__", UserObjectsNetWithoutDeferred, StringComparison.Ordinal),
         StringComparison.Ordinal)
      .Replace(
         "__LOG_HOLDER_MIN_USED_PERCENT__",
