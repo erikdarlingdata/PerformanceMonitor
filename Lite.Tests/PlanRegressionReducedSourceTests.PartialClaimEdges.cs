@@ -53,7 +53,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         }
     }
 
-    private async Task<DuckDbInitializer> ClaimEdgesStoreAsync(IReadOnlyList<string> openIntervalTwins, IReadOnlyList<string> claimedIntervalTwins)
+    internal async Task<DuckDbInitializer> ClaimEdgesStoreAsync(IReadOnlyList<string> openIntervalTwins, IReadOnlyList<string> claimedIntervalTwins)
     {
         var store = await NewStoreAsync();
         var rows = new List<Row>();
@@ -65,7 +65,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         return store;
     }
 
-    private static IReadOnlyList<QueryStoreReducedSource.Window> BothWindows()
+    internal static IReadOnlyList<QueryStoreReducedSource.Window> BothWindows()
     {
         var first = Scan(Now.AddHours(-2));
         var second = Scan(Now);

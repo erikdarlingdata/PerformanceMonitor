@@ -21,8 +21,8 @@ namespace Lite.Tests;
 /// </summary>
 public sealed partial class PlanRegressionReducedSourceTests : IDisposable
 {
-    private const int ServerId = 9994;
-    private const string Table = "query_store_stats";
+    internal const int ServerId = 9994;
+    internal const string Table = "query_store_stats";
     private static readonly DateTime Now = Whole(DateTime.UtcNow);
     private static readonly DateTime Old = Now.AddDays(-5);
     private static readonly DateTime Recent = Now.AddHours(-1);
