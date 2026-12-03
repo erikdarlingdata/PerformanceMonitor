@@ -152,7 +152,34 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             await ExecuteAsync(connection, "DELETE FROM collect.collector_state WHERE collector_name = '" + TimescaleSupport.QueryStoreDailyCopyOwner + "'");
             await FreezeAsync(connection, rawFloor.Date, now);
             var dflt = await MeasureAsync(connection);
-            Assert.Fail($"COST reaching: {reaching}  default: {dflt}");
+
+            var source = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"))!;
+            var pid = (int)(await ScalarAsync(connection, "SELECT pg_backend_pid()"))!;
+            using var backend = System.Diagnostics.Process.GetProcessById(pid);
+            var reads = new List<string>();
+            foreach (var oldRead in new[] { true, false, true, false })
+            {
+                backend.Refresh();
+                var cpu0 = backend.TotalProcessorTime;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (var i = 0; i < 200; i++)
+                {
+                    if (oldRead)
+                    {
+                        Assert.NotNull(await TimescaleSupport.ReadQueryStoreDailyCopyMarkerAsync(connection, default));
+                    }
+                    else
+                    {
+                        Assert.NotNull(await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, source, default));
+                    }
+                }
+
+                clock.Stop();
+                backend.Refresh();
+                reads.Add($"{(oldRead ? "old" : "new")} {clock.Elapsed.TotalMilliseconds / 200:F2}ms/{(backend.TotalProcessorTime - cpu0).TotalMilliseconds / 200:F2}cpu");
+            }
+
+            Assert.Fail($"COST reaching: {reaching}  default: {dflt}  per-slice reads: {string.Join(" ", reads)}");
         });
     }
 

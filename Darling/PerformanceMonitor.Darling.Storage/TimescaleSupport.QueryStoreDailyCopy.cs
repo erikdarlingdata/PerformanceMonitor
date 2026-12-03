@@ -275,9 +275,9 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         }
 
         if (fromUtc >= marker.Floor || !marker.IsDone
-            || await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) != false
             || await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) is not DateTime raw
             || raw >= marker.Floor
+            || await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) != false
             || await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime source)
         {
             return marker.Floor;
