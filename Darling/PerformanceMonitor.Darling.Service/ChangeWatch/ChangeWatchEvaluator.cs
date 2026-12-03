@@ -590,6 +590,22 @@ HAVING sum(delta_execution_count) > 0";
         }
 
         await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
+
+        /* #10253: a restart inside the windows this watch compares splits them across two instances, the old one with a warm plan cache and the new one with an
+           empty one, and a cold cache moves durations by itself. Nothing is compared across it, so every measure is recorded as not measured. */
+        var (restartInWindows, weekBreak) = await RestartsInComparedSpansAsync(connection, watch, weekStart, weekEnd, beforeStart, afterEnd, cancellationToken);
+        if (restartInWindows is { } restart)
+        {
+            return NotComparedAcrossRestart(watch, restart);
+        }
+
+        /* #10253: the week-earlier window is on another instance or other capacity when the instance restarted inside it, or was resized after it began and before
+           the hour before. Every measure that would be compared with it is then not measured against it, and the week-earlier window is not read. The week-earlier
+           window is what keeps the daily load curve from firing a measure (a measure moves only when it moved against the hour before AND against the week
+           earlier), so a measure that moved against the hour before alone is recorded with its before-hour numbers and is not counted as moved: leaving the week
+           out must not loosen the verdict. A plain restart between the week-earlier window and the hour before leaves that comparison as it is. */
+        var weekBroken = weekBreak is not null;
+        var weekQueriesCompared = false;
         var measures = new List<ChangeWatchMeasure>();
         var notMeasured = new List<ChangeWatchNotMeasured>();
         var notes = new List<string>();
@@ -598,16 +614,28 @@ HAVING sum(delta_execution_count) > 0";
         /* Total wait time per second, over the time the wait collector actually covered in each window. */
         var waitAfter = await ReadRateAsync(connection, WaitSql, watch.ServerId, afterStart, afterEnd, cancellationToken);
         var waitBefore = await ReadRateAsync(connection, WaitSql, watch.ServerId, beforeStart, afterStart, cancellationToken);
-        var waitWeek = await ReadRateAsync(connection, WaitSql, watch.ServerId, weekStart, weekEnd, cancellationToken);
-        hadData |= AddRateMeasure("total_wait_ms_per_second", "ms/s", waitAfter, afterSeconds, waitBefore, beforeSeconds, waitWeek, afterSeconds,
+        var waitWeek = weekBroken ? default : await ReadRateAsync(connection, WaitSql, watch.ServerId, weekStart, weekEnd, cancellationToken);
+        var waitMeasured = AddRateMeasure("total_wait_ms_per_second", "ms/s", waitAfter, afterSeconds, waitBefore, beforeSeconds, waitWeek, afterSeconds,
             WaitMoved, window => $"the wait_stats collector stored no rows for this target in the {window} window", measures, notMeasured, notes);
+        hadData |= waitMeasured;
+        if (waitMeasured && weekBreak is { } waitBreak)
+        {
+            measures[^1] = measures[^1] with { Moved = false };
+            notMeasured.Add(WeekEarlierNotMeasured("total_wait_ms_per_second", waitBreak));
+        }
 
         /* Average CPU. */
         var cpuAfter = await ReadRateAsync(connection, CpuSql, watch.ServerId, afterStart, afterEnd, cancellationToken);
         var cpuBefore = await ReadRateAsync(connection, CpuSql, watch.ServerId, beforeStart, afterStart, cancellationToken);
-        var cpuWeek = await ReadRateAsync(connection, CpuSql, watch.ServerId, weekStart, weekEnd, cancellationToken);
-        hadData |= AddRateMeasure("avg_cpu_percent", "%", cpuAfter, afterSeconds, cpuBefore, beforeSeconds, cpuWeek, afterSeconds,
+        var cpuWeek = weekBroken ? default : await ReadRateAsync(connection, CpuSql, watch.ServerId, weekStart, weekEnd, cancellationToken);
+        var cpuMeasured = AddRateMeasure("avg_cpu_percent", "%", cpuAfter, afterSeconds, cpuBefore, beforeSeconds, cpuWeek, afterSeconds,
             CpuMoved, window => $"the cpu_utilization_stats collector stored no samples for this target in the {window} window", measures, notMeasured, notes);
+        hadData |= cpuMeasured;
+        if (cpuMeasured && weekBreak is { } cpuBreak)
+        {
+            measures[^1] = measures[^1] with { Moved = false };
+            notMeasured.Add(WeekEarlierNotMeasured("avg_cpu_percent", cpuBreak));
+        }
 
         /* Query duration. A watch of plan or Query Store hint changes alone measures THAT query (Query Store's own runtime intervals, the source the duration
            trend reads, keyed by database and query_id); where Query Store has no usable intervals for it, the top 20 by total duration
@@ -660,7 +688,10 @@ HAVING sum(delta_execution_count) > 0";
                         continue;
                     }
 
-                    var queryWeek = await ReadQueryStoreAsync(connection, watch.ServerId, database, queryId, weekStart, weekEnd, false, cancellationToken);
+                    weekQueriesCompared = true;
+                    var queryWeek = weekBroken
+                        ? (Executions: 0L, ElapsedUs: 0d, Intervals: 0L)
+                        : await ReadQueryStoreAsync(connection, watch.ServerId, database, queryId, weekStart, weekEnd, false, cancellationToken);
                     var queryBeforeAvg = queryBefore.ElapsedUs / queryBefore.Executions;
                     var queryAfterAvg = queryAfter.ElapsedUs / queryAfter.Executions;
                     double? queryWeekAvg = queryWeek.Executions >= MinExecutions ? queryWeek.ElapsedUs / queryWeek.Executions : null;
@@ -677,7 +708,7 @@ HAVING sum(delta_execution_count) > 0";
                         if (moved)
                         {
                             measures.Add(new ChangeWatchMeasure(measureName, "ms", queryBeforeAvg / 1000, queryAfterAvg / 1000,
-                                queryWeekAvg / 1000, true, mixNote is null ? where : where + "; " + mixNote));
+                                queryWeekAvg / 1000, !weekBroken, mixNote is null ? where : where + "; " + mixNote));
                         }
                         else
                         {
@@ -708,7 +739,9 @@ HAVING sum(delta_execution_count) > 0";
                hash's other databases): no row cap there, the hashes bound the read and a pair outside the top list is never looked up. */
             var hashes = afterQueries.Keys.Select(k => k.QueryHash).Distinct(StringComparer.Ordinal).ToArray();
             var beforeQueries = await ReadQueriesAsync(connection, watch.ServerId, beforeStart, afterStart, hashes, scope, int.MaxValue, excluded, cancellationToken);
-            var weekQueries = await ReadQueriesAsync(connection, watch.ServerId, weekStart, weekEnd, hashes, scope, int.MaxValue, excluded, cancellationToken);
+            var weekQueries = weekBroken
+                ? new Dictionary<PlanCacheQueryKey, (long Executions, double ElapsedUs)>()
+                : await ReadQueriesAsync(connection, watch.ServerId, weekStart, weekEnd, hashes, scope, int.MaxValue, excluded, cancellationToken);
             var missingBefore = 0;
             var belowFloor = 0;
             foreach (var (key, after) in afterQueries)
@@ -727,6 +760,7 @@ HAVING sum(delta_execution_count) > 0";
                     continue;
                 }
 
+                weekQueriesCompared = true;
                 var beforeAvg = before.ElapsedUs / before.Executions;
                 var afterAvg = after.ElapsedUs / after.Executions;
                 double? weekAvg = weekQueries.TryGetValue(key, out var week) && week.Executions >= MinExecutions ? week.ElapsedUs / week.Executions : null;
@@ -743,7 +777,7 @@ HAVING sum(delta_execution_count) > 0";
                     if (moved)
                     {
                         measures.Add(new ChangeWatchMeasure(key.MeasureName, "ms", beforeAvg / 1000, afterAvg / 1000,
-                            weekAvg / 1000, true, mixNote is null ? where : where + "; " + mixNote));
+                            weekAvg / 1000, !weekBroken, mixNote is null ? where : where + "; " + mixNote));
                     }
                     else
                     {
@@ -764,8 +798,273 @@ HAVING sum(delta_execution_count) > 0";
             notes.Add(BelowFloorNote(belowAddedFloor));
         }
 
+        /* moved_no_request also closes a watch of only instance resizes (nothing in it can open a request), and a reader told apart from a moved measure with no
+           route reads this line in result_detail.notes. */
+        if (watch.Changes.Count > 0 && watch.Changes.All(c => ChangeWatchRestarts.IsInstanceEvent(c.Kind)) && measures.Any(m => m.Moved))
+        {
+            notes.Add(ResizeOnlyNote);
+        }
+
+        /* One entry for the duration measures, as they are one family: the week-earlier half is named once, and only when some query was compared with the hour before. */
+        if (weekQueriesCompared && weekBreak is { } queryBreak)
+        {
+            notMeasured.Add(WeekEarlierNotMeasured("query_avg_duration_ms", queryBreak));
+        }
+
         return Complete(watch, measures, hadData, notes, notMeasured);
     }
+
+    /// <summary>
+    /// #10253: the instance events of the target that spoil a comparison, from the watch's own restart changes and the <c>server_properties</c> snapshots, so a
+    /// restart that an earlier watch recorded, or that this watch has no change for, still counts. <c>InWindows</c> is the earliest restart after the before
+    /// window's start and no later than the after window's end: the hour before and the hour after are on two instances, or one of them is split. <c>WeekEarlier</c>
+    /// is the earliest event that leaves the week-earlier window on another instance or other capacity, or null: a restart after that window began and no later than
+    /// its end (the window is split across two instances), a resize after it began and no later than the hour before (a restart that moved memory or cores, or a
+    /// hot add), and nothing else. A plain restart between the week-earlier window and the hour before leaves that comparison as it is, and an event at or before
+    /// the window's start leaves it wholly on the new instance.
+    /// </summary>
+    internal async Task<(DateTime? InWindows, WeekEarlierBreak? WeekEarlier)> RestartsInComparedSpansAsync(
+        NpgsqlConnection connection, ChangeWatchRow watch, DateTime weekStart, DateTime weekEnd, DateTime beforeStart, DateTime afterEnd,
+        CancellationToken cancellationToken)
+    {
+        var times = watch.Changes.Where(c => string.Equals(c.Kind, ChangeWatchRestarts.Kind, StringComparison.Ordinal)).Select(c => c.ChangeTimeUtc).ToList();
+        var breaks = new List<WeekEarlierBreak>();
+        /* A restart in the window is shown by a snapshot taken at or after it, so the read reaches a day past the window's end. */
+        var (restarts, resizes) = await ReadRestartsAsync(connection, watch, weekStart, afterEnd.AddDays(1), cancellationToken);
+        foreach (var restart in restarts)
+        {
+            var at = DateTime.SpecifyKind(restart.DatedUtc, DateTimeKind.Utc);
+            times.Add(at);
+            if (at > weekStart && at <= weekEnd)
+            {
+                breaks.Add(new WeekEarlierBreak(at, $"restarted at {ChangeWatchRestart.Minute(at)} UTC, inside the week-earlier window, so that window ran on two instances"));
+            }
+            else if (at > weekEnd && at <= beforeStart && restart.Resized is { } resized)
+            {
+                breaks.Add(new WeekEarlierBreak(at, $"restarted at {ChangeWatchRestart.Minute(at)} UTC and was resized ({resized}) after the week-earlier window, so that window ran on other capacity"));
+            }
+        }
+
+        foreach (var resize in resizes.Where(r => r.SeenUtc > weekStart && r.SeenUtc <= beforeStart))
+        {
+            var at = DateTime.SpecifyKind(resize.SeenUtc, DateTimeKind.Utc);
+            var what = ChangeWatchRestart.ResizeText(resize.MemoryBeforeMb, resize.MemoryAfterMb, resize.CoresBefore, resize.CoresAfter);
+            breaks.Add(new WeekEarlierBreak(at, $"was resized without a restart ({what}) at {ChangeWatchRestart.Minute(at)} UTC, after the week-earlier window began, so that window ran on other capacity"));
+        }
+
+        return (times.Where(t => t > beforeStart && t <= afterEnd).Select(t => (DateTime?)t).Min(), breaks.OrderBy(b => b.AtUtc).FirstOrDefault());
+    }
+
+    /// <summary>
+    /// #10253: the target's restarts and resizes from its <c>server_properties</c> snapshots, for the evaluator. A read that fails is not caught here: the evaluation
+    /// fails with it, and the watch stays claimed for the attempt and stale-claim retry every failed evaluation gets (<see cref="ChangeWatchPass.EvaluateDueAsync"/>).
+    /// Reading no restarts instead would close the watch on a comparison across a restart it never saw.
+    /// </summary>
+    private Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadRestartsAsync(
+        NpgsqlConnection connection, ChangeWatchRow watch, DateTime after, DateTime upTo, CancellationToken cancellationToken) =>
+        RestartReader is { } reader
+            ? reader(watch.ServerId, after, upTo, cancellationToken)
+            : ChangeWatchRestarts.ReadBothAsync(connection, watch.ServerId, after, upTo, _commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>A test seam: the read of the restarts and resizes (server id, after, up to). Null reads the <c>server_properties</c> snapshots.</summary>
+    internal Func<int, DateTime, DateTime, CancellationToken, Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)>>? RestartReader { get; set; }
+
+    /// <summary>#10253: the line a watch of only instance resizes carries when a measure moved, so its <c>moved_no_request</c> reads as "nothing here can open a request", not as "no route matched".</summary>
+    internal const string ResizeOnlyNote = "every change in this watch is an instance resize with no restart (memory or cores moved), which is recorded and measured and opens no request, so moved_no_request here does not mean investigations are off or no agent route matched";
+
+    /// <summary>#10253: the event that leaves a watch's week-earlier window on another instance or other capacity, as the words that follow "the SQL Server instance".</summary>
+    internal sealed record WeekEarlierBreak(DateTime AtUtc, string What);
+
+    /// <summary>
+    /// #10253: the result of a watch whose compared windows hold a restart. Each measure is listed under not-measured with the restart as the reason and nothing is
+    /// read or compared, so no measure moved, the watch had no data and it opens no request.
+    /// </summary>
+    internal static ChangeWatchEvaluation NotComparedAcrossRestart(ChangeWatchRow watch, DateTime restartUtc) =>
+        NothingMeasured(watch, $"the SQL Server instance restarted at {ChangeWatchRestart.Minute(restartUtc)} UTC, inside the windows this watch compares, and a restart empties the plan cache, so the numbers from before and after it are not compared");
+
+    /// <summary>
+    /// #10253: the result of a watch whose window ended with nobody having read the instance's start time since. It is the result of a restart in the compared
+    /// windows with another reason: every measure is not measured, nothing is read or compared, the watch had no data and it opens no request.
+    /// </summary>
+    internal static ChangeWatchEvaluation NotCheckedAfterWindow(ChangeWatchRow watch, string reason) => NothingMeasured(watch, reason);
+
+    private static ChangeWatchEvaluation NothingMeasured(ChangeWatchRow watch, string reason)
+    {
+        var notMeasured = new List<ChangeWatchNotMeasured>
+        {
+            new("total_wait_ms_per_second", reason),
+            new("avg_cpu_percent", reason),
+            new("query_avg_duration_ms", reason),
+        };
+        return Complete(watch, [], false, [], notMeasured);
+    }
+
+    /// <summary>
+    /// #10253: how far the check of the instance's start time has got for a watch whose window has ended. <c>Checked</c>: something read the start time at or after
+    /// the window's end (or there is no start time to read, or the watch already holds the restart), so the evaluation compares what the snapshots show.
+    /// <c>Waiting</c>: nothing has and the bound (<see cref="ChangeWatchEvaluator.StartTimeBoundAsync"/>) has not passed since the window's end, so the watch stays open for the next
+    /// pass. <c>Unchecked</c>: nothing has and the bound has passed, so no measure is compared across a span nobody looked at.
+    /// </summary>
+    internal enum StartTimeReadiness { Checked, Waiting, Unchecked }
+
+    /// <summary>The readiness of one watch and, for <see cref="StartTimeReadiness.Unchecked"/>, the reason each measure is recorded as not measured with.</summary>
+    internal sealed record StartTimeCheck(StartTimeReadiness Readiness, string? Reason = null);
+
+    /* $1 server_id. The newest snapshot that holds a start time, or NULL when the server has none. A snapshot from a wrong clock (the rule every read of the
+       snapshots shares, ChangeWatchRestarts.PlausibleStartSql) is not evidence the start time was read: the restart reads leave it out, so a restart whose first
+       snapshot it is would be evaluated across unseen. */
+    private static readonly string NewestSnapshotSql =
+        "SELECT max(p.collection_time) FROM server_properties AS p WHERE p.server_id = $1 AND p.sqlserver_start_time IS NOT NULL AND " + ChangeWatchRestarts.PlausibleStartSql("p");
+
+    /* $1 server_id, $2 the newest snapshot's capture time (NewestSnapshotSql). The snapshots after it that the SQL rule leaves out. The SQL rule reads the start through
+       the offset of the capture, so after a fall-back the first snapshot of an instance that started in the repeated hour reads as ahead of its capture and is left out,
+       while the exact rule (ChangeWatchRestarts.StartsAfterCapture, through the zone) keeps it: such a snapshot is a move with no snapshot the restart reads can see. */
+    private static readonly string DroppedSnapshotsSql =
+        "SELECT p.collection_time, p.sqlserver_start_time, p.utc_offset_minutes, p.time_zone_id FROM server_properties AS p\n"
+        + "WHERE p.server_id = $1 AND p.sqlserver_start_time IS NOT NULL AND p.collection_time > $2 AND NOT (" + ChangeWatchRestarts.PlausibleStartSql("p") + ")";
+
+    /* The collectors that read the instance's start time on every run (ServerEpoch.ObserveInstance is called from these two and from nothing else on SQL Server). */
+    private static readonly string StartTimeCollectors =
+        "('" + PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name + "', '" + PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name + "')";
+
+    /* $1 server_id, $2 the earliest log time read, $3 the window's end, $4 the newest snapshot's capture time. One row, from the successful runs of those two
+       collectors, the only runs that say anything about the start time. Column 1: whether a run STARTED at or after the window's end (a run is logged when it ends,
+       so collection_time is its end and duration_ms gives its start; EXISTS stops at the first one). Column 2: the notes of the runs logged after the newest snapshot
+       that carry identity_epoch_changes=, a run that saw the start time move, whose count the caller reads (a note that only names the measurement is not one). A
+       watch overdue by an outage reads one row, not every run. */
+    private static readonly string StartTimeRunsSql =
+        "SELECT EXISTS (SELECT 1 FROM collection_log\n"
+        + "             WHERE server_id = $1 AND status = 'SUCCESS' AND collector_name IN " + StartTimeCollectors + "\n"
+        + "               AND collection_time >= $3 AND collection_time - coalesce(duration_ms, 0) * interval '1 millisecond' >= $3),\n"
+        + "       ARRAY(SELECT error_message FROM collection_log\n"
+        + "             WHERE server_id = $1 AND status = 'SUCCESS' AND collector_name IN " + StartTimeCollectors + "\n"
+        + "               AND collection_time >= $2 AND collection_time > $4\n"
+        + "               AND strpos(error_message, '" + PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement + "=') > 0)";
+
+    /// <summary>
+    /// #10253: the longest a watch waits for the instance's start time to be read after its window ended, and how far before the window's end the runs are read:
+    /// <see cref="StartTimeBound"/> over this server's schedule rows. A schedule read that fails fails the check (it is read with <c>throwOnFailure</c>): reading the
+    /// shipped schedules in its place would close a watch on a slow schedule as not checked after the shipped 30 minutes, on a fault that says nothing about the
+    /// server. The pass counts the fault as an attempt (<see cref="ChangeWatchPass.EvaluateDueAsync"/>).
+    /// </summary>
+    internal async Task<TimeSpan> StartTimeBoundAsync(int serverId, CancellationToken cancellationToken) =>
+        StartTimeBound(serverId, await Mcp.DarlingDataReader.ReadScheduleOverridesAsync(_dataSource, serverId, cancellationToken, throwOnFailure: true));
+
+    /// <summary>
+    /// #10253: the capture gap limit (<see cref="ChangeWatchPass.CaptureGapLimit"/>, 30 minutes at the shipped one-minute schedule and longer for a slower one, so a
+    /// healthy collector whose next run is still to come is waited for) of the slower of the two collectors that read the start time on every run, each resolved on this
+    /// server the way the worker resolves it (<see cref="StoreConfigProvider.ResolveSchedule"/>), and at most <see cref="ChangeWatchPass.StartTimeMaxWait"/>, the detect
+    /// look-back less the mark slack, so a change made just after the window is still readable when the watch closes. A collector the server has switched off never runs, so
+    /// its schedule says nothing about when the next run comes and is left out; with both off the bound is the 30-minute floor.
+    /// </summary>
+    internal static TimeSpan StartTimeBound(int serverId, IReadOnlyList<ScheduleOverride> overrides)
+    {
+        var slowestMinutes = 0;
+        foreach (var collector in new[] { PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name, PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name })
+        {
+            var schedule = StoreConfigProvider.ResolveSchedule(collector, serverId, overrides);
+            if (schedule.Enabled)
+            {
+                slowestMinutes = Math.Max(slowestMinutes, PerformanceMonitor.Collectors.CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes));
+            }
+        }
+
+        var bound = slowestMinutes == 0 ? ChangeWatchPass.MinimumCaptureGap : ChangeWatchPass.CaptureGapLimit(slowestMinutes);
+        return bound < ChangeWatchPass.StartTimeMaxWait ? bound : ChangeWatchPass.StartTimeMaxWait;
+    }
+
+    /// <summary>
+    /// #10253: whether the instance's start time has been read since the watch's window ended. A restart in the last collector interval of the window reaches
+    /// <c>server_properties</c> only after a collector run sees the start time move and the next sweep takes the snapshot, so a watch judged at the window's end could
+    /// compare across a restart nobody had recorded yet. <c>server_properties</c> is an on-load collector with a daily recapture, so waiting for a snapshot at the
+    /// window's end would stall every quiet server: the evidence is a regular run instead. The start time is checked when (1) the server has no snapshot with a start
+    /// time (no restart exists to find), or (2) a snapshot at or after the window's end exists (it shows every restart before it), or (3) a successful run of a
+    /// collector that reads the start time STARTED at or after the window's end and no run since the newest snapshot saw the start time move
+    /// (<c>identity_epoch_changes=</c>), as the run that saw the move re-arms the snapshot, which lands on the next sweep. A snapshot after the newest one that the SQL rule
+    /// leaves out and the exact rule keeps (a start in the repeated hour of a fall-back, <see cref="ChangeWatchRestarts.PlausibleStartSql"/>) is such a move too, as the
+    /// restart reads cannot see it. A watch that already holds a restart in the
+    /// windows it compares is checked, as its result is the restart. Otherwise the watch waits, until <see cref="StartTimeBoundAsync"/> (the silence of a collector
+    /// that is still healthy, from its own schedule) has passed since the window's end, and then it is unchecked. A read that fails (the snapshots, the schedules or the
+    /// runs) is not caught here and never reads as checked: the pass claims the watch and counts the attempt (<see cref="ChangeWatchPass.EvaluateDueAsync"/>), so it is
+    /// tried again once the claim is stale and closes as failed at <see cref="ChangeWatchStore.MaxAttempts"/>, and no verdict is given on a span nobody looked at.
+    /// Run before the watch is claimed, so a wait is never an attempt.
+    /// </summary>
+    internal async Task<StartTimeCheck> CheckStartTimeAfterWindowAsync(ChangeWatchRow watch, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(watch);
+        var end = DateTime.SpecifyKind(watch.WindowEndsUtc, DateTimeKind.Utc);
+        var beforeStart = watch.FirstChangeUtc - ChangeWatchStore.Window;
+        if (watch.Changes.Any(c => string.Equals(c.Kind, ChangeWatchRestarts.Kind, StringComparison.Ordinal) && c.ChangeTimeUtc > beforeStart && c.ChangeTimeUtc <= end))
+        {
+            return new StartTimeCheck(StartTimeReadiness.Checked);
+        }
+
+        await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
+        DateTime? newest;
+        await using (var snapshot = new NpgsqlCommand(NewestSnapshotSql, connection) { CommandTimeout = _commandTimeoutSeconds })
+        {
+            snapshot.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
+            newest = await snapshot.ExecuteScalarAsync(cancellationToken) is DateTime seen ? DateTime.SpecifyKind(seen, DateTimeKind.Utc) : null;
+        }
+
+        if (newest is not { } latest || latest >= end)
+        {
+            return new StartTimeCheck(StartTimeReadiness.Checked);
+        }
+
+        var bound = await StartTimeBoundAsync(watch.ServerId, cancellationToken);
+        bool ranAfter;
+        bool moveWithoutSnapshot;
+        await using (var runs = new NpgsqlCommand(StartTimeRunsSql, connection) { CommandTimeout = _commandTimeoutSeconds })
+        {
+            runs.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
+            runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end - bound) });
+            runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end) });
+            runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(latest) });
+            await using var reader = await runs.ExecuteReaderAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            ranAfter = reader.GetBoolean(0);
+            moveWithoutSnapshot = reader.GetFieldValue<string[]>(1).Any(note =>
+                PerformanceMonitor.Collectors.CollectorMeasurementNote.TryReadCount(note, PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement, out var moves) && moves > 0);
+        }
+
+        if (!moveWithoutSnapshot)
+        {
+            await using var dropped = new NpgsqlCommand(DroppedSnapshotsSql, connection) { CommandTimeout = _commandTimeoutSeconds };
+            dropped.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
+            dropped.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(latest) });
+            await using var reader = await dropped.ExecuteReaderAsync(cancellationToken);
+            while (!moveWithoutSnapshot && await reader.ReadAsync(cancellationToken))
+            {
+                var row = new ChangeWatchRestarts.Snapshot(
+                    reader.GetDateTime(0), reader.GetDateTime(1), null, null, reader.IsDBNull(2) ? null : reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetString(3));
+                moveWithoutSnapshot = !ChangeWatchRestarts.StartsAfterCapture(row);
+            }
+        }
+
+        if (ranAfter && !moveWithoutSnapshot)
+        {
+            return new StartTimeCheck(StartTimeReadiness.Checked);
+        }
+
+        if (nowUtc <= end + bound)
+        {
+            return new StartTimeCheck(StartTimeReadiness.Waiting);
+        }
+
+        var seenAt = ChangeWatchRestart.Minute(end);
+        return new StartTimeCheck(StartTimeReadiness.Unchecked, ranAfter
+            ? $"a collector run saw the instance's start time move and no server_properties snapshot followed it (none at or after {seenAt} UTC), so a restart in the last stretch of the window could not be ruled out and the numbers are not compared"
+            : $"the instance's start time was not checked after the window ended (no collector run and no server_properties snapshot at or after {seenAt} UTC), so a restart in the last stretch of the window could not be ruled out and the numbers are not compared");
+    }
+
+    /// <summary>
+    /// #10253: the week-earlier comparison of one measure, not measured because the instance changed under that window. The measure keeps its numbers against the
+    /// hour before and is not counted as moved on them alone, because the week-earlier window is what keeps the daily load curve from firing a measure.
+    /// </summary>
+    internal static ChangeWatchNotMeasured WeekEarlierNotMeasured(string measure, WeekEarlierBreak change) =>
+        new($"{measure} (week earlier)",
+            $"the SQL Server instance {change.What}, so the numbers from a week earlier are not compared with the after window, and the measure is not counted as moved on the hour before alone");
 
     /// <summary>The queries of the top list that could not be compared, one entry per engine pass (#6234): none of their executions are in the before window, or fewer than <see cref="MinExecutions"/> in either window.</summary>
     internal static void AddQuerySkips(List<ChangeWatchNotMeasured> notMeasured, int top, int missingBefore, int belowFloor, string source)
