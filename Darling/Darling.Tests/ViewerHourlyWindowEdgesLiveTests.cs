@@ -167,16 +167,27 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
             await PlantQueryAsync(connection, H1.AddMinutes(10), 4, ct, OtherServerId, OtherServerName);
             await PlantProcedureAsync(connection, H1.AddMinutes(10), 4, ct, OtherServerId, OtherServerName);
-            foreach (var view in new[] { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIntervalHourlyView })
+            /* The io hourlies reach back as far as the interval hourlies here, so a window from before H0 reads the legacy hourly and the io hourly
+               (RollupCoverage.StitchedRelationSql), and server B's hour is refreshed into the io hourlies as well. A refresh rebuilds the hour from raw
+               for every server, so server A's H1 raw row is planted again for it and purged after it, and every rollup keeps server A's H1 bucket. */
+            await PlantQueryAsync(connection, H1.AddMinutes(10), executions[1], ct);
+            await PlantProcedureAsync(connection, H1.AddMinutes(10), executions[1], ct);
+            foreach (var view in new[]
+            {
+                TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIntervalHourlyView,
+                TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
+            })
             {
                 await RefreshAsync(connection, view, H1, H2, ct);
             }
 
             foreach (var table in new[] { "query_stats", "procedure_stats" })
             {
-                await using var purgeOther = new NpgsqlCommand($"DELETE FROM collect.{table} WHERE server_id = $1 AND collection_time < $2", connection);
+                await using var purgeOther = new NpgsqlCommand(
+                    $"DELETE FROM collect.{table} WHERE (server_id = $1 OR server_id = $3) AND collection_time < $2", connection);
                 purgeOther.Parameters.AddWithValue(OtherServerId);
                 purgeOther.Parameters.AddWithValue(H2);
+                purgeOther.Parameters.AddWithValue(ServerId);
                 await purgeOther.ExecuteNonQueryAsync(ct);
             }
 
