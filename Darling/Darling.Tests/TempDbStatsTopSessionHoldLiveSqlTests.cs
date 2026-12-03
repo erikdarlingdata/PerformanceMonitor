@@ -35,6 +35,7 @@ namespace Darling.Tests;
 /// <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it skips where the runner has no SQL Server. It creates only
 /// temp tables, which go when the connections close.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class TempDbStatsTopSessionHoldLiveSqlTests
 {
     /* One row per page. The kept table is 2,048 pages, 16 MB. Each churned table is 960 pages, 7.5 MB, under the

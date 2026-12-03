@@ -22,6 +22,7 @@ namespace Darling.Tests;
 /// The stall probe's query against a real SQL Server (#5097). Skipped unless <c>DARLING_TEST_SQL</c> is set,
 /// so CI does not run it.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public class StallWaitProbeLiveTests
 {
     [Fact]

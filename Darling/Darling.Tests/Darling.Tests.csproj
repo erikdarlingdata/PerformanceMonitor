@@ -157,6 +157,9 @@
          CiShardHangReportTests) read these copies. -->
     <None Include="..\..\.github\scripts\run-darling-pg-shard.ps1" Link="Fixtures\run-darling-pg-shard.ps1" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\.github\scripts\run-lite-shard.ps1" Link="Fixtures\run-lite-shard.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <!-- #10276: the trait that puts a test class in the nightly live SQL leg, one line in the file the leg's script reads. LiveSqlLegCensusTests
+         reads this copy, so the script and the census name the same label. -->
+    <None Include="..\..\.github\scripts\live-sql-leg-trait.txt" Link="Fixtures\live-sql-leg-trait.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- #4322: the Linux compose file, copied beside the test binary so CiComposeWorkerSizingTests parses
          the REAL file rather than a copy that can go stale. Its worker-sizing flags are a restatement of
          TimescaleSupport.HypertableCount via the same formula BuildWorkerSizingConfAppend writes for the
