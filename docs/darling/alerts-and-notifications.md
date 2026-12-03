@@ -399,7 +399,7 @@ A route whose setting leaves an alert out does not match it. Matching goes on to
 
 #### Report notices: telling a channel when an agent files a report (V233, #6979)
 
-A route can post a short notice to Slack or Teams when an agent files a report on one of its requests. Without this setting, the report is only on the Investigations page and in MCP. The **report notice** setting of a route is `off`, `needs_person_or_change` or `all`.
+A route can post a short notice to Slack or Teams when an agent files a report on one of its requests. Without this setting, the report is only on the Investigations page and in MCP. The **report notice** setting of a route is `off`, `needs_person_or_change` or `all`. The notice is posted once, when the report is filed. A correction that the agent adds later is not posted to the channel. It shows on the Investigations page, in the Viewer, in the export and in `get_investigation_reports`.
 
 - `off` is the default. Every route you made earlier has it, and so does every new route. Nothing changes when you upgrade. A route posts report notices only after someone chooses another value.
 - `needs_person_or_change` posts a notice for a report with the `needs_person` verdict. It also posts one for a report whose request has at least one agent change.

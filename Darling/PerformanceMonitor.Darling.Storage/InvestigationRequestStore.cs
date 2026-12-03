@@ -1427,6 +1427,20 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
             }
         }
 
+        /* #10245: the agent's dated corrections, one read for every report here. A report with none keeps a null list. */
+        if (reports.Count > 0)
+        {
+            var corrections = await ReadCorrectionsAsync(connection, ids, cancellationToken);
+            if (corrections.Count > 0)
+            {
+                for (var i = 0; i < reports.Count; i++)
+                {
+                    if (corrections.TryGetValue(reports[i].RequestId, out var list))
+                        reports[i] = reports[i] with { Corrections = list };
+                }
+            }
+        }
+
         return reports;
     }
 

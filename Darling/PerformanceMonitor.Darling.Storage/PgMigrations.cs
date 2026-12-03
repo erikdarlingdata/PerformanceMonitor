@@ -4201,6 +4201,10 @@ END $$;";
            (query_hash, bucket DESC) INCLUDE (server_id, database_name, execution_count_sum, worker_time_sum, elapsed_time_sum) on query_stats_io_hourly the way V284 builds
            the interval hourly's, under the same SET LOCAL lock_timeout; an older build ignores the index. */
         new Migration(IoHourlySampleCounts.Version, "io-hourly-sample-counts", IoHourlySampleCounts.MigrationSql),
+        /* V332 (#10245): config.investigation_report_corrections, the append-only dated corrections the agent that submitted a report adds to it after its request
+           closes. A new table with a cascading key to the report, so no row moves and a correction lives as long as its report. An older build neither reads nor writes
+           it: see the rollback list. */
+        new Migration(InvestigationReportCorrections.Version, "investigation-report-corrections", InvestigationReportCorrections.CreateSql),
     };
 
     /// <summary>

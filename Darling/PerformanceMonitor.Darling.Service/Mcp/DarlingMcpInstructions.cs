@@ -288,6 +288,8 @@ internal static class DarlingMcpInstructions
         "get_top_queries_by_cpu", "get_trace_flag_changes", "get_trace_flags", "get_wait_stats", "get_wait_trend",
         "get_wait_types", "get_waiting_tasks", "list_investigation_requests", "list_servers",
         "mute_analysis_finding", "set_notification_route_enabled", "submit_investigation_report", "unmute_analysis_finding",
+        /* #10245: Lite serves the report correction tool too, the same name as Darling's. */
+        "correct_investigation_report",
         /* #6114: Lite's twins of the #6072 reads, the same names as Darling's. */
         "get_cpu_by_database", "get_load_by_caller", "get_query_pileups",
         /* #5991: Lite's query-tag tools, the same names as Darling's. */

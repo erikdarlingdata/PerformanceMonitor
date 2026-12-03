@@ -246,9 +246,12 @@ ORDER BY rep.family";
 
         var feedback = (await ReadAsync(connection, heads.Select(h => h.Id).ToArray(), cancellationToken))
             .ToLookup(f => f.RequestId);
+        /* #10245: the agent's dated corrections, so the list never shows a claim the agent has since withdrawn without them. */
+        var corrections = await new InvestigationRequestStore(_dataSource, _commandTimeoutSeconds)
+            .ReadCorrectionsOrNoneAsync(connection, heads.Select(h => h.Id).ToArray(), cancellationToken);
         var rows = heads.Select(h => new InvestigationFeedbackListRow(
             h.Id, h.Server, h.Family, h.Metric, h.Opened, h.Reported, h.Agent, h.Verdict, h.Root, h.Summary,
-            feedback[h.Id].ToList())).ToList();
+            feedback[h.Id].ToList(), corrections.GetValueOrDefault(h.Id))).ToList();
         return (rows, truncated);
     }
 

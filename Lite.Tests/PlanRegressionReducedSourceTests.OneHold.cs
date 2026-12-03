@@ -22,12 +22,16 @@ public sealed partial class PlanRegressionReducedSourceTests
 
     /// <summary>
     /// The pair read of the windows ending two hours ago and now, as the compare makes it (the first batch under the list's hold),
-    /// beside one statement over every raw row of every database.
+    /// beside one statement over every raw row of every database. Each hold's fixed cost and the park tail a remainder is set against
+    /// count as none, so a read past its one-hold limit splits into the batches its target sizes (#10330), unless
+    /// <paramref name="pathHoldFixedCost"/> asks for the fixed cost of the path in use and the writers' park tail, as in production.
     /// </summary>
     private static async Task<PairRead> ReadPairInTheListHoldAsync(
-        DuckDbInitializer store, TimeSpan holdTarget, List<IReadOnlyList<string>?>? batches = null)
+        DuckDbInitializer store, TimeSpan holdTarget, List<IReadOnlyList<string>?>? batches = null, bool pathHoldFixedCost = false)
     {
         var token = TestContext.Current.CancellationToken;
+        DuckDbFactCollector.SetHoldFixedCostForTests(pathHoldFixedCost ? null : TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(pathHoldFixedCost ? null : TimeSpan.Zero);
         var context = Context(Now);
         var first = Scan(Now.AddHours(-2));
         var second = Scan(Now);
@@ -280,7 +284,8 @@ public sealed partial class PlanRegressionReducedSourceTests
 
     /// <summary>
     /// A hold that runs past the target writes a line with the rows it read, its estimate and its actual time, and one that ends
-    /// inside the target writes none. The hold target of zero puts every hold of a read past it.
+    /// inside the target writes none. The hold target of zero puts every hold of a read past it, and the split writes one more line, the
+    /// remainder's after the first hold.
     /// </summary>
     [Fact]
     public async Task AHoldPastItsTarget_WritesALineWithItsEstimateAndActualTime_AndAHoldInsideItWritesNone()
@@ -299,9 +304,12 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         var past = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
         /* A target of zero is past at every one of the read's holds. */
-        Assert.Equal(past.Statements, lines.Count);
-        Assert.All(lines, l => Assert.Contains("estimated ", l, StringComparison.Ordinal));
-        Assert.All(lines, l => Assert.Contains("actual ", l, StringComparison.Ordinal));
+        var holdLines = lines.Where(l => l.Contains(" ran past its target ", StringComparison.Ordinal)).ToList();
+        Assert.Equal(past.Statements, holdLines.Count);
+        Assert.All(holdLines, l => Assert.Contains("estimated ", l, StringComparison.Ordinal));
+        Assert.All(holdLines, l => Assert.Contains("actual ", l, StringComparison.Ordinal));
+        Assert.Equal(past.Statements + 1, lines.Count);
+        Assert.Single(lines, l => l.Contains(" splits the rest after hold 1, decided by the measured rate: ", StringComparison.Ordinal));
         Assert.Equal(inside.Rows, past.Rows);
 
         var line = DuckDbFactCollector.DescribeHoldPastTarget("SRV", 7, 2, 1234, TimeSpan.FromMilliseconds(3100), TimeSpan.FromMilliseconds(4200), TimeSpan.FromSeconds(3));

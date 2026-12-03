@@ -209,7 +209,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_custom_alert_rule` | `config.custom_alert_rules` |
 | `get_custom_view` | `config.custom_views` |
 | `get_investigation_evidence` | `config.investigation_evidence`<br>`config.investigation_requests` |
-| `get_investigation_reports` | `config.investigation_requests`<br>`config.investigation_reports`<br>`config.investigation_journal`<br>`collect.servers` |
+| `get_investigation_reports` | `config.investigation_requests`<br>`config.investigation_reports`<br>`config.investigation_report_corrections`<br>`config.investigation_journal`<br>`collect.servers` |
 | `get_known_patterns` | `config.config_known_patterns` |
 | `get_mute_rules` | `config.config_mute_rules` |
 | `get_notification_routes` | `config.config_notification_routes`<br>`config.investigation_requests`<br>`config.config_monitored_servers`<br>`config.server_tags`<br>`config.server_tag_map` |
@@ -263,6 +263,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `clear_change_window` | `config.investigation_change_windows` (update)<br>`config.investigation_journal` (insert) |
 | `clear_quiet_window` | `config.config_mute_rules` (update) |
 | `close_investigation_request` | `config.investigation_requests` (update)<br>`config.investigation_journal` (insert) |
+| `correct_investigation_report` | `config.investigation_report_corrections` (insert)<br>`config.investigation_reports` (claim check)<br>`config.investigation_requests` (row lock) |
 | `create_custom_alert_rule` | `config.custom_alert_rules` |
 | `create_custom_view` | `config.custom_views` |
 | `create_known_pattern` | `config.config_known_patterns`<br>`config.config_monitored_servers` (name lookup) |

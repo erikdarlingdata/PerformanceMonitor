@@ -406,7 +406,7 @@ public partial class DuckDbInitializer : IDisposable
     /// switch of over a second at the median against a few milliseconds alone. A polling writer is not waiting as far
     /// as the lock knows, so readers keep flowing around it.</para>
     ///
-    /// <para>The tail is the bound on starvation (its length is <see cref="EffectiveWriteLockParkTail"/>). A writer polling against readers that never leave a gap never finds
+    /// <para>The tail is the bound on starvation (its length is <see cref="EffectiveWriteLockParkTail(TimeSpan)"/>). A writer polling against readers that never leave a gap never finds
     /// the lock free; once parked, no new reader gets in ahead of it, and it has the lock as soon as the readers in
     /// flight finish. So a reader is held behind a budgeted writer for at most the tail, plus the writer's own hold,
     /// and the writer keeps the whole budget it was given: the deadline is the same, and a budget no longer than the
@@ -484,7 +484,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// The last part of a budgeted writer's wait, spent parked as a waiting writer that holds new readers back
     /// (#7256). One second: long enough for the ordinary store reads in flight at the park, which take milliseconds,
-    /// to finish inside it so the writer gets its turn. It is the floor: <see cref="EffectiveWriteLockParkTail"/> lengthens
+    /// to finish inside it so the writer gets its turn. It is the floor: <see cref="EffectiveWriteLockParkTail(TimeSpan)"/> lengthens
     /// it when reads have been holding the lock longer than that (#9196).
     /// An instance value rather than a static so a test can set it on its own initializer; a tail no shorter than the
     /// writer's budget makes it park at once.
@@ -510,7 +510,7 @@ public partial class DuckDbInitializer : IDisposable
     /// </summary>
     internal TimeSpan EffectiveWriteLockParkTail(TimeSpan timeout)
     {
-        var configured = WriteLockParkTail < timeout ? WriteLockParkTail : timeout;
+        var configured = ConfiguredWriteLockParkTail(timeout);
         var cap = timeout * MaxAdaptiveTailShare;
         var longest = LongestRecentReadHoldWithin(cap);
         if (longest <= TimeSpan.Zero)
@@ -523,17 +523,31 @@ public partial class DuckDbInitializer : IDisposable
         return adaptive > configured ? adaptive : configured;
     }
 
+    /// <summary>
+    /// The least tail a budgeted writer with <paramref name="timeout"/> parks for: <see cref="WriteLockParkTail"/>, or the whole budget when
+    /// that is shorter. <see cref="EffectiveWriteLockParkTail(TimeSpan)"/> never returns less. No read hold moves it, so a writer that is
+    /// still polling when a hold ends has at least this much of its budget left (#10330).
+    /// </summary>
+    internal TimeSpan ConfiguredWriteLockParkTail(TimeSpan timeout) => WriteLockParkTail < timeout ? WriteLockParkTail : timeout;
+
     /// <summary>The margin on the longest read: a read in flight at the park may be a little longer than the longest one seen.</summary>
     private const double ReadHoldTailFactor = 1.25;
 
     /// <summary>The most of a writer's budget the longest-read tail may take, so the writer always polls for the first part of it.</summary>
-    private const double MaxAdaptiveTailShare = 0.8;
+    internal const double MaxAdaptiveTailShare = 0.8;
 
     /// <summary>How long a read hold is remembered. A test sets it on its own initializer.</summary>
     internal TimeSpan ReadHoldMemory { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>How many recent read holds are kept. Reads past this many displace the oldest, and they are the current load.</summary>
     private const int ReadHoldRingSize = 64;
+
+    /// <summary>
+    /// Whether this initializer's read locks note no measured hold time when they are released (#10330): a test that gives its reads'
+    /// holds their times notes them itself with <see cref="RecordReadHold"/>, so the park tail follows only the times it gives and none
+    /// of the wall clock's. False outside tests.
+    /// </summary>
+    internal bool NotesNoMeasuredReadHoldForTests { get; set; }
 
     private readonly object _readHoldLock = new();
     private readonly long[] _readHoldTicks = new long[ReadHoldRingSize];
@@ -677,7 +691,7 @@ public partial class DuckDbInitializer : IDisposable
                 }
             }
             /* #9196: how long reads hold the lock sets how long a budgeted writer must park to get past one in flight. */
-            _readOwner?.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt));
+            if (_readOwner is { NotesNoMeasuredReadHoldForTests: false } owner) owner.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt));
             StoreLockHolders.Unregister(_holdId);
             if (_write) _lock.ExitWriteLock();
             else _lock.ExitReadLock();
@@ -687,7 +701,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 90;
+    internal const int CurrentSchemaVersion = 91;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -3727,6 +3741,23 @@ public partial class DuckDbInitializer : IDisposable
             if (fromVersion >= 89 && await TableExistsAsync(connection, QueryStoreIntervalNewestSql.StateTable))
             {
                 QueryStoreIntervalNewest.MarkNotReady(connection);
+            }
+        }
+
+        if (fromVersion < 91)
+        {
+            /* v91 (#10245, twinning Darling's V332): investigation_report_corrections, the dated corrections the agent that submitted a report adds
+               to it after its request closes. A new table, nothing to backfill, so non-fatal like v72: a failed CREATE leaves the correct tool
+               and the corrections reads failing and is retried by the table statements that follow. An older build refuses a file stamped v91
+               (SchemaVersionTooNewException), and the rows stay for the build that understands them. */
+            _logger?.LogInformation("Running migration to v91: adding investigation_report_corrections");
+            try
+            {
+                await ExecuteNonQueryAsync(connection, Schema.CreateInvestigationReportCorrectionsTable);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Migration to v91 encountered an error (non-fatal): {Error}", ex.Message);
             }
         }
     }

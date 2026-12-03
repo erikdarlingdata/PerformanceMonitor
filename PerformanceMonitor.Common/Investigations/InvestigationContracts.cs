@@ -219,7 +219,13 @@ public sealed record InvestigationReportRow(
     string EvidenceJson,
     IReadOnlyList<InvestigationReportLink>? Links = null,
     Guid? FamilyOf = null,
-    string? QueriesRunJson = null);
+    string? QueriesRunJson = null,
+    IReadOnlyList<InvestigationReportCorrection>? Corrections = null);
+
+/// <summary>One dated correction the agent that submitted a report added to it after the request closed (#10245), as
+/// <see cref="InvestigationReportRow.Corrections"/> lists them, oldest first. The report row itself never changes: a correction is a row
+/// beside it. Null or empty on a report with none.</summary>
+public sealed record InvestigationReportCorrection(DateTime CorrectedAtUtc, string Text);
 
 /// <summary>One journal row as <see cref="IInvestigationRequestStore.ReadReportsAsync"/> reads it.</summary>
 public sealed record InvestigationJournalRow(

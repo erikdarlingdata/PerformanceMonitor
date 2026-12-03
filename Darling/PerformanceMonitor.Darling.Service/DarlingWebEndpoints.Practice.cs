@@ -879,7 +879,7 @@ public static partial class DarlingWebEndpoints
 
     /// <summary>The list body: <c>{hours_back, can_record, requests_returned, truncated, families: [{family, reported, with_feedback, marked_wrong,
     /// agent_false_positives, false_positives}], requests: [{request_id, server_name, family, first_metric, opened_at_utc, reported_at_utc,
-    /// agent_id, report_verdict, root_cause, summary, feedback: [{verdict, corrected_verdict, missed_step, comment, author, recorded_at_utc}]}]}</c>,
+    /// agent_id, report_verdict, root_cause, summary, corrections: [{corrected_at_utc, text}], feedback: [{verdict, corrected_verdict, missed_step, comment, author, recorded_at_utc}]}]}</c>,
     /// newest report first. <c>can_record</c> is whether the web dashboard's own store login may write feedback (false on managed and
     /// compose stores, where it connects as the viewer role): the page shows its form only when it is true (#5913).</summary>
     internal static JsonObject FeedbackListBody(
@@ -904,6 +904,13 @@ public static partial class DarlingWebEndpoints
                 });
             }
 
+            /* #10245: the agent's dated corrections to the report, oldest first, always an array. */
+            var corrections = new JsonArray();
+            foreach (var c in row.Corrections ?? [])
+            {
+                corrections.Add(new JsonObject { ["corrected_at_utc"] = Iso(c.CorrectedAtUtc), ["text"] = c.Text });
+            }
+
             requests.Add(new JsonObject
             {
                 ["request_id"] = row.RequestId.ToString(),
@@ -916,6 +923,7 @@ public static partial class DarlingWebEndpoints
                 ["report_verdict"] = row.ReportVerdict,
                 ["root_cause"] = row.RootCause,
                 ["summary"] = row.Summary,
+                ["corrections"] = corrections,
                 ["feedback"] = feedback,
             });
         }

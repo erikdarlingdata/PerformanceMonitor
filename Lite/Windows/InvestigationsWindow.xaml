@@ -96,6 +96,22 @@
                                     <TextBox Text="{Binding Evidence, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
                                              Background="Transparent" Foreground="{DynamicResource ForegroundBrush}"
                                              MaxHeight="160" VerticalScrollBarVisibility="Auto"/>
+                                    <StackPanel>
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding HasCorrections}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
+                                        <TextBlock Text="Corrections" FontWeight="SemiBold" Margin="0,6,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                                        <TextBox Text="{Binding Corrections, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
+                                                 Background="Transparent" Foreground="{DynamicResource ForegroundBrush}"
+                                                 MaxHeight="160" VerticalScrollBarVisibility="Auto"/>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
                         </DataTemplate>
