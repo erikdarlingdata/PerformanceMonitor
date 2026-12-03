@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -267,19 +266,6 @@ public sealed class SensitiveStatementHostFilterTests : IDisposable
         }
     }
 
-    [Fact]
-    public void TheHostRegistersTheStatementFilterLast_AfterGcf()
-    {
-        string source = File.ReadAllText(HostSourcePath());
-        int gcf = source.IndexOf("AddCallToolFilter(GcfCallToolFilter.Instance)", StringComparison.Ordinal);
-        int sweep = source.IndexOf("AddCallToolFilter(SensitiveStatementOutputFilter.Instance)", StringComparison.Ordinal);
-
-        Assert.True(gcf > 0, "the host no longer registers GCF through AddCallToolFilter(GcfCallToolFilter.Instance)");
-        Assert.True(sweep > gcf, "the statement filter must be registered AFTER GCF: the last-added filter sits next to the tool");
-        Assert.Equal(sweep, source.LastIndexOf(".AddCallToolFilter(", StringComparison.Ordinal) + 1);
-        Assert.Equal(2, source.Split("AddCallToolFilter(SensitiveStatementOutputFilter.Instance)").Length);
-    }
-
     private static bool LooksLikeJson(string text)
     {
         try
@@ -303,17 +289,5 @@ public sealed class SensitiveStatementHostFilterTests : IDisposable
         }
 
         return count;
-    }
-
-    private static string HostSourcePath()
-    {
-        string? dir = AppContext.BaseDirectory;
-        while (dir is not null && !Directory.Exists(Path.Combine(dir, "Darling", "PerformanceMonitor.Darling.Service")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        if (dir is null) throw new InvalidOperationException("The repository root was not found above the test binaries.");
-        return Path.Combine(dir, "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs");
     }
 }

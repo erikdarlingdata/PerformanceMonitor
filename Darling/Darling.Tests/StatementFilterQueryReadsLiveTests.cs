@@ -132,8 +132,9 @@ public sealed class StatementFilterQueryReadsLiveTests
                 _output.WriteLine($"{label}: no-hit page {Encoding.UTF8.GetByteCount(clean):N0} bytes raw, {Encoding.UTF8.GetByteCount(cleanFiltered):N0} bytes filtered; canary page {Encoding.UTF8.GetByteCount(raw):N0} raw, {Encoding.UTF8.GetByteCount(filtered):N0} filtered.");
             }
 
-            /* The heatmap answers one top statement per cell, and the canary statement ties the census row for it, so only
-               the reads that list every statement prove the plant. */
+            /* The heatmap answers one top statement per cell: the canary statement runs twice, so it is the top statement of its cell
+               whatever the tie rule decides, and the census row beside it is not listed, so only the reads that list every statement
+               prove the plant. */
             if (tool != "get_query_heatmap")
                 StatementFilterCensus.AssertPlanted(found, StatementFilterCensus.LiteralCanary, StatementFilterCensus.NumericCanary);
             if (tool == "get_active_queries")
@@ -243,7 +244,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
                         @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sample_interval_seconds, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, query_text)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
                         CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(t0), serverId, serverName, Db, "0xHM" + texts[i].Tag,
-                        60, 1L, 0L, elapsedMicros[i % 2], 0L, 0L, texts[i].Text);
+                        60, texts[i].Tag == "C" ? 2L : 1L, 0L, elapsedMicros[i % 2], 0L, 0L, texts[i].Text);
                 }
 
                 break;

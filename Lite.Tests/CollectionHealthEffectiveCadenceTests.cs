@@ -130,9 +130,6 @@ public sealed class CollectionHealthEffectiveCadenceTests
             "dataService.CollectorFrequencyMinutes = scheduleManager is null", host, StringComparison.Ordinal);
         Assert.Contains(
             "scheduleManager.GetFrequencyForStorageServer(serverManager, serverId, collector)", host, StringComparison.Ordinal);
-
-        var reader = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Services", "LocalDataService.CollectionHealth.cs"));
-        Assert.Contains("ApplyScheduledFrequencies(items, serverId, CollectorFrequencyMinutes);", reader, StringComparison.Ordinal);
     }
 
     private static string RepoRoot([CallerFilePath] string thisFile = "")

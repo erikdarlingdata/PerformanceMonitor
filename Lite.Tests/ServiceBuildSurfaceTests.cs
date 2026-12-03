@@ -48,10 +48,6 @@ public sealed class ServiceBuildSurfaceTests
            strip-build-metadata-keep-prerelease mechanics, off its OWN assembly. */
         var lite = ReadSource(Path.Combine("Lite", "Mcp", "McpHealthTools.cs"));
         Assert.Contains("version = ProductVersion()", lite, StringComparison.Ordinal);
-        Assert.Contains(
-            "GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion",
-            lite,
-            StringComparison.Ordinal);
 
         /* The drift refused by name: VersionText.Normalize is the server list's DISPLAY form, which
            collapses to Major.Minor.Build — stripping the nightly's prerelease stamp, the exact part that

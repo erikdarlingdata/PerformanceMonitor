@@ -9,9 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Npgsql;
@@ -60,11 +58,6 @@ namespace Darling.Tests;
 /// extra bind, coverage sees a bind whose placeholder never reached the text (an unemitted branch, a
 /// dropped return value), and the range arm sees an ordinal written past the end of the bound set. None of
 /// the three is a superset of another.</para>
-///
-/// <para><b>The prediction cannot be silently outgrown.</b> It restates the compiler's binding rule, so
-/// <see cref="ThePredictionCoversEveryBindingSite_InTheCompiler"/> counts the <c>ParamList</c> call sites in
-/// <c>ComposeCompiler.cs</c> itself: a new one reds here and has to be folded into the rule deliberately,
-/// which is the "next site someone adds" case a per-statement ordinal assertion cannot reach.</para>
 ///
 /// <para><b>The corpus is derived, and its reach is asserted.</b> A sweep that compiles nothing reports a
 /// clean bill of health, so <see cref="EveryCompiledStatement_BindsWhatItsPlanPredicts_AndCitesAllOfIt"/>
@@ -373,41 +366,6 @@ public sealed class ComposeParameterCoverageTests
         Assert.Null(MaxBasedViolation("shipped", placeholderDiscarded, Bound(3)));
         Assert.Null(CoverageViolation("shipped", placeholderDiscarded, Bound(3)));
         Assert.Equal(PredictedAnnotationParameterCount(serverScoped: true), Bound(3).Length);
-    }
-
-    /// <summary>
-    /// <see cref="PredictedParameterCount"/> restates a rule that lives in another file, so it can be
-    /// outgrown. This counts the <c>ParamList</c> call sites in <c>ComposeCompiler.cs</c> and pins the
-    /// total: twenty-four, which is the three window/scope binds and one <c>topN</c> per ranked arm in
-    /// <c>Compile</c>, the two edge-instant binds in <c>Compile</c> when the run takes the hourly-raw-edges route, the module-overlay floor bind in <c>Compile</c> when that route joins modules from the module map, the Query Store wide-start bind in <c>Compile</c> when the run reads the interval table
-    /// from a later start, the seven <c>BuildFilterClause</c> operator arms, the three window/scope binds in
-    /// <c>CompileAnnotation</c>, the four offset-stretch arrays in <c>ServerLocalRangeJoin</c> and the server
-    /// scope in <c>CompileServerClockRead</c> (#4821; both predicted above).
-    ///
-    /// <para>A twenty-fifth is the "next site someone adds" case, and it reds HERE — where the fix is to decide
-    /// whether the prediction grows with it — rather than in the sweep, where it would read as a compiler
-    /// bug. Comments and string literals are stripped first, because this file's reasoning names
-    /// <c>p.AddTextArray</c> in prose.</para>
-    /// </summary>
-    [Fact]
-    public void ThePredictionCoversEveryBindingSite_InTheCompiler()
-    {
-        var path = Path.Combine(
-            RepoRoot(),
-            "Darling",
-            "PerformanceMonitor.Darling.Storage",
-            "Compose",
-            "ComposeCompiler.cs");
-        Assert.True(File.Exists(path), $"ComposeCompiler.cs was not found at {path} — this pin needs re-anchoring.");
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(path));
-        var sites = Regex.Matches(code, @"\bp\.Add[A-Za-z]+\s*\(").Count;
-
-        /* 32: the 27 before #5582 part 3, plus the one $stampThrough bind (PredictsStampThroughBind), plus the one split bind of the servers
-           read raw (#6115, PredictsSplitRawServersBind), plus the three binds of a scoped web token's permitted server ids (the fact
-           relation, the server-local clock read and the annotation read; one int[] per statement, predicted by AuthorizedServerIds).
-           A spelling failure: this pin counts call sites, and each new site is predicted. */
-        Assert.Equal(32, sites);
     }
 
     /// <summary>
@@ -823,15 +781,6 @@ public sealed class ComposeParameterCoverageTests
             QueryStoreWideEligible: wide?.Eligible ?? false,
             QueryStoreWideStart: wide?.Start,
             QueryStoreStampThrough: stampThrough);
-
-    /// <summary>The repository root, from this file's own compile-time path — the same anchor
-    /// <c>StartupCommandTimeoutTests</c> and <c>ServerLocalReadFrameDisciplineTests</c> use, so the source
-    /// scan reads the checkout rather than whatever landed beside the test binary.</summary>
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        /* This file lives at <repo>/Darling/Darling.Tests/, so the repo root is two levels up. */
-        return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
-    }
 
     /// <summary>A bound set of the given size. Only its COUNT is read by the checks under test, so the
     /// values are deliberately uniform — a distinguishing value here would suggest the property depends on

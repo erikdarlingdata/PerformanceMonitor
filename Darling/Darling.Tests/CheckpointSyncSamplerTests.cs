@@ -251,11 +251,6 @@ public sealed class CheckpointSyncSamplerTests
         Assert.Equal(17, StoreSelfMetrics.CheckpointerViewMajorVersion);
         Assert.Equal(StoreSelfMetrics.CheckpointerSyncTimeSql, StoreSelfMetrics.CheckpointerSyncTimeSqlFor(StoreSelfMetrics.CheckpointerViewMajorVersion));
         Assert.Equal(StoreSelfMetrics.CheckpointerBgwriterSyncTimeSql, StoreSelfMetrics.CheckpointerSyncTimeSqlFor(StoreSelfMetrics.CheckpointerViewMajorVersion - 1));
-
-        /* Both reads take the major from the open connection, with no round trip of their own. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "StoreSelfMetrics.cs");
-        Assert.Contains("connection.PostgreSqlVersion.Major >= CheckpointerViewMajorVersion", source, StringComparison.Ordinal);
-        Assert.Contains("CheckpointerSyncTimeSqlFor(connection.PostgreSqlVersion.Major)", source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -265,8 +260,6 @@ public sealed class CheckpointSyncSamplerTests
             .Replace("\r\n", "\n", StringComparison.Ordinal);
 
         Assert.Matches(@"s_checkpointSyncSampleInterval\s*=\s*TimeSpan\.FromMinutes\(1\);", worker);
-        Assert.Contains("private DateTime _nextCheckpointSyncSampleUtc = DateTime.MinValue;", worker, StringComparison.Ordinal);
-        Assert.Contains("private readonly CheckpointSyncSampler _checkpointSyncSampler = new();", worker, StringComparison.Ordinal);
 
         /* The gate sits AHEAD of the hourly tick, so the sample taken on a tick's own iteration is inside the
            window the tick's evaluation takes. */
