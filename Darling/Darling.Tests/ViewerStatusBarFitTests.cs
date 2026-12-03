@@ -135,10 +135,13 @@ public sealed class ViewerStatusBarFitTests
             w.Content = null;
             var root = new Border { Child = content, Width = 1200, Height = 700 };
             VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
-            ((TextBlock)w.FindName("StatusText")).Text = "overview: refreshed 18:33:05 UTC";
-            Fill(w);
+            /* The first layout selects the window's first tab, whose handler paints the message and the collector health, so the
+               texts go on the bar after it and the bar is laid out again. */
             root.Measure(new Size(1200, 700));
             root.Arrange(new Rect(0, 0, 1200, 700));
+            root.UpdateLayout();
+            ((TextBlock)w.FindName("StatusText")).Text = "overview: refreshed 18:33:05 UTC";
+            Fill(w);
             root.UpdateLayout();
             var all = new[] { "StatusText" }.Concat(Fields).Select(n => (TextBlock)w.FindName(n)).ToArray();
             var row = (FrameworkElement)VisualTreeHelper.GetParent(all[0]);
@@ -150,6 +153,7 @@ public sealed class ViewerStatusBarFitTests
 
         var widths = string.Join("; ", blocks.Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F3}, has {b.ActualWidth:F3}, slot {b.Slot:F3}, desired {b.Desired:F3}"));
         Assert.True(Math.Abs(dpi - scale) < 1e-6, $"the bar lays out at scale {dpi}, not {scale}");
+        Assert.True(blocks.All(b => b.Text.Length > 0), "a block has no text, so it is not under test: " + widths);
         Assert.True(needed + blocks.Length < bar, $"the message and the fields need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
         var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).ToList();
         Assert.True(trimmed.Count == 0, $"at scale {scale} trimmed although the bar holds every field whole: " + widths);

@@ -278,8 +278,9 @@ public sealed class OfflineServerStatusTextTests
                 host.Width = wide ? 1200 : 900;
                 host.Height = wide ? 700 : 600;
                 ClippedTextProbe.Settle(host);
+                /* 1200 wide opens on the rail and 900 wide is read with the sidebar open, so the wide phases put the rail back. */
                 var column = (ColumnDefinition)w.FindName("SidebarColumn");
-                if (!wide && column.ActualWidth < 100)
+                if (wide == column.ActualWidth >= 100)
                 {
                     ((Button)w.FindName("SidebarToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                     ClippedTextProbe.Settle(host);
