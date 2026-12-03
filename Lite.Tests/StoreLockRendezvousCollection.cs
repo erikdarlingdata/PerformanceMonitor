@@ -18,7 +18,9 @@ namespace Lite.Tests;
 /// opening, so the first waits out its guard and the writer's own budget can lapse as well, and a hold another class keeps open is
 /// counted with the test's own. xunit runs a <see cref="CollectionDefinitionAttribute.DisableParallelization"/> collection on its
 /// own, after the parallel classes have finished, so no foreign writer is queued and no foreign hold is open while these run, and a
-/// class that holds the write lock here delays no reader of another class. The members judge no time, so they are not in the
+/// class that holds the write lock here delays no reader of another class. A class that only opens read holds is a member too when
+/// its holds should never be open while another class runs: a member runs with no class of another collection beside it. The members
+/// judge no time, so they are not in the
 /// <c>timing</c> collection, whose members are classes that time their own work.
 /// </summary>
 [CollectionDefinition(Name, DisableParallelization = true)]

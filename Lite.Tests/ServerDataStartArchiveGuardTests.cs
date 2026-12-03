@@ -14,6 +14,7 @@ namespace PerformanceMonitorLite.Tests;
 /// whose oldest rows in the window were archived would get its chart axis trimmed to the hot boundary. Its own store, not the
 /// shared fixture, because it writes a Parquet file and rebuilds the archive views.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class ServerDataStartArchiveGuardTests : IDisposable
 {
     private const int ServerId = 7386;
