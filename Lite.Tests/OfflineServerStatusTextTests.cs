@@ -134,7 +134,7 @@ public sealed class OfflineServerStatusTextTests
 
     /// <summary>
     /// #10317: with the window's own layout rounding and text formatting, a bar that holds the message and every part whole shows each
-    /// of them whole, each part in a slot of its own rounded desired width.
+    /// of them whole, each part in a slot of exactly its own desired width (margins included), with no room added to it.
     /// </summary>
     [Fact]
     public void TheMessageAndEveryPart_ShowWhole_WhenTheBarHoldsThemAll()
@@ -148,15 +148,38 @@ public sealed class OfflineServerStatusTextTests
             host.Width = 1200;
             host.Height = 700;
             ClippedTextProbe.Settle(host);
-            var all = new[] { "StatusText" }.Concat(Parts).Select(n => (TextBlock)w.FindName(n)).ToArray();
             var row = (FrameworkElement)VisualTreeHelper.GetParent(status);
-            return (all.Select(t => (t.Name, t.Text, Natural: Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth)).ToArray(),
-                all.Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right), row.ActualWidth);
+            return (Blocks(w), Needed(w), row.ActualWidth);
         });
 
+        var widths = Shown(blocks);
         Assert.True(needed + blocks.Length < bar, $"the message and the parts need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
-        var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F2} but has {b.ActualWidth:F2}").ToList();
-        Assert.True(trimmed.Count == 0, "trimmed although the bar holds every part whole: " + string.Join("; ", trimmed));
+        var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).ToList();
+        Assert.True(trimmed.Count == 0, "trimmed although the bar holds every part whole: " + widths);
+        AssertEachPartsSlotIsItsDesiredWidth(blocks, "at scale 1", widths);
+    }
+
+    /// <summary>The message and each part: its text, the width its text needs, the width it shows in, its layout slot and its desired width.</summary>
+    private static (string Name, string Text, double Natural, double ActualWidth, double Slot, double Desired)[] Blocks(MainWindow w) =>
+        new[] { "StatusText" }.Concat(Parts).Select(n => (TextBlock)w.FindName(n))
+            .Select(t => (t.Name, t.Text, Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth, LayoutInformation.GetLayoutSlot(t).Width, t.DesiredSize.Width))
+            .ToArray();
+
+    /// <summary>The width the message and the parts need side by side, margins included.</summary>
+    private static double Needed(MainWindow w) =>
+        new[] { "StatusText" }.Concat(Parts).Select(n => (TextBlock)w.FindName(n)).Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right);
+
+    private static string Shown((string Name, string Text, double Natural, double ActualWidth, double Slot, double Desired)[] blocks) =>
+        string.Join("; ", blocks.Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F3}, has {b.ActualWidth:F3}, slot {b.Slot:F3}, desired {b.Desired:F3}"));
+
+    /// <summary>A part the bar holds whole is given its desired width and nothing more, so no part takes room the message could have.</summary>
+    private static void AssertEachPartsSlotIsItsDesiredWidth((string Name, string Text, double Natural, double ActualWidth, double Slot, double Desired)[] blocks, string where, string widths)
+    {
+        foreach (var b in blocks.Where(b => b.Name != "StatusText"))
+        {
+            Assert.True(Math.Abs(b.Slot - b.Desired) <= 0.01,
+                $"{where} {b.Name} '{b.Text}' is given a {b.Slot:F3} slot for its {b.Desired:F3} desired width, so the bar adds room it does not need: " + widths);
+        }
     }
 
     /// <summary>
@@ -176,18 +199,17 @@ public sealed class OfflineServerStatusTextTests
             FillParts(w);
         }, w =>
         {
-            var all = new[] { "StatusText" }.Concat(Parts).Select(n => (TextBlock)w.FindName(n)).ToArray();
-            var row = (FrameworkElement)VisualTreeHelper.GetParent(all[0]);
-            return (all.Select(t => (t.Name, t.Text, Natural: Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth)).ToArray(),
-                all.Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right), row.ActualWidth,
-                VisualTreeHelper.GetDpi(all[0]).DpiScaleX);
+            var status = (TextBlock)w.FindName("StatusText");
+            var row = (FrameworkElement)VisualTreeHelper.GetParent(status);
+            return (Blocks(w), Needed(w), row.ActualWidth, VisualTreeHelper.GetDpi(status).DpiScaleX);
         });
 
-        var widths = string.Join("; ", blocks.Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F3}, has {b.ActualWidth:F3}"));
+        var widths = Shown(blocks);
         Assert.True(Math.Abs(dpi - scale) < 1e-6, $"the bar lays out at scale {dpi}, not {scale}");
         Assert.True(needed + blocks.Length < bar, $"the message and the parts need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
         var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).ToList();
         Assert.True(trimmed.Count == 0, $"at scale {scale} trimmed although the bar holds every part whole: " + widths);
+        AssertEachPartsSlotIsItsDesiredWidth(blocks, $"at scale {scale}", widths);
     }
 
     /// <summary>
@@ -233,26 +255,80 @@ public sealed class OfflineServerStatusTextTests
 
     /// <summary>
     /// #10317: a part's whole text is its tooltip only while the bar trims it, so a bar that holds every part whole opens no tooltip on
-    /// them. A tooltip the code sets (the collector health's list of failing collectors) stays whether the part is trimmed or not.
+    /// them, and a part the bar trimmed loses its tooltip again when the bar holds it whole once more. A tooltip the code sets (the
+    /// collector health's list of failing collectors) stays whether the part is trimmed or not. The bar goes wide, narrow, wide again
+    /// and narrow again.
     /// </summary>
     [Fact]
     public void APartsTooltip_IsItsWholeText_OnlyWhileThePartIsTrimmed()
     {
         const string failing = "Failing: query_stats";
-        var (wide, narrow) = Run(w =>
+        var phases = Run(w =>
         {
             var status = (TextBlock)w.FindName("StatusText");
-            status.Text = "Connected to SQL2022";
             FillParts(w);
             /* What the collector health's paint sets while collectors fail. */
             ((TextBlock)w.FindName("CollectorHealthText")).ToolTip = failing;
             var host = HostOf(w);
-            host.Width = 1200;
-            host.Height = 700;
-            ClippedTextProbe.Settle(host);
-            var atWide = Tips(w);
+            var seen = new System.Collections.Generic.List<(string Phase, (string Name, string Text, object? ToolTip, bool Trimmed)[] Tips)>();
+            foreach (var phase in new[] { "wide", "narrow", "wide again", "narrow again" })
+            {
+                var wide = phase.StartsWith("wide", StringComparison.Ordinal);
+                status.Text = wide ? "Connected to SQL2022" : MainWindow.OfflineStatusText("SQL2022-REPORTING-EAST-WAREHOUSE-ARCHIVE");
+                host.Width = wide ? 1200 : 900;
+                host.Height = wide ? 700 : 600;
+                ClippedTextProbe.Settle(host);
+                var column = (ColumnDefinition)w.FindName("SidebarColumn");
+                if (!wide && column.ActualWidth < 100)
+                {
+                    ((Button)w.FindName("SidebarToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    ClippedTextProbe.Settle(host);
+                }
 
+                seen.Add((phase, Tips(w)));
+            }
+
+            return seen;
+        });
+
+        foreach (var (phase, tips) in phases)
+        {
+            if (phase.StartsWith("wide", StringComparison.Ordinal))
+            {
+                foreach (var p in tips)
+                {
+                    Assert.False(p.Trimmed, $"{phase}: {p.Name} '{p.Text}' is trimmed at 1200 wide, so the wide case is not under test");
+                    Assert.True(p.Name == "CollectorHealthText" ? Equals(p.ToolTip, failing) : p.ToolTip is null,
+                        $"{phase}: {p.Name} '{p.Text}' shows whole and has the tooltip '{p.ToolTip}'");
+                }
+
+                continue;
+            }
+
+            Assert.True(tips.Any(x => x.Trimmed && x.Name != "CollectorHealthText"), $"{phase}: no part but the collector health is trimmed, so the narrow case is not under test");
+            foreach (var p in tips.Where(x => x.Trimmed || x.Name == "CollectorHealthText"))
+            {
+                var expected = p.Name == "CollectorHealthText" ? failing : p.Text;
+                Assert.True(Equals(p.ToolTip, expected), $"{phase}: {p.Name} '{p.Text}' (trimmed: {p.Trimmed}) has the tooltip '{p.ToolTip}', not '{expected}'");
+            }
+        }
+    }
+
+    /// <summary>
+    /// #10317: the window's own collector health paint, failing and then healthy, on the part the bar trims at 900x600 with the sidebar
+    /// open. While collectors fail the part's tooltip is the paint's list of failing collectors. Once they are healthy the paint drops
+    /// its own tooltip, so the trimmed "Collectors: N OK" shows its whole text as its tooltip.
+    /// </summary>
+    [Fact]
+    public void TheHealthyCollectorCount_ThatTheBarTrims_HasItsWholeTextAsItsTooltip_AfterTheFailingList()
+    {
+        var (failingTip, failingTrimmed, text, tip, natural, actual) = Run(w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
             status.Text = MainWindow.OfflineStatusText("SQL2022-REPORTING-EAST-WAREHOUSE-ARCHIVE");
+            FillParts(w);
+            var health = (TextBlock)w.FindName("CollectorHealthText");
+            var host = HostOf(w);
             host.Width = 900;
             host.Height = 600;
             ClippedTextProbe.Settle(host);
@@ -263,22 +339,26 @@ public sealed class OfflineServerStatusTextTests
                 ClippedTextProbe.Settle(host);
             }
 
-            return (atWide, Tips(w));
+            MainWindow.PaintCollectorHealth(health, new CollectorHealthSummary
+            {
+                TotalCollectors = 40,
+                ErroringCollectors = 1,
+                Errors = { new CollectorHealthEntry { CollectorName = "query_stats", ConsecutiveErrors = 3, LastErrorMessage = "the server did not answer" } },
+            });
+            ClippedTextProbe.Settle(host);
+            var whileFailing = (health.ToolTip, Measure(health, health.Text).WidthIncludingTrailingWhitespace > health.ActualWidth + 0.5);
+
+            MainWindow.PaintCollectorHealth(health, new CollectorHealthSummary { TotalCollectors = 40 });
+            ClippedTextProbe.Settle(host);
+            return (whileFailing.ToolTip, whileFailing.Item2, health.Text, health.ToolTip, Measure(health, health.Text).WidthIncludingTrailingWhitespace, health.ActualWidth);
         });
 
-        foreach (var p in wide)
-        {
-            Assert.False(p.Trimmed, $"{p.Name} '{p.Text}' is trimmed at 1200 wide, so the wide case is not under test");
-            Assert.True(p.Name == "CollectorHealthText" ? Equals(p.ToolTip, failing) : p.ToolTip is null,
-                $"{p.Name} '{p.Text}' shows whole and has the tooltip '{p.ToolTip}'");
-        }
-
-        Assert.Contains(narrow, x => x.Trimmed && x.Name != "CollectorHealthText");
-        foreach (var p in narrow.Where(x => x.Trimmed || x.Name == "CollectorHealthText"))
-        {
-            var expected = p.Name == "CollectorHealthText" ? failing : p.Text;
-            Assert.True(Equals(p.ToolTip, expected), $"{p.Name} '{p.Text}' (trimmed: {p.Trimmed}) has the tooltip '{p.ToolTip}', not '{expected}'");
-        }
+        Assert.True(failingTrimmed, "the failing collector health shows whole, so the bar does not trim it");
+        Assert.True(failingTip is string s && s.StartsWith("Failing: query_stats", StringComparison.Ordinal),
+            $"while collectors fail the collector health's tooltip is '{failingTip}', not the paint's list of failing collectors");
+        Assert.Equal("Collectors: 40 OK", text);
+        Assert.True(natural > actual + 0.5, $"'{text}' needs {natural:F0} and has {actual:F0}, so the bar does not trim it and nothing is under test");
+        Assert.True(Equals(tip, text), $"the trimmed '{text}' has the tooltip '{tip}', not its whole text");
     }
 
     private static readonly string[] Parts = { "CollectorHealthText", "DatabaseSizeText", "CollectionStatusText", "ServerCountText" };

@@ -373,7 +373,7 @@ public partial class MainWindow
         if (_dataService is null)
         {
             CollectorHealthText.Text = "";
-            CollectorHealthText.ToolTip = null;
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 
@@ -425,7 +425,7 @@ public partial class MainWindow
         if (health.Count == 0)
         {
             CollectorHealthText.Text = "";
-            CollectorHealthText.ToolTip = null;
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 

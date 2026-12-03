@@ -82,9 +82,13 @@ public sealed class StatusBarPanelTests
             panel.Measure(new Size(300, 30));
             var atMeasure = panel.Children.Cast<TextBlock>().Select(t => t.DesiredSize.Width).ToArray();
             panel.Arrange(new Rect(0, 0, 400, 30));
-            return (panel.Children.Cast<TextBlock>()
+            var read = (panel.Children.Cast<TextBlock>()
                 .Select(t => (t.Text, Slot: LayoutInformation.GetLayoutSlot(t).Width - t.Margin.Left - t.Margin.Right, t.ActualWidth, t.DesiredSize.Width, Trimmed: StatusBarPanel.GetIsTrimmed(t)))
                 .ToArray(), atMeasure, panel.IsMeasureValid);
+            /* The parts leave the bar once it is read, so a bar whose measure the arrange made invalid has nothing to measure again when
+               the thread goes idle: without the guard the assertion below fails, and the layout does not loop on the test thread. */
+            panel.Children.Clear();
+            return read;
         });
 
         var shown = string.Join("; ", spans.Select((s, i) => $"'{s.Text}' slot {s.Slot:F1}, desired {measured[i]:F1} then {s.Width:F1}, trimmed {s.Trimmed}"));

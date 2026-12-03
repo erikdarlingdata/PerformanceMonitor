@@ -24,6 +24,11 @@ namespace PerformanceMonitor.Ui;
 /// and the parts split the bar evenly.
 /// </para>
 /// <para>
+/// Each part is given exactly its desired width, which keeps it whole under layout rounding when its text is laid out in Display
+/// text formatting (each glyph advance is a whole device pixel, so the desired width is already on the pixel grid), while with Ideal
+/// formatting and layout rounding a desired width can round down below what the text needs and the text trims.
+/// </para>
+/// <para>
 /// The parts give from the widest down: each part is held to one shared width, the widest the room allows, so a short part such
 /// as the server count stays whole longest and every part keeps its leading words. Each part keeps its margin, and a part should
 /// carry <see cref="TextTrimming.CharacterEllipsis"/> so that what it gives shows as an ellipsis.

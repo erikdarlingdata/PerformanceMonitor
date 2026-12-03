@@ -1250,6 +1250,7 @@ public partial class MainWindow : Window
         if (_collectorService == null)
         {
             CollectorHealthText.Text = "";
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 
@@ -1274,6 +1275,7 @@ public partial class MainWindow : Window
         if (health.TotalCollectors == 0)
         {
             text.Text = "";
+            text.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 

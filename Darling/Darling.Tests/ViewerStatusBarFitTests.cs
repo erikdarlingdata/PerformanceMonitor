@@ -14,6 +14,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
@@ -105,15 +106,17 @@ public sealed class ViewerStatusBarFitTests
     }
 
     /// <summary>
-    /// #10317: a bar that holds the message and every field whole shows each of them whole at a display scale other than 1. The main
-    /// window's content is laid out in a root the test gives that scale, with the window's own layout options (the Viewer sets neither
-    /// layout rounding nor Display text formatting).
+    /// #10317: a bar that holds the message and every field whole shows each of them whole at display scale 1 and at scales other than
+    /// 1, each field in a slot of exactly its own desired width (margins included), with no room added to it. The main window's content
+    /// is laid out in a root the test gives that scale, with the window's own layout options (the Viewer sets neither layout rounding nor
+    /// Display text formatting).
     /// </summary>
     [Theory]
+    [InlineData(1.0)]
     [InlineData(1.25)]
     [InlineData(1.5)]
     [InlineData(1.75)]
-    public void TheMessageAndEveryField_ShowWhole_WhenTheBarHoldsThemAll_AtAScaleOtherThanOne(double scale)
+    public void TheMessageAndEveryField_ShowWhole_WhenTheBarHoldsThemAll_AtEachDisplayScale(double scale)
     {
         var (blocks, needed, bar, dpi) = StaTestThread.Run(() => WithTheme(() =>
         {
@@ -139,16 +142,23 @@ public sealed class ViewerStatusBarFitTests
             root.UpdateLayout();
             var all = new[] { "StatusText" }.Concat(Fields).Select(n => (TextBlock)w.FindName(n)).ToArray();
             var row = (FrameworkElement)VisualTreeHelper.GetParent(all[0]);
-            return (all.Select(t => (t.Name, t.Text, Natural: Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth)).ToArray(),
+            return (all.Select(t => (t.Name, t.Text, Natural: Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth,
+                    Slot: LayoutInformation.GetLayoutSlot(t).Width, Desired: t.DesiredSize.Width)).ToArray(),
                 all.Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right), row.ActualWidth,
                 VisualTreeHelper.GetDpi(all[0]).DpiScaleX);
         }));
 
-        var widths = string.Join("; ", blocks.Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F3}, has {b.ActualWidth:F3}"));
+        var widths = string.Join("; ", blocks.Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F3}, has {b.ActualWidth:F3}, slot {b.Slot:F3}, desired {b.Desired:F3}"));
         Assert.True(Math.Abs(dpi - scale) < 1e-6, $"the bar lays out at scale {dpi}, not {scale}");
         Assert.True(needed + blocks.Length < bar, $"the message and the fields need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
         var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).ToList();
         Assert.True(trimmed.Count == 0, $"at scale {scale} trimmed although the bar holds every field whole: " + widths);
+        /* A field the bar holds whole is given its desired width and nothing more, so no field takes room the message could have. */
+        foreach (var b in blocks.Where(b => b.Name != "StatusText"))
+        {
+            Assert.True(Math.Abs(b.Slot - b.Desired) <= 0.01,
+                $"at scale {scale} {b.Name} '{b.Text}' is given a {b.Slot:F3} slot for its {b.Desired:F3} desired width, so the bar adds room it does not need: " + widths);
+        }
     }
 
     /// <summary>A store nothing listens on. The collector health read is answered from the service's own memo, primed below, so no
@@ -190,8 +200,10 @@ public sealed class ViewerStatusBarFitTests
                     var rows = Enumerable.Range(1, 12)
                         .Select(i => new CollectorHealthRow { CollectorName = $"collector_{i}", TotalRuns = 10, SuccessCount = 10, LastRunTime = now, LastSuccessTime = now })
                         .ToList();
-                    var memo = (SingleFlightTtlCache<Dictionary<int, List<CollectorHealthRow>>>)typeof(ViewerDataService)
-                        .GetField("_fleetHealthByServerCache", Instance)!.GetValue(service)!;
+                    /* The service's memo, with the production TTL and a clock held at the moment it is primed, so the primed rows answer
+                       the refresh however long the thread takes to reach it, and the read never goes to the closed store. */
+                    var memo = new SingleFlightTtlCache<Dictionary<int, List<CollectorHealthRow>>>(TimeSpan.FromSeconds(20), () => now);
+                    typeof(ViewerDataService).GetField("_fleetHealthByServerCache", Instance)!.SetValue(service, memo);
                     await memo.GetOrStartAsync(() => Task.FromResult(new Dictionary<int, List<CollectorHealthRow>> { [server.ServerId] = rows }));
                     typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, service);
 
