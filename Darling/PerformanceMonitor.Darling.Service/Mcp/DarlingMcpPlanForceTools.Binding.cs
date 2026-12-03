@@ -23,6 +23,19 @@ public sealed partial class DarlingMcpPlanForceTools
     internal static JsonObject ForcePlanBinding(ForcePlanFacts facts) =>
         BindingObject(new { statement = facts.Statement, forced_plan_id = facts.ForcedPlanId, is_forced = facts.IsForced });
 
+    /// <summary>The key a force proposal's target stores the plan the call named under (<see cref="ForceProposalTarget"/>), which the press reads back.</summary>
+    internal const string ExpectedPlanHashKey = "expected_plan_hash";
+
+    /// <summary>
+    /// A force proposal's stored target: the database, query and plan, and the plan's hash (<paramref name="namedPlanHash"/>) under <see cref="ExpectedPlanHashKey"/> when there
+    /// is one: the hash the call named, or with none named the live hash when the collected rows carry it (<c>ProposalPlanHashFor</c>). The press prepares the force again
+    /// from it, so it runs the same plan-hash check. With no hash (none named and none collected) the target stores the three values alone.
+    /// </summary>
+    internal static object ForceProposalTarget(string database, long queryId, long planId, string? namedPlanHash) =>
+        namedPlanHash is null
+            ? (object)new { database, query_id = queryId, plan_id = planId }
+            : new { database, query_id = queryId, plan_id = planId, expected_plan_hash = namedPlanHash };
+
     /// <summary>Evict: the statement. The dry run proved the handle is cached. The before image is not binding.</summary>
     internal static JsonObject EvictPlanBinding(EvictPlanFacts facts) => BindingObject(new { statement = facts.Statement });
 

@@ -44,6 +44,7 @@ public sealed class PlanRegressionInputsLiveTests
     private const int CapServerId = -563002;
     private const int ReplicaServerId = -563003;
     private const int FailServerId = -563004;
+    private const int HashServerId = -563005;
     private const string Db = "inputsdb";
     private const int LiveTimeoutSeconds = 60;
 
@@ -210,6 +211,14 @@ public sealed class PlanRegressionInputsLiveTests
 
         var ct = TestContext.Current.CancellationToken;
         var bodySucceeded = false;
+
+        /* The class's tests run in no fixed order, so any of them can be the first to meet a store no migration has reached: each one migrates before it deletes or reads. */
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
         await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
         {
             await DeleteTestRowsAsync(connection, ct);
@@ -443,6 +452,128 @@ public sealed class PlanRegressionInputsLiveTests
         }
     }
 
+    /// <summary>The map hash a case takes from the stats row of its plan_id, as the collector writes it.</summary>
+    private const string OwnMapHash = "<own>";
+
+    /// <summary>
+    /// #10260: the input check compares the stored plans of the two plan_ids only when each is the plan the compare named. Every query below is
+    /// a regression whose two stored plans were compiled for different values over the same statistics, a compare that drops the query when the
+    /// plans are the compared ones. What decides, per query, is each side's <c>QueryPlanHash</c> attribute in its plan text (<c>text</c>), the
+    /// plan map's <c>plan_hash</c> when the text has none (<c>map</c>), and neither (the check keeps its own verdict).
+    /// <list type="bullet">
+    /// <item>601, 602: each text carries the compared hash, in the stored upper-case form and in lower case: dropped.</item>
+    /// <item>603, 604: the latest or the best text carries another hash: kept, unverified.</item>
+    /// <item>605: no text hash, each map hash is the compared one: dropped. 606: the latest map hash is another one: kept, unverified.</item>
+    /// <item>607: no text hash and no map hash: the check keeps its own verdict: dropped.</item>
+    /// <item>608: each text carries the compared hash and the map hash moved: the text decides: dropped.</item>
+    /// <item>609: both sides are one plan_id (it carries both hashes), and its one stored plan names no hash and the map holds none: the pair is not compared, kept, unverified, though a compare of the plan with itself would say the values are the same.</item>
+    /// <item>610, 611: two queries hold the same two plan_ids under different hashes (the ids were renumbered). The stored plans carry 610's
+    /// hashes: 610 is dropped and 611 is kept, unverified. The pass's outcome cache is keyed by both hashes, so the second query does not take the
+    /// first one's verdict for the same two ids.</item>
+    /// </list>
+    /// </summary>
+    [Fact]
+    public async Task TheInputCheckComparesAPlanOnlyWhenItIsThePlanTheCompareNamed_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10260 plan hash test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var periodEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var periodStart = periodEnd.AddHours(-4);
+            const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
+            var best = periodStart.AddDays(-5);
+
+            /* Query, the hash of the best plan's text and of the latest plan's text (null: none), the map hash of each (OwnMapHash: the id's own
+               stats hash, null: none), and whether the compare drops the query. */
+            var cases = new (long Query, string? BestText, string? LatestText, string? BestMap, string? LatestMap, bool Dropped)[]
+            {
+                (601, "0xBH601", "0xLH601", OwnMapHash, OwnMapHash, true),
+                (602, "0xbh602", "0xlh602", OwnMapHash, OwnMapHash, true),
+                (603, "0xBH603", "0xOTHER603", OwnMapHash, OwnMapHash, false),
+                (604, "0xOTHER604", "0xLH604", OwnMapHash, OwnMapHash, false),
+                (605, null, null, OwnMapHash, OwnMapHash, true),
+                (606, null, null, OwnMapHash, "0xMOVED606", false),
+                (607, null, null, null, null, true),
+                (608, "0xBH608", "0xLH608", "0xMOVED608", "0xMOVED608", true),
+            };
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                foreach (var c in cases)
+                {
+                    var bestPlan = (c.Query * 10) + 1;
+                    var latestPlan = (c.Query * 10) + 2;
+                    await InsertStatsAsync(connection, HashServerId, c.Query, bestPlan, "0xBH" + c.Query, 200_000, best, periodStart, periodEnd, false, ct);
+                    await InsertStatsAsync(connection, HashServerId, c.Query, latestPlan, "0xLH" + c.Query, 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                    await InsertTextAsync(connection, HashServerId, c.Query, Text, periodEnd, ct);
+                    await InsertPlanAsync(connection, bestPlan, WithPlanHash(PlanFor(Text, "(201)", StatsEarly), c.BestText), gz: true, periodEnd, ct,
+                        HashServerId, overrideMapHash: c.BestMap != OwnMapHash, mapHashOverride: c.BestMap);
+                    await InsertPlanAsync(connection, latestPlan, WithPlanHash(PlanFor(Text, "(1)", StatsEarly), c.LatestText), gz: true, periodEnd, ct,
+                        HashServerId, overrideMapHash: c.LatestMap != OwnMapHash, mapHashOverride: c.LatestMap);
+                }
+
+                /* 609: plan 6091 carries both hashes, the cheap one early and the costly one late. Its stored plan and its map row name no hash, so only the one plan_id rule keeps the pair out of the compare. */
+                await InsertStatsAsync(connection, HashServerId, 609, 6091, "0xBH609", 200_000, best, periodStart, periodEnd, false, ct);
+                await InsertStatsAsync(connection, HashServerId, 609, 6091, "0xLH609", 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                await InsertTextAsync(connection, HashServerId, 609, Text, periodEnd, ct);
+                await InsertPlanAsync(connection, 6091, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, HashServerId, overrideMapHash: true);
+
+                /* 610 and 611: Query Store renumbered its ids, so two queries of the database hold the same two plan_ids, each under its own pair of
+                   hashes. The plans stored under the ids carry query 610's hashes: its compare is of the stored plans (dropped) and query 611's is
+                   not (kept, unverified), whichever of the two the check meets first. */
+                foreach (var q in new long[] { 610, 611 })
+                {
+                    await InsertStatsAsync(connection, HashServerId, q, 6101, "0xBH" + q, 200_000, best, periodStart, periodEnd, false, ct);
+                    await InsertStatsAsync(connection, HashServerId, q, 6102, "0xLH" + q, 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                    await InsertTextAsync(connection, HashServerId, q, Text, periodEnd, ct);
+                }
+
+                await InsertPlanAsync(connection, 6101, WithPlanHash(PlanFor(Text, "(201)", StatsEarly), "0xBH610"), gz: true, periodEnd, ct,
+                    HashServerId, overrideMapHash: true);
+                await InsertPlanAsync(connection, 6102, WithPlanHash(PlanFor(Text, "(1)", StatsEarly), "0xLH610"), gz: true, periodEnd, ct,
+                    HashServerId, overrideMapHash: true);
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var pass = NewContext(HashServerId, periodStart, periodEnd);
+            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
+                .Single(f => f.Key == "PLAN_REGRESSION");
+
+            var kept = cases.Where(c => !c.Dropped).Select(c => c.Query).Append(609L).Append(611L).OrderBy(q => q).ToList();
+            var dropped = cases.Count(c => c.Dropped) + 1;
+            Assert.Equal(kept, pass.PlanRegressionOffenders!.Select(o => o.QueryId).OrderBy(q => q));
+            Assert.Equal(dropped, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(kept.Count, fact.Metadata["inputs_unverified_count"]);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
+    /// <summary>The plan with <paramref name="hash"/> as the <c>QueryPlanHash</c> of its statement; the plan itself when the hash is null.</summary>
+    private static string WithPlanHash(string plan, string? hash) =>
+        hash is null ? plan : plan.Replace("StatementId=\"1\"", "StatementId=\"1\" QueryPlanHash=\"" + hash + "\"", StringComparison.Ordinal);
+
     /* ── The seed ──────────────────────────────────────────────────────────────────────────────────────
        Each query has a cheap plan that last ran five days back and a costlier plan running at the window's end. */
     private static async Task SeedAsync(
@@ -652,7 +783,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
 
     private static async Task InsertPlanAsync(
         NpgsqlConnection connection, long planId, string plan, bool gz, DateTime lastSeen, CancellationToken ct,
-        int serverId = ServerId, bool corruptGzip = false)
+        int serverId = ServerId, bool corruptGzip = false, bool overrideMapHash = false, string? mapHashOverride = null)
     {
         /* A plan is stored once under its digest. The fixtures differ per plan_id by a comment, so no digest is shared
            between plans of different queries. */
@@ -682,6 +813,21 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
             await dim.ExecuteNonQueryAsync(ct);
         }
 
+        /* #10260: the map names the hash of the plan it holds for the id, as the collector writes it, and the input check compares that hash with
+           the hash the stats rows of the id carry (the plan the compare named). The fixtures here are the plans of the stats rows seeded under the
+           same id, so the map holds the hash of the id's own stats row; an id with no stats row has none, which the check reads as unknown. */
+        string? mapHash = mapHashOverride;
+        if (!overrideMapHash)
+        {
+            await using var lookup = new NpgsqlCommand(
+                "SELECT COALESCE((SELECT query_plan_hash FROM query_store_stats WHERE server_id = $1 AND plan_id = $2 LIMIT 1), "
+                + "(SELECT query_plan_hash FROM collect.query_store_interval_latest WHERE server_id = $1 AND plan_id = $2 LIMIT 1))",
+                connection) { CommandTimeout = LiveTimeoutSeconds };
+            lookup.Parameters.AddWithValue(serverId);
+            lookup.Parameters.AddWithValue(planId);
+            mapHash = await lookup.ExecuteScalarAsync(ct) as string;
+        }
+
         await using var map = new NpgsqlCommand(
             "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) VALUES ($1, $2, $3, $4, $5, $6)",
             connection) { CommandTimeout = LiveTimeoutSeconds };
@@ -689,7 +835,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         map.Parameters.AddWithValue(Db);
         map.Parameters.AddWithValue(planId);
         map.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = PayloadDimensions.Digest(stored) });
-        map.Parameters.AddWithValue("0x5630");
+        map.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)mapHash ?? DBNull.Value });
         map.Parameters.AddWithValue(NpgsqlDbType.Timestamp, lastSeen);
         await map.ExecuteNonQueryAsync(ct);
     }
@@ -705,7 +851,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
 
     private static async Task DeleteTestRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var server in new[] { ServerId, CapServerId, ReplicaServerId, FailServerId })
+        foreach (var server in new[] { ServerId, CapServerId, ReplicaServerId, FailServerId, HashServerId })
         {
             foreach (var table in new[]
             {
@@ -726,7 +872,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         }
 
         /* The plans this class stored, through its map; a plan's dimension row goes with its last map row. */
-        foreach (var server in new[] { ServerId, ReplicaServerId, FailServerId })
+        foreach (var server in new[] { ServerId, ReplicaServerId, FailServerId, HashServerId })
         {
             await using var dims = new NpgsqlCommand(
                 "WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest IN (SELECT digest FROM collect.query_store_plan_map WHERE server_id = $1)) DELETE FROM query_plan_dim WHERE digest IN (SELECT digest FROM collect.query_store_plan_map WHERE server_id = $1)", connection)
