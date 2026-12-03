@@ -32,7 +32,7 @@ namespace Darling.Tests;
 public sealed class PlanRegressionTimeoutCaveatTests
 {
     [Fact]
-    public void EveryCommandThePlanRegressionFactRuns_CarriesTheFactDeadline_AndOnlyTheReadThatLeavesTheFactEmptyRecords()
+    public void EveryCommandThePlanRegressionFactRuns_CarriesTheFactDeadline_AndTheBuiltDaysReadLogsAndNeverSwallowsACancelledPass()
     {
         var source = File.ReadAllText(Path.Combine(
             RepoRoot(), "Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs"));
