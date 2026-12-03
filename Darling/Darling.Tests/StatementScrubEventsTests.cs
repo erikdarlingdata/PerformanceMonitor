@@ -36,6 +36,7 @@ public sealed partial class StatementCollectionCensusTests
         CollectionTime = Stamp,
         Deltas = new EventsNoDeltas(),
         Target = new CollectorTargetInfo(),
+        ScrubSessionFactory = StatementScrubHeldJudge.NewSession,
     };
 
     private sealed class EventsNoDeltas : ICollectorDeltaCalculator
