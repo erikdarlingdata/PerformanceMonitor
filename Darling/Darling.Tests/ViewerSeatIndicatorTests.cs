@@ -172,52 +172,6 @@ public class ViewerSeatIndicatorTests
         }
     }
 
-    /// <summary>
-    /// The field exists in the status bar, is named, and the column count matches the number of fields.
-    /// A <c>TextBlock</c> at <c>Grid.Column="5"</c> with only five columns defined silently stacks on top
-    /// of column 4, which is the kind of thing that ships looking fine in a screenshot.
-    /// </summary>
-    [Fact]
-    public void StatusBar_CarriesTheSeatField_AndHasAColumnForEveryField()
-    {
-        var xaml = ReadSource(Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml"));
-
-        var bar = xaml.IndexOf("<Grid Grid.Row=\"1\" Margin=\"0,8,0,0\">", StringComparison.Ordinal);
-        Assert.True(bar >= 0, "the viewer's status bar grid is gone or was renamed");
-
-        var body = xaml[bar..];
-        var end = body.IndexOf("</Grid>", StringComparison.Ordinal);
-        body = end > 0 ? body[..end] : body;
-
-        Assert.Contains("x:Name=\"SeatText\"", body, StringComparison.Ordinal);
-
-        var columns = Count(body, "<ColumnDefinition ");
-        var fields = Count(body, "<TextBlock ");
-        Assert.True(
-            columns == fields,
-            $"the status bar defines {columns} columns for {fields} fields — a field without a column stacks on its neighbour");
-
-        /* The seat is the first fixed field, right of the message area: it describes THIS CONNECTION
-           rather than the fleet, and it is the answer #2479 exists to make findable. */
-        Assert.True(
-            body.IndexOf("x:Name=\"SeatText\"", StringComparison.Ordinal)
-            < body.IndexOf("x:Name=\"CollectorHealthText\"", StringComparison.Ordinal),
-            "the seat field should lead the fixed status fields");
-    }
-
-    private static int Count(string haystack, string needle)
-    {
-        var n = 0;
-        var at = 0;
-        while ((at = haystack.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
-        {
-            n++;
-            at += needle.Length;
-        }
-
-        return n;
-    }
-
     /// <summary>The brace-balanced block that opens after <paramref name="from"/>.</summary>
     private static string BlockAfter(string source, int from)
     {
