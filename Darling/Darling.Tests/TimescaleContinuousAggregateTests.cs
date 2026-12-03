@@ -270,8 +270,9 @@ public sealed class TimescaleContinuousAggregateTests
         Assert.Equal(slots.Length, slots.Distinct().Count());
 
         /* UTC, not the session time zone: a bare date_trunc('hour', now()) lands off-grid on the half-hour and
-           quarter-hour zones, which is a store-wide silent skew rather than a local oddity. */
-        var anchored = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIntervalHourlyView);
+           quarter-hour zones, which is a store-wide silent skew rather than a local oddity. The query io hourly
+           carries the policy the frozen interval hourly does not. */
+        var anchored = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIoHourlyView);
         Assert.Contains("now() AT TIME ZONE 'UTC'", anchored, StringComparison.Ordinal);
         Assert.DoesNotContain("date_trunc('hour', now())", anchored, StringComparison.Ordinal);
     }
