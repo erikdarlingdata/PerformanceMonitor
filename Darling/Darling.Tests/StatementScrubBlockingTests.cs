@@ -55,7 +55,9 @@ public sealed partial class StatementCollectionCensusTests
         + "<keylock hobtid=\"2\" dbid=\"5\" objectname=\"db1.dbo.t2\" id=\"lock2\" mode=\"X\"><owner-list/><waiter-list/></keylock>"
         + "</resource-list></deadlock>";
 
-    private static CollectorContext BlockingContext() => new()
+    /// <summary>The context the collectors read under. It sets no session factory, so every read starts the product's own
+    /// statement filter session: the 15 second budget and the timed-out memo every session shares.</summary>
+    internal static CollectorContext BlockingContext() => new()
     {
         ServerId = 42,
         ServerName = "test-server",
@@ -456,6 +458,11 @@ public sealed partial class StatementCollectionCensusTests
         };
         return context;
     }
+
+    /// <summary>The kind of session <paramref name="context"/> starts for a read: true for the product's own (the 15 second
+    /// budget and the shared timed-out memo), false when a test seam supplies one, as <see cref="CountedContext"/> does.
+    /// A test reads it from the context a run used, so it reports what ran and not what the source says.</summary>
+    internal static bool StartsTheDefaultSession(CollectorContext context) => context.ScrubSessionFactory is null;
 
     /// <summary>The work the <paramref name="sessions"/> of one run did, with the run's size and output.</summary>
     internal static JudgingRun CountedRun(
