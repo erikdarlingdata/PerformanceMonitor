@@ -403,12 +403,14 @@ LIMIT $3";
             await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
         }
 
-        /* The heal's upper edge. Below F always. On a frozen store also the days in [F, min(freeze day, ceilDay(source floor))): the
-           legacy daily still holds them up to the freeze, the source of the corrected daily has aged out below its floor, so a corrected
-           daily that lost them (dropped and rebuilt) has nothing else to rebuild them from. The legacy daily's last day is the freeze day
-           (partial: the legacy hourly stopped during it) and stays out. */
+        /* The heal's upper edge. Below F always. Once the copy is whole also the days in [F, min(the legacy daily's last day,
+           ceilDay(source floor))): the legacy daily holds them, the corrected daily's source has aged out below its floor, so a corrected
+           daily that lost them (dropped and rebuilt) has nothing else to rebuild them from. On a frozen store the legacy daily's last day
+           is the freeze day (partial: the legacy hourly stopped during it) and stays out. Not gated on the detached policy: an ensure
+           sweep that rebuilds the corrected daily attaches the legacy hourly's policy until the next freeze step detaches it again, and
+           the heal must not wait a pass for that. */
         var healUpper = marker.Floor;
-        if (marker.IsDone && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false
+        if (marker.IsDone
             && await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) is DateTime freezeDay)
         {
             var top = freezeDay;

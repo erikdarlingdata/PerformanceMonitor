@@ -616,9 +616,10 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
 
     /// <summary>
     /// After the freeze the corrected daily's source ages out below day 60, and the corrected daily is dropped and rebuilt: it holds only
-    /// days 60 on. The next pass heals below F and also above it, from the legacy daily, for the days below the source's floor, so a
-    /// deep window reads the corrected daily alone and returns the legacy daily's days, as dev's router (which reads the legacy daily
-    /// alone for it) does.
+    /// days 60 on (the rebuild's ensure sweep attaches the legacy hourly's policy, since the pair is short a view while it runs). The next
+    /// pass heals below F and also above it, from the legacy daily, for the days below the source's floor, and its freeze step detaches
+    /// the policy again, so a deep window reads the corrected daily alone and returns the legacy daily's days, as dev's router (which
+    /// reads the legacy daily alone for it) does.
     /// </summary>
     [Fact]
     public Task OnAFrozenStore_ARebuiltCorrectedDaily_HealsAboveTheFloorFromTheLegacyDaily()
@@ -638,9 +639,11 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await RefreshAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(130), ct);
             Assert.Equal(D0.AddDays(60), await FloorAsync(connection, CorrectedDaily, ct));
-            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
 
+            /* One pass, as the housekeeping pass runs it: the copy, then the freeze. */
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
             Assert.Equal(legacyDays, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct));
             Assert.Equal(CorrectedDaily, await DeepRouteAsync(connection, ct));
         });
