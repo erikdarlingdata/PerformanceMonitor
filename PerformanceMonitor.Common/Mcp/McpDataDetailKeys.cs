@@ -129,6 +129,9 @@ public static class McpDataDetailKeys
             "login_name", "login", "loginname", "original_login_name", "nt_user_name", "nt_username", "user_name",
             "username", "usename", "blocked_login_name", "blocking_login_name", "victim_login_name", "ownerloginname",
             "owner_login_name", "session_login_name", "remediation_username",
+            // The tempdb log holder's login (#10369): get_tempdb_trend's log_holder_login_name and the TempDB Log Space alert
+            // context's "Holder Login" label.
+            "log_holder_login_name", "holder_login", "holder_login_name",
             // The command queue and the agent-change log: who asked for a command, who undid a change, who acted.
             "requested_by", "undone_by", "actor", "paused_by",
             // Who declared a change window (#9485), the same identity as the journal's actor.

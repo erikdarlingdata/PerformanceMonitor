@@ -1055,7 +1055,8 @@ internal static partial class DarlingDataReader
             holder_log_bytes_used,
             log_truncation_holdup_reason,
             log_total_mb,
-            log_reuse_wait_desc
+            log_reuse_wait_desc,
+            log_used_percent
         FROM v_tempdb_stats
         WHERE server_id = $1
         AND   collection_time > $2
@@ -1088,16 +1089,19 @@ internal static partial class DarlingDataReader
             reader.IsDBNull(5) ? null : reader.GetInt64(5),
             reader.IsDBNull(6) ? null : reader.GetString(6),
             reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7)),
-            reader.IsDBNull(8) ? null : reader.GetString(8));
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9)));
     }
 
     /// <summary>
-    /// The worst tempdb log-pressure holder seen inside the window (#10350), gated by the #9247 predicate so
-    /// a reusable log with no holder (Log Reuse Wait NOTHING, no captured holder) never invents noise. Prefers
-    /// rows carrying a captured holder, then ranks by peak <c>log_used_percent DESC, holder_log_bytes_used DESC,
-    /// collection_time DESC</c>. $1 server_id, $2/$3 the window (naive UTC).
+    /// The worst tempdb log-pressure sample inside the window (#10350, #10369), gated by the #9247 predicate so
+    /// a reusable log with no holder (Log Reuse Wait NOTHING, no captured holder) never invents noise. An unknown
+    /// (NULL) wait is not reusable, the same as <c>AlertEngine.IsTempDbLogReusableWithNoHolder</c> judges it, so a
+    /// no-holder row at the holder floor with a NULL wait still counts. Ranks by <c>log_used_percent DESC</c> FIRST so a
+    /// 97 percent spike with no holder columns is the peak and a 60 percent row with a holder cannot hide it, then a
+    /// captured holder, <c>holder_log_bytes_used DESC, collection_time DESC</c>. $1 server_id, $2/$3 the window (naive UTC).
     /// </summary>
-    public const string TempDbPeakLogHolderSql = """
+    public static readonly string TempDbPeakLogHolderSql = $$"""
         SELECT
             collection_time,
             holder_session_id,
@@ -1117,10 +1121,39 @@ internal static partial class DarlingDataReader
             holder_session_id IS NOT NULL
             OR holder_begin_time IS NOT NULL
             OR holder_log_bytes_used IS NOT NULL
-            OR (log_used_percent >= 50 AND log_reuse_wait_desc IS NOT NULL AND UPPER(TRIM(log_reuse_wait_desc)) <> 'NOTHING')
+            OR (log_used_percent >= {{TempDbLogHolderLine.MinLogUsedPercent}} AND UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING')
         )
         ORDER BY
+            COALESCE(log_used_percent, -1) DESC,
             CASE WHEN holder_session_id IS NOT NULL OR holder_begin_time IS NOT NULL OR holder_log_bytes_used IS NOT NULL THEN 0 ELSE 1 END,
+            COALESCE(holder_log_bytes_used, -1) DESC,
+            collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>
+    /// The worst row that carries a captured holder inside the window (#10369), the second result beside
+    /// <see cref="TempDbPeakLogHolderSql"/>: when the peak is a spike with no holder columns, this is the row that names who held the log.
+    /// Ranks by <c>log_used_percent DESC, holder_log_bytes_used DESC, collection_time DESC</c>. $1 server_id, $2/$3 the window (naive UTC).
+    /// </summary>
+    public const string TempDbWorstHolderSql = """
+        SELECT
+            collection_time,
+            holder_session_id,
+            holder_login_name,
+            holder_program_name,
+            holder_begin_time,
+            holder_log_bytes_used,
+            log_truncation_holdup_reason,
+            log_total_mb,
+            log_reuse_wait_desc,
+            log_used_percent
+        FROM v_tempdb_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND (holder_session_id IS NOT NULL OR holder_begin_time IS NOT NULL OR holder_log_bytes_used IS NOT NULL)
+        ORDER BY
             COALESCE(log_used_percent, -1) DESC,
             COALESCE(holder_log_bytes_used, -1) DESC,
             collection_time DESC
@@ -1128,10 +1161,19 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>Runs <see cref="TempDbPeakLogHolderSql"/>; null when the window saw no log pressure or holder.</summary>
-    public static async Task<TempDbLogHolder?> GetPeakTempDbLogHolderAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    public static Task<TempDbLogHolder?> GetPeakTempDbLogHolderAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ReadTempDbLogRowAsync(postgres, TempDbPeakLogHolderSql, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>Runs <see cref="TempDbWorstHolderSql"/>; null when no collection in the window carried a holder.</summary>
+    public static Task<TempDbLogHolder?> GetWorstTempDbLogHolderAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ReadTempDbLogRowAsync(postgres, TempDbWorstHolderSql, serverId, startUtc, endUtc, cancellationToken);
+
+    private static async Task<TempDbLogHolder?> ReadTempDbLogRowAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
-        await using var command = postgres.CreateCommand(TempDbPeakLogHolderSql);
+        await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         AddInt(command, serverId);
         AddTimestamp(command, startUtc);

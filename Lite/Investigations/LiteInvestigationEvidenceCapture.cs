@@ -62,6 +62,10 @@ public sealed class LiteInvestigationEvidenceCapture
 
     /// <summary>Characters of an active tempdb-using query's text kept in <c>tempdb</c> (#10352).</summary>
     public const int TempDbQueryMaxChars = 500;
+
+    /// <summary>Timeline points kept in <c>tempdb</c> (#10367, the twin of Darling's constant).</summary>
+    internal const int TempDbTimelineMaxRows = 20;
+
     public static readonly TimeSpan BreachLeadIn = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan BreachTail = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan PendingGrace = TimeSpan.FromMinutes(20);
@@ -1360,7 +1364,7 @@ WHERE server_id = $1
   AND collection_time > $2
   AND collection_time <= $3
 ORDER BY collection_time DESC
-LIMIT 20";
+LIMIT {TempDbTimelineMaxRows}";
 
             var holdersSql = $@"
 SELECT holder_session_id, holder_login_name, holder_program_name, holder_begin_time,
@@ -1486,6 +1490,9 @@ LIMIT 10";
         _ => JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture)),
     };
 
+    /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c> if the
+    /// envelope would otherwise exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or
+    /// <c>timeline_dropped</c> (#10367).</summary>
     internal static JsonObject FitTempDbRow(
         DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries)
     {
@@ -1503,13 +1510,32 @@ LIMIT 10";
             ["rows"] = new JsonArray(row.DeepClone()),
         }.ToJsonString()) <= MaxSectionBytes;
 
+        /* #10367: a cut says how many rows it took, the way deadlocks' objects_dropped does, and the count is set before
+           each fit check so its own bytes count against the cap. Left out when nothing was cut. */
         var activeArray = (JsonArray)row["active_queries"]!;
-        while (activeArray.Count > 0 && !Fits())
-            activeArray.RemoveAt(activeArray.Count - 1);
-
         var timelineArray = (JsonArray)row["timeline"]!;
+        var activeKept = activeArray.Count;
+        var timelineKept = timelineArray.Count;
+
+        void RecordDrops()
+        {
+            if (activeKept > activeArray.Count)
+                row["active_queries_dropped"] = activeKept - activeArray.Count;
+            if (timelineKept > timelineArray.Count)
+                row["timeline_dropped"] = timelineKept - timelineArray.Count;
+        }
+
+        while (activeArray.Count > 0 && !Fits())
+        {
+            activeArray.RemoveAt(activeArray.Count - 1);
+            RecordDrops();
+        }
+
         while (timelineArray.Count > 1 && !Fits())
+        {
             timelineArray.RemoveAt(timelineArray.Count - 1);
+            RecordDrops();
+        }
 
         return row;
     }
