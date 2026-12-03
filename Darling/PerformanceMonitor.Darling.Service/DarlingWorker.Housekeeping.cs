@@ -739,6 +739,44 @@ public sealed partial class DarlingWorker
     /// isolation by design (<c>when (ex is not OperationCanceledException)</c>), so the policies it had not
     /// reached keep their state and the WARNING here is the pass's line for the hour.</para>
     /// </summary>
+    /// <summary>
+    /// The retention re-evaluation pass's refill of the rollups the ensure sweep rebuilt WITH NO DATA (#10320,
+    /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its own child budget (<c>s_rebuiltRollupRefillBudget</c>) linked to
+    /// the pass's token and a slice cap, the seam repair's shape: a budget cut leaves the markers and the floor inside refreshed
+    /// ground, and the next pass resumes from the measured floor. Failure-isolated: only the pass's own budget or shutdown passes
+    /// through, so the coverage sweep and the purge trigger after it still run.
+    /// </summary>
+    private async Task RefillRebuiltRollupsWithinBudgetAsync(NpgsqlConnection connection, CancellationToken passToken, CancellationToken stoppingToken)
+    {
+        using var refillBudget = CancellationTokenSource.CreateLinkedTokenSource(passToken);
+        refillBudget.CancelAfter(s_rebuiltRollupRefillBudget);
+        try
+        {
+            var refill = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
+                token => DarlingCliCommands.ResolveStoreFreeSpaceAsync(connection, null, token),
+                s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings);
+            if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
+            {
+                _logger.LogInformation(
+                    "Retention re-evaluation: rebuilt rollup refill ran {Slices} slice(s), finished {Completed} rollup(s), left {Left} for a later pass, {Failures} isolated failure(s).",
+                    refill.SlicesRun, refill.Completed, refill.MarkersLeft, refill.Failures);
+            }
+        }
+        catch (OperationCanceledException) when (refillBudget.IsCancellationRequested && !passToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogInformation(
+                "Retention re-evaluation: rebuilt rollup refill paused at the {BudgetSeconds}-second budget; resumes next pass from the measured floor.",
+                (long)s_rebuiltRollupRefillBudget.TotalSeconds);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                "Retention re-evaluation: the rebuilt rollup refill could not run this pass; a later pass retries it: {Message}",
+                ex.Message);
+        }
+    }
+
     private async Task ReevaluateRetentionPoliciesAsync(CancellationToken cancellationToken)
     {
         /* #10112: the hourly relation-size measurement waits while this pass runs. */
@@ -859,6 +897,19 @@ public sealed partial class DarlingWorker
                         "Retention re-evaluation: the seam repair could not run this pass — any legacy/successor seam a prior outage opened stands until a later pass retries: {Message}",
                         ex.Message);
                 }
+            }
+
+            /* #10320: a rollup the ensure sweep rebuilt WITH NO DATA while raw held rows is refilled from its source here, before the
+               coverage sweep, so a rollup that reaches raw again this pass lets the gate release in the same tick. Skipped while a
+               full materialization-hole repair runs in this process, as the seam repair is: both would refresh the same aggregate on
+               two connections and only wait on each other (55P03). */
+            if (_materializationHoleRepairRunning)
+            {
+                _logger.LogDebug("Retention re-evaluation: skipping the rebuilt rollup refill this pass, a full materialization-hole repair is already running in this process.");
+            }
+            else
+            {
+                await RefillRebuiltRollupsWithinBudgetAsync(connection, budget.Token, cancellationToken);
             }
 
             await TimescaleSupport.EnsureRetentionPoliciesAsync(
@@ -1082,8 +1133,8 @@ AND   j.hypertable_name = '{relation}'", connection))
                         continue;
                     }
 
-                    /* #5329: the io hourlies never hold the raw purge (the #1661 rule), the same as the coverage
-                       verdict above, which leaves them out of RawTierCoverage. See RawPurgeUngatedRollups. */
+                    /* A rollup on RawPurgeUngatedRollups (none today) never holds the raw purge. Every other
+                       rollup that reads this raw relation, the io hourlies included, is scanned for a hole. */
                     if (!TimescaleSupport.HoldsRawPurge(target.View))
                     {
                         continue;

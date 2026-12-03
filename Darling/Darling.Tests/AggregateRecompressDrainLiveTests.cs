@@ -27,7 +27,9 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AggregateRecompressDrainLiveTests
 {
-    private const string View = TimescaleSupport.QueryStatsIntervalDailyView;
+    /* #10226: the query io daily is the live plan cache daily, on the compression band in V324's order. The frozen interval daily has no compression
+       policy on a fresh store, so the drain leaves it out. */
+    private const string View = TimescaleSupport.QueryStatsIoDailyView;
     private const string UntouchedView = TimescaleSupport.QueryStatsDailyView;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");

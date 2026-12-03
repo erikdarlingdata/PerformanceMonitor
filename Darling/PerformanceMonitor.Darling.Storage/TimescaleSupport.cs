@@ -2727,9 +2727,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
            procedure_stats_hourly, query_stats_db_hourly — into FrozenRollupAggregates, off the phase grid and
            the compression band for good (see that list, and SupersededHourlyRollups for the coverage/stitch
            story the legacy trio still plays). Six again, exactly as before Q12 added the successors, because
-           the successors REPLACE the legacy trio's grid membership rather than merely joining it now. */
-        (CreateQueryStatsIntervalHourlySql,       QueryStatsIntervalHourlyView),
-        (CreateProcedureStatsIntervalHourlySql,   ProcedureStatsIntervalHourlyView),
+           the successors REPLACE the legacy trio's grid membership rather than merely joining it now. The query and
+           procedure successors are frozen in their turn (#10226): their io hourlies below hold the same rows plus
+           the I/O sums, so they moved to FrozenRollupAggregates and only the db-grain successor, which has no io
+           sibling, stays here. */
         (CreateQueryStatsDbIntervalHourlySql,     QueryStatsDbIntervalHourlyView),
         /* The two hourly rollups that CARRY LOGICAL READS (#5329), appended after the interval pair they copy.
            The query one groups by statement (query_hash, sql_handle), so it is an UNBOUNDED-cardinality refresh
@@ -2849,10 +2850,18 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     private static string RequireSuccessorOf(string legacyHourly)
         => SuccessorOf(legacyHourly) ?? throw new InvalidOperationException($"{legacyHourly} has no successor in {nameof(SupersededHourlyRollups)}.");
 
-    /// <summary>The legacy hourly that <paramref name="successor"/> supersedes, or <c>null</c> when
-    /// <paramref name="successor"/> is not a member of <see cref="SupersededHourlyRollups"/>.  Used by
-    /// <see cref="RetentionArmSafetySql"/> to generate stitched coverage SQL for frozen-legacy + successor
-    /// pairs — see that member's doc for the full rationale (#3653 high-fix, Option 4).</summary>
+    /// <summary>The frozen hourly that <paramref name="successor"/> supersedes, or <c>null</c> when
+    /// <paramref name="successor"/> is not a successor in <see cref="SupersededHourlyRollups"/> or an io hourly in
+    /// <see cref="IoSupersededHourlyRollups"/>. Used by <see cref="RetentionArmSafetySql"/> to generate stitched
+    /// coverage SQL for frozen-legacy + successor pairs — see that member's doc for the full rationale (#3653
+    /// high-fix, Option 4) — and by the repair walk to fill a successor contiguously downward to raw's floor.
+    /// <para>#10226: each io hourly stands for its frozen interval hourly (query io hourly for the query interval
+    /// hourly, procedure io hourly for the procedure interval hourly), exactly as each interval hourly stands for its
+    /// frozen legacy hourly. On an upgraded store whose io hourly starts after raw's oldest row, raw is covered where
+    /// the frozen interval hourly or the io hourly holds it, with the seam between them probed; a plain
+    /// <c>min(bucket)</c> slot on the io hourly alone would hold raw there with nothing to release it. Once the frozen
+    /// interval hourly's own retention drops its chunks, its floor and ceiling read NULL and the slot is the io
+    /// hourly's own floor.</para></summary>
     private static string? LegacyOf(string successor)
     {
         foreach (var (legacy, s, _) in SupersededHourlyRollups)
@@ -2863,14 +2872,25 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             }
         }
 
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(io, successor, StringComparison.Ordinal))
+            {
+                return interval;
+            }
+        }
+
         return null;
     }
 
     /// <summary>The interval-honest successor DAILY that covers <paramref name="successorHourly"/> once the
     /// hourly-tier read routes past its own horizon (#3653, A6/LB's three successor dailies) — the coverage
     /// relation <see cref="RetentionPolicies"/> arms a successor hourly's own drop_chunks against, in place of
-    /// the LEGACY daily <see cref="SupersededHourlyRollups"/> already froze off the refresh grid. <c>null</c> for
-    /// anything that is not a <c>SuccessorHourly</c> in <see cref="SupersededDailyRollups"/>.</summary>
+    /// the LEGACY daily <see cref="SupersededHourlyRollups"/> already froze off the refresh grid. #10226: an io
+    /// hourly (<see cref="IoSupersededHourlyRollups"/>) is stitched to its frozen interval hourly the same way, so
+    /// its successor daily is the io daily built from it (<see cref="IoSupersededDailyRollups"/>), which its own
+    /// retention is armed against and which the seam repair chains after it fills the io hourly. <c>null</c> for
+    /// anything else.</summary>
     public static string? SuccessorDailyOf(string successorHourly)
     {
         foreach (var (_, successorDaily, hourly) in SupersededDailyRollups)
@@ -2878,6 +2898,15 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             if (string.Equals(hourly, successorHourly, StringComparison.Ordinal))
             {
                 return successorDaily;
+            }
+        }
+
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(io, successorHourly, StringComparison.Ordinal))
+            {
+                var intervalDaily = SuccessorDailyOf(interval);
+                return intervalDaily is null ? null : IoDailyOf(intervalDaily);
             }
         }
 
@@ -2889,6 +2918,81 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     /// rather than silently naming a policy's coverage <c>null</c>.</summary>
     private static string RequireSuccessorDailyOf(string successorHourly)
         => SuccessorDailyOf(successorHourly) ?? throw new InvalidOperationException($"{successorHourly} has no successor daily in {nameof(SupersededDailyRollups)}.");
+
+    /// <summary>
+    /// The interval-honest hourlies whose READ can move to the io hourly sibling (#10226): <see cref="CreateQueryStatsIoHourlySql"/> and
+    /// <see cref="CreateProcedureStatsIoHourlySql"/> repeat every column of <see cref="CreateQueryStatsIntervalHourlySql"/> and
+    /// <see cref="CreateProcedureStatsIntervalHourlySql"/> (same dimensions, same <c>WHERE</c>, same names) and add the three I/O sums, so a
+    /// reader that selects interval columns reads the io relation by changing the relation name only. The two views are separate
+    /// materializations of the same raw groups, which is why a store pays for both refreshes until every reader and the daily tier follow.
+    /// A reader asks <see cref="RollupCoverage.IoHourlyFor"/>, which answers the io relation only where it holds as much of the window as
+    /// the interval view does (<see cref="PrefersSuccessor"/>) and the interval view everywhere else.
+    /// </summary>
+    public static readonly (string IntervalHourly, string IoHourly)[] IoSupersededHourlyRollups =
+    {
+        (QueryStatsIntervalHourlyView,     QueryStatsIoHourlyView),
+        (ProcedureStatsIntervalHourlyView, ProcedureStatsIoHourlyView),
+    };
+
+    /// <summary>
+    /// #10226: each interval daily and the io daily built from the io hourly that stands for its interval hourly. The io daily repeats every column of
+    /// the interval daily and adds the three I/O sums, so a daily reader moves by changing the relation name only.
+    /// <see cref="RollupCoverage.IoDailyFor"/> answers the io daily where it reaches as far back into the window as the interval daily does.
+    /// </summary>
+    public static readonly (string IntervalDaily, string IoDaily)[] IoSupersededDailyRollups =
+    {
+        (QueryStatsIntervalDailyView,     QueryStatsIoDailyView),
+        (ProcedureStatsIntervalDailyView, ProcedureStatsIoDailyView),
+    };
+
+    /// <summary>The io daily of <paramref name="intervalDaily"/> (<see cref="IoSupersededDailyRollups"/>), or <c>null</c> for any other relation.</summary>
+    public static string? IoDailyOf(string intervalDaily)
+    {
+        foreach (var (interval, io) in IoSupersededDailyRollups)
+        {
+            if (string.Equals(interval, intervalDaily, StringComparison.Ordinal))
+            {
+                return io;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The io hourly sibling of <paramref name="intervalHourly"/> (<see cref="IoSupersededHourlyRollups"/>), or <c>null</c> for any
+    /// other relation.</summary>
+    public static string? IoSuccessorOf(string intervalHourly)
+    {
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(interval, intervalHourly, StringComparison.Ordinal))
+            {
+                return io;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The interval-honest hourly that <paramref name="relation"/> stands for (#10226): <paramref name="relation"/> itself when it is the interval hourly of
+    /// a pair in <see cref="IoSupersededHourlyRollups"/>, that pair's interval hourly when <paramref name="relation"/> is its io hourly, and <c>null</c> for
+    /// any other relation. A reader that decides by relation name which family a rollup belongs to (the interval daily it counts closed days from, the
+    /// floor and ceiling it reads, the relation a notice names) asks this instead of comparing the name with the interval view's, so the io hourly gets the
+    /// answer the interval hourly gets when it serves in its place.
+    /// </summary>
+    public static string? IntervalHourlyOf(string relation)
+    {
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(interval, relation, StringComparison.Ordinal) || string.Equals(io, relation, StringComparison.Ordinal))
+            {
+                return interval;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// THE SUPPLY RULE (#3653), pure so the tests can walk it, and shared: <c>PgBaselineProvider</c> applies it
@@ -3069,9 +3173,11 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
            successors above (which must therefore precede these three) rather than from the legacy trio.
            SupersededDailyRollups names the legacy each one replaced on this list. Compression-registered like
            any other member here now that LC has removed the deferral that used to hold them back (see
-           SupersededDailyRollups). */
-        (CreateQueryStatsIntervalDailySql,        QueryStatsIntervalDailyView),
-        (CreateProcedureStatsIntervalDailySql,     ProcedureStatsIntervalDailyView),
+           SupersededDailyRollups). The query and procedure successor dailies are frozen with their hourlies
+           (#10226, FrozenRollupAggregates). The io dailies take their two places here, built from the io hourlies
+           above, so they hold the band hours and the daily-tier policy the interval dailies held. */
+        (CreateQueryStatsIoDailySql,               QueryStatsIoDailyView),
+        (CreateProcedureStatsIoDailySql,           ProcedureStatsIoDailyView),
         (CreateQueryStatsDbIntervalDailySql,       QueryStatsDbIntervalDailyView),
     };
 
@@ -3116,9 +3222,18 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         (CreateQueryStatsDailySql,      QueryStatsDailyView),
         (CreateProcedureStatsDailySql,  ProcedureStatsDailyView),
         (CreateQueryStatsDbDailySql,    QueryStatsDbDailyView),
+        /* #10226: the query and procedure interval hourlies, their hourly sample-count children and their interval dailies. The io hourlies
+           (IoSupersededHourlyRollups) hold the same rows plus the I/O sums, their own sample-count children (IoHourlySampleCounts) serve the hour
+           ledger guard, and the io dailies serve the daily tier, so these six get no refresh policy. Each parent precedes what is built from it. */
+        (CreateQueryStatsIntervalHourlySql,               QueryStatsIntervalHourlyView),
+        (CreateProcedureStatsIntervalHourlySql,           ProcedureStatsIntervalHourlyView),
+        (IntervalHourlySampleCounts.CreateQueryStatsSql,     IntervalHourlySampleCounts.QueryStatsView),
+        (IntervalHourlySampleCounts.CreateProcedureStatsSql, IntervalHourlySampleCounts.ProcedureStatsView),
+        (CreateQueryStatsIntervalDailySql,                QueryStatsIntervalDailyView),
+        (CreateProcedureStatsIntervalDailySql,            ProcedureStatsIntervalDailyView),
     };
 
-    /// <summary>Is <paramref name="view"/> (bare or <c>collect.</c>-qualified) one of the six frozen legacy
+    /// <summary>Is <paramref name="view"/> (bare or <c>collect.</c>-qualified) one of the frozen
     /// rollups (<see cref="FrozenRollupAggregates"/>)? Same bare-name resolution as
     /// <see cref="IsOffGridAggregate"/>.</summary>
     public static bool IsFrozenRollupAggregate(string? view)
@@ -3134,28 +3249,23 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// The rollups that read a raw table directly and must NOT hold its purge (#5329, the #1661 rule: a fresh
-    /// rollup must not hold the raw purge): the two io hourlies. Both raw-purge gates honor it: the coverage
-    /// verdict leaves them out of <see cref="RawTierCoverage"/>, and the service-triggered purge's hole gate
-    /// (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) skips them through <see cref="HoldsRawPurge"/>.
+    /// The rollups that read a raw table directly and are exempt from holding its purge (the #1661 rule: a fresh
+    /// rollup must not hold the raw purge). None: the two io hourlies hold the purge like the interval hourlies.
+    /// Both raw-purge gates agree: <see cref="RawTierCoverage"/> names the io hourlies, and the service-triggered
+    /// purge's hole gate (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) walks them through
+    /// <see cref="HoldsRawPurge"/>, so raw is held until an hour the io hourly lacks is repaired.
     ///
-    /// <para><b>Why the hole gate needs its own exemption.</b> The hole gate walks
-    /// <see cref="MaterializationHoleTargets"/>, which derives from every registered rollup, so registering an
-    /// io view put it under the gate without anyone naming it. An io view is created WITH NO DATA and its
-    /// refresh policy reaches back only <see cref="HourlyRefreshStartSpan"/> (a day), so a store that took this
-    /// build holds up to <see cref="RawRetentionSpan"/> of raw hours the io view never saw. The purge range
-    /// starts at the oldest raw chunk, so those hours sit in it until the chunk drops, and the repair walk
-    /// closes at most <see cref="MaterializationHoleRepairCapBuckets"/> (24) buckets per start. A purge gated on
-    /// them would hold query_stats and procedure_stats (the largest tables) for as many restarts as it takes,
-    /// which is the unbounded raw growth the #1661 rule exists to prevent. What the exemption costs is the
-    /// documented one: the io view is partial for that window (<c>--backfill-rollups</c> fills it), and every
-    /// reader already falls back to raw below the io floor.</para>
+    /// <para><b>Why the io hourlies hold the purge.</b> Readers name an io hourly on its floor and ceiling alone
+    /// (<see cref="RollupCoverage.PrefersSuccessor"/>), so an hour missing from the middle of an io hourly while
+    /// the interval hourly holds it would be dropped silently from the top lists and the fleet summary, and once
+    /// raw ages out nothing could rebuild it. The hole gate walks <see cref="MaterializationHoleTargets"/>, which
+    /// derives from every registered rollup, from the oldest raw chunk (<see cref="RawPurgeHoleScanFrom"/>), and
+    /// the repair walk (<see cref="RepairMaterializationHolesAsync"/>) fills the io hourlies' holes the way it
+    /// fills the interval hourlies'. An io view is created WITH NO DATA and its refresh policy reaches back only
+    /// <see cref="HourlyRefreshStartSpan"/>, so a store that took the io hourlies holds the raw purge until the
+    /// repair walk or <c>--backfill-rollups</c> has filled the io hourlies back to the oldest raw chunk.</para>
     /// </summary>
-    public static readonly IReadOnlyList<string> RawPurgeUngatedRollups = new[]
-    {
-        QueryStatsIoHourlyView,
-        ProcedureStatsIoHourlyView,
-    };
+    public static readonly IReadOnlyList<string> RawPurgeUngatedRollups = Array.Empty<string>();
 
     /// <summary>Does <paramref name="view"/> hold the raw purge when it has a hole? False for
     /// <see cref="RawPurgeUngatedRollups"/>; true for every other rollup that reads a raw table.</summary>
@@ -3200,14 +3310,23 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public const string QueryStatsDbIntervalHourlyView = "query_stats_db_interval_hourly";
 
     /// <summary>The per-query hourly rollup that CARRIES LOGICAL READS (#5329): <see cref="QueryStatsIntervalHourlyView"/>'s
-    /// text, every column, plus the three I/O sums the database-grain rollup carries. Named "io" for them.
-    /// HOURLY ONLY, on purpose: the daily tier is not read for a Top Queries ranking, and a daily would take the
-    /// compression band to 24 of 23 (see <see cref="AggregateCompressionBandFirstHour"/>); see
+    /// text, every column, plus the three I/O sums the database-grain rollup carries. Named "io" for them. Its daily is
+    /// <see cref="QueryStatsIoDailyView"/>, which holds the frozen interval daily's band hour (#10226); see
     /// <see cref="CreateQueryStatsIoHourlySql"/>.</summary>
     public const string QueryStatsIoHourlyView = "query_stats_io_hourly";
 
     /// <summary><see cref="QueryStatsIoHourlyView"/>'s procedure_stats sibling (#5329).</summary>
     public const string ProcedureStatsIoHourlyView = "procedure_stats_io_hourly";
+
+    /// <summary>#10226: the daily built from <see cref="QueryStatsIoHourlyView"/>, <see cref="QueryStatsIntervalDailyView"/>'s columns plus the three
+    /// I/O sums. A <see cref="DailyAggregates"/> member in the interval daily's place, so it holds that daily's compression band hour and
+    /// its <c>query_hash, bucket DESC</c> order (<see cref="AggregateCompressionOrderByFor"/>). A daily reader names it in place of the interval daily where
+    /// it reaches as far back (<see cref="RollupCoverage.IoDailyFor"/>).</summary>
+    public const string QueryStatsIoDailyView = "query_stats_io_daily";
+
+    /// <summary><see cref="QueryStatsIoDailyView"/>'s procedure_stats sibling, built from <see cref="ProcedureStatsIoHourlyView"/>, in the procedure interval
+    /// daily's place on <see cref="DailyAggregates"/> and its band hour, in the bucket order.</summary>
+    public const string ProcedureStatsIoDailyView = "procedure_stats_io_daily";
 
     /// <summary>The INTERVAL-HONEST successor DAILY of <see cref="QueryStatsDailyView"/> (#3653, A6) —
     /// hierarchical from <see cref="QueryStatsIntervalHourlyView"/>, not from the legacy hourly its sibling
@@ -3737,6 +3856,64 @@ FROM collect.procedure_stats_interval_hourly
 GROUP BY server_id, server_name, database_name, schema_name, object_name, time_bucket('1 day', bucket)
 WITH NO DATA";
 
+    /// <summary>#10226: <see cref="CreateQueryStatsIntervalDailySql"/>'s text built from <see cref="QueryStatsIoHourlyView"/>, plus the io hourly's three I/O
+    /// sums re-summed. The io hourly holds the interval hourly's rows under the same <c>WHERE</c>, so each day holds the interval daily's rows.
+    /// <c>WITH NO DATA</c>; created by the ensure sweep after its parent (<see cref="OffGridAggregates"/>).</summary>
+    public const string CreateQueryStatsIoDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_io_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    server_id,
+    server_name,
+    database_name,
+    query_hash,
+    sql_handle,
+    time_bucket('1 day', bucket) AS bucket,
+    sum(worker_time_sum) AS worker_time_sum,
+    min(worker_time_min) AS worker_time_min,
+    max(worker_time_max) AS worker_time_max,
+    sum(elapsed_time_sum) AS elapsed_time_sum,
+    min(elapsed_time_min) AS elapsed_time_min,
+    max(elapsed_time_max) AS elapsed_time_max,
+    sum(execution_count_sum) AS execution_count_sum,
+    min(execution_count_min) AS execution_count_min,
+    max(execution_count_max) AS execution_count_max,
+    sum(sample_interval_seconds_sum) AS sample_interval_seconds_sum,
+    sum(sample_count) AS sample_count,
+    sum(logical_reads_sum) AS logical_reads_sum,
+    sum(physical_reads_sum) AS physical_reads_sum,
+    sum(logical_writes_sum) AS logical_writes_sum
+FROM collect.query_stats_io_hourly
+GROUP BY server_id, server_name, database_name, query_hash, sql_handle, time_bucket('1 day', bucket)
+WITH NO DATA";
+
+    /// <summary>#10226: <see cref="CreateQueryStatsIoDailySql"/>'s procedure_stats sibling, built from <see cref="ProcedureStatsIoHourlyView"/>.</summary>
+    public const string CreateProcedureStatsIoDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.procedure_stats_io_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    server_id,
+    server_name,
+    database_name,
+    schema_name,
+    object_name,
+    time_bucket('1 day', bucket) AS bucket,
+    sum(worker_time_sum) AS worker_time_sum,
+    min(worker_time_min) AS worker_time_min,
+    max(worker_time_max) AS worker_time_max,
+    sum(elapsed_time_sum) AS elapsed_time_sum,
+    min(elapsed_time_min) AS elapsed_time_min,
+    max(elapsed_time_max) AS elapsed_time_max,
+    sum(execution_count_sum) AS execution_count_sum,
+    min(execution_count_min) AS execution_count_min,
+    max(execution_count_max) AS execution_count_max,
+    sum(sample_interval_seconds_sum) AS sample_interval_seconds_sum,
+    sum(sample_count) AS sample_count,
+    sum(logical_reads_sum) AS logical_reads_sum,
+    sum(physical_reads_sum) AS physical_reads_sum,
+    sum(logical_writes_sum) AS logical_writes_sum
+FROM collect.procedure_stats_io_hourly
+GROUP BY server_id, server_name, database_name, schema_name, object_name, time_bucket('1 day', bucket)
+WITH NO DATA";
+
     /// <summary>The INTERVAL-HONEST successor of <see cref="CreateQueryStatsDbDailySql"/> (#3653, A6) —
     /// <see cref="CreateQueryStatsIntervalDailySql"/>'s database-grain sibling, hierarchical from
     /// <see cref="CreateQueryStatsDbIntervalHourlySql"/>, carrying the same I/O sums FinOps reads.</summary>
@@ -4164,6 +4341,10 @@ END $$;";
     /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsHourlyView"/>'s materialization (#9149, V284).</summary>
     public const string QueryStatsHourlyHashCoveringIndexName = "ix_query_stats_hourly_hash_cov";
 
+    /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsIoHourlyView"/>'s materialization (#10226, V331). The procedure io hourly has no
+    /// query_hash column and no hash-filtered read, so it has no such index.</summary>
+    public const string QueryStatsIoHourlyHashCoveringIndexName = "ix_query_stats_io_hourly_hash_cov";
+
     /// <summary>The columns <c>get_query_fleet_summary</c>'s plan cache arms read besides the hash and the bucket: the pair's keys and the three sums.</summary>
     private const string PlanCacheFleetSummaryIncludeColumns = "server_id, database_name, execution_count_sum, worker_time_sum, elapsed_time_sum";
 
@@ -4274,13 +4455,26 @@ END $$;";
         + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
 
     /// <summary>
+    /// #10226 (V331): the covering hash index under the plan cache arms of <c>get_query_fleet_summary</c>, the per-query trend walk and the heat map, on
+    /// the io hourly those reads name where it holds the window. Built exactly as V284 builds the interval hourly's: the same block (a catalog read when
+    /// the index is there, a plain <c>CREATE INDEX</c> issued against the aggregate's view otherwise) and the same <c>SET LOCAL lock_timeout</c> of
+    /// V284's rung, so a large io hourly is built under the same lock behavior. The io hourly carries every column the interval hourly does, so the
+    /// include list is the same.
+    /// </summary>
+    public static readonly string CreateQueryStatsIoHourlyHashCoveringIndexSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
+
+    /// <summary>
     /// #9149: the plan cache hourly rollups' covering hash indexes by view, run right after each view is created (a fresh store) and on every
-    /// convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. A catalog read when the index is there.
+    /// convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. A catalog read when the index is there. The io hourly's entry
+    /// (#10226) is the same block, so a fresh store and an upgraded one end with the same index.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> QueryStatsHourlyCoveringIndexSql = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [QueryStatsIntervalHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIntervalHourlyView, QueryStatsIntervalHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
         [QueryStatsHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
+        [QueryStatsIoHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
     };
 
     /// <summary>
@@ -7462,9 +7656,37 @@ WITH NO DATA";
                     createsBlockedBaseline = await exists.ExecuteScalarAsync(cancellationToken) is false;
                 }
 
+                /* #10320: is a backfill target absent before this CREATE? The sweep then builds it WITH NO DATA, and a raw table that
+                   still holds rows gets a refill marker the housekeeping pass works off (RefillRebuiltRollupsAsync). */
+                var refillTarget = RebuiltRollupRefillTargetFor(view);
+                var createsRefillTarget = false;
+                if (refillTarget is not null)
+                {
+                    using var exists = new NpgsqlCommand(BaselineRelationExistsSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+                    createsRefillTarget = await exists.ExecuteScalarAsync(cancellationToken) is false;
+                }
+
                 using (var create = new NpgsqlCommand(createSql, connection) { CommandTimeout = SetupTimeoutSeconds })
                 {
                     await create.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                /* Isolated from the policy attach below: a failed marker write leaves the refill to --backfill-rollups, never the rollup without its policy. */
+                try
+                {
+                    if (createsRefillTarget && await RawHoldsRowsAsync(connection, refillTarget!.RawTable, cancellationToken))
+                    {
+                        await MarkRebuiltRollupAsync(connection, view, cancellationToken);
+                        logger?.LogInformation(
+                            "TimescaleDB: {View} was built WITH NO DATA while {RawTable} holds rows; the housekeeping pass refills it from its source.",
+                            view, refillTarget.RawTable);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(
+                        "Could not write the refill marker for {View}; its older days wait for --backfill-rollups: {Message}",
+                        view, ex.Message);
                 }
 
                 /* #6705: the floor is written on the pass that CREATES the baseline, before its refresh policy can materialize
@@ -9138,7 +9360,8 @@ AND   j.hypertable_name = '{relation}'";
     /// it is not computed from <c>now()</c> in the text, so the verdict does not move with the store session's
     /// time zone.</para>
     /// </summary>
-    public static string RetentionArmSafetySql(string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations)
+    public static string RetentionArmSafetySql(
+        string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, IReadOnlySet<string>? absentRelations = null)
     {
         if (coverageRelations is null)
         {
@@ -9198,15 +9421,27 @@ AND   j.hypertable_name = '{relation}'";
            bound above exists to catch. LEGACY.mx is NULL for a legacy that never materialized anything; the
            WHEN branch below only applies when l.mx IS NOT NULL, and in that case the stitch behaves exactly
            as it did before this probe existed (today's plain LEAST). LegacyOf() returns null for any
-           relation that is not in SupersededHourlyRollups (dailies, query_store_stats, baseline aggregates),
-           keeping those as simple min(bucket). PostgreSQL's LEAST ignores NULL arguments (returns NULL only
+           relation that is not a successor in SupersededHourlyRollups or an io hourly in IoSupersededHourlyRollups
+           (dailies, query_store_stats, baseline aggregates), keeping those as simple min(bucket). An io hourly's
+           legacy is its frozen interval hourly (#10226), so the seam probed there is the one between them. PostgreSQL's LEAST ignores NULL arguments (returns NULL only
            when EVERY argument is NULL), so LEAST(l.mn, s.mn) already is what
            COALESCE(LEAST(l.mn, s.mn), l.mn, s.mn) computed. */
+        /* #10226: an io daily slot (the io hourly's coverage) stitches the same way, one day wide: its legacy is the frozen interval daily it
+           stands for (IoSupersededDailyRollups), so the io hourly's retention arms once the two together cover its oldest row, with every day
+           between them probed against the io hourly's own rows. A store with no frozen interval daily (absentRelations) reads the io daily alone. */
         var columns = coverageRelations.Select((c, i) =>
         {
             var legacy = LegacyOf(c);
+            var dailyLegacy = legacy is null ? IoSupersededDailyRollups.FirstOrDefault(p => string.Equals(p.IoDaily, c, StringComparison.Ordinal)).IntervalDaily : null;
+            if (dailyLegacy is not null && absentRelations?.Contains(dailyLegacy) == true)
+            {
+                dailyLegacy = null;
+            }
+
+            var width = dailyLegacy is not null ? "INTERVAL '1 day'" : "INTERVAL '1 hour'";
+            legacy ??= dailyLegacy;
             var successorFilter = legacy is not null
-                ? MaterializationHoleSourceFilterFor(HourlyAggregates.Single(a => a.View == c).CreateSql)
+                ? MaterializationHoleSourceFilterFor((dailyLegacy is not null ? DailyAggregates : HourlyAggregates).Single(a => a.View == c).CreateSql)
                 : string.Empty;
             var successorFloorWhere = successorFilter.Length == 0 ? string.Empty : $" WHERE {successorFilter}";
             var subquery = legacy is not null
@@ -9214,9 +9449,9 @@ AND   j.hypertable_name = '{relation}'";
                 + $"                WHEN l.mx IS NULL THEN LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"                WHEN {LegacySuccessorHoleExistsSql(
                         relation, sourceTimeColumn, successorFilter, legacy, c,
-                        fromExpr: $"time_bucket(INTERVAL '1 hour', (SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere}))",
-                        toExpr: $"COALESCE((SELECT min(sa.bucket) FROM collect.{c} AS sa WHERE sa.bucket > l.mx), time_bucket(INTERVAL '1 hour', {RetentionArmSafetyHorizonPlaceholder})) - INTERVAL '1 hour'",
-                        bucketWidthLiteral: "INTERVAL '1 hour'")}{Environment.NewLine}"
+                        fromExpr: $"time_bucket({width}, (SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere}))",
+                        toExpr: $"COALESCE((SELECT min(sa.bucket) FROM collect.{c} AS sa WHERE sa.bucket > l.mx), time_bucket({width}, {RetentionArmSafetyHorizonPlaceholder})) - {width}",
+                        bucketWidthLiteral: width)}{Environment.NewLine}"
                 + $"                THEN NULL{Environment.NewLine}"
                 + $"                ELSE LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"           END{Environment.NewLine}"
@@ -9278,9 +9513,11 @@ AND   j.hypertable_name = '{relation}'";
            query_stats has TWO consumers, same #1849 reason query_store_stats does below: the query-grain
            successor AND query_stats_db_interval_hourly (CreateQueryStatsDbIntervalHourlySql), the db-grain
            successor, both read raw collect.query_stats directly, so raw cannot purge over history either is
-           missing. */
-        ("query_stats", "collection_time", new[] { RequireSuccessorOf(QueryStatsHourlyView), RequireSuccessorOf(QueryStatsDbHourlyView) }),
-        ("procedure_stats", "collection_time", new[] { RequireSuccessorOf(ProcedureStatsHourlyView) }),
+           missing. #10226: the query and procedure successors are frozen too (FrozenRollupAggregates), so each raw table's query-grain
+           consumer is its io hourly, the one relation per grain that still refreshes. A gate keyed on a frozen interval hourly would hold the purge
+           once its retention trimmed it, the LC reason above. */
+        ("query_stats", "collection_time", new[] { QueryStatsIoHourlyView, RequireSuccessorOf(QueryStatsDbHourlyView) }),
+        ("procedure_stats", "collection_time", new[] { ProcedureStatsIoHourlyView }),
         /* query_store_stats is not one of #3653's legacy six (see FrozenRollupAggregates) — both consumers
            below go on refreshing, so their coverage is still named directly. A store at the legacy hourly's freeze point
            (LegacyQueryStoreHourlyFreezes) stops waiting on the first one: MeasureRetentionCoverageAsync leaves it out of
@@ -9387,15 +9624,21 @@ AND   j.hypertable_name = '{relation}'";
                rule's one assumption is that NOTHING is built from io -- no daily, no hierarchical view -- so no
                consumer's floor has to be waited on. The day a daily is built from either, that daily belongs
                in Coverage here (as RequireSuccessorDailyOf does for the interval pair) or this purge could
-               drop buckets the new daily has not captured. They are not in RawTierCoverage on purpose (#1661:
-               a fresh rollup must not hold the raw purge). */
-            (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoHourlyView }),
-            (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoHourlyView }),
+               drop buckets the new daily has not captured. They are in RawTierCoverage (#10226): the readers that
+               name them answer from them, so the raw purge waits for each to hold the window it drops. #10226: each io
+               daily is built from its io hourly, so Coverage names that daily, as it names the interval daily for the
+               interval pair: the io hourly drops only the buckets its daily has captured. */
+            (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoDailyView }),
+            (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoDailyView }),
 
             /* #9960: the hourly sample-count children are LEAVES (#1757's rule): their one reader is the hour ledger guard, so Coverage names
                the aggregate itself, and each keeps its parent's horizon. */
             (Relation: IntervalHourlySampleCounts.QueryStatsView,     DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.QueryStatsView }),
             (Relation: IntervalHourlySampleCounts.ProcedureStatsView, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.ProcedureStatsView }),
+
+            /* #10226: the io hourlies' sample-count children are leaves too, with their parents' horizon. */
+            (Relation: IoHourlySampleCounts.QueryStatsView,     DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IoHourlySampleCounts.QueryStatsView }),
+            (Relation: IoHourlySampleCounts.ProcedureStatsView, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IoHourlySampleCounts.ProcedureStatsView }),
 
             /* The corrected Query Store tier (#1849, extended by #1869).
 
@@ -9762,7 +10005,25 @@ AND   j.scheduled";
                 }
             }
 
-            var coverageSql = RetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations);
+            /* An io daily slot reads its frozen interval daily below the io daily's floor only when the store holds that interval daily. */
+            var intervalDailies = IoSupersededDailyRollups
+                .Where(p => coverageRelations.Contains(p.IoDaily, StringComparer.Ordinal))
+                .Select(p => p.IntervalDaily)
+                .ToArray();
+            HashSet<string>? absentRelations = null;
+            if (intervalDailies.Length > 0)
+            {
+                using var present = new NpgsqlCommand(
+                    "SELECT r FROM unnest($1::text[]) AS r WHERE to_regclass('collect.' || r) IS NULL", connection) { CommandTimeout = SetupTimeoutSeconds };
+                present.Parameters.AddWithValue(intervalDailies);
+                using var presentReader = await present.ExecuteReaderAsync(cancellationToken);
+                while (await presentReader.ReadAsync(cancellationToken))
+                {
+                    (absentRelations ??= new HashSet<string>(StringComparer.Ordinal)).Add(presentReader.GetString(0));
+                }
+            }
+
+            var coverageSql = RetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations);
             using var command = new NpgsqlCommand(coverageSql, connection) { CommandTimeout = SetupTimeoutSeconds };
 
             /* #4981: the stitch's fallback horizon, bound off the service's UTC clock and not computed from
@@ -10652,13 +10913,15 @@ AND   j.hypertable_name = '{relation}'";
     /// daily tier. A daily-parented daily's refresh window is a bucket wider (#6070), so its
     /// <c>compress_after</c> is a bucket longer: the same <c>start_offset + margin</c> rule.
     ///
-    /// <para>One hourly is held to the daily window instead (#8570): <see cref="QueryStatsIntervalHourlyView"/>
-    /// is the source the daily re-reads for its whole <see cref="DailyRefreshStartSpan"/>, and the fleet summary's
-    /// plan-cache mid route reads the same days. At the hourly tier's 2 days, two of those days were compressed,
-    /// so the read decompressed whole chunks. At the daily's own span every day of that window is an uncompressed
-    /// index-only scan. Only this view moves, and the Query Store twin keeps the hourly tier's window.</para></summary>
+    /// <para>One hourly is held to the daily window instead (#8570): <see cref="QueryStatsIoHourlyView"/>
+    /// is the source <see cref="QueryStatsIoDailyView"/> re-reads for its whole <see cref="DailyRefreshStartSpan"/>,
+    /// and the fleet summary's plan-cache mid route reads the same days (#10226: both read the io hourly, and
+    /// the frozen <see cref="QueryStatsIntervalHourlyView"/> is no compression target). At the hourly tier's
+    /// 2 days, two of those days are compressed, so the read decompresses whole chunks. At the daily's own span
+    /// every day of that window is an uncompressed index-only scan. Only this view moves: the procedure io hourly
+    /// and the Query Store twin keep the hourly tier's window.</para></summary>
     public static TimeSpan AggregateCompressAfterSpanFor(string view)
-        => string.Equals(view, QueryStatsIntervalHourlyView, StringComparison.Ordinal)
+        => string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
             ? DailyAggregateCompressAfterSpan
             : AggregateCompressionTargetFor(view).Hourly
                 ? HourlyAggregateCompressAfterSpan
@@ -10892,7 +11155,8 @@ AND   j.hypertable_name = '{relation}'";
     /// The plan cache dailies, <see cref="QueryStatsIntervalDailyView"/> and <see cref="QueryStatsDailyView"/>, take it too (#10007): the plan cache
     /// statement's <c>mid</c> arm reads one hash over them, and in the bucket order the <c>query_hash</c> bloom filter passes about one batch per server and
     /// day, each decompressing a batch of other hashes to keep one row. A store compressed before this order existed is moved to it by
-    /// <see cref="PlanCacheDailyCompressionOrder"/>.
+    /// <see cref="PlanCacheDailyCompressionOrder"/>. <see cref="QueryStatsIoDailyView"/> takes it as well (#10226): it is the plan cache daily the
+    /// fleet summary's <c>mid</c> arm names once it reaches back as far as the frozen interval daily, and it is created with this order, so no rung moves it.
     /// </summary>
     public static string AggregateCompressionOrderByFor(string view)
     {
@@ -10901,6 +11165,7 @@ AND   j.hypertable_name = '{relation}'";
             || string.Equals(view, QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStatsIntervalDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStatsDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsIoDailyView, StringComparison.Ordinal)
             ? $"query_hash, {bucket} DESC"
             : $"{bucket} DESC";
     }
@@ -12134,7 +12399,11 @@ AND   ca.view_name IN ({views})";
         $"to_regclass('collect.{WaitStatsDailyView}') IS NOT NULL, " +
         /* #8824: the hourly wait totals. Existence is the probe once more: a store on an older service has none, and the Daily Summary
            reads its open day from raw wait_stats for exactly that store. */
-        $"to_regclass('collect.{WaitStatsHourlyView}') IS NOT NULL";
+        $"to_regclass('collect.{WaitStatsHourlyView}') IS NOT NULL, " +
+        /* #10226: the io dailies. Existence is the probe once more: a store whose sweep has not made them has none, and its daily readers keep the
+           interval daily (RollupCoverage.IoDailyFor). */
+        $"to_regclass('collect.{QueryStatsIoDailyView}') IS NOT NULL, " +
+        $"to_regclass('collect.{ProcedureStatsIoDailyView}') IS NOT NULL";
 
     /// <summary>
     /// Detects which continuous-aggregate rollups exist in the store (<see cref="RollupProbeSql"/>). On a
@@ -12163,7 +12432,8 @@ AND   ca.view_name IN ({views})";
             reader.GetBoolean(11), reader.GetBoolean(12),
             reader.GetBoolean(13), reader.GetBoolean(14), reader.GetBoolean(15),
             reader.GetBoolean(16), reader.GetBoolean(17), reader.GetBoolean(18),
-            reader.GetBoolean(19), reader.GetBoolean(20), reader.GetBoolean(21), reader.GetBoolean(22));
+            reader.GetBoolean(19), reader.GetBoolean(20), reader.GetBoolean(21), reader.GetBoolean(22),
+            reader.GetBoolean(23), reader.GetBoolean(24));
     }
 
     /* ─────────────── rollup COVERAGE (the un-materialized-history guard, #1759) ─────────────── */
@@ -12243,8 +12513,9 @@ AND   ca.view_name IN ({views})";
 
         /* The two hourly rollups that carry logical reads (#5329): raw-sourced, depth 0 in the backfill order,
            hourly-bucketed. Registering them HERE puts them on --backfill-rollups, in the coverage probe and in
-           MaterializationHoleTargets. They are NOT in RawTierCoverage (#1661: a fresh rollup must not hold the
-           raw purge) and NOT in SupersededHourlyRollups (nothing older is stitched to them). */
+           MaterializationHoleTargets. They are named in RawTierCoverage (readers name them on floors and
+           ceilings alone, so raw is held until a hole in them is repaired) and NOT in SupersededHourlyRollups
+           (nothing older is stitched to them). */
         (QueryStatsIoHourlyView, "query_stats", "query_stats", "collection_time", HourlyBucket),
         (ProcedureStatsIoHourlyView, "procedure_stats", "procedure_stats", "collection_time", HourlyBucket),
 
@@ -12256,6 +12527,11 @@ AND   ca.view_name IN ({views})";
         (QueryStatsIntervalDailyView, "query_stats", QueryStatsIntervalHourlyView, "bucket", DailyBucket),
         (ProcedureStatsIntervalDailyView, "procedure_stats", ProcedureStatsIntervalHourlyView, "bucket", DailyBucket),
         (QueryStatsDbIntervalDailyView, "query_stats", QueryStatsDbIntervalHourlyView, "bucket", DailyBucket),
+
+        /* #10226: the io dailies, hierarchical from the io hourlies. Registered here so the coverage probe measures their floors and ceilings
+           (RollupCoverage.IoDailyFor reads them), the backfill verb orders them after their hourly source, and the hole scan sees them. */
+        (QueryStatsIoDailyView, "query_stats", QueryStatsIoHourlyView, "bucket", DailyBucket),
+        (ProcedureStatsIoDailyView, "procedure_stats", ProcedureStatsIoHourlyView, "bucket", DailyBucket),
     };
 
     /// <summary>The three raw tables the rollups roll up, in coverage-probe order (deduplicated
@@ -12596,9 +12872,26 @@ LEFT JOIN LATERAL (
     /// count to prove the cold probe is not re-run (the alias spelling is no longer what keeps them apart).
     /// </summary>
     internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views)
+        => RollupEarlierFloorProbeSql(views, Array.Empty<string>());
+
+    /// <summary>
+    /// #10226: <see cref="RollupEarlierFloorProbeSql(IReadOnlyList{string})"/> with one more column per io sample-count child in
+    /// <paramref name="ioChildren"/>, after the views' columns: the child's <c>min(bucket)</c> (<see cref="RollupCoverage.IoChildFloors"/>). The
+    /// children's floors ride the coverage cycle's earlier-floor read, so they cost the cycle no round trip of their own. With no view to check, the
+    /// statement reads the children only and carries <see cref="IoChildFloorMarker"/> instead of <see cref="EarlierFloorMarker"/>.
+    /// </summary>
+    internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views, string[] ioChildren)
         => "SELECT " + string.Join(", ", views.Select((view, i) =>
-            string.Create(CultureInfo.InvariantCulture, $"(SELECT min(m.bucket) FROM collect.{view} AS m WHERE m.bucket < ${i + 1}::timestamp)")))
-           + " " + EarlierFloorMarker;
+                string.Create(CultureInfo.InvariantCulture, $"(SELECT min(m.bucket) FROM collect.{view} AS m WHERE m.bucket < ${i + 1}::timestamp)"))
+            .Concat(ioChildren.Select(child => $"(SELECT min(c.bucket) FROM collect.{child} AS c)")))
+           + " " + (views.Count > 0 ? EarlierFloorMarker : IoChildFloorMarker);
+
+    /// <summary>#10226: the marker of the statement that reads the io children's floors alone (no view's earlier floor to check).</summary>
+    internal const string IoChildFloorMarker = "/* coverage-floor:io-child */";
+
+    /// <summary>#10226: the io sample-count children whose floors a full coverage cycle reads: each child of an io hourly the store has.</summary>
+    private static string[] IoChildrenToProbe(RollupAvailability availability)
+        => IoHourlySampleCounts.Pairs.Where(pair => availability.Has(pair.Parent)).Select(pair => pair.Child).ToArray();
 
     /// <summary>
     /// #5329: runs <see cref="RollupEarlierFloorProbeSql"/> for <paramref name="views"/> against their cached floors and
@@ -12606,21 +12899,23 @@ LEFT JOIN LATERAL (
     /// is kept, the conservative direction (a later floor never claims coverage a rollup lacks), and the hour's
     /// re-measure still applies.
     /// </summary>
-    private static async Task<Dictionary<string, DateTime>> ReadEarlierRollupFloorsAsync(
+    private static async Task<(Dictionary<string, DateTime> Moved, Dictionary<string, DateTime> IoChildFloors)> ReadEarlierRollupFloorsAsync(
         NpgsqlDataSource dataSource,
         List<string> views,
         Dictionary<string, RollupFloorCacheEntry> cached,
+        string[] ioChildren,
         CancellationToken cancellationToken)
     {
         var moved = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        if (views.Count == 0)
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        if (views.Count == 0 && ioChildren.Length == 0)
         {
-            return moved;
+            return (moved, childFloors);
         }
 
         try
         {
-            await using var command = dataSource.CreateCommand(RollupEarlierFloorProbeSql(views));
+            await using var command = dataSource.CreateCommand(RollupEarlierFloorProbeSql(views, ioChildren));
             command.CommandTimeout = JobCatalogReadTimeoutSeconds;
             foreach (var view in views)
             {
@@ -12637,15 +12932,32 @@ LEFT JOIN LATERAL (
                         moved[views[i]] = reader.GetDateTime(i);
                     }
                 }
+
+                for (var j = 0; j < ioChildren.Length; j++)
+                {
+                    if (!await reader.IsDBNullAsync(views.Count + j, cancellationToken))
+                    {
+                        childFloors[ioChildren[j]] = reader.GetDateTime(views.Count + j);
+                    }
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             moved.Clear();
+            childFloors.Clear();
             _ = ex;
+
+            /* A child the store cannot read (absent between the rung and the ensure sweep) fails the shared statement. The two halves are read
+               apart then, so that child alone goes without a floor and the views' earlier-floor check still runs. */
+            if (ioChildren.Length > 0)
+            {
+                (moved, _) = await ReadEarlierRollupFloorsAsync(dataSource, views, cached, Array.Empty<string>(), cancellationToken);
+                childFloors = await ReadIoChildFloorsAsync(dataSource, ioChildren, cancellationToken);
+            }
         }
 
-        return moved;
+        return (moved, childFloors);
     }
 
     /// <summary>
@@ -12990,15 +13302,20 @@ LEFT JOIN LATERAL (
         }
 
         /* #5329: a served floor can still have an EARLIER true floor when earlier buckets were filled into the chunk the
-           cache already knows. Not when the served floor is that chunk's range start: nothing in it is earlier. */
+           cache already knows. Not when the served floor is that chunk's range start: nothing in it is earlier. #10226: not
+           for a frozen rollup either (FrozenRollupAggregates): nothing refreshes it, so nothing fills an earlier bucket. */
         var checkEarlier = served
             .Where(kv => !kv.Value.NoFloor
+                && !IsFrozenRollupAggregate(kv.Key)
                 && chunksNow is not null
                 && chunksNow.TryGetValue(kv.Key, out var id)
                 && (id.RangeStart is not DateTime start || kv.Value.Floor > start))
             .Select(kv => kv.Key)
             .ToList();
-        var movedEarlier = await ReadEarlierRollupFloorsAsync(dataSource, checkEarlier, cachedSnapshot, cancellationToken);
+        /* #10226: a caller that reads the floors of some views only (inlineViews) does not route the compose raw edges, which is what the io children's
+           floors serve, so only a full cycle reads them, in the same statement as the earlier-floor check. */
+        var ioChildren = inlineViews is null ? IoChildrenToProbe(availability) : Array.Empty<string>();
+        var (movedEarlier, ioChildFloors) = await ReadEarlierRollupFloorsAsync(dataSource, checkEarlier, cachedSnapshot, ioChildren, cancellationToken);
         foreach (var (view, earlier) in movedEarlier)
         {
             catalogHits[view] = earlier;
@@ -13141,14 +13458,47 @@ LEFT JOIN LATERAL (
             FloorsPending = floorsPending,
             PendingViews = cold.Select(job => job.View).ToArray(),
             LastBuckets = lastBuckets,
+            IoChildFloors = ioChildFloors,
         };
+    }
+
+    /// <summary>
+    /// #10226: the first hour each io sample-count child in <paramref name="ioChildren"/> holds a row for (<see cref="RollupCoverage.IoChildFloors"/>), one
+    /// <c>min(bucket)</c> per child over its small materialization (one row per server and hour). The coverage cycle reads the children in its earlier-floor
+    /// statement; this is its fallback when that statement fails, so one unreadable child costs only its own floor. A child that is absent (a store between the
+    /// rung and the ensure sweep), empty or unreadable has no entry, which <see cref="RollupCoverage.IoChildCovers"/> reads as "the child does not cover the window",
+    /// so the interval hourly keeps the panel.
+    /// </summary>
+    private static async Task<Dictionary<string, DateTime>> ReadIoChildFloorsAsync(
+        NpgsqlDataSource dataSource, string[] ioChildren, CancellationToken cancellationToken)
+    {
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var child in ioChildren)
+        {
+            try
+            {
+                await using var command = dataSource.CreateCommand($"SELECT min(bucket) FROM collect.{child}");
+                command.CommandTimeout = JobCatalogReadTimeoutSeconds;
+                if (await command.ExecuteScalarAsync(cancellationToken) is DateTime floor)
+                {
+                    childFloors[child] = floor;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _ = ex;
+            }
+        }
+
+        return childFloors;
     }
 
     /// <summary>
     /// #10239: the newest bucket each legacy daily of <see cref="SupersededDailyRollups"/> holds a row for, one
     /// <c>max(bucket)</c> per view, for the daily stitch boundary (<see cref="RollupCoverage.DailyStitchBoundary"/>), which must not
-    /// hand a day to a legacy that ends before it. Only a legacy that has a floor beside a successor daily that exists is read,
-    /// because only that pair is stitched. The legacy stopped taking new days at the #3653 freeze, so the answer is cached per
+    /// hand a day to a legacy that ends before it. #10226: each frozen interval daily of <see cref="IoSupersededDailyRollups"/> is read
+    /// the same way, as the legacy side of its io daily's stitch. Only a legacy that has a floor beside a successor daily that exists is
+    /// read, because only that pair is stitched. The legacy stopped taking new days at the #3653 freeze, so the answer is cached per
     /// store with the identity the floors use (materialization hypertable and database) and the view's materialization ceiling:
     /// it is measured again only when either changes, so a steady probe pays nothing. A view whose measure fails is left out
     /// (an unknown end, which the boundary reads as "the legacy holds the first day") and tried again after
@@ -13169,7 +13519,9 @@ LEFT JOIN LATERAL (
         CancellationToken cancellationToken)
     {
         var lastBuckets = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        foreach (var (legacyDaily, successorDaily, _) in SupersededDailyRollups)
+        var stitchedDailies = SupersededDailyRollups.Select(p => (Legacy: p.LegacyDaily, Successor: p.SuccessorDaily))
+            .Concat(IoSupersededDailyRollups.Select(p => (Legacy: p.IntervalDaily, Successor: p.IoDaily)));
+        foreach (var (legacyDaily, successorDaily) in stitchedDailies)
         {
             if (!availability.Has(legacyDaily) || !availability.Has(successorDaily) || !floors.ContainsKey(legacyDaily))
             {
@@ -15303,11 +15655,11 @@ WITH NO DATA";
         (CreateWaitStatsHourlySql, WaitStatsHourlyView, AddWaitStatsHourlyRefreshPolicySql),
         /* #8549: the oldest-run rollup under the Job History note, off the grid for the same reason as the daily wait totals. */
         (CreateJobHistoryOldestDailySql, JobHistoryOldestDailyView, AddJobHistoryOldestDailyRefreshPolicySql),
-        /* #9960: the hourly sample-count children of the two interval hourlies, read by the hour ledger guard. Hierarchical, so they follow
-           their parents, which HourlyAggregates creates first. Off the grid's derived layout: each policy names its own minute after its
-           parent's slot (IntervalHourlySampleCounts), so adding them moves no grid, compression or tail minute. */
-        (IntervalHourlySampleCounts.CreateQueryStatsSql, IntervalHourlySampleCounts.QueryStatsView, IntervalHourlySampleCounts.AddQueryStatsRefreshPolicySql),
-        (IntervalHourlySampleCounts.CreateProcedureStatsSql, IntervalHourlySampleCounts.ProcedureStatsView, IntervalHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
+        /* #10226: the hourly sample-count children of the two io hourlies, read by the hour ledger guard. Hierarchical, so they follow their parents,
+           which HourlyAggregates creates first. Each policy names its own minute after its parent's slot (IoHourlySampleCounts), so they move no grid,
+           compression or tail minute. The interval hourlies' children are frozen with their parents (FrozenRollupAggregates). */
+        (IoHourlySampleCounts.CreateQueryStatsSql, IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.AddQueryStatsRefreshPolicySql),
+        (IoHourlySampleCounts.CreateProcedureStatsSql, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
     };
 
     /// <summary>
@@ -19401,7 +19753,8 @@ public readonly record struct RollupAvailability(
     bool QueryStoreIntervalDaily = false, bool QueryStoreDayGrainDaily = false,
     bool QueryGrainIntervalHourly = false, bool ProcedureGrainIntervalHourly = false, bool DbGrainIntervalHourly = false,
     bool QueryGrainIntervalDaily = false, bool ProcedureGrainIntervalDaily = false, bool DbGrainIntervalDaily = false,
-    bool QueryGrainIoHourly = false, bool ProcedureGrainIoHourly = false, bool WaitStatsDaily = false, bool WaitStatsHourly = false)
+    bool QueryGrainIoHourly = false, bool ProcedureGrainIoHourly = false, bool WaitStatsDaily = false, bool WaitStatsHourly = false,
+    bool QueryGrainIoDaily = false, bool ProcedureGrainIoDaily = false)
 {
     /// <summary>True when every rollup exists — the steady state on a TimescaleDB store, safe to cache
     /// permanently (a created continuous aggregate is never dropped outside the reshape sweep).</summary>
@@ -19412,13 +19765,14 @@ public readonly record struct RollupAvailability(
         && QueryStoreIntervalDaily && QueryStoreDayGrainDaily
         && QueryGrainIntervalHourly && ProcedureGrainIntervalHourly && DbGrainIntervalHourly
         && QueryGrainIntervalDaily && ProcedureGrainIntervalDaily && DbGrainIntervalDaily
-        && QueryGrainIoHourly && ProcedureGrainIoHourly && WaitStatsDaily && WaitStatsHourly;
+        && QueryGrainIoHourly && ProcedureGrainIoHourly && WaitStatsDaily && WaitStatsHourly
+        && QueryGrainIoDaily && ProcedureGrainIoDaily;
 
     /// <summary>No rollups at all — the plain-PostgreSQL shape, and the safe fallback when a probe fails.</summary>
     public static RollupAvailability None => default;
 
     /// <summary>Every flag true — the fully-built TimescaleDB shape (and the test shorthand for it).</summary>
-    public static RollupAvailability All => new(true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true);
+    public static RollupAvailability All => new(true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true);
 
     /// <summary>The pre-#5329 shape: every rollup up to and including the interval-honest dailies, none of the
     /// two hourly rollups that carry logical reads — a store whose ensure sweep has not created them yet. A
@@ -19474,6 +19828,8 @@ public readonly record struct RollupAvailability(
         TimescaleSupport.QueryStatsDbIntervalDailyView => DbGrainIntervalDaily,
         TimescaleSupport.QueryStatsIoHourlyView => QueryGrainIoHourly,
         TimescaleSupport.ProcedureStatsIoHourlyView => ProcedureGrainIoHourly,
+        TimescaleSupport.QueryStatsIoDailyView => QueryGrainIoDaily,
+        TimescaleSupport.ProcedureStatsIoDailyView => ProcedureGrainIoDaily,
         TimescaleSupport.WaitStatsDailyView => WaitStatsDaily,
         TimescaleSupport.WaitStatsHourlyView => WaitStatsHourly,
         _ => false,
@@ -19557,6 +19913,10 @@ public sealed class RollupCoverage
     /// restart-row partial index (#8651). A TimescaleDB store whose probe failed reads the same as none, and takes that shape too,
     /// which is correct and only costs a decompression the simple shape would not.</summary>
     public bool HasAnyRollup => _availability != RollupAvailability.None;
+
+    /// <summary>#10226: whether this coverage's store holds <paramref name="caggView"/> (<see cref="RollupAvailability.Has"/> of the availability it was
+    /// measured with), so a reader of the coverage decides from the same store state the floors and ceilings came from.</summary>
+    public bool Has(string caggView) => _availability.Has(caggView);
     private readonly IReadOnlyDictionary<string, DateTime> _ceilingsByView;
 
     public RollupCoverage(
@@ -19745,6 +20105,268 @@ public sealed class RollupCoverage
         HourlyRelationFor(legacyHourly, windowStartUtc);
 
     /// <summary>
+    /// #10226: the relation a reader of <paramref name="intervalHourly"/> (<see cref="TimescaleSupport.QueryStatsIntervalHourlyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsIntervalHourlyView"/>) names for a window starting at <paramref name="windowStartUtc"/>: the io
+    /// hourly sibling (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>, same columns and same rows, plus the I/O sums) when this store
+    /// has it, it has materialized, and it reaches at least as far back into the window as the interval view does
+    /// (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two measured floors), otherwise <paramref name="intervalHourly"/> itself.
+    ///
+    /// <para>The caller has already decided that the interval view serves the window, by <see cref="StitchedRelationSql"/> answering exactly that
+    /// relation, so this changes the name and nothing else: the window, the buckets read and the ceiling bound stay the ones the caller
+    /// derived, except that the ceiling and the hole scan belong to the relation named (<see cref="CeilingOf"/>,
+    /// <see cref="TimescaleSupport.RollupCoverageProbeTargets"/>). An io view that is absent or empty is never named, so a store whose
+    /// service predates the io hourly, or whose io hourly has not refreshed yet, reads what it reads today. An io view that starts later
+    /// than the interval view for this window loses to it for the same reason.</para>
+    /// </summary>
+    public string IoHourlyFor(string intervalHourly, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(intervalHourly);
+
+        var io = TimescaleSupport.IoSuccessorOf(intervalHourly);
+        if (io is null || !_availability.Has(io) || FloorOf(io) is null)
+        {
+            return intervalHourly;
+        }
+
+        if (!TimescaleSupport.PrefersSuccessor(
+                legacyExists: _availability.Has(intervalHourly),
+                legacyOldest: FloorOf(intervalHourly),
+                successorOldest: FloorOf(io),
+                windowStart: windowStartUtc))
+        {
+            return intervalHourly;
+        }
+
+        /* The io hourly's refresh runs after the interval hourly's on the policy grid, so between the two it ends an hour short of the interval hourly. A read
+           that names it then would stop an hour before the interval route's answer does, so the interval hourly keeps the window until the io hourly's
+           ceiling is in the interval hourly's hour. A ceiling that is not measured on either side cannot show a lag and names the io hourly, as before. */
+        return CeilingOf(io) is DateTime ioCeiling
+            && CeilingOf(intervalHourly) is DateTime intervalCeiling
+            && FloorToHour(ioCeiling) < FloorToHour(intervalCeiling)
+            ? intervalHourly
+            : io;
+    }
+
+    /// <summary>
+    /// #10226: the relation a reader of <paramref name="intervalDaily"/> (<see cref="TimescaleSupport.QueryStatsIntervalDailyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsIntervalDailyView"/>) names for a window starting at <paramref name="windowStartUtc"/>: the io daily
+    /// (<see cref="TimescaleSupport.IoSupersededDailyRollups"/>, same columns and same rows, plus the I/O sums) when this store has it, it has
+    /// materialized, it reaches at least as far back into the window as the interval daily does (<see cref="TimescaleSupport.PrefersSuccessor"/>)
+    /// and its ceiling is not in an earlier day than the interval daily's; otherwise <paramref name="intervalDaily"/> itself. Any other name is
+    /// answered unchanged. The caller has already decided the interval daily serves, so this changes the name and nothing else.
+    /// </summary>
+    public string IoDailyFor(string intervalDaily, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(intervalDaily);
+
+        var io = TimescaleSupport.IoDailyOf(intervalDaily);
+        if (io is null || !_availability.Has(io) || FloorOf(io) is null)
+        {
+            return intervalDaily;
+        }
+
+        if (!TimescaleSupport.PrefersSuccessor(
+                legacyExists: _availability.Has(intervalDaily),
+                legacyOldest: FloorOf(intervalDaily),
+                successorOldest: FloorOf(io),
+                windowStart: windowStartUtc))
+        {
+            return intervalDaily;
+        }
+
+        /* Both dailies refresh once a day, finish-to-start, so one can end a day short of the other. The interval daily keeps the window until the io
+           daily's ceiling is in the interval daily's day, as IoHourlyFor does by the hour. */
+        return CeilingOf(io) is DateTime ioCeiling
+            && CeilingOf(intervalDaily) is DateTime intervalCeiling
+            && ioCeiling.Date < intervalCeiling.Date
+            ? intervalDaily
+            : io;
+    }
+
+    /// <summary>
+    /// #10226: the name a reader of <paramref name="legacyDaily"/> (<see cref="TimescaleSupport.QueryStatsDailyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsDailyView"/>) hands to <see cref="StitchedRelationSql"/> for a daily window starting at
+    /// <paramref name="windowStartUtc"/>: the io daily when the interval daily ALONE serves the window (the stitch answers that one relation) and
+    /// <see cref="IoDailyFor"/> prefers the io daily, and <paramref name="legacyDaily"/> in every other case. The io daily has no successor and no
+    /// stitch, so the builder names it alone. A window the stitch splits keeps the stitch and the interval daily.
+    /// </summary>
+    public string IoServedDailyFor(string legacyDaily, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyDaily);
+
+        var interval = TimescaleSupport.SupersededDailyRollups
+            .FirstOrDefault(p => string.Equals(p.LegacyDaily, legacyDaily, StringComparison.Ordinal)).SuccessorDaily;
+        if (interval is null || TimescaleSupport.IoDailyOf(interval) is not string io)
+        {
+            return legacyDaily;
+        }
+
+        if (!string.Equals(StitchedRelationSql(legacyDaily, "f", windowStartUtc, StitchTier.Daily), $"collect.{interval} AS f", StringComparison.Ordinal))
+        {
+            return legacyDaily;
+        }
+
+        /* An io daily that starts after the window start is read stitched to the frozen interval daily below its floor (IoStitchBoundary). */
+        return string.Equals(IoDailyFor(interval, windowStartUtc), io, StringComparison.Ordinal) || IoStitchServes(interval, io, StitchTier.Daily, windowStartUtc)
+            ? io
+            : legacyDaily;
+    }
+
+    /// <summary><paramref name="instant"/> cut to the start of its hour, kind kept.</summary>
+    private static DateTime FloorToHour(DateTime instant) => instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerHour));
+
+    /// <summary>
+    /// #10226: whether <paramref name="intervalHourly"/> is an interval hourly whose io hourly sibling this store holds with a measured ceiling in a later
+    /// hour than the interval hourly's own. The interval hourlies are frozen behind the io hourlies, so a read that names the interval hourly alone ends at
+    /// the freeze while the io hourly holds the hours after it. False for any other name and for a ceiling not measured on either side.
+    /// </summary>
+    public bool FrozenBehindIo(string intervalHourly)
+    {
+        ArgumentNullException.ThrowIfNull(intervalHourly);
+
+        return TimescaleSupport.IoSuccessorOf(intervalHourly) is string io
+            && _availability.Has(io)
+            && CeilingOf(intervalHourly) is DateTime intervalCeiling
+            && CeilingOf(io) is DateTime ioCeiling
+            && FloorToHour(intervalCeiling) < FloorToHour(ioCeiling);
+    }
+
+    /// <summary>
+    /// #10226: the first hour each io hourly's sample-count child (<see cref="IoHourlySampleCounts"/>) holds a row for, measured in the coverage probe, keyed by
+    /// the child's name. The V331 rung creates a child with no data and its policy fills only the last day, so a child covers a window only from the first hour
+    /// it holds; a child that is absent, empty or unmeasured has no entry. <see cref="IoChildCovers"/> reads it.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime> IoChildFloors { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// #10226: whether the sample-count child of <paramref name="ioView"/> (the io hourly of <see cref="TimescaleSupport.IoSupersededHourlyRollups"/>) reaches as far back
+    /// into a window starting at <paramref name="windowStartUtc"/> as the io hourly itself does (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two floors).
+    /// The count guard reads the child for the hours it holds and the io hourly's own rows for the rest, so a child that starts after the window makes the guard
+    /// scan the io hourly for every older hour. False for a relation with no child, a child with no measured floor and an io hourly with no floor.
+    /// </summary>
+    public bool IoChildCovers(string ioView, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(ioView);
+
+        return IoHourlySampleCounts.ChildOf(ioView) is string child
+            && IoChildFloors.TryGetValue(child, out var childFloor)
+            && FloorOf(ioView) is DateTime ioFloor
+            && TimescaleSupport.PrefersSuccessor(legacyExists: true, legacyOldest: ioFloor, successorOldest: childFloor, windowStart: windowStartUtc);
+    }
+
+    /// <summary>
+    /// #10226: the name a reader of <paramref name="legacyHourly"/> (<see cref="TimescaleSupport.QueryStatsHourlyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsHourlyView"/>) hands to the members that route by name (<see cref="StitchedRelationSql"/>,
+    /// <see cref="HourlyEndCeiling"/>, <see cref="GetHourlyFirstBucketAsync"/>, <see cref="FloorOf"/>, <see cref="CeilingOf"/>) for a window
+    /// starting at <paramref name="windowStartUtc"/>. It is the io hourly when the interval hourly ALONE serves the window (the stitch answers
+    /// that one relation) and <see cref="IoHourlyFor"/> prefers the io hourly; it is <paramref name="legacyHourly"/> in every other case.
+    ///
+    /// <para>The io hourly is a relation of its own, with no successor and no stitch, so each of those members answers the io hourly's own floor,
+    /// ceiling and first bucket for it, which is what the reads rankings that name it already rely on. A window the stitch splits (the legacy
+    /// hourly below the interval floor, the interval hourly above it) keeps the stitch and the interval hourly: that text names the interval
+    /// view in the successor half, and a stitch moves only when the legacy hourly is retired.</para>
+    /// </summary>
+    public string IoServedHourlyFor(string legacyHourly, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyHourly);
+
+        var interval = TimescaleSupport.SuccessorOf(legacyHourly);
+        if (interval is null || TimescaleSupport.IoSuccessorOf(interval) is not string io)
+        {
+            return legacyHourly;
+        }
+
+        if (!string.Equals(StitchedRelationSql(legacyHourly, "f", windowStartUtc, StitchTier.Hourly), $"collect.{interval} AS f", StringComparison.Ordinal))
+        {
+            return legacyHourly;
+        }
+
+        if (!string.Equals(IoHourlyFor(interval, windowStartUtc), io, StringComparison.Ordinal) && !IoStitchServes(interval, io, StitchTier.Hourly, windowStartUtc))
+        {
+            return legacyHourly;
+        }
+
+        /* A ceiling measured for the interval hourly and not for the io hourly would leave the io read unbounded where the interval read is
+           bounded (and a heat map with no ceiling reads raw), so the interval hourly keeps the window until the io hourly's ceiling is measured. */
+        return CeilingOf(interval) is not null && CeilingOf(io) is null ? legacyHourly : io;
+    }
+
+    /// <summary>
+    /// #10226: the frozen interval rollup an io rollup is stitched to (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/> for
+    /// <see cref="StitchTier.Hourly"/>, <see cref="TimescaleSupport.IoSupersededDailyRollups"/> for <see cref="StitchTier.Daily"/>), or null for
+    /// any other name.
+    /// </summary>
+    private static string? IoStitchLegacyOf(string ioView, StitchTier tier) => tier == StitchTier.Hourly
+        ? TimescaleSupport.IoSupersededHourlyRollups.FirstOrDefault(p => string.Equals(p.IoHourly, ioView, StringComparison.Ordinal)).IntervalHourly
+        : TimescaleSupport.IoSupersededDailyRollups.FirstOrDefault(p => string.Equals(p.IoDaily, ioView, StringComparison.Ordinal)).IntervalDaily;
+
+    /// <summary>
+    /// #10226: where a read of the io rollup <paramref name="ioView"/> for a window starting at <paramref name="windowStartUtc"/> splits between
+    /// its frozen interval rollup (below) and itself (from the boundary up), or null when the io rollup alone serves the window or no split
+    /// can be read. The interval rollups are frozen behind the io rollups, which start later on an upgraded store (the io hourly reaches back
+    /// to raw's floor, the io daily to its first refresh), so a window that starts before the io rollup's floor reads the frozen rollup for
+    /// the rows below it. Both relations share the bucket grid, so the split partitions every row once. The hourly boundary is the io
+    /// hourly's floor. The daily boundary is <see cref="DailyStitchBoundary"/> over the io daily's floor, its io hourly's floor and the frozen
+    /// interval daily's newest day, so a partial first day of the io daily stays on the frozen side. Null when either relation is absent or
+    /// has no measured floor, or when the boundary is at or before the window start.
+    /// </summary>
+    private DateTime? IoStitchBoundary(string ioView, StitchTier tier, DateTime windowStartUtc)
+    {
+        /* An io rollup that reaches back as far as its interval rollup holds every row the interval rollup does, so it serves alone. */
+        if (IoStitchLegacyOf(ioView, tier) is not string interval
+            || !_availability.Has(ioView) || !_availability.Has(interval)
+            || FloorOf(interval) is not DateTime intervalFloor || FloorOf(ioView) is not DateTime ioFloor
+            || ioFloor <= intervalFloor)
+        {
+            return null;
+        }
+
+        DateTime boundary;
+        if (tier == StitchTier.Hourly)
+        {
+            boundary = ioFloor;
+        }
+        else
+        {
+            var intervalHourly = TimescaleSupport.SupersededDailyRollups
+                .FirstOrDefault(p => string.Equals(p.SuccessorDaily, interval, StringComparison.Ordinal)).SuccessorHourly;
+            var ioHourly = intervalHourly is null ? null : TimescaleSupport.IoSuccessorOf(intervalHourly);
+            if (ioHourly is null || FloorOf(ioHourly) is not DateTime ioHourlyFloor)
+            {
+                return null;
+            }
+
+            boundary = DailyStitchBoundary(ioFloor, ioHourlyFloor, LastBucketOf(interval));
+        }
+
+        return boundary <= windowStartUtc ? null : boundary;
+    }
+
+    /// <summary>
+    /// #10226: whether a read of <paramref name="intervalView"/>'s window starting at <paramref name="windowStartUtc"/> reads the io rollup
+    /// <paramref name="ioView"/> stitched to the frozen interval rollup below its floor (<see cref="IoStitchBoundary"/>), because the io rollup
+    /// starts after the window start. The io rollup's ceiling must not be in an earlier hour (or day) than the interval rollup's, as
+    /// <see cref="IoHourlyFor"/> and <see cref="IoDailyFor"/> require.
+    /// </summary>
+    private bool IoStitchServes(string intervalView, string ioView, StitchTier tier, DateTime windowStartUtc)
+    {
+        return IoStitchBoundary(ioView, tier, windowStartUtc) is not null && IoCeilingServes(intervalView, ioView, tier);
+    }
+
+    /// <summary>#10226: whether <paramref name="ioView"/>'s ceiling is not in an earlier hour (or day) than <paramref name="intervalView"/>'s. True when either is not measured.</summary>
+    private bool IoCeilingServes(string intervalView, string ioView, StitchTier tier)
+    {
+        if (CeilingOf(ioView) is DateTime ioCeiling && CeilingOf(intervalView) is DateTime intervalCeiling)
+        {
+            return tier == StitchTier.Hourly
+                ? FloorToHour(ioCeiling) >= FloorToHour(intervalCeiling)
+                : ioCeiling.Date >= intervalCeiling.Date;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// #5329: the materialization ceiling of the relation that serves the END of an hourly window over
     /// <paramref name="legacyHourly"/>: the successor when the read is stitched (the successor serves everything from
     /// the stitch floor on), otherwise the one relation <see cref="HourlyRelationNameFor"/> names. Null when that
@@ -19754,11 +20376,28 @@ public sealed class RollupCoverage
     /// </summary>
     public DateTime? HourlyEndCeiling(string legacyHourly, DateTime windowStartUtc)
     {
-        var relation = StitchFloor(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
-            ? TimescaleSupport.SuccessorOf(legacyHourly)!
-            : HourlyRelationNameFor(legacyHourly, windowStartUtc);
+        /* #10226: an io hourly stitched to its frozen interval hourly ends where the io hourly does, and so does a three-way stitch. */
+        if (HourlyStitchIoLegOf(legacyHourly, windowStartUtc) is { } ioLeg)
+        {
+            return CeilingOf(ioLeg.IoHourly);
+        }
+
+        var stitchSuccessor = HourlyStitchSuccessorOf(legacyHourly);
+        var relation = IoStitchBoundary(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
+            ? legacyHourly
+            : StitchFloor(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
+                ? stitchSuccessor!
+                : IoStandsInFor(legacyHourly, stitchSuccessor, windowStartUtc)
+                    ? stitchSuccessor!
+                    : HourlyRelationNameFor(legacyHourly, windowStartUtc);
         return CeilingOf(relation);
     }
+
+    /* #10226: the io hourly stands in for an interval hourly that holds no row (HourlyStitchSuccessor), and the stitch reads it alone for this window. */
+    private bool IoStandsInFor(string legacyHourly, string? stitchSuccessor, DateTime windowStartUtc) =>
+        stitchSuccessor is not null
+        && !string.Equals(stitchSuccessor, TimescaleSupport.SuccessorOf(legacyHourly), StringComparison.Ordinal)
+        && string.Equals(StitchedRelationSql(legacyHourly, "f", windowStartUtc, StitchTier.Hourly), $"collect.{stitchSuccessor} AS f", StringComparison.Ordinal);
 
     /// <summary>
     /// The hourly tier's per-server coverage probe when the read is stitched: the first bucket the ranked read's
@@ -19778,7 +20417,12 @@ public sealed class RollupCoverage
     public const string HourlyFirstBucketSql =
         "SELECT least(" +
         "(SELECT f.bucket FROM collect.$LEGACY$ AS f WHERE f.server_id = $1 AND f.bucket >= $2 AND f.bucket < $4 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1), " +
-        "(SELECT f.bucket FROM collect.$SUCCESSOR$ AS f WHERE f.server_id = $1 AND f.bucket >= $4 AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1))";
+        "(SELECT f.bucket FROM collect.$SUCCESSOR$ AS f WHERE f.server_id = $1 AND f.bucket >= $4 AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1)" +
+        HourlyFirstBucketIoPlaceholder + ")";
+
+    /// <summary>#10226: where <see cref="HourlyFirstBucketSql"/> takes a three-way stitch's io hourly probe (a leading comma and one more ordered
+    /// <c>LIMIT 1</c>), and the empty string for any other stitch.</summary>
+    public const string HourlyFirstBucketIoPlaceholder = "$IOPROBE$";
 
     /// <summary>
     /// The coverage probe when <see cref="StitchFloor"/> answers null: the window is served by ONE
@@ -19808,16 +20452,17 @@ public sealed class RollupCoverage
     /// single relation serves the window (<see cref="HourlyFirstBucketSingleRelationSql"/>). It is per SERVER: the
     /// first bucket THIS server holds in the window, which is what a window that starts before the server was added
     /// needs (the store-wide floor belongs to the oldest server). Null when the server has no bucket in the window.
-    /// The single seam the service's MCP reads and the Viewer's grids share (#5329).</summary>
+    /// The single seam the service's MCP reads and the Viewer's grids share (#5329). <paramref name="alone"/> probes
+    /// <paramref name="legacy"/> by itself with no stitch, for a read that names it alone (the MCP io route, #10226).</summary>
     public async Task<DateTime?> GetHourlyFirstBucketAsync(
         NpgsqlDataSource dataSource, string legacy, int serverId, DateTime startUtc, DateTime endUtc,
-        DateTime? ceiling, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        DateTime? ceiling, int commandTimeoutSeconds, CancellationToken cancellationToken, bool alone = false)
     {
-        var floor = StitchFloor(legacy, StitchTier.Hourly, startUtc);
+        var floor = alone ? null : StitchFloor(legacy, StitchTier.Hourly, startUtc);
         string sql;
         if (floor is null)
         {
-            var splice = StitchedRelationSql(legacy, "f", startUtc, StitchTier.Hourly);
+            var splice = alone ? $"collect.{legacy} AS f" : StitchedRelationSql(legacy, "f", startUtc, StitchTier.Hourly);
             if (splice.Contains("UNION", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
@@ -19830,10 +20475,32 @@ public sealed class RollupCoverage
         }
         else
         {
+            /* #10226: an io hourly stitched to its frozen interval hourly reads the interval hourly below the floor and itself from it. */
+            var ioLegacy = IoStitchBoundary(legacy, StitchTier.Hourly, startUtc) is null ? null : IoStitchLegacyOf(legacy, StitchTier.Hourly);
+            var successor = ioLegacy is null ? HourlyStitchSuccessorOf(legacy)! : legacy;
+            var ioProbe = "";
+
+            /* #10226: a three-way stitch's io hourly holds the hours after the frozen interval hourly, so a server with no row below its boundary starts there.
+               An io hourly that reaches the interval hourly's floor is the successor from the stitch floor up (IoLegAbove). */
+            if (HourlyStitchIoLegOf(legacy, startUtc) is { } ioLeg)
+            {
+                if (ioLeg.Boundary <= floor)
+                {
+                    successor = ioLeg.IoHourly;
+                }
+                else
+                {
+                    var ioFloor = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{ioLeg.Boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+                    ioProbe = ", (SELECT f.bucket FROM collect." + ioLeg.IoHourly + " AS f WHERE f.server_id = $1 AND f.bucket >= " + ioFloor
+                        + " AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1)";
+                }
+            }
+
             sql = HourlyFirstBucketSql
+                .Replace(HourlyFirstBucketIoPlaceholder, ioProbe, StringComparison.Ordinal)
                 .Replace(HourlyCeilingPlaceholder, ceiling is null ? "" : HourlyCeilingClause(5), StringComparison.Ordinal)
-                .Replace("$LEGACY$", legacy, StringComparison.Ordinal)
-                .Replace("$SUCCESSOR$", TimescaleSupport.SuccessorOf(legacy)!, StringComparison.Ordinal);
+                .Replace("$LEGACY$", ioLegacy ?? legacy, StringComparison.Ordinal)
+                .Replace("$SUCCESSOR$", successor, StringComparison.Ordinal);
         }
 
         await using var command = dataSource.CreateCommand(sql);
@@ -19985,6 +20652,39 @@ public sealed class RollupCoverage
             "worker_time_sum", "logical_reads_sum", "physical_reads_sum", "logical_writes_sum",
             "execution_count_sum", "last_execution_time_max", "sample_count",
         },
+        /* #10226: an io rollup stitched to its frozen interval rollup (IoStitchBoundary) reads the interval rollup's columns from both sides; the
+           I/O sums are the io side's alone. A read that selects them starts at or after the io floor, where no split is made: the FinOps
+           high-impact route builds its relation from its first hour, which it clamps to the io floor (DarlingFinOpsHighImpactReader.ResolveRoute),
+           the MCP top queries and top procedures io routes name the io hourly alone (DarlingDataReader), and the Viewer's io reads take the io
+           hourly only where its floor is at or before the window start (IoHourlyCoversWindow). */
+        [TimescaleSupport.QueryStatsIoHourlyView] = new[]
+        {
+            "server_id", "server_name", "database_name", "query_hash", "sql_handle", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.ProcedureStatsIoHourlyView] = new[]
+        {
+            "server_id", "server_name", "database_name", "schema_name", "object_name", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.IoDailyOf(TimescaleSupport.QueryStatsIntervalDailyView)!] = new[]
+        {
+            "server_id", "server_name", "database_name", "query_hash", "sql_handle", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.IoDailyOf(TimescaleSupport.ProcedureStatsIntervalDailyView)!] = new[]
+        {
+            "server_id", "server_name", "database_name", "schema_name", "object_name", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
     };
 
     /// <summary>
@@ -20034,6 +20734,12 @@ public sealed class RollupCoverage
 
         ArgumentException.ThrowIfNullOrWhiteSpace(alias);
 
+        /* #10226: an io rollup that starts after the window start reads its frozen interval rollup below its floor. */
+        if (IoStitchBoundary(legacy, tier, windowStartUtc) is DateTime ioBoundary)
+        {
+            return SplitRelationSql(IoStitchLegacyOf(legacy, tier)!, legacy, legacy, alias, ioBoundary);
+        }
+
         var legacyOnly = $"collect.{legacy} AS {alias}";
 
         string? successor;
@@ -20049,6 +20755,8 @@ public sealed class RollupCoverage
             {
                 return legacyOnly;
             }
+
+            successor = HourlyStitchSuccessor(successor);
         }
         else
         {
@@ -20066,6 +20774,8 @@ public sealed class RollupCoverage
             {
                 return legacyOnly;
             }
+
+            (successor, successorHourly) = DailyStitchSuccessor(successor, successorHourly);
         }
 
         var successorOnly = $"collect.{successor} AS {alias}";
@@ -20106,19 +20816,166 @@ public sealed class RollupCoverage
             return successorOnly;
         }
 
-        if (!s_stitchColumnsByLegacy.TryGetValue(legacy, out var columns))
+        /* #10226: a window that starts below the frozen interval rollup's floor reads the io rollup above it (IoLegAbove). */
+        if (IoLegAbove(successor, tier, boundary, windowStartUtc) is { } ioLeg)
+        {
+            /* An io rollup that reaches the interval rollup's floor is the successor from the legacy boundary up. */
+            return ioLeg.Boundary <= boundary
+                ? SplitRelationSql(legacy, ioLeg.Io, legacy, alias, boundary)
+                : SplitRelationSql(legacy, successor, legacy, alias, boundary, ioLeg.Io, ioLeg.Boundary);
+        }
+
+        return SplitRelationSql(legacy, successor, legacy, alias, boundary);
+    }
+
+    /// <summary>
+    /// #10226: the io rollup that carries a legacy rollup's stitch past <paramref name="successor"/>, the frozen interval rollup the stitch reads from
+    /// <paramref name="legacyBoundary"/>, and the bucket it starts at (<see cref="IoStitchBoundary"/>): the io hourly above an interval hourly, the io daily
+    /// above an interval daily. The interval rollups are frozen behind the io rollups, so a window that starts below the interval rollup's floor reads three
+    /// relations: the legacy rollup below <paramref name="legacyBoundary"/>, the interval rollup up to the io boundary and the io rollup from it. Null when
+    /// <paramref name="successor"/> has no io rollup, the io rollup does not start after <paramref name="legacyBoundary"/>, or its ceiling is in an earlier
+    /// hour (or day) than the interval rollup's (<see cref="IoStitchServes"/>), or is not measured where the interval rollup's is (as <see cref="IoServedHourlyFor"/>
+    /// refuses it). For an io rollup that reaches as far back as the interval rollup, the boundary is the interval hourly's ceiling hour (the day holding it for
+    /// the daily tier, which also needs the io hourly to reach the interval hourly's floor), so every hour the frozen interval rollup holds is read from it. The
+    /// boundary is <paramref name="legacyBoundary"/> (the legacy rollup below it and the io rollup from it) when that ceiling is not measured or not above it.
+    /// </summary>
+    private (string Io, DateTime Boundary)? IoLegAbove(string successor, StitchTier tier, DateTime legacyBoundary, DateTime windowStartUtc)
+    {
+        var io = tier == StitchTier.Hourly ? TimescaleSupport.IoSuccessorOf(successor) : TimescaleSupport.IoDailyOf(successor);
+        if (io is null || !_availability.Has(io) || !_availability.Has(successor) || (CeilingOf(successor) is not null && CeilingOf(io) is null))
+        {
+            return null;
+        }
+
+        if (FloorOf(successor) is DateTime intervalFloor && FloorOf(io) is DateTime ioFloor && ioFloor <= intervalFloor)
+        {
+            if (!IoCeilingServes(successor, io, tier))
+            {
+                return null;
+            }
+
+            /* The floors are store-wide, so they do not show that the io rollup holds each hour the interval rollup holds. The interval rollup keeps the
+               hours below its frozen ceiling's hour, and the io rollup reads from that hour, one literal on both sides (`<` / `>=`), so the ceiling hour is
+               read once, from the io rollup, which is still refreshed. */
+            if (tier == StitchTier.Hourly)
+            {
+                return CeilingOf(successor) is DateTime ceiling && FloorToHour(ceiling) > legacyBoundary
+                    ? (io, FloorToHour(ceiling))
+                    : (io, legacyBoundary);
+            }
+
+            var intervalHourly = TimescaleSupport.SupersededDailyRollups
+                .FirstOrDefault(p => string.Equals(p.SuccessorDaily, successor, StringComparison.Ordinal)).SuccessorHourly;
+            var ioHourly = intervalHourly is null ? null : TimescaleSupport.IoSuccessorOf(intervalHourly);
+            if (intervalHourly is null || ioHourly is null || FloorOf(intervalHourly) is not DateTime intervalHourlyFloor
+                || FloorOf(ioHourly) is not DateTime ioHourlyFloor)
+            {
+                return null;
+            }
+
+            /* Equal daily floors alone do not make the io daily the successor: an io hourly that starts later leaves the io daily's first day partial, so
+               the io daily reads from DailyStitchBoundary's day, the one it holds whole. A day at or below the legacy boundary means the io daily holds every
+               day from the legacy boundary whole, so it reads from there. */
+            if (ioHourlyFloor > intervalHourlyFloor)
+            {
+                var ioDay = DailyStitchBoundary(ioFloor, ioHourlyFloor, LastBucketOf(successor));
+                return (io, ioDay > legacyBoundary ? ioDay : legacyBoundary);
+            }
+
+            /* The daily cut is the day that holds the hourly cut: the interval daily holds that day at most up to the frozen hour, and the io daily holds
+               it whole, so the cut day reads from the io daily. An interval daily whose ceiling is an earlier day hands the io daily the days it lacks. */
+            if (CeilingOf(intervalHourly) is not DateTime hourlyCeiling)
+            {
+                return (io, legacyBoundary);
+            }
+
+            var cutDay = FloorToHour(hourlyCeiling).Date;
+            if (CeilingOf(successor) is DateTime dailyCeiling && dailyCeiling.Date < cutDay)
+            {
+                cutDay = dailyCeiling.Date;
+            }
+
+            return cutDay > legacyBoundary ? (io, cutDay) : (io, legacyBoundary);
+        }
+
+        if (IoStitchBoundary(io, tier, windowStartUtc) is not DateTime ioBoundary
+            || ioBoundary <= legacyBoundary
+            || !IoStitchServes(successor, io, tier, windowStartUtc))
+        {
+            return null;
+        }
+
+        return (io, ioBoundary);
+    }
+
+    /// <summary>
+    /// #10226: the io hourly (and the hour it starts at) that <see cref="StitchedRelationSql"/> reads above the frozen interval hourly for an hourly window over
+    /// <paramref name="legacyHourly"/> starting at <paramref name="windowStartUtc"/>, the third relation of a window that starts below the interval hourly's
+    /// floor (<see cref="IoLegAbove"/>). Null when the stitch reads two relations or one. <see cref="HourlyEndCeiling"/>, <see cref="GetHourlyFirstBucketAsync"/>
+    /// and <see cref="DailySummarySql"/>'s stitched hourly tier read it.
+    /// </summary>
+    public (string IoHourly, DateTime Boundary)? HourlyStitchIoLegOf(string legacyHourly, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyHourly);
+
+        return StitchFloor(legacyHourly, StitchTier.Hourly, windowStartUtc) is DateTime legacyBoundary && HourlyStitchSuccessorOf(legacyHourly) is string successor
+            && IoLegAbove(successor, StitchTier.Hourly, legacyBoundary, windowStartUtc) is { } leg
+            ? (leg.Io, leg.Boundary)
+            : null;
+    }
+
+    /// <summary>
+    /// #10226: the io daily (and the day it starts at) that <see cref="StitchedRelationSql"/> reads above the frozen interval daily for a daily window over
+    /// <paramref name="legacyDaily"/> starting at <paramref name="windowStartUtc"/>, the third relation of a window that starts below the interval daily's
+    /// floor (<see cref="IoDailyLegAbove"/>). Null when the stitch reads two relations or one. <see cref="DailySummarySql"/>'s stitched daily tier reads it.
+    /// </summary>
+    public (string IoDaily, DateTime Boundary)? DailyStitchIoLegOf(string legacyDaily, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyDaily);
+
+        return StitchFloor(legacyDaily, StitchTier.Daily, windowStartUtc) is DateTime legacyBoundary && DailyStitchSuccessorOf(legacyDaily) is string successor
+            && IoLegAbove(successor, StitchTier.Daily, legacyBoundary, windowStartUtc) is { } leg
+            ? (leg.Io, leg.Boundary)
+            : null;
+    }
+
+    /// <summary>The three-way stitch's <c>UNION ALL</c> text: <paramref name="below"/> under <paramref name="boundary"/>, <paramref name="from"/> from
+    /// it to <paramref name="aboveBoundary"/>, <paramref name="above"/> from that up, over the column list registered for <paramref name="columnsKey"/>.</summary>
+    private static string SplitRelationSql(string below, string from, string columnsKey, string alias, DateTime boundary, string above, DateTime aboveBoundary)
+    {
+        var columnList = string.Join(", ", StitchColumnsFor(columnsKey));
+        var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+        var aboveLiteral = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{aboveBoundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+
+        return "(SELECT " + columnList + " FROM collect." + below + " WHERE bucket < " + literal
+            + " UNION ALL SELECT " + columnList + " FROM collect." + from + " WHERE bucket >= " + literal + " AND bucket < " + aboveLiteral
+            + " UNION ALL SELECT " + columnList + " FROM collect." + above + " WHERE bucket >= " + aboveLiteral
+            + ") AS " + alias;
+    }
+
+    private static string[] StitchColumnsFor(string columnsKey) => s_stitchColumnsByLegacy.TryGetValue(columnsKey, out var columns)
+        ? columns
+        : throw new ArgumentException(
+            $"'{columnsKey}' has no stitch column list registered (RollupCoverage.s_stitchColumnsByLegacy) — add one before stitching it (#3653 A6).",
+            nameof(columnsKey));
+
+    /// <summary>The stitch's <c>UNION ALL</c> text: <paramref name="below"/> under <paramref name="boundary"/>, <paramref name="from"/> at and
+    /// above it, over the column list registered for <paramref name="columnsKey"/>, aliased once at the end.</summary>
+    private static string SplitRelationSql(string below, string from, string columnsKey, string alias, DateTime boundary)
+    {
+        if (!s_stitchColumnsByLegacy.TryGetValue(columnsKey, out var columns))
         {
             throw new ArgumentException(
-                $"'{legacy}' has no stitch column list registered (RollupCoverage.s_stitchColumnsByLegacy) — add one before stitching it (#3653 A6).",
-                nameof(legacy));
+                $"'{columnsKey}' has no stitch column list registered (RollupCoverage.s_stitchColumnsByLegacy) — add one before stitching it (#3653 A6).",
+                nameof(columnsKey));
         }
 
         var columnList = string.Join(", ", columns);
         /* #8604: invariant culture, so a host whose time separator is not a colon cannot spoil the literal. */
         var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
 
-        return "(SELECT " + columnList + " FROM collect." + legacy + " WHERE bucket < " + literal
-            + " UNION ALL SELECT " + columnList + " FROM collect." + successor + " WHERE bucket >= " + literal
+        return "(SELECT " + columnList + " FROM collect." + below + " WHERE bucket < " + literal
+            + " UNION ALL SELECT " + columnList + " FROM collect." + from + " WHERE bucket >= " + literal
             + ") AS " + alias;
     }
 
@@ -20140,6 +20997,12 @@ public sealed class RollupCoverage
             throw new ArgumentNullException(nameof(legacy));
         }
 
+        /* #10226: the io rollup's split with its frozen interval rollup, the same branch StitchedRelationSql takes first. */
+        if (IoStitchBoundary(legacy, tier, windowStartUtc) is DateTime ioBoundary)
+        {
+            return ioBoundary;
+        }
+
         string? successor;
         string? successorHourly = null;
         if (tier == StitchTier.Hourly)
@@ -20149,6 +21012,8 @@ public sealed class RollupCoverage
             {
                 return null;
             }
+
+            successor = HourlyStitchSuccessor(successor);
         }
         else
         {
@@ -20159,6 +21024,8 @@ public sealed class RollupCoverage
             {
                 return null;
             }
+
+            (successor, successorHourly) = DailyStitchSuccessor(successor, successorHourly);
         }
 
         var legacyExists = _availability.Has(legacy);
@@ -20191,6 +21058,64 @@ public sealed class RollupCoverage
         }
 
         return boundary <= windowStartUtc ? null : boundary;
+    }
+
+    /// <summary>
+    /// #10226: the successor hourly a legacy hourly's stitch reads: <paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
+    /// when the interval hourly holds no row and the io hourly does. A store that took the interval rollups and their freeze in one upgrade has an interval
+    /// hourly that never filled, so its legacy hourly stitches to the io hourly that carries the hours after it, as <see cref="DailyStitchSuccessor"/> does
+    /// for the dailies.
+    /// </summary>
+    private string HourlyStitchSuccessor(string successorHourly) =>
+        FloorOf(successorHourly) is null
+        && TimescaleSupport.IoSuccessorOf(successorHourly) is string ioHourly
+        && _availability.Has(ioHourly)
+        && FloorOf(ioHourly) is not null
+            ? ioHourly
+            : successorHourly;
+
+    /// <summary>
+    /// #10226: the relation the successor side of <paramref name="legacyHourly"/>'s hourly stitch reads (<see cref="StitchedRelationSql"/>,
+    /// <see cref="StitchFloor"/>): the interval hourly of <see cref="TimescaleSupport.SupersededHourlyRollups"/>, or its io hourly where the interval
+    /// hourly holds no row (<see cref="HourlyStitchSuccessor"/>). Null for a name with no successor hourly.
+    /// </summary>
+    public string? HourlyStitchSuccessorOf(string legacyHourly)
+    {
+        ArgumentNullException.ThrowIfNull(legacyHourly);
+
+        return TimescaleSupport.SuccessorOf(legacyHourly) is string successor ? HourlyStitchSuccessor(successor) : null;
+    }
+
+    /// <summary>
+    /// #10226: the successor daily (and the hourly it is built from) a legacy daily's stitch reads: <paramref name="successorDaily"/>, or its io daily
+    /// (<see cref="TimescaleSupport.IoDailyOf"/>) with the io hourly when the interval daily holds no row and the io daily does. A store that took the
+    /// interval rollups and their freeze in one upgrade has an interval daily that never filled, so its legacy daily stitches to the io daily that
+    /// carries the days after it.
+    /// </summary>
+    private (string Daily, string? Hourly) DailyStitchSuccessor(string successorDaily, string? successorHourly)
+    {
+        if (FloorOf(successorDaily) is null
+            && TimescaleSupport.IoDailyOf(successorDaily) is string ioDaily
+            && _availability.Has(ioDaily)
+            && FloorOf(ioDaily) is not null)
+        {
+            return (ioDaily, successorHourly is null ? null : TimescaleSupport.IoSuccessorOf(successorHourly));
+        }
+
+        return (successorDaily, successorHourly);
+    }
+
+    /// <summary>
+    /// #10226: the relation the successor side of <paramref name="legacyDaily"/>'s daily stitch reads (<see cref="StitchedRelationSql"/>,
+    /// <see cref="StitchFloor"/>): the interval daily of <see cref="TimescaleSupport.SupersededDailyRollups"/>, or its io daily where the interval
+    /// daily holds no row (<see cref="DailyStitchSuccessor"/>). Null for a name with no successor daily.
+    /// </summary>
+    public string? DailyStitchSuccessorOf(string legacyDaily)
+    {
+        ArgumentNullException.ThrowIfNull(legacyDaily);
+
+        var pair = TimescaleSupport.SupersededDailyRollups.FirstOrDefault(p => string.Equals(p.LegacyDaily, legacyDaily, StringComparison.Ordinal));
+        return pair.SuccessorDaily is null ? null : DailyStitchSuccessor(pair.SuccessorDaily, pair.SuccessorHourly).Daily;
     }
 
     /// <summary>The raw table a rollup view's tier ladder falls back TO, or null for a name outside

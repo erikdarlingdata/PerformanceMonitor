@@ -160,15 +160,14 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             return null;
         }
 
-        var relation = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", start, RollupCoverage.StitchTier.Hourly);
+        var relation = coverage.StitchedRelationSql(
+            coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, start), "f", start, RollupCoverage.StitchTier.Hourly);
         if (relation.Contains("UNION", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
-        var view = relation.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView + " ", StringComparison.Ordinal)
-            ? TimescaleSupport.QueryStatsIntervalHourlyView
-            : TimescaleSupport.QueryStatsHourlyView;
+        var view = HourlyViewNamedBy(relation);
         if (coverage.FloorOf(view) is not DateTime floor || coverage.CeilingOf(view) is not DateTime ceiling)
         {
             return null;
@@ -178,6 +177,24 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         var to = HourAtOrBefore(windowEnd < ceiling ? windowEnd : ceiling);
         return to > from ? new RawTierHourlyPlan(relation, from, to, view) : null;
     }
+
+    /// <summary>
+    /// #10226: the hourly view a one-relation FROM item (<see cref="RollupCoverage.StitchedRelationSql"/> over the name
+    /// <see cref="RollupCoverage.IoServedHourlyFor"/> answers) reads: the io hourly, the interval hourly, or the legacy hourly. The io hourly and the
+    /// interval hourly hold the same buckets, so each carries its own floor, ceiling and hole scan and the same family in <see cref="NamesTheSuccessorFamily"/>.
+    /// </summary>
+    private static string HourlyViewNamedBy(string relation) =>
+        NamesRelation(relation, TimescaleSupport.QueryStatsIoHourlyView) ? TimescaleSupport.QueryStatsIoHourlyView
+        : NamesRelation(relation, TimescaleSupport.QueryStatsIntervalHourlyView) ? TimescaleSupport.QueryStatsIntervalHourlyView
+        : TimescaleSupport.QueryStatsHourlyView;
+
+    /// <summary>#10226: true when the one-relation hourly FROM item <paramref name="hourlyRelation"/> reads the interval hourly or its io sibling, the family
+    /// the interval daily belongs to, and false when it reads the legacy hourly (whose daily is the legacy daily).</summary>
+    private static bool NamesTheSuccessorFamily(string hourlyRelation) =>
+        NamesRelation(hourlyRelation, TimescaleSupport.QueryStatsIoHourlyView) || NamesRelation(hourlyRelation, TimescaleSupport.QueryStatsIntervalHourlyView);
+
+    private static bool NamesRelation(string fromItem, string view) =>
+        fromItem.Contains("collect." + view + " ", StringComparison.Ordinal);
 
     /// <summary>
     /// #10084: true when every hour in <c>[plan.HoursFrom, plan.HoursTo)</c> has a bucket in the hourly rollup, or the raw rows hold
@@ -304,14 +321,21 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             return null;
         }
 
-        var hourlyIsSuccessor = hourlyRelation.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView + " ", StringComparison.Ordinal);
-        var dailyIsSuccessor = dailyRelation.Contains("collect." + TimescaleSupport.QueryStatsIntervalDailyView + " ", StringComparison.Ordinal);
+        var hourlyIsSuccessor = NamesTheSuccessorFamily(hourlyRelation);
+        var dailyIsSuccessor = NamesRelation(dailyRelation, TimescaleSupport.QueryStatsIntervalDailyView);
         if (hourlyIsSuccessor != dailyIsSuccessor)
         {
             return null;
         }
 
-        var dailyView = dailyIsSuccessor ? TimescaleSupport.QueryStatsIntervalDailyView : TimescaleSupport.QueryStatsDailyView;
+        /* #10226: the interval daily's mid reads the io daily where it reaches as far back from the mid's first day (RollupCoverage.IoDailyFor). The io daily
+           has no successor and no stitch, so the builder names it alone, and its ceiling, its policy window and its hole scan are its own. */
+        var dailyView = dailyIsSuccessor ? coverage.IoDailyFor(TimescaleSupport.QueryStatsIntervalDailyView, dStart) : TimescaleSupport.QueryStatsDailyView;
+        if (dailyIsSuccessor && !string.Equals(dailyView, TimescaleSupport.QueryStatsIntervalDailyView, StringComparison.Ordinal))
+        {
+            dailyRelation = coverage.StitchedRelationSql(dailyView, "d", dStart, RollupCoverage.StitchTier.Daily);
+        }
+
         if (coverage.CeilingOf(dailyView) is not DateTime dailyEnd)
         {
             return null;
@@ -721,8 +745,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         }
         else
         {
-            hourlyRelation = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", start, RollupCoverage.StitchTier.Hourly);
-            if (coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, start) is DateTime ceiling)
+            /* #10226: the io hourly where the interval hourly alone serves the window and the io view reaches it, the one relation whose ceiling bounds the read. */
+            var servedHourly = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, start);
+            hourlyRelation = coverage.StitchedRelationSql(servedHourly, "f", start, RollupCoverage.StitchTier.Hourly);
+            if (coverage.HourlyEndCeiling(servedHourly, start) is DateTime ceiling)
             {
                 ceilingClause = RollupCoverage.HourlyCeilingClause(4);
                 rawFrom = ceiling > start ? ceiling : start;
@@ -933,9 +959,16 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
             /* The tier the plan-cache source read: hourly when the rollup served any hour of the window, with its raw edges. */
             var sourceWord = planReadHourly ? "hourly" : "raw";
-            var qsNote = qsCut
+            var qsCutNote = qsCut
                 ? $"The Query Store source was cut to {QueryStoreMaxHours} hours (7 days), not the {hours_back} asked for. The plan-cache source covers the whole window."
                 : null;
+
+            /* #10320: a Query Store window reaching below the floor of a rollup the service is refilling from raw says so, beside unserved_before. */
+            var qsRebuildNote = qsUnservedBefore is DateTime qsFloor
+                && await TimescaleSupport.RebuiltRollupRefillPendingAsync(postgres, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, cancellationToken)
+                ? TimescaleSupport.RebuiltRollupRefillNote(qsFloor)
+                : null;
+            var qsNote = qsCutNote is null ? qsRebuildNote : qsRebuildNote is null ? qsCutNote : qsCutNote + " " + qsRebuildNote;
             if (rows.Count == 0)
             {
                 /* #8942: both sources read SQL Server tables. On a store with no SQL Server target the true negative would be false (a PostgreSQL

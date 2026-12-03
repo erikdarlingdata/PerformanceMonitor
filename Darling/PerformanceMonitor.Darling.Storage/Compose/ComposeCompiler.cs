@@ -662,7 +662,8 @@ public static class ComposeCompiler
             && string.Equals(verdict.SourceTable, candidate.SourceTable, StringComparison.Ordinal)
             && verdict.HourStartUtc == candidate.HourStartUtc
             && verdict.HourEndUtc == candidate.HourEndUtc
-            && SameServerScope(ComposeSourceRouter.NormalizeServerScope(verdict.Servers), ComposeSourceRouter.NormalizeServerScope(context.Servers)))
+            && SameServerScope(ComposeSourceRouter.NormalizeServerScope(verdict.Servers), ComposeSourceRouter.NormalizeServerScope(context.Servers))
+            && string.Equals(verdict.RollupView ?? IntervalRollupCountGuard.IntervalViewFor(verdict.SourceTable), candidate.SuccessorView, StringComparison.Ordinal))
         {
             route = new ComposeRoute(ComposeSourceTier.HourlyRawEdges, candidate.SuccessorView, null, null, candidate.HourStartUtc, candidate.HourEndUtc);
         }

@@ -109,8 +109,9 @@ ORDER BY b.bucket";
            live to prove is the successor's half. */
         var expected = new Dictionary<string, DateTime[]>(StringComparer.Ordinal)
         {
-            /* The successor rejects the restart row, so H20 is neither materialized nor a hole for it. */
-            [TimescaleSupport.QueryStatsIntervalHourlyView] = new[] { H(3), H(4) },
+            /* The successor rejects the restart row, so H20 is neither materialized nor a hole for it. #10226: the live successor is the io
+               hourly, since the interval hourly is frozen out of the targets too. */
+            [TimescaleSupport.QueryStatsIoHourlyView] = new[] { H(3), H(4) },
             [TimescaleSupport.QueryStatsBaselineView] = new[] { H(3), H(4) },
         };
 
@@ -143,8 +144,9 @@ ORDER BY b.bucket";
         var ct = TestContext.Current.CancellationToken;
 
         /* #3653 LC: query_stats_hourly is frozen out of MaterializationHoleTargets; the live successor is
-           refreshed over the identical windows in SeedAsync, so its plan shape is the same proof. */
-        var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.QueryStatsIntervalHourlyView);
+           refreshed over the identical windows in SeedAsync, so its plan shape is the same proof. #10226: that successor is the io hourly,
+           since the interval hourly is frozen out of the targets too. */
+        var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.QueryStatsIoHourlyView);
         var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, target.View, ct);
         Assert.NotNull(materialization);
 
@@ -233,7 +235,7 @@ VALUES (-1, $1, $2, $3, 'ScanDb', '0xRESTART', '0xRESTARTHANDLE', 0, 0, 0, 0)", 
                 await restart.ExecuteNonQueryAsync(ct);
             }
 
-            foreach (var view in new[] { TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsBaselineView })
+            foreach (var view in new[] { TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.QueryStatsBaselineView })
             {
                 await RefreshAsync(connection, view, h0, h0.AddHours(3), ct);
                 await RefreshAsync(connection, view, h0.AddHours(9), h0.AddHours(48), ct);

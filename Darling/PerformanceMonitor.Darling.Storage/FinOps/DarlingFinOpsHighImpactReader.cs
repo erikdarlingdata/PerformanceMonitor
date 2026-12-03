@@ -174,8 +174,11 @@ ORDER BY total_worker_time DESC, query_hash";
         var firstWholeHour = CeilingHour(cutoffUtc);
         var start = CeilingHour(floor) > firstWholeHour ? CeilingHour(floor) : firstWholeHour;
         var end = FloorHour(ceiling);
+
+        /* #10226: the relation is built for the hours the route reads, from start, which is at or after the rollup's floor. A window that starts
+           before the floor would stitch the frozen interval hourly below it, and that relation carries no logical reads or writes. */
         return end > start
-            ? new HighImpactRoute(coverage.StitchedRelationSql(view, "f", cutoffUtc, RollupCoverage.StitchTier.Hourly), start, end)
+            ? new HighImpactRoute(coverage.StitchedRelationSql(view, "f", start, RollupCoverage.StitchTier.Hourly), start, end)
             : null;
     }
 

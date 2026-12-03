@@ -515,6 +515,7 @@ public sealed class DarlingMcpTrendTools
                 bucketMinutes = TrendBuckets.OnHourlyTier(bucket_minutes, bucketMinutes);
             }
 
+            var servedHourly = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc);
             var history = await DarlingTrendReader.GetQueryHistoryAsync(
                 postgres, resolved.ServerId, database_name, query_hash, startUtc, now,
                 nowUtc: tierClock,
@@ -524,11 +525,13 @@ public sealed class DarlingMcpTrendTools
                    the legacy alone with no successor (byte-identical to "collect.<legacy> AS f", the SAME
                    text HourlyRelationFor plus the bare-name alias produced), or a stitch splicing in the
                    successor past its floor. The tier above is still decided over the legacy pair, the deeper
-                   of the two. */
-                hourlyRelation: coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly),
+                   of the two. #10226: where the interval hourly alone serves the window and the io hourly reaches it, the name
+                   is the io hourly (RollupCoverage.IoServedHourlyFor), the relation the sibling trend reads walk, and the
+                   ceiling is that relation's own. */
+                hourlyRelation: coverage.StitchedRelationSql(servedHourly, "f", startUtc, RollupCoverage.StitchTier.Hourly),
                 bucketMinutes: bucketMinutes,
                 /* #8801: the rollup's measured end. The hours from it to the window's end are summed from the raw rows. */
-                hourlyCeilingUtc: coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, startUtc),
+                hourlyCeilingUtc: coverage.HourlyEndCeiling(servedHourly, startUtc),
                 cancellationToken: cancellationToken);
             var rows = history.Points;
             if (rows.Count == 0)
@@ -936,7 +939,10 @@ public sealed class DarlingMcpTrendTools
             var route = await QueryStoreTrendRouting.ResolveAsync(coverage, postgres, cancellationToken);
             var points = await DarlingTrendReader.GetQueryStoreDurationTrendAsync(
                 postgres, resolved.ServerId, startUtc, now, route, databases, cancellationToken);
-            var disclosure = DescribeQueryStoreRoute(route, points, startUtc, now);
+            /* #10320: a window reaching below the floor of a rollup the service is refilling from raw says so instead of naming the verb. */
+            var rebuilding = QueryStoreTrendRouting.UnservedBefore(route, startUtc) is not null
+                && await TimescaleSupport.RebuiltRollupRefillPendingAsync(postgres, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, cancellationToken);
+            var disclosure = DescribeQueryStoreRoute(route, points, startUtc, now, rebuilding);
 
             if (points.Count == 0)
             {
@@ -973,9 +979,13 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now < floor)
                 {
+                    /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
+                    var remedy = rebuilding
+                        ? TimescaleSupport.RebuiltRollupRefillNote(floor)
+                        : "To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".";
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
-                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".",
+                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. " + remedy,
                         disclosure, databases), cancellationToken, startUtc);
                 }
 
@@ -1346,7 +1356,7 @@ public sealed class DarlingMcpTrendTools
     /// </summary>
     private static TrendDisclosure DescribeQueryStoreRoute(
         QueryStoreTrendRouting.QueryStoreTrendRoute route, List<DarlingTrendReader.QueryDurationTrendPoint> points,
-        DateTime windowStartUtc, DateTime windowEndUtc)
+        DateTime windowStartUtc, DateTime windowEndUtc, bool rebuilding)
     {
         /* Coverage from the first point; for an EMPTY rollup-routed answer whose head sits below the floor,
            from the floor — the instant the tier could first have answered, the same rule DescribeEmptyRoute
@@ -1372,8 +1382,9 @@ public sealed class DarlingMcpTrendTools
         if (QueryStoreTrendRouting.UnservedBefore(route, windowStartUtc) is DateTime floor)
         {
             routing["unserved_before"] = floor.ToString("o");
-            routing["unserved_note"] =
-                "The rollup has not materialized history before unserved_before, and this read no longer " +
+            routing["unserved_note"] = rebuilding
+                ? TimescaleSupport.RebuiltRollupRefillNote(floor)
+                : "The rollup has not materialized history before unserved_before, and this read no longer " +
                 "falls back to ranking the raw slab for it (that rank is what timed out): points " +
                 "before that instant are missing, not zero. Run --backfill-rollups to materialize deeper " +
                 "history.";

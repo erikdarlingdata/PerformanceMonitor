@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Tests;
 /// <summary>
 /// #5329 lane A: the two hourly rollups that keep logical reads (<c>query_stats_io_hourly</c> and
 /// <c>procedure_stats_io_hourly</c>), pinned without a database. The text is the interval sibling's plus three
-/// sums; the registrations follow the ruling (leaf retention rule, NOT in the raw purge gate, NOT in the
+/// sums; the registrations follow the ruling (retention waits for the io daily built from each, NOT in the
 /// stitch list).
 /// </summary>
 public sealed class IoHourlyRollupRegistrationTests
@@ -81,12 +81,18 @@ public sealed class IoHourlyRollupRegistrationTests
             Assert.Equal(TimescaleSupport.HourlyBucket, row.BucketWidth);
             Assert.False(RollupBackfill.Targets.Single(t => t.View == view).IsHierarchical);
 
-            /* THE LEAF RULE: 90 days, Coverage is itself; not in the raw purge gate, not stitched. */
+            /* 90 days, Coverage is the io daily built from it (#10226); named in its raw table's purge gate, not stitched. */
             var policy = TimescaleSupport.RetentionPolicies.Single(p => p.Relation == view);
             Assert.Equal(TimescaleSupport.HourlyRetentionInterval, policy.DropAfter);
             Assert.Equal("bucket", policy.TimeColumn);
-            Assert.Equal(new[] { view }, policy.Coverage);
-            Assert.All(TimescaleSupport.RawTierCoverage, tier => Assert.DoesNotContain(view, tier.Coverage));
+            var ioDaily = view == TimescaleSupport.QueryStatsIoHourlyView
+                ? TimescaleSupport.QueryStatsIoDailyView
+                : TimescaleSupport.ProcedureStatsIoDailyView;
+            Assert.Equal(new[] { ioDaily }, policy.Coverage);
+            Assert.Contains(view, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == row.Source).Coverage);
+            Assert.All(
+                TimescaleSupport.RawTierCoverage.Where(t => t.Relation != row.Source),
+                tier => Assert.DoesNotContain(view, tier.Coverage));
             Assert.DoesNotContain(TimescaleSupport.SupersededHourlyRollups, s => s.Legacy == view || s.Successor == view);
             Assert.True(TimescaleSupport.IsAggregateCompressionTarget(view));
         }
@@ -96,29 +102,37 @@ public sealed class IoHourlyRollupRegistrationTests
     }
 
     [Fact]
-    public void TheGrid_GivesTheQueryIoViewTheFourthUnboundedPosition_AndTheBandHoldsNoFifth()
+    public void TheGrid_GivesTheQueryIoViewTheSecondUnboundedLightPosition_AndTheBandHoldsNoThird()
     {
         Assert.True(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.QueryStatsIoHourlyView));
         Assert.False(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.ProcedureStatsIoHourlyView));
 
-        /* band index 11 of 0-12: the third unbounded LIGHT member (the corrected Query Store hourly is unbounded
-           but on the hour's tail, #8053) takes 3 + 2 * 4 */
-        Assert.Equal(11, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView));
+        /* #10226: the freeze takes the query interval hourly off the grid, so the light band has 11 positions (0-10)
+           and the query io view is its second unbounded LIGHT member (the corrected Query Store hourly is unbounded
+           but on the hour's tail, #8053), at 3 + 1 * 4 = 7. */
+        Assert.Equal(7, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView));
         Assert.Equal(
-            4,
+            3,
             TimescaleSupport.HourlyRefreshPhaseOrder.Count(v =>
                 v != TimescaleSupport.HeaviestHourlyRefreshView && TimescaleSupport.IsUnboundedCardinalityRefresh(v)));
-        /* The band separates its three unbounded LIGHT members (the corrected hourly is on the tail) and has no room
-           for a fourth at position 3 + 3 * 4 = 15 of 0-12. */
-        Assert.True(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(3));
-        Assert.False(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(4));
+        /* The band separates its two unbounded LIGHT members and has no room for a third at position 3 + 2 * 4 = 11
+           of 0-10. */
+        Assert.True(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(2));
+        Assert.False(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(3));
 
-        /* compression: 22 of the 23 hours; appending moved the daily and baseline members by +2 */
-        Assert.Equal(22, TimescaleSupport.AggregateCompressionTargets.Count);
-        Assert.Equal(9, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStoreStatsDailyView));
-        Assert.Equal(7, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStatsIoHourlyView));
-        Assert.Equal(8, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.ProcedureStatsIoHourlyView));
-        Assert.Equal(22, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.MemoryBaselineView));
+        /* compression: 20 targets from hour 1 (6 hourlies, 7 dailies, 7 baselines), in the source lists' order. The io dailies hold the two daily
+           slots the frozen interval dailies left (#10226), after the four Query Store dailies. */
+        Assert.Equal(20, TimescaleSupport.AggregateCompressionTargets.Count);
+        Assert.Equal(7, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStoreStatsDailyView));
+        Assert.Equal(5, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.Equal(6, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.ProcedureStatsIoHourlyView));
+        Assert.Equal(11, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStatsIoDailyView));
+        Assert.Equal(12, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.ProcedureStatsIoDailyView));
+        Assert.Equal(20, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.MemoryBaselineView));
+        Assert.Equal("query_hash, bucket DESC", TimescaleSupport.AggregateCompressionOrderByFor(TimescaleSupport.QueryStatsIoDailyView));
+        Assert.Equal("bucket DESC", TimescaleSupport.AggregateCompressionOrderByFor(TimescaleSupport.ProcedureStatsIoDailyView));
+        Assert.False(TimescaleSupport.IsAggregateCompressionTarget(TimescaleSupport.QueryStatsIntervalDailyView));
+        Assert.False(TimescaleSupport.IsAggregateCompressionTarget(TimescaleSupport.ProcedureStatsIntervalDailyView));
     }
 }
 
@@ -278,18 +292,28 @@ public sealed class IoHourlyRollupLiveTests
         {
             Assert.True((await DetectAsync(storeConnectionString, ct)).AllPresent);
 
-            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
+            /* Each io hourly's sample-count child (V331) exists on a fresh store. */
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
+
+            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView} CASCADE", connection))
             {
                 await drop.ExecuteNonQueryAsync(ct);
             }
 
+            /* The drop's CASCADE takes the dropped view's sample-count child with it, so only the sweep can bring the child back: the detect reads
+               the rollups and never the children. */
             var missing = await DetectAsync(storeConnectionString, ct);
             Assert.True(missing.QueryGrainIoHourly);
             Assert.False(missing.ProcedureGrainIoHourly);
             Assert.False(missing.AllPresent);
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+            Assert.Equal(0L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
 
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.True((await DetectAsync(storeConnectionString, ct)).AllPresent);
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
 
             var before = await ScalarAsync(connection, ct,
                 "SELECT count(*) FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect'");
@@ -302,6 +326,14 @@ public sealed class IoHourlyRollupLiveTests
     {
         await using var source = NpgsqlDataSource.Create(storeConnectionString);
         return await TimescaleSupport.DetectRollupsAsync(source, ct);
+    }
+
+    /// <summary>1 when <c>collect.&lt;child&gt;</c> exists (<c>to_regclass</c>), 0 when it does not.</summary>
+    private static async Task<long> ChildExistsAsync(NpgsqlConnection connection, string child, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT CASE WHEN to_regclass($1) IS NULL THEN 0 ELSE 1 END", connection);
+        command.Parameters.AddWithValue("collect." + child);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct));
     }
 
     private static async Task<long> ScalarAsync(NpgsqlConnection connection, CancellationToken ct, string sql)
