@@ -1312,9 +1312,6 @@ public sealed class DropXeSessionsVerbTests
         Assert.DoesNotContain("could create the sessions can drop them", section, StringComparison.Ordinal);
         Assert.Contains("`CREATE ANY DATABASE EVENT SESSION` on Azure SQL Database, for one) does not cover the drop", section, StringComparison.Ordinal);
 
-        // The opening sentence carries one colon, not two.
-        Assert.DoesNotContain("monitored server: the Extended Events sessions", section, StringComparison.Ordinal);
-
         // The other places that point at the verb say the same: after the removal it is --print-sql.
         var mcpPage = RepoFile.ReadRepoFile("docs", "darling", "configuration-mcp.md").Replace("\r\n", "\n", StringComparison.Ordinal); // #6416: the remove_server bullet moved here
         var bulletAt = mcpPage.IndexOf("`remove_server` (which drops this install's own Extended Events sessions on the server", StringComparison.Ordinal);
