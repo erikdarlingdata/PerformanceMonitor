@@ -150,8 +150,8 @@ public partial class DuckDbFactCollector
     /// <para>#10262: the key holds the statement (query_hash) too, as the offender and the drill-down's statement filter do, so a
     /// verdict on one statement of a renumbered query_id leaves the other statement's rows to be judged on their own. A query one
     /// of whose candidates has a NULL hash is keyed by (database, query_id) alone and judged whole: the drill-down cannot tell its
-    /// statements apart (a NULL-hash offender keeps every row of the query, and a NULL-hash row passes every statement filter), so
-    /// a verdict on any statement of it covers every statement of it.</para>
+    /// statements apart (a NULL-hash offender keeps every row of the query in the drill-down's statement filter), so a verdict on
+    /// any statement of it covers every statement of it.</para>
     /// </summary>
     private async Task<PlanRegressionVerification> VerifyPlanRegressionInputsAsync(
         AnalysisContext context, List<PlanRegressionCandidate> candidates)

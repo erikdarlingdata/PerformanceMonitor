@@ -667,10 +667,13 @@ public sealed class PlanRegressionInputsLiveTests
     /// #10262: 99 recompiling queries outrank everything, so query 397's hashed statement (0xQHMIX, a real regression) is the 100th
     /// candidate and its NULL-hash statement, whose two plans were compiled for different values, is the 101st and falls to the fact's cut.
     /// The input check never judges the NULL-hash pair, so the fact names 397 by its hashed statement only, and the drill-down lists
-    /// that statement's plans and not the unjudged NULL-hash pair.
+    /// that statement's plans and not the unjudged NULL-hash pair, on the raw, the interval table and the daily route.
     /// </summary>
-    [Fact]
-    public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown_AgainstDevPostgres()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown_AgainstDevPostgres(bool intervalTable, bool daily)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -701,8 +704,8 @@ public sealed class PlanRegressionInputsLiveTests
             {
                 for (long q = 600; q < 699; q++)
                 {
-                    await InsertStatsAsync(connection, ReplicaServerId, q, 1000 + q * 10, "0xBEST" + q, 1_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct);
-                    await InsertStatsAsync(connection, ReplicaServerId, q, 1001 + q * 10, "0xLATE" + q, 20_000_000 + q, periodEnd, periodStart, periodEnd, false, ct);
+                    await InsertStatsAsync(connection, ReplicaServerId, q, 1000 + q * 10, "0xBEST" + q, 1_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
+                    await InsertStatsAsync(connection, ReplicaServerId, q, 1001 + q * 10, "0xLATE" + q, 20_000_000 + q, periodEnd, periodStart, periodEnd, intervalTable, ct);
                     await InsertTextAsync(connection, ReplicaServerId, q, "SELECT 1 OPTION (RECOMPILE)", periodEnd, ct);
                 }
 
@@ -710,17 +713,36 @@ public sealed class PlanRegressionInputsLiveTests
                 await InsertPlanAsync(connection, 5032, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
                 await InsertPlanAsync(connection, 5033, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
                 await InsertPlanAsync(connection, 5034, PlanFor(Text, "(1)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
-                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5031, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: "0xQHMIX");
-                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5032, "0xR2", 9_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: "0xQHMIX");
-                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5033, "0xX1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: NoQueryHash);
-                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5034, "0xX2", 5_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: NoQueryHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5031, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHMIX");
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5032, "0xR2", 9_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHMIX");
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5033, "0xX1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: NoQueryHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5034, "0xX2", 5_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: NoQueryHash);
                 await InsertTextAsync(connection, ReplicaServerId, Cut, Text, periodEnd, ct);
+                if (intervalTable)
+                {
+                    /* The table is read only when its oldest row reaches below the window's start; one old, steady query does it. */
+                    await InsertStatsAsync(connection, ReplicaServerId, 99, 991, "0xOLD", 2_000, periodStart.AddDays(-16), periodStart, periodEnd, intervalTable, ct);
+                    await CoverAsync(connection, ReplicaServerId, periodEnd, ct);
+                }
+
+                if (daily)
+                {
+                    /* The closed days come from the per-day totals, the best plans' days among them. */
+                    for (var d = -PgFactCollector.PlanRegressionWindowDays; d <= -3; d++)
+                    {
+                        await PlanRegressionDaily.BuildDayAsync(connection, ReplicaServerId, DateOnly.FromDateTime(periodStart.Date.AddDays(d)), periodEnd, ct);
+                    }
+                }
             }
 
             await using var postgres = NpgsqlDataSource.Create(connectionString!);
             var pass = NewContext(ReplicaServerId, periodStart, periodEnd);
             var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
                 .Single(f => f.Key == "PLAN_REGRESSION");
+
+            /* The route the read took is the one the case names. */
+            Assert.Equal(intervalTable, pass.PlanRegressionReadsIntervalTable);
+            Assert.Equal(daily, pass.PlanRegressionWindowStart is not null);
 
             Assert.Equal(99, fact.Metadata["cross_input_excluded_count"]);
             Assert.Equal([$"{Cut}|0xQHMIX"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
@@ -742,7 +764,7 @@ public sealed class PlanRegressionInputsLiveTests
         }
     }
 
-    /// <summary>A query hash <see cref="InsertStatsAsync"/> writes as NULL on the raw table, as a statement the read cannot tell apart.</summary>
+    /// <summary>A query hash <see cref="InsertStatsAsync"/> writes as NULL on the raw table and the interval table, as a statement the read cannot tell apart.</summary>
     private const string NoQueryHash = "<null>";
 
     /// <summary>The map hash a case takes from the stats row of its plan_id, as the collector writes it.</summary>
@@ -1030,7 +1052,11 @@ VALUES ($1, $2, $3, $4, NULL, $4, $5, $6, $7, $8, 50, $9, $10, $11, false, 0, $1
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, firstExec);
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, periodEnd.AddMinutes(-5));
             cmd.Parameters.AddWithValue(planHash);
-            cmd.Parameters.AddWithValue(statementHash);
+            cmd.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Text,
+                Value = statementHash == NoQueryHash ? DBNull.Value : statementHash
+            });
             cmd.Parameters.AddWithValue(cpuUs);
             cmd.Parameters.AddWithValue(cpuUs + 20_000);
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, lastExec);
