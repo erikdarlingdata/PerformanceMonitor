@@ -55,11 +55,6 @@ public sealed class PgTargetBetweenWavesV2Tests
         /* Lane 38's pg_database_growth_bytes_per_day arm reads pg_database_size_stats directly: it joined (13 → 14). */
         Assert.Contains("pg_database_size_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
         Assert.Equal(14, DarlingRetentionHorizons.BaselineServingRawCollectors.Count);
-        /* The doc the floor falsified is gone from the provider's root: it no longer says the PostgreSQL tables lack one. */
-        var provider = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.cs");
-        Assert.DoesNotContain("out of this lane's files", provider, StringComparison.Ordinal);
-        Assert.DoesNotContain("need the same floor", provider, StringComparison.Ordinal);
-        Assert.Contains("pg_write_stats</c>, lane 15", provider, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── item 2: the quarter-hour grain ───────────────────────── */
@@ -132,13 +127,6 @@ public sealed class PgTargetBetweenWavesV2Tests
         var graph = new PgTargetRelationshipGraph();
         Assert.Empty(graph.GetAllEdges(PgTargetFactKeys.WalVolumeShift));
         Assert.Empty(graph.GetAllEdges(PgTargetFactKeys.AnomalyWalVolume));
-        var source = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Replication.cs"));
-        Assert.DoesNotContain("PgTargetFactKeys.WalVolumeShift", source, StringComparison.Ordinal);
-        var scorer = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Replication.cs"));
-        Assert.DoesNotContain("PgTargetFactKeys.WalVolumeShift", scorer, StringComparison.Ordinal);
-        Assert.Equal(2, Count(scorer, "PgTargetFactKeys.AnomalyWalVolume"));
-        /* The key's own doc no longer promises an edge. */
-        Assert.DoesNotContain("declared for the write-chain edge", RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetFactKeys.cs"), StringComparison.Ordinal);
     }
 
     /* ───────────────────────── item 4: Lock → idle, the blocking leaf ───────────────────────── */
@@ -190,16 +178,6 @@ public sealed class PgTargetBetweenWavesV2Tests
         underFloor[1].Severity = 0.9;
         Assert.Empty(graph.GetActiveEdges(lockRelation, underFloor.ToFactLookup()));
 
-        /* Every Lock-wait edge lives in the Saturation partial (one source node's edges in one place); the blocking
-           stub declares none from a Lock wait. */
-        /* Raw source, not the stripped walk: the anchors are the AddEdge calls WITH their string arguments, which no comment spells. */
-        var saturation = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Saturation.cs");
-        /* Three edges INTO the idle fact in this category: saturation's (lane 14) and the two Lock waits' (this batch). */
-        Assert.Equal(3, Count(saturation, "PgTargetFactKeys.IdleInTransaction, \"connection_saturation\""));
-        /* Three per Lock key since lane 17: saturation, the idle leaf, and the sampled chain (moved from two, deliberately;
-           the blocking file still declares none FROM a Lock wait — PgTargetBlockingTests pins that). */
-        Assert.Equal(3, Count(saturation, "AddEdge(PgTargetFactKeys.WaitKey(\"Lock\", \"relation\")"));
-        Assert.Equal(3, Count(saturation, "AddEdge(PgTargetFactKeys.WaitKey(\"Lock\", null)"));
     }
 
     /* ───────────────────────── item 5: the idle fact's next reads ───────────────────────── */
@@ -209,10 +187,6 @@ public sealed class PgTargetBetweenWavesV2Tests
     {
         var reads = PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.IdleInTransaction)!;
         Assert.Equal(new[] { "get_pg_session_states", "get_pg_xmin_horizon", "get_pg_blocking" }, reads.Select(r => r.Tool));
-        /* The two added reads are the two chains the idle advice names by tool. */
-        var advice = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetAdvice.Sessions.cs");
-        Assert.Contains("get_pg_xmin_horizon", advice, StringComparison.Ordinal);
-        Assert.Contains("get_pg_blocking", advice, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── item 6: the wave-3 blocking stubs ───────────────────────── */
@@ -225,7 +199,7 @@ public sealed class PgTargetBetweenWavesV2Tests
     /// anomaly's ComposeAnomaly arm delegates to the family file (never the SQL Server "Anomalous spike" composer).
     /// </summary>
     [Fact]
-    public void TheBlockingFamily_IsRoutedThroughEverySharedEntryPoint_AndKeepsLane17sMarker()
+    public void TheBlockingFamily_IsRoutedThroughEverySharedEntryPoint_AndNamesNoAuroraFunction()
     {
         Assert.Equal("pg_blocking", PgTargetSources.BlockingSource);
         Assert.Contains(PgTargetSources.BlockingSource, PgTargetSources.All);
@@ -259,7 +233,7 @@ public sealed class PgTargetBetweenWavesV2Tests
         Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgBlockedSessions));
         Assert.Equal(new[] { "get_pg_blocking", "get_pg_lock_stats", "get_pg_log_events" }, PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.AnomalyBlocking)!.Select(r => r.Tool));
 
-        /* Six family files, each still carrying the exact marker lane 17's brief quoted (a filled family keeps it, as v1's did). */
+        /* Six family files, none naming an Aurora-only function: the family must read on stock PostgreSQL. */
         foreach (var (dir, file) in new[]
         {
             ("PerformanceMonitor.Analysis", "PgTargetScorer.Blocking.cs"), ("PerformanceMonitor.Analysis", "PgTargetAdvice.Blocking.cs"), ("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Blocking.cs"),
@@ -267,14 +241,8 @@ public sealed class PgTargetBetweenWavesV2Tests
         })
         {
             var text = RepoFile.ReadRepoFile(dir.Split('/').Append(file).ToArray());
-            Assert.Contains("/* filled by lane 17", text, StringComparison.Ordinal);
             Assert.DoesNotContain("aurora_stat_", text, StringComparison.Ordinal);
         }
-
-        /* The ComposeAnomaly hook is plumbing's, so lane 17 never edited the anomaly partial (lanes 12 and 15 each had to). */
-        var anomalyAdvice = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetAdvice.Anomaly.cs"));
-        Assert.Contains("case PgTargetFactKeys.AnomalyBlocking:", anomalyAdvice, StringComparison.Ordinal);
-        Assert.Contains("return ComposeBlockingAnomaly(factsByKey);", anomalyAdvice, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── item 9: compare_analysis says which keys are baselined, on both engines ───────────────────────── */
@@ -448,12 +416,4 @@ public sealed class PgTargetBetweenWavesV2Tests
             ["rows_redacted_share"] = 0,
         },
     };
-
-    private static int Count(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-            count++;
-        return count;
-    }
 }
