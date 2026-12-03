@@ -459,7 +459,7 @@ internal static class McpGateParityMatrix
 
     /// <summary>
     /// The investigations arm, by the whole of <c>tools/list</c>: turning the switch on adds exactly the names the rule
-    /// serves under the arm, 2 in Lite and 21 in Darling, and takes none away. The two full lists are compared, so a tool
+    /// serves under the arm, 2 in Lite and 22 in Darling, and takes none away. The two full lists are compared, so a tool
     /// outside the matrix that the arm serves fails here.
     /// </summary>
     internal static async Task AssertInvestigationsArmAddsWhatTheRuleNamesAsync(GateApp app, IGateHost readsOnly, IGateHost investigationsArm)
@@ -473,7 +473,7 @@ internal static class McpGateParityMatrix
             Tools.Where(tool => Expected(app, InvestigationsArm, GateCaller.StoredToken, tool) == GateOutcome.Served
                 && Expected(app, ReadsOnly, GateCaller.StoredToken, tool) != GateOutcome.Served),
             StringComparer.Ordinal);
-        Assert.Equal(app == GateApp.Lite ? 2 : 21, expected.Count);
+        Assert.Equal(app == GateApp.Lite ? 2 : 22, expected.Count);
         Assert.Equal(expected, new SortedSet<string>(armOn.Names!.Except(armOff.Names!), StringComparer.Ordinal));
         Assert.Empty(armOff.Names!.Except(armOn.Names!));
     }
