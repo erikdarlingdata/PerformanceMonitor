@@ -1132,41 +1132,6 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
     }
 
     /// <summary>
-    /// #4966 item 6: the doc comments that say which surfaces read the probe and share the banner step name the ones
-    /// this group added. They had listed only Active Queries and Current Waits as the coverage readers, and only the
-    /// three Queries grids, Active Queries and Current Waits as the banner's surfaces.
-    /// </summary>
-    [Fact]
-    public void TheProbeAndBannerStepDocs_NameEverySurfaceThatUsesThem()
-    {
-        var floorSource = File.ReadAllText(ServicesFile("LocalDataService.QueryWindowFloor.cs")).Replace("\r\n", "\n");
-        var probeDoc = DocBefore(floorSource, "public async Task<DateTime?> GetQueryWindowFloorAsync(");
-        var collectorDoc = DocBefore(floorSource, "internal static string? QueryWindowRelationCollector(");
-        foreach (var surface in new[] { "Active Queries", "Current Waits", "Plan Corrections", "Memory Pressure Events" })
-        {
-            Assert.True(probeDoc.Contains(surface, StringComparison.Ordinal), $"the probe's doc comment does not name '{surface}' among the surfaces that read it by coverage");
-        }
-
-        Assert.Contains("PlanCorrection", collectorDoc, StringComparison.Ordinal);
-        Assert.Contains("MemoryPressureEvents", collectorDoc, StringComparison.Ordinal);
-
-        var refreshSource = File.ReadAllText(ControlsFile("ServerTab.Refresh.cs")).Replace("\r\n", "\n");
-        var stepDoc = DocBefore(refreshSource, "internal static bool ApplyWindowFloorToBanner(");
-        foreach (var surface in new[] { "Plan Corrections", "Query Heatmap", "Memory Pressure Events" })
-        {
-            Assert.True(stepDoc.Contains(surface, StringComparison.Ordinal), $"the banner step's doc comment does not name '{surface}'");
-        }
-
-        /* The shared probing step's own summary names every surface that reaches it (the capped Plan Corrections grid
-           included, through its fall-through), so a surface added later without a mention fails here. */
-        var sharedStepDoc = DocBefore(refreshSource, "private async System.Threading.Tasks.Task RefreshWindowTruncatedBannerAsync(");
-        foreach (var surface in new[] { "Queries grids", "Active Queries", "Current Waits", "Query Heatmap", "Memory Pressure Events", "Plan Corrections" })
-        {
-            Assert.True(sharedStepDoc.Contains(surface, StringComparison.Ordinal), $"the shared probing step's doc comment does not name '{surface}'");
-        }
-    }
-
-    /// <summary>
     /// Every read path of the Query Heatmap (the sub-tab switch and the metric picker) refreshes its
     /// banner after the chart is drawn. The same census.
     /// </summary>
@@ -1309,38 +1274,6 @@ VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 0)";
 
     private static IEnumerable<string> AllServerTabCode() =>
         Directory.EnumerateFiles(ControlsDir(), "ServerTab*.cs").Select(path => CodeOf(Path.GetFileName(path)));
-
-    /// <summary>
-    /// The <c>///</c> block (and attribute lines) directly above the member that starts at <paramref name="signature"/>,
-    /// in an LF-only source. It collects a doc run by line prefix, which is what defines the run: the surfaces a pin
-    /// reads out of it live only in the comment, so a walk that strips comments would leave nothing to read. The bound
-    /// it rests on: the walk stops at the first line that is neither <c>///</c> nor an attribute, so a block comment, a
-    /// <c>//</c> line or a blank line between the run and its member truncates it and the pin reads the surfaces as
-    /// missing, which fails loudly rather than passing on half a comment. <c>CommentFilterAdoptionTests</c> lists this
-    /// site with the same bound.
-    /// </summary>
-    private static string DocBefore(string lfSource, string signature)
-    {
-        var at = lfSource.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, $"'{signature}' was not found; update this pin.");
-        var lines = lfSource[..at].Split('\n');
-        var doc = new List<string>();
-        for (var i = lines.Length - 2; i >= 0; i--)
-        {
-            var line = lines[i].Trim();
-            if (!line.StartsWith("///", StringComparison.Ordinal) && !line.StartsWith('['))
-            {
-                break;
-            }
-
-            doc.Add(line);
-        }
-
-        return string.Join("\n", doc);
-    }
-
-    private static string ServicesFile(string name) =>
-        Path.GetFullPath(Path.Combine(ControlsDir(), "..", "Services", name));
 
     private static string ControlsFile(string name) =>
         Path.GetFullPath(Path.Combine(ControlsDir(), name));

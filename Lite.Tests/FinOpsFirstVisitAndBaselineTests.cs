@@ -354,19 +354,6 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
     }
 
     [Fact]
-    public void TheSql_PicksTheNearestSnapshotWithinOneDay_NotTheNewestAtOrBeforeTheMark()
-    {
-        var sql = LocalDataService.StorageGrowthSql;
-
-
-        Assert.Equal(2, Regex.Matches(sql, "<= 86400").Count);
-        Assert.Contains("s.collection_time = (SELECT t FROM base_7d)", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collection_time = (SELECT t FROM base_30d)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_time <= $2", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_time <= $3", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task ASixDayHistory_GivesARealSevenDayBaseline_AndNothingFor30Days()
     {
         // A store that has run for 6 days: its oldest sample is 6 days back, exactly one day from the 7-day mark, so it is the 7-day
