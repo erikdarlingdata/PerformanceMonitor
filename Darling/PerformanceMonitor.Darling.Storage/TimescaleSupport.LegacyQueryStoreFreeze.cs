@@ -170,14 +170,15 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
             var milestone = LegacyQueryStoreHourlyFreezes(correctedOldest, utcNow);
 
             /* Once the policy is detached the store stays Frozen while the milestone holds, so a lost marker never re-attaches the
-               policy. A detached policy with no marker and a milestone that has slipped (the corrected hourly holds buckets, none at the
-               horizon) cannot be read either way: Unknown, so neither the start-path sweep nor a pass attaches it. A corrected hourly
-               with no bucket is a store that has not started (no policy attached yet), and NotReached lets the sweep attach. The
-               milestone and the whole copy together gate only the first detach, so the router never reads a legacy daily that stopped. */
+               policy. A detached policy short of a whole copy and of the milestone is Unknown where the freeze latch says this store was
+               frozen before (the first detach writes it): neither the start-path sweep nor a pass attaches the policy, whether the
+               corrected hourly holds buckets or was emptied. With no latch the store was never frozen (a policy add that failed, or an
+               operator who removed the policy), and NotReached lets the sweep attach it again. The milestone and the whole copy
+               together gate only the first detach, so the router never reads a legacy daily that stopped. */
             if (detached)
             {
                 return milestone ? LegacyQueryStoreFreeze.Frozen
-                    : marker is null && correctedOldest is not null ? LegacyQueryStoreFreeze.Unknown
+                    : await ReadLegacyQueryStoreFreezeLatchAsync(connection, cancellationToken) ? LegacyQueryStoreFreeze.Unknown
                     : LegacyQueryStoreFreeze.NotReached;
             }
 
@@ -187,6 +188,18 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
         {
             return LegacyQueryStoreFreeze.Unknown;
         }
+    }
+
+    /// <summary>The <c>collect.collector_state</c> key (server 0, <see cref="QueryStoreDailyCopyOwner"/>) of the freeze latch: written
+    /// at the first detach of the legacy Query Store hourly's policy, so a detached policy can be told from one that was never frozen.</summary>
+    public const string LegacyQueryStoreFreezeLatchKey = "qs_legacy_hourly_frozen";
+
+    /// <summary>Is the freeze latch written? Throws when the read fails, so the verdict reads a failure as Unknown.</summary>
+    private static async Task<bool> ReadLegacyQueryStoreFreezeLatchAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var read = new NpgsqlCommand(ReadQueryStoreDailyCopyStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        read.Parameters.AddWithValue(LegacyQueryStoreFreezeLatchKey);
+        return await read.ExecuteScalarAsync(cancellationToken) is string;
     }
 
     private static async Task<DateTime?> ReadOldestBucketAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
@@ -231,6 +244,10 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
 
             if (attached > 0)
             {
+                /* The latch first, so a detach is never on record without it: a latch whose detach then fails is harmless, because the
+                   verdict reads the latch only once the policy is detached. */
+                await WriteQueryStoreDailyCopyStateAsync(
+                    connection, null, LegacyQueryStoreFreezeLatchKey, utcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), cancellationToken);
                 using var detach = new NpgsqlCommand(RemoveFrozenRollupRefreshPolicySql(QueryStoreStatsHourlyView), connection) { CommandTimeout = SetupTimeoutSeconds };
                 await detach.ExecuteNonQueryAsync(cancellationToken);
 

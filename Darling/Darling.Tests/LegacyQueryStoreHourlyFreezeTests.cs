@@ -742,7 +742,113 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             Assert.Equal(LegacyQueryStoreFreeze.Unknown, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, slipped, ct));
             Assert.False(TimescaleSupport.AttachesLegacyQueryStoreHourlyPolicy(await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, slipped, ct)));
             Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            /* The corrected hourly emptied too: the freeze latch the first detach wrote still says this store was frozen. */
+            await RollAsync(connection, CorrectedHourly, D0.AddDays(400), ct);
+            Assert.Equal(LegacyQueryStoreFreeze.Unknown, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, slipped, ct));
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
         });
+
+    /// <summary>
+    /// A store that was never frozen loses the legacy hourly's refresh policy (a policy add that failed, or an operator who removed it)
+    /// while the corrected hourly holds buckets short of the milestone and there is no copy marker. No freeze latch: the verdict is
+    /// NotReached and the ensure sweep attaches the policy again.
+    /// </summary>
+    [Fact]
+    public Task ANeverFrozenStore_WhosePolicyWasRemoved_GetsItBackFromTheSweep()
+        => RunLiveAsync("never frozen re-attach", async (connection, ct) =>
+        {
+            var recent = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-2), DateTimeKind.Unspecified);
+            await InsertRowAsync(connection, recent.AddHours(6).AddMinutes(30), 1, ct);
+            await RefreshCorrectedAsync(connection, recent.AddDays(-1), recent.AddDays(1), ct);
+            await RefreshLegacyAsync(connection, recent.AddDays(-1), recent.AddDays(1), ct);
+            Assert.NotNull(await FloorAsync(connection, CorrectedHourly, ct));
+            Assert.Null(await MarkerAsync(connection, ct));
+            Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            await using (var remove = new NpgsqlCommand($"SELECT remove_continuous_aggregate_policy('collect.{LegacyHourly}')", connection))
+            {
+                await remove.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, ct));
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
+        });
+
+    /// <summary>
+    /// The freeze latch governs only a store with no whole copy. A detached policy with a done marker is Frozen with or without the latch
+    /// row (a store frozen before the latch existed, or one that lost it), at the milestone and with the milestone slipped, and the
+    /// ensure sweep attaches nothing.
+    /// </summary>
+    [Fact]
+    public Task ADetachedPolicy_WithADoneMarker_IsFrozenWithoutTheLatch_AndAttachesNothing()
+        => RunLiveAsync("done marker no latch", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            await using (var lose = new NpgsqlCommand(
+                $"DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = '{TimescaleSupport.QueryStoreDailyCopyOwner}' AND state_key = '{TimescaleSupport.LegacyQueryStoreFreezeLatchKey}'", connection))
+            {
+                Assert.Equal(1, await lose.ExecuteNonQueryAsync(ct));
+            }
+
+            Assert.True((await MarkerAsync(connection, ct))!.IsDone);
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, Reached, ct));
+            await RollAsync(connection, CorrectedHourly, D0.AddDays(40), ct);
+            var slipped = (await FloorAsync(connection, CorrectedHourly, ct))!.Value + TimescaleSupport.HourlyRetentionSpan - TimeSpan.FromHours(1);
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, slipped, ct));
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+        });
+
+    /// <summary>
+    /// A heal stopped by maxBatches does not stamp its check. On a done, frozen copy whose corrected daily lost more than one batch of days
+    /// below F (days -60 to -21, 40 days against a batch of 30), a pass of one batch heals 30 of them, and a second pass at the same clock
+    /// heals the rest instead of reading the check as current.
+    /// </summary>
+    [Fact]
+    public Task APartialHeal_LeavesTheCheckUnstamped_SoTheNextPassTheSameDayHealsTheRest()
+        => RunLiveAsync("partial heal stamp", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            var whole = await CorrectedHashAsync(connection, D0.AddDays(13), ct);
+
+            await RollAsync(connection, CorrectedDaily, D0.AddDays(-20), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1));
+            Assert.Equal(D0.AddDays(-50), await FloorAsync(connection, CorrectedDaily, ct));
+
+            var second = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, second, Reached, ct));
+            Assert.DoesNotContain("so this pass checks nothing", second.Joined, StringComparison.Ordinal);
+            Assert.Equal(D0.AddDays(-60), await FloorAsync(connection, CorrectedDaily, ct));
+            Assert.Equal(whole, await CorrectedHashAsync(connection, D0.AddDays(13), ct));
+
+            /* Now the check reached the end of its range and stamped: the next pass the same day checks nothing. */
+            var third = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, third, Reached, ct));
+            Assert.Contains("so this pass checks nothing", third.Joined, StringComparison.Ordinal);
+        });
+
+    /// <summary>The heal gate reads a rebuilt corrected daily (a new materialization at the same oldest bucket, the same day) as a reason
+    /// to check again.</summary>
+    [Fact]
+    public void TheHealGate_ChecksAgainWhenOnlyTheMaterializationChanged()
+    {
+        const string before = "_timescaledb_internal._materialized_hypertable_7";
+        var marker = new QueryStoreDailyCopyMarker(
+            D0.AddDays(13), D0.AddDays(-60), D0.AddDays(-60), QueryStoreDailyCopyMarker.Done,
+            HealedMaterialization: before, HealedFloor: D0.AddDays(-60), HealedDay: Reached.Date);
+        Assert.True(TimescaleSupport.QueryStoreDailyCopyHealIsCurrent(marker, before, D0.AddDays(-60), Reached.AddHours(3)));
+        Assert.False(TimescaleSupport.QueryStoreDailyCopyHealIsCurrent(marker, "_timescaledb_internal._materialized_hypertable_9", D0.AddDays(-60), Reached.AddHours(3)));
+    }
 
     /// <summary>
     /// The heal above F stops below the days the raw table can still rebuild. On a frozen store with a day above F where the two chains
@@ -752,7 +858,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     /// the raw table, as --backfill-rollups does, every day from F on carries corrected values, never the legacy daily's.
     /// </summary>
     [Fact]
-    public Task OnAFrozenStore_AnEmptySource_LeavesTheDaysRawHoldsToTheHoleRepair()
+    public Task OnAFrozenStore_AnEmptySource_LeavesTheDaysRawHoldsToBackfillRollups()
         => RunLiveAsync("heal bound", async (connection, ct) =>
         {
             await SeedDeeperLegacyAsync(connection, ct);
