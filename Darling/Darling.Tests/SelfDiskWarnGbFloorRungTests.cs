@@ -106,20 +106,17 @@ public sealed class SelfDiskWarnGbFloorRungTests
     /* ---- the probe (three sites, top arm) ------------------------------------------------------------- */
 
     /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and a store that stopped here maps to it.
+    /// The viewer probe asks for this rung's sentinel, and a store that stopped here maps to it.
     ///
-    /// <para>The probe asks the question, the caller reads the answer, the map has the parameter — three
-    /// sites, and a sentinel present at only some of them shifts every LATER ordinal onto the wrong column.
-    /// The top-arm claims (last argument, textual newest-first ordering) moved to
+    /// <para>The map has the parameter, and a sentinel missing from the map shifts every LATER ordinal onto
+    /// the wrong column. The arm order is held by the calls below: a V126 arm below V125's returns 125 for a
+    /// store that stopped here. The top-arm claims (last argument, textual newest-first ordering) moved to
     /// <see cref="DeltaFamilyIntervalColumnsRungTests"/> with V127.</para>
     /// </summary>
     [Fact]
     public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
     {
         Assert.Contains($"column_name = '{FloorColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasSelfDiskWarnGbFloor", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
@@ -147,18 +144,6 @@ public sealed class SelfDiskWarnGbFloorRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* And in the source, the arm sits ABOVE V125's — newest-first is the whole contract of that method.
-           It returns this rung's own literal now, not the build's version: the "returns
-           StorageVersion.SchemaVersion" half of the top-arm claim moved to V127's test with the top. */
-        var v126 = viewer.IndexOf("if (hasSelfDiskWarnGbFloor)", StringComparison.Ordinal);
-        var v125 = viewer.IndexOf("if (hasCollectorScheduleDatabases)", StringComparison.Ordinal);
-        Assert.True(v126 >= 0, "the viewer has no V126 sentinel arm — a store that stopped here would map to 125");
-        Assert.True(v125 >= 0, "the V125 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v126 < v125, "the V126 arm sits below V125's, so a V126 store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[v126..], StringComparison.Ordinal);
     }
 
     /* ---- every settings-row surface handles the column ------------------------------------------------ */

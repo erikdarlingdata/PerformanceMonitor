@@ -13,7 +13,6 @@ using System.Reflection;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
-using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -128,9 +127,6 @@ public sealed class PgAlertCountKnobRungTests
     {
         Assert.Contains($"column_name = '{DeadlockColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasPgAlertCountKnobs", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -174,9 +170,6 @@ public sealed class PgAlertCountKnobRungTests
                 "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs")),
             ("viewer select + upsert", RepoFile.ReadRepoFile(
                 "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs")),
-            ("mcp read", DarlingAlertReader.AlertSettingsSelectSql),
-            ("mcp report + accept", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")),
         };
 
         foreach (var (what, text) in surfaces)
@@ -200,8 +193,8 @@ public sealed class PgAlertCountKnobRungTests
 
     /// <summary>
     /// The MCP's ACCEPTED bound, the settings read's CLAMP and the Viewer's save gate are the SAME named
-    /// floor, held STRUCTURALLY — all three sites name <see cref="PostgresAlertEvaluator.CountThresholdFloor"/>
-    /// rather than carrying matching literals.
+    /// floor. The window gate names <see cref="PostgresAlertEvaluator.CountThresholdFloor"/> rather than
+    /// carrying a matching literal, and the MCP bound and the clamp are run by tests of their own.
     ///
     /// <para>The parity is why this matters and it is already pinned three times over in this repo: a wider
     /// bound in any writer lets a value in that another surface then silently rewrites, which presents as
@@ -211,29 +204,20 @@ public sealed class PgAlertCountKnobRungTests
     [Fact]
     public void TheMcpWriteBound_TheSettingsClamp_AndTheViewerGate_AreTheSameConstant_NotMatchingLiterals()
     {
-        var tools = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        var settings = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs");
         var window = RepoFile.ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
 
-        /* The floor appears once per knob per surface — FEWER is what a half-migration looks like: one
-           knob bounded by the constant and its sibling by a literal beside it. #3528 floored the two SQL
-           Server twins with the same constant, so the engine clamp and the MCP write bound now reach it
-           four times (pg + SQL, blocking + deadlocks) while the Settings window still gates its SQL boxes
-           with the numerically-identical `> 0` — the viewer pass is deliberately deferred (backend-first),
-           and the window's two constant references remain the PG boxes'. The surface name rides in the
-           failure message so a count mismatch does not send the reader to three files. */
-        foreach (var (what, text, perSurface) in new[]
-                 {
-                     ("engine clamp", settings, 4), ("mcp write bound", tools, 4), ("settings window gate", window, 2),
-                 })
-        {
-            Assert.True(
-                CountOf(text, "PostgresAlertEvaluator.CountThresholdFloor") == perSurface,
-                $"the {what} must reach the shared floor constant once per knob, not a literal");
-        }
+        /* The Settings window gates its two PG boxes with the floor constant, once per knob — FEWER is
+           what a half-migration looks like: one knob bounded by the constant and its sibling by a literal
+           beside it. #3528 floored the two SQL Server twins with the same constant, while the window still
+           gates its SQL boxes with the numerically-identical `> 0` — the viewer pass is deliberately
+           deferred (backend-first), and the window's two constant references remain the PG boxes'. No test
+           builds the window's save, so this stays a read of its source. The MCP write bound and the
+           settings clamp are run, not read: PgCountThresholdWriteBounds_MatchTheEngineClamps and
+           AHandEditedRowBelowTheFloor_ReadsAsTheFloor_SoNothingFiresOnNothing. */
+        Assert.True(
+            CountOf(window, "PostgresAlertEvaluator.CountThresholdFloor") == 2,
+            "the settings window gate must reach the shared floor constant once per knob, not a literal");
 
         /* The floor is what keeps the knob a threshold: at 0 the gate's count >= threshold test is true
            for a count of zero, so a store row hand-edited to 0 would fire on a server with no deadlocks.
@@ -253,10 +237,6 @@ public sealed class PgAlertCountKnobRungTests
     {
         var surfaces = new (string What, string Text)[]
         {
-            ("AlertsConfig seed", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "DarlingConfig.cs")),
-            ("viewer row initializer", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs")),
             ("Restore Defaults button", RepoFile.ReadRepoFile(
                 "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs")),
         };

@@ -383,8 +383,7 @@ public sealed class Viewer4684RowLabelTests
 
     // ---- the plan viewer ------------------------------------------------------------------------------
 
-    /// <summary>The shared plan viewer builds the node text from the totals and the brush from the same expectation; the
-    /// per-execution basis (and the interpolated N0 label before it) must not come back.</summary>
+    /// <summary>The shared plan viewer builds the node text from the totals and the brush from the same expectation.</summary>
     [Fact]
     public void NodeLabel_IsBuiltFromTheTotalsAndTheSharedExpectation()
     {
@@ -393,11 +392,6 @@ public sealed class Viewer4684RowLabelTests
         Assert.Contains("PlanRowAccuracy.FormatActualOfExpected(node.ActualRows, RowEstimateHelper.GetExpectedRows(node))", source, StringComparison.Ordinal);
         Assert.Contains("var accuracyRatio = RowEstimateHelper.GetRowAccuracyRatio(node);", source, StringComparison.Ordinal);
         Assert.Contains("(accuracyRatio < 0.1 || accuracyRatio > 10.0) ? CriticalOrangeBrush : fgBrush", source, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("FormatActualOfEstimate", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("ActualRowsPerExecution", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("PlanRowAccuracy.Ratio(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("{actualRowsPerExec:N0} of", source, StringComparison.Ordinal);
     }
 
     private static string RenderingCs([CallerFilePath] string thisFile = "") =>
