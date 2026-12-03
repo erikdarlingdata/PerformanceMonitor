@@ -73,14 +73,28 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
     {
         var source = ReadRetentionSource();
 
+        /* #5571: the sweep no longer purges the fact tables by their own names. Each goes through
+           PurgeIntervalTableAsync, which row-caps the LEGACY table by name. */
+        foreach (var table in new[] { "Latest", "Wide" })
+        {
+            Assert.Contains($"PurgeIntervalTableAsync(\n                postgres, QueryStoreIntervalPartitions.{table}, utcNow", source.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        }
+
         var at = source.IndexOf("var legacyDeleted = await PurgeOneAsync(", StringComparison.Ordinal);
         Assert.True(at >= 0, "the legacy purge call moved");
         var end = source.IndexOf("pacer: pacer);", at, StringComparison.Ordinal);
         Assert.True(end > at, "the legacy purge call has no pacer argument");
         var call = source[at..end];
 
+        Assert.Contains("postgres, table.Legacy", call, StringComparison.Ordinal);
+        Assert.Contains("RowCappedDeleteSql(table.Legacy", call, StringComparison.Ordinal);
+        Assert.Contains("batchSize: IntervalDeleteRowCap", call, StringComparison.Ordinal);
         Assert.Contains("adaptiveRowCapTimeColumn: \"first_execution_time\"", call, StringComparison.Ordinal);
         Assert.DoesNotContain("TimeSlicedDeleteSql(", call, StringComparison.Ordinal);
+        /* The top defect for the partitioned tables: a ctid IN (SELECT ctid ...) against the PARENT can delete live
+           rows of another day, because a ctid repeats across partitions. */
+        Assert.DoesNotContain("table.Parent", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("table.Name", call, StringComparison.Ordinal);
 
         foreach (var (anchor, table) in new[]
                  {
