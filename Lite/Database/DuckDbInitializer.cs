@@ -701,7 +701,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 91;
+    internal const int CurrentSchemaVersion = 92;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -3760,6 +3760,15 @@ public partial class DuckDbInitializer : IDisposable
                 _logger?.LogWarning("Migration to v91 encountered an error (non-fatal): {Error}", ex.Message);
             }
         }
+
+        if (fromVersion < 92)
+        {
+            /* v92 (#10354, twinning Darling's V333): database_states gains log_reuse_wait_desc (sys.databases.log_reuse_wait_desc),
+               captured every minute alongside state_desc with zero extra DMV scans. Nullable VARCHAR; pre-v92 rows and archived
+               Parquet files without the column read NULL via v_database_states (UNION ALL BY NAME). */
+            _logger?.LogInformation("Running migration to v92: adding database_states.log_reuse_wait_desc");
+            await AddMissingColumnsAsync(connection, AddedColumnsForVersion(92));
+        }
     }
 
     /* #5990: set when a migration step failed in a way that must be retried at the next start; the stamp then stops at this
@@ -3888,6 +3897,7 @@ public partial class DuckDbInitializer : IDisposable
         (83, "tempdb_stats", "holder_log_bytes_reserved", "BIGINT"),
         /* #8882: tempdb's autogrow-all-files flag on a data-file row (Darling's V270 column). NULL on a row stored before v84. */
         (84, "database_size_stats", "is_autogrow_all_files", "BOOLEAN"),
+        (92, "database_states", "log_reuse_wait_desc", "VARCHAR"),
     };
 
     internal static IEnumerable<(int Version, string Table, string Column, string Type)> AddedColumnsForVersion(int version) =>

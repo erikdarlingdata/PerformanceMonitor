@@ -4205,6 +4205,9 @@ END $$;";
            closes. A new table with a cascading key to the report, so no row moves and a correction lives as long as its report. An older build neither reads nor writes
            it: see the rollback list. */
         new Migration(InvestigationReportCorrections.Version, "investigation-report-corrections", InvestigationReportCorrections.CreateSql),
+        /* V333 (#10354): collect.database_states gains log_reuse_wait_desc (sys.databases.log_reuse_wait_desc), captured every minute alongside state_desc
+           with zero extra DMV scans. Nullable text with no default (metadata-only ADD COLUMN); rows before this rung read NULL and an older build ignores it. */
+        new Migration(DatabaseStateLogReuseWait.Version, "database-state-log-reuse-wait", DatabaseStateLogReuseWait.AddColumnSql),
     };
 
     /// <summary>
