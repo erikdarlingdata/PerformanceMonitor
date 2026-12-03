@@ -1012,6 +1012,178 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         Assert.All(active, q => Assert.Equal(SensitiveStatements.PlaceholderText, q!["host_name"]!.GetValue<string>()));
     }
 
+    /// <summary>#10367, twin of Darling's: six characters, so the statement filter judges it (it skips values under five), and it
+    /// names a password setting, so the filter replaces it whole with the 34 character placeholder: 28 bytes of growth a value.</summary>
+    private const string GrowsToPlaceholder = "pwd=xy";
+
+    private static JsonObject MimicTimelineRow(string text) => new()
+    {
+        ["collection_time"] = "2026-10-14T11:58:00Z",
+        ["user_object_reserved_mb"] = 2048.0,
+        ["internal_object_reserved_mb"] = 1228.8,
+        ["version_store_reserved_mb"] = 819.2,
+        ["total_reserved_mb"] = 4096.0,
+        ["unallocated_mb"] = 1024.0,
+        ["max_size_mb"] = 8192.0,
+        ["log_total_mb"] = 1024.0,
+        ["log_used_mb"] = 870.0,
+        ["log_used_percent"] = 85.0,
+        ["log_reuse_wait_desc"] = text,
+        ["log_truncation_holdup_reason"] = text,
+    };
+
+    private static JsonObject MimicHolderRow(string login, string program) => new()
+    {
+        ["session_id"] = 72,
+        ["login_name"] = login,
+        ["program_name"] = program,
+        ["begin_time"] = "2026-10-14T11:50:00Z",
+        ["first_seen"] = "2026-10-14T11:58:00Z",
+        ["last_seen"] = "2026-10-14T11:58:00Z",
+        ["samples"] = 1,
+        ["max_log_bytes_used"] = 650000000,
+        ["max_log_bytes_reserved"] = null,
+        ["peak_log_used_percent"] = 85.0,
+    };
+
+    private static JsonObject MimicQueryRow(int i) => new()
+    {
+        ["collection_time"] = "2026-10-14T11:58:00Z",
+        ["session_id"] = 100 + i,
+        ["database_name"] = "SalesDb",
+        ["login_name"] = "etl",
+        ["host_name"] = "h",
+        ["program_name"] = "p",
+        ["status"] = "running",
+        ["wait_type"] = "WRITELOG",
+        ["elapsed_ms"] = 12000,
+        ["tempdb_current_mb"] = 1800.0 - i,
+        ["tempdb_allocations_mb"] = 1800.0 - i,
+        ["tran_log_used_mb"] = 620.0,
+        ["tran_start_time_server_local"] = "2026-10-14T11:50:00",
+        ["open_transaction_count"] = 1,
+        ["sql_text"] = "x",
+    };
+
+    /// <summary>The stored bytes of one <c>tempdb</c> row in its section envelope, the same measure the fit takes.</summary>
+    private static int TempDbRowBytes(List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries)
+    {
+        var row = new JsonObject
+        {
+            ["timeline"] = new JsonArray(timeline.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["log_holders"] = new JsonArray(holders.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+        };
+        return LiteInvestigationEvidenceCapture.StoredBytes(new JsonObject
+        {
+            ["window_start"] = TempDbFrom.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["window_end"] = TempDbTo.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["rows"] = new JsonArray(row),
+        }.ToJsonString());
+    }
+
+    /// <summary>
+    /// #10367, Lite twin of Darling's <c>ATempDbRequest_WhenTheScrubGrowsTheRow_CutsToTheScrubbedSizeAndKeepsTheSection</c>: the
+    /// scrub-before-fit lines of the <c>tempdb</c> read, one family at a time. The capture scrubs a section's rows again before its
+    /// final fit, so the stored placeholders look the same whether or not the read scrubbed first, and only the SIZE the fit
+    /// measured tells the two apart. One family (the timeline, or the log holders) holds short values the filter grows to the
+    /// placeholder, an unscrubbed holder login pads the row, and the padding puts the raw row <paramref name="rawOverCap"/> bytes
+    /// over the section cap (a row over it, and one under it by less than the growth: 500 against the timeline's 1120, 100 against
+    /// the holders' 532). The row is then over the cap once scrubbed, and ten small queries sit in front of the cut.
+    /// <para>Scrubbed before the fit, the fit sees the grown row and cuts queries until it fits, so the section is stored with its
+    /// row and says how many queries went. A fit that measured the raw row (the scrub deleted from the read, or moved after the fit)
+    /// cuts to a row at or under the cap, the scrub then grows it over, a query row is smaller than the growth, so the final fit
+    /// drops the row whole: <c>rows_dropped</c> 1 and no row, and this test fails. Deleting the timeline scrub fails the timeline
+    /// cases, and deleting the holders scrub fails the holders cases.</para>
+    /// <para>The row sizes come from measuring a copy of the rows with the product's own measure, so the padding does not rest on a
+    /// hand count.</para>
+    /// </summary>
+    [Theory]
+    [InlineData("timeline", 1500)]
+    [InlineData("timeline", -500)]
+    [InlineData("holders", 2500)]
+    [InlineData("holders", -100)]
+    public async Task ATempDbRequest_WhenTheScrubGrowsTheRow_CutsToTheScrubbedSizeAndKeepsTheSection(string grows, int rawOverCap)
+    {
+        var growsTimeline = grows == "timeline";
+        var timelineCount = growsTimeline ? 20 : 10;
+        var timelineText = growsTimeline ? GrowsToPlaceholder : "NOTHING";
+        var timeline = Enumerable.Range(0, timelineCount).Select(_ => MimicTimelineRow(timelineText)).ToList();
+        var queries = Enumerable.Range(0, 10).Select(MimicQueryRow).ToList();
+        List<JsonObject> HoldersWith(string firstLogin) => growsTimeline
+            ? new List<JsonObject> { MimicHolderRow(firstLogin, "BulkLoader") }
+            : Enumerable.Range(0, 10).Select(i => MimicHolderRow(i == 0 ? firstLogin : GrowsToPlaceholder, GrowsToPlaceholder)).ToList();
+
+        var baseline = TempDbRowBytes(timeline, HoldersWith(""), queries);
+        var paddingChars = LiteInvestigationEvidenceCapture.MaxSectionBytes + rawOverCap - baseline;
+        Assert.True(paddingChars > 0, "the padding must be a positive length");
+        var paddedLogin = new string('a', paddingChars);
+
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        var beginAt = T0.AddMinutes(-10).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var snapshotAt = T0.AddMinutes(-2).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var ranAt = (T0 + LiteInvestigationEvidenceCapture.BreachTail + TimeSpan.FromSeconds(5)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+        for (var i = 0; i < timelineCount; i++)
+        {
+            var at = T0.AddSeconds(-30 * (i + 1)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            var holds = !growsTimeline || i == 0;
+            var holder = holds
+                ? $"{200 + i}, '{(i == 0 ? paddedLogin : GrowsToPlaceholder)}', '{(growsTimeline ? "BulkLoader" : GrowsToPlaceholder)}', TIMESTAMP '{beginAt}', {650_000_000 - i}"
+                : "NULL, NULL, NULL, NULL, NULL";
+            Exec($@"INSERT INTO tempdb_stats
+                        (collection_id, collection_time, server_id, server_name,
+                         user_object_reserved_mb, internal_object_reserved_mb, version_store_reserved_mb,
+                         total_reserved_mb, unallocated_mb, max_size_mb,
+                         log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc, log_truncation_holdup_reason,
+                         holder_session_id, holder_login_name, holder_program_name, holder_begin_time, holder_log_bytes_used)
+                    VALUES
+                        ({9300 + i}, TIMESTAMP '{at}', {Server}, 'srv', 2048, 1228.8, 819.2, 4096, 1024, 8192,
+                         1024, 870, 85.0, '{timelineText}', '{timelineText}', {holder})");
+        }
+
+        for (var i = 0; i < 10; i++)
+        {
+            Exec($@"INSERT INTO query_snapshots
+                        (collection_id, collection_time, server_id, server_name, session_id, request_id,
+                         database_name, login_name, host_name, program_name, status, wait_type,
+                         total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
+                         tran_start_time, open_transaction_count, query_text)
+                    VALUES
+                        ({9400 + i}, TIMESTAMP '{snapshotAt}', {Server}, 'srv', {100 + i}, 0, 'SalesDb', 'etl', 'h', 'p',
+                         'running', 'WRITELOG', 12000, {1800 - i}, {1800 - i}, 620.0, TIMESTAMP '{beginAt}', 1, 'x')");
+        }
+
+        Exec($@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+                VALUES (9500, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
+
+        await Capture().CaptureOnceAsync(Ct);
+
+        var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
+        Assert.Equal("ready", section.State);
+        Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(section.ContentJson!) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+        var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
+        Assert.Null(content["rows_dropped"]);
+        var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();
+        /* The scrubbed row was over the cap, so the fit cut queries to make it fit and said so. */
+        Assert.NotNull(row["active_queries_dropped"]);
+        if (growsTimeline)
+        {
+            Assert.All(row["timeline"]!.AsArray(), t =>
+            {
+                Assert.Equal(SensitiveStatements.PlaceholderText, t!["log_reuse_wait_desc"]!.GetValue<string>());
+                Assert.Equal(SensitiveStatements.PlaceholderText, t["log_truncation_holdup_reason"]!.GetValue<string>());
+            });
+            Assert.Equal(paddingChars, Assert.Single(row["log_holders"]!.AsArray())!["login_name"]!.GetValue<string>().Length);
+        }
+        else
+        {
+            var holders = row["log_holders"]!.AsArray();
+            Assert.Equal(10, holders.Count);
+            Assert.All(holders, h => Assert.Equal(SensitiveStatements.PlaceholderText, h!["program_name"]!.GetValue<string>()));
+        }
+    }
+
     private static string? Scalar2(DuckDbInitializer db, string sql)
     {
         using var connection = db.CreateConnection();
