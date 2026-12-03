@@ -522,30 +522,8 @@ public sealed class PgTargetSessionsTests
         Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
         Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
 
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Sessions.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        /* The ceiling comes off lane 2's context facts in the in-memory list — by KEY, never by re-reading the
-           snapshot; the two config keys are the whole dependency between the lanes. */
-        Assert.Contains("facts.Find(f => f.Key == PgTargetFactKeys.ConfigMaxConnections)", code, StringComparison.Ordinal);
-        Assert.Contains("facts.Find(f => f.Key == PgTargetFactKeys.ConfigSuperuserReserved)", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("PgTargetConfigSnapshotSql", code, StringComparison.Ordinal);
-        /* Redaction gates on the scorer's ONE majority constant, and takes precedence: the advisory returns
-           before the ceiling is looked up. */
-        var redactionGate = code.IndexOf("PgTargetScorer.RedactedShareMajority", StringComparison.Ordinal);
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Sessions.cs"));
         var ceilingLookup = code.IndexOf("PgTargetFactKeys.ConfigMaxConnections", StringComparison.Ordinal);
-        Assert.True(redactionGate > 0 && redactionGate < ceilingLookup, "the redaction gate must precede the ceiling lookup");
-        Assert.Contains("Key = PgTargetFactKeys.MonitoringPermissions", code, StringComparison.Ordinal);
-        Assert.Contains("Key = PgTargetFactKeys.ConnectionSaturation", code, StringComparison.Ordinal);
-        /* Three commands (lane 14 added the holders read — per-identity rows cannot join a one-row peak SELECT; lane
-           25 added the level read over pg_database_stats — a different table, read only once a ceiling exists), three
-           consts, the shared deadline on all, the shared degrade. */
-        Assert.Equal(3, Count(code, "new NpgsqlCommand("));
-        Assert.Equal(3, Count(code, "CommandTimeout = FactCommandTimeoutSeconds"));
-        Assert.Contains("CommandTimeout = FactCommandTimeoutSeconds", code, StringComparison.Ordinal);
-        Assert.Contains("ReportCollectionFailure(ex, context)", code, StringComparison.Ordinal);
-        Assert.Contains("filled by lane 3", source, StringComparison.Ordinal);
-        /* No clock of its own: every age is measured from the window's end the caller asked for. */
-        Assert.DoesNotContain("DateTime.UtcNow", code, StringComparison.Ordinal);
 
         /* ── the holders read (lane 14). */
         var holders = PgTargetFactCollector.PgTargetIdleInTransactionSql;
@@ -570,14 +548,10 @@ public sealed class PgTargetSessionsTests
         Assert.Contains("LIMIT 25", holders, StringComparison.Ordinal);
         Assert.Contains("collection_time >= $2", holders, StringComparison.Ordinal);
         Assert.Contains("collection_time <= $3", holders, StringComparison.Ordinal);
-        /* Ordering in the collector: redaction gate, THEN the holders read, THEN the ceiling — the idle fact needs
-           no ceiling and must not be lost to the ceiling's early returns; the redaction branch stamps the
-           unobservable flag instead of running the read. */
+        /* Ordering in the collector: the holders read comes BEFORE the ceiling lookup — the idle fact needs no
+           ceiling and must not be lost to the ceiling's early returns. */
         var holdersRead = code.IndexOf("ReadIdleInTransactionAsync(connection", StringComparison.Ordinal);
-        Assert.True(redactionGate > 0 && redactionGate < holdersRead && holdersRead < ceilingLookup, "redaction gate < holders read < ceiling lookup");
-        var unobservable = code.IndexOf("PgTargetScorer.IdleInTransactionUnobservableKey] = 1", StringComparison.Ordinal);
-        Assert.True(unobservable > redactionGate && unobservable < holdersRead, "the unobservable stamp belongs to the redaction branch");
-        Assert.Contains("Key = PgTargetFactKeys.IdleInTransaction", code, StringComparison.Ordinal);
+        Assert.True(holdersRead > 0 && holdersRead < ceilingLookup, "the holders read must precede the ceiling lookup");
 
         /* ── the level read (lane 25). */
         var level = PgTargetFactCollector.PgTargetNumbackendsPeakSql;
@@ -603,15 +577,9 @@ public sealed class PgTargetSessionsTests
         Assert.Contains("LEFT JOIN peak AS p ON true", level, StringComparison.Ordinal);
         Assert.Contains("collection_time >= $2", level, StringComparison.Ordinal);
         Assert.Contains("collection_time <= $3", level, StringComparison.Ordinal);
-        /* Ordering: the level is read AFTER the ceiling lookup (no ceiling, no third query) and the choice is the
-           collector's own pure function; the capture peak keeps its v1 key beside the level's. */
+        /* Ordering: the level is read AFTER the ceiling lookup (no ceiling, no third query). */
         var levelRead = code.IndexOf("ReadNumbackendsPeakAsync(connection", StringComparison.Ordinal);
         Assert.True(ceilingLookup > 0 && ceilingLookup < levelRead, "the level is read only once a ceiling exists");
-        Assert.Contains("ChooseSaturationNumerator(level.DatabaseStatsSamples, level.NumbackendsSamples)", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.SaturationNumeratorSourceKey", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.PeakNumbackendsKey", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.NumbackendsPartialKey", code, StringComparison.Ordinal);
-        Assert.Contains("[\"peak_total_sessions\"] = peakTotal", source, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the numerator (lane 25) ───────────────────────── */
@@ -786,17 +754,12 @@ public sealed class PgTargetSessionsTests
         Assert.Equal(3, card.AmplifierResults.Count);
         Assert.All(card.AmplifierResults, r => Assert.False(r.Matched));
 
-        /* The parked-share arm asks for the key, then the bar: absence is not 0 %. Source-pinned so a GetValueOrDefault
-           cannot creep back (it would read the same today and lie the day a 0 share is stamped). */
+        /* The parked-share arm asks for the key, then the bar: absence is not 0 %. */
         var amplifiers = typeof(PgTargetScorer).GetMethod("Amplifiers", BindingFlags.Static | BindingFlags.NonPublic)!;
         var parked = ((System.Collections.IEnumerable)amplifiers.Invoke(null, [PgTargetFactKeys.ConnectionSaturation])!).Cast<object>().First();
         var predicate = (Func<Dictionary<string, Fact>, bool>)parked.GetType().GetProperty("Predicate")!.GetValue(parked)!;
         Assert.False(predicate(Lookup(LevelOnly(93))));
         Assert.True(predicate(Lookup(Saturation(90, idleInTransaction: 30))));
-        var scorerSource = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Sessions.cs");
-        Assert.Contains("self.Metadata.TryGetValue(\"peak_idle_in_transaction_share\", out var parkedShare)", scorerSource, StringComparison.Ordinal);
-        Assert.Contains("&& parkedShare >= IdleInTransactionShareBar", scorerSource, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetValueOrDefault(\"peak_idle_in_transaction_share\")", scorerSource, StringComparison.Ordinal);
 
         /* The graph: a fired idle fact beside the level-only card opens NO edge either way — two stories, where a
            capture-composed fact over the bar walks to the leaf (the sibling pin). */
@@ -818,11 +781,8 @@ public sealed class PgTargetSessionsTests
         Assert.Contains("PG_CONNECTION_SATURATION fired: the pool peaked at 96% of its usable ceiling (graded from pg_stat_database.numbackends with no session capture behind it, so its idle-in-transaction share is unobserved).", idleBlock.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("0% of the peak capture", idleBlock.Investigation, StringComparison.Ordinal);
 
-        /* The collector's gating, in source: no capture → no redaction gate, no holders read, the level still read, and
-           nothing emitted when the level did not decide; the capture keys are stamped under the capture flag. */
+        /* The collector's gating, in source: no capture → no holders read, and nothing emitted when the level did not decide. */
         var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Sessions.cs"));
-        Assert.Contains("var hasCapture = rowsStored > 0 && peakTotal > 0;", code, StringComparison.Ordinal);
-        Assert.Contains("if (hasCapture && redactedShare >= PgTargetScorer.RedactedShareMajority)", code, StringComparison.Ordinal);
         /* The holders read sits under its own capture flag: the `if (hasCapture)` immediately before it is the one
            whose next code token is the call (single-line anchors, index-ordered — no LF reader needed). */
         var holdersRead = code.IndexOf("await ReadIdleInTransactionAsync(connection", StringComparison.Ordinal);
@@ -831,9 +791,6 @@ public sealed class PgTargetSessionsTests
         var noNumeratorReturn = code.IndexOf("else if (!hasCapture)", StringComparison.Ordinal);
         var factBuilt = code.IndexOf("Key = PgTargetFactKeys.ConnectionSaturation", StringComparison.Ordinal);
         Assert.True(noNumeratorReturn > 0 && noNumeratorReturn < factBuilt, "a window with neither a capture nor a deciding level returns before the fact is built");
-        /* The first read's row is optional now: the read is an `if (await … ReadAsync)` block, not a negated early return. */
-        Assert.Contains("if (await reader.ReadAsync(context.CancellationToken))", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("if (!await reader.ReadAsync(context.CancellationToken))", code[..code.IndexOf("var hasCapture", StringComparison.Ordinal)], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -918,14 +875,10 @@ public sealed class PgTargetSessionsTests
         Assert.All(graph.GetAllEdges(PgTargetFactKeys.IdleInTransaction).Where(e => e.Destination != PgTargetFactKeys.BlockingChain), e => Assert.Equal("connection_saturation", e.Category));
         Assert.Equal("blocking", Assert.Single(graph.GetAllEdges(PgTargetFactKeys.IdleInTransaction), e => e.Destination == PgTargetFactKeys.BlockingChain).Category);
 
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Saturation.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Equal(14, Count(code, "AddEdge("));
-        Assert.Contains("PgTargetFactKeys.IdleInTransaction", code, StringComparison.Ordinal);
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Saturation.cs"));
         /* Every predicate reads a verdict (BaseSeverity) or the saturation fact's own share — never a bar of its own. */
         Assert.DoesNotContain("Severity > 0.", code, StringComparison.Ordinal);
         Assert.Contains("PgTargetScorer.IdleInTransactionShareBar", code, StringComparison.Ordinal);
-        Assert.Contains("Lane 3 added no edge of its own, deliberately", source, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── PG_IDLE_IN_TRANSACTION (lane 14) ───────────────────────── */

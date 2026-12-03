@@ -81,6 +81,10 @@ public sealed class McpDatabaseNameFilterToolTests : IClassFixture<SharedDuckDbF
             await SeedDatabaseConfigAsync(newer, db, "SIMPLE");
         }
 
+        /* #10250: a server whose database_config collector has no run logged answers unavailable; the filter's own empty answer is for one
+           that has run. */
+        await LogRunAsync("database_config", 9_000_301L);
+
         var one = await McpConfigHistoryTools.GetDatabaseConfigChanges(
             _dataService, _serverManager, ServerName, database_name: "DbB");
         using (var doc = JsonDocument.Parse(one))
@@ -113,6 +117,7 @@ public sealed class McpDatabaseNameFilterToolTests : IClassFixture<SharedDuckDbF
         var eventTime = Truncate(DateTime.UtcNow.AddHours(-1));
         foreach (var db in new[] { "SalesDB", "HrDB", "OpsDB" })
             await SeedDefaultTraceAsync(eventTime, "Object:Altered", db);
+        await LogRunAsync("default_trace_events", 9_000_201L);
 
         var one = await McpDefaultTraceTools.GetDefaultTraceEvents(
             _dataService, _serverManager, ServerName, database_name: "HrDB");
@@ -249,6 +254,22 @@ VALUES ($1, $2, $3, $4, $5, $6)";
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
         cmd.Parameters.Add(new DuckDBParameter { Value = databaseName });
         cmd.Parameters.Add(new DuckDBParameter { Value = recoveryModel });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>#10250: one logged run of <paramref name="collector"/>, so a miss reads as a collector that ran and found nothing.</summary>
+    private async Task LogRunAsync(string collector, long logId)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var conn = await SeedConnectionAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+            VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = logId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collector });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-2), DateTimeKind.Unspecified) });
         await cmd.ExecuteNonQueryAsync();
     }
 

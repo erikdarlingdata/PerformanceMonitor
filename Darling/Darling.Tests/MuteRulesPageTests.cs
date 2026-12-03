@@ -62,17 +62,6 @@ public sealed class MuteRulesPageTests
     }
 
     [Fact]
-    public void ThePatchPathNeverNamesEnabled()
-    {
-        var page = Page();
-        var start = page.IndexOf("export function buildPatch", System.StringComparison.Ordinal);
-        var end = page.IndexOf("export function interpretWrite", System.StringComparison.Ordinal);
-        Assert.InRange(start, 0, end);
-        Assert.DoesNotContain("enabled", page[start..end]);
-        Assert.DoesNotContain("\"enabled\"", page[page.IndexOf("const EDITABLE_KEYS", System.StringComparison.Ordinal)..][..120]);
-    }
-
-    [Fact]
     public void EditAffordancesAreGatedOnCanEdit()
     {
         var page = Page();

@@ -18453,7 +18453,8 @@ SELECT
     CASE
         WHEN js.next_start = 'infinity'::timestamptz THEN 'infinity'
         WHEN js.next_start = '-infinity'::timestamptz THEN '-infinity'
-    END AS next_start_sentinel
+    END AS next_start_sentinel,
+    (pg_catalog.to_jsonb(j) ->> 'fixed_schedule')::boolean AS job_fixed_schedule
 FROM timescaledb_information.jobs      AS j
 JOIN timescaledb_information.job_stats AS js USING (job_id)
 LEFT JOIN timescaledb_information.continuous_aggregates AS ca
@@ -18537,7 +18538,8 @@ WHERE j.proc_name LIKE '%compression%'
                 LastRunStatus: reader.IsDBNull(10) ? null : reader.GetString(10),
                 JobId: reader.IsDBNull(11) ? null : reader.GetInt32(11),
                 ErrorsVisible: !reader.IsDBNull(12) && reader.GetBoolean(12),
-                NextStartSentinel: reader.IsDBNull(13) ? null : reader.GetString(13)));
+                NextStartSentinel: reader.IsDBNull(13) ? null : reader.GetString(13),
+                JobOnFixedSchedule: reader.IsDBNull(14) ? null : reader.GetBoolean(14)));
         }
 
         return activity;
@@ -19224,6 +19226,10 @@ public sealed record RawPurgeOverHorizonReading(
 /// <para><see cref="NextStartSentinel"/> is <c>infinity</c> or <c>-infinity</c> when the job's <c>next_start</c> holds that value,
 /// which <see cref="NextStartUtc"/> reads as null, and null for a finite one (#9428). <c>infinity</c> is a parked job and
 /// <c>-infinity</c> a crash backoff, two different states.</para>
+///
+/// <para><see cref="JobOnFixedSchedule"/> is the job's <c>fixed_schedule</c> (#10264), or null when the job
+/// catalog has no such column (the #3112 store) or the reading never carried it. Optional and last so every
+/// existing constructor call is unchanged.</para>
 /// </summary>
 public sealed record CompressionActivity(
     string? HypertableName,
@@ -19239,7 +19245,8 @@ public sealed record CompressionActivity(
     string? LastRunStatus = null,
     int? JobId = null,
     bool ErrorsVisible = false,
-    string? NextStartSentinel = null)
+    string? NextStartSentinel = null,
+    bool? JobOnFixedSchedule = null)
 {
     /// <summary>Is a compression run in progress right now?</summary>
     public bool IsRunning => string.Equals(JobStatus, "Running", StringComparison.OrdinalIgnoreCase);
@@ -19310,9 +19317,40 @@ public sealed record CompressionActivity(
     /// finish-to-start scheduling and drifts through the hour by its own runtime — and on that store the
     /// intended clearance is a fiction while the observed one is the fact. Reading the intent would report the
     /// grid working on a store where it had not been applied.</para>
+    ///
+    /// <para><b>The one exception is a ONE-OFF late run on a FIXED-SCHEDULE job (#10264).</b> When the last run
+    /// started off the assigned minute, the job is on a fixed schedule (<see cref="JobOnFixedSchedule"/> is
+    /// true) and its NEXT start is back ON the assigned minute (<see cref="NextStartOnAssignedMinute"/>), the
+    /// observed minute is a catch-up the scheduler ran right after the store started again, not a placement the
+    /// grid failed to make, so the clearance is judged on the assigned minute. A catch-up at :00 would
+    /// otherwise read as zero clearance and raise the "grid never applied" warning for a policy whose next run
+    /// is back on its own minute.</para>
+    ///
+    /// <para><b>The fixed schedule is the discriminant, and the next start's minute alone is not (#3112).</b> On
+    /// a fixed schedule TimescaleDB puts <c>next_start</c> on the <c>initial_start</c> grid, so a next start on
+    /// the assigned minute means the grid is in force. On the #3112 store (a job catalog with no
+    /// <c>fixed_schedule</c>/<c>initial_start</c>, finish-to-start scheduling) <c>next_start</c> is the last
+    /// FINISH plus <c>schedule_interval</c>, so its minute is the minute the last run finished: a drifted run
+    /// that started four minutes before its assigned minute and ran four minutes finishes ON it, and the minute
+    /// test would then suppress the warning on exactly the store where it is true. So the exception applies
+    /// only when <see cref="JobOnFixedSchedule"/> is true. False, or null (a catalog without the column, or a
+    /// reading that never carried it), keeps observed-first exactly as before. A null next start (a paused
+    /// job, a sentinel, an unreadable value) keeps observed-first too. The run still counts in the drift line,
+    /// which uses <see cref="OffAssignedPhase"/> and is Information.</para>
     /// </summary>
     public int? ClearanceMinute =>
-        AssignedPhaseMinute is null ? null : ObservedStartMinute ?? AssignedPhaseMinute;
+        AssignedPhaseMinute is null
+            ? null
+            : OffAssignedPhase && JobOnFixedSchedule == true && NextStartOnAssignedMinute
+                ? AssignedPhaseMinute
+                : ObservedStartMinute ?? AssignedPhaseMinute;
+
+    /// <summary>True when the job's next scheduled start is on the minute of the hour the grid assigns it
+    /// (#10264). False for a foreign hypertable and for a job with no known next start. Only evidence of the
+    /// grid on a fixed-schedule job: see <see cref="ClearanceMinute"/> for why the #3112 store's next start
+    /// proves nothing about the grid.</summary>
+    public bool NextStartOnAssignedMinute =>
+        AssignedPhaseMinute is int assigned && NextStartUtc is DateTime next && next.Minute == assigned;
 
     /// <summary>True when the last run started on a minute other than the one the grid assigns — the drift
     /// condition above, worth reporting because it makes every other figure here a statement about a policy

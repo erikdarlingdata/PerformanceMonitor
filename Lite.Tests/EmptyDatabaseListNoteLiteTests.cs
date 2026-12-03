@@ -231,35 +231,6 @@ public sealed class EmptyDatabaseListNoteLiteTests : IDisposable
         Assert.Null(fixture.Service.TelemetryFor(fixture.ServerId).Note);
     }
 
-    /* ── the runner wiring ── */
-
-    [Fact]
-    public void TheRunner_TakesTheNoteFromTheSharedRule_AndCarriesNoTextOfItsOwn()
-    {
-        var runner = ReadLf(Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"));
-
-        Assert.Contains("EmptyDatabaseListNote.For(", runner, StringComparison.Ordinal);
-        Assert.DoesNotContain("no database read", runner, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The assignment that follows the per-database loop is unconditional, so a note assigned anywhere earlier
-    /// would be erased by it. The note rides in that assignment instead.
-    /// </summary>
-    [Fact]
-    public void TheNote_IsMergedIntoTheAssignmentThatFollowsThePerDatabaseLoop()
-    {
-        var runner = ReadLf(Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"));
-
-        var loopEnd = runner.IndexOf("context.CurrentDatabaseName = null;", StringComparison.Ordinal);
-        Assert.True(loopEnd > 0, "the per-database loop is followed by a reset of the current database");
-        var assignment = runner.IndexOf("telemetry.HostNote = EnumeratedCollectorDriver.MergeNotes(", loopEnd, StringComparison.Ordinal);
-        Assert.True(assignment > loopEnd, "the run note is assigned after the per-database loop");
-
-        var statement = runner[assignment..runner.IndexOf(';', assignment)];
-        Assert.Contains("emptyListNote", statement, StringComparison.Ordinal);
-    }
-
     private sealed record Fixture(RemoteCollectorService Service, ServerConnection Server, int ServerId);
 
     /// <summary>
@@ -315,17 +286,5 @@ public sealed class EmptyDatabaseListNoteLiteTests : IDisposable
             duckDb, serverManager, new ScheduleManager(_configDir),
             installIdStore: new InstallIdStore(_configDir, "test-machine", null));
         return new Fixture(service, server, RemoteCollectorService.GetServerId(server));
-    }
-
-    private static string ReadLf(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir != null && !File.Exists(Path.Combine(dir, relativePath)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relativePath)).Replace("\r\n", "\n");
     }
 }

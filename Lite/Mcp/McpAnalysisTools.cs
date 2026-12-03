@@ -862,12 +862,11 @@ public sealed class McpAnalysisTools
                 /* Same engine question get_server_config asks on its miss: an engine that never collects
                    server_config (Azure SQL Database) gets the permanent-gap answer, not "may not have run yet". */
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config", awsRdsKind: AwsRdsKind.None)
-                    ?? JsonSerializer.Serialize(new
-                    {
-                        server = resolved.DisplayName,
-                        status = "no_config_data",
-                        message = "No configuration data found. The config collector may not have run yet."
-                    }, McpHelpers.JsonOptions);
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer, as get_server_config gives it. The word the
+                       rest of the answer carried, no_config_data, was outside the status vocabulary. A store with no config rows is not an
+                       all-clear, so it is unavailable, as it is in get_server_config. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config")
+                    ?? McpHelpers.Status("unavailable", "No configuration data found. The config collector may not have run yet.");
             }
 
             return JsonSerializer.Serialize(new

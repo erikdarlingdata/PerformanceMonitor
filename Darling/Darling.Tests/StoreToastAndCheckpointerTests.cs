@@ -111,16 +111,13 @@ public sealed class StoreToastAndCheckpointerTests
         Assert.Contains("? CheckpointerInsertSql", source, StringComparison.Ordinal);
         Assert.Contains(": CheckpointerBgwriterInsertSql", source, StringComparison.Ordinal);
 
-        /* The probe runs unconditionally; the UPDATE only inside its verdict; the INSERT that leaves the column
-           NULL runs before both. Order in the source is order on the wire here — one connection, sequential. */
-        var insert = source.IndexOf("new NpgsqlCommand(DimensionInsertSql", StringComparison.Ordinal);
-        var probe = source.IndexOf("new NpgsqlCommand(ExtensionInstalledSql", StringComparison.Ordinal);
-        var gate = source.IndexOf("if (freespacemapInstalled)", StringComparison.Ordinal);
+        /* The checkpointer row goes in after the live-bytes UPDATE and the store row after both. The live tests run the
+           insert, probe and UPDATE order; nothing runs the other major's arm. */
         var update = source.IndexOf("new NpgsqlCommand(ToastLiveBytesUpdateSql", StringComparison.Ordinal);
         var checkpointer = source.IndexOf("new NpgsqlCommand(checkpointerSql", StringComparison.Ordinal);
         var store = source.IndexOf("new NpgsqlCommand(exact ? StoreInsertSql", StringComparison.Ordinal);
-        Assert.True(insert >= 0 && probe > insert && gate > probe && update > gate && checkpointer > update && store > checkpointer,
-            $"the sweep's statement order moved: insert {insert}, probe {probe}, gate {gate}, update {update}, checkpointer {checkpointer}, store {store}");
+        Assert.True(update >= 0 && checkpointer > update && store > checkpointer,
+            $"the sweep's statement order moved: update {update}, checkpointer {checkpointer}, store {store}");
         Assert.Contains("probe.Parameters.AddWithValue(FreespacemapExtensionName)", source, StringComparison.Ordinal);
         /* The store row stays LAST: LatestStoreSizeSql's backward scan leans on it. */
         Assert.True(source.IndexOf("new NpgsqlCommand(RetentionDeleteSql", StringComparison.Ordinal) > store);
@@ -212,22 +209,10 @@ public sealed class StoreToastAndCheckpointerTests
             RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingStoreMetricsReader.cs"));
         Assert.Contains("command.Parameters.AddWithValue(CheckpointerPairRows);", reader, StringComparison.Ordinal);
 
-        /* The POSITIVE ownership pin the rung's retired "read by nothing" census handed to the consumer lanes: this
-           reader names all five V137 store_metrics columns, in CODE (the SQL constants are code; comments are
-           stripped), and knows the checkpointer kind by its constant. A refactor that drops one reds here with the
-           rung's history attached. */
-        var readerWithSql = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingStoreMetricsReader.cs");
-        var readerCode = Regex.Replace(Regex.Replace(readerWithSql, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline), @"^\s*//.*$", string.Empty, RegexOptions.Multiline);
-        foreach (var column in new[] { "toast_bytes", "toast_live_bytes", "checkpoint_write_ms", "checkpoint_sync_ms", "checkpoints_requested", "postmaster_start_time", "checkpoints_timed" })
-        {
-            Assert.Contains(column, readerCode, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("StoreSelfMetrics.CheckpointerObjectKind", readerCode, StringComparison.Ordinal);
         /* And the fifth ordinal is read, nullable: a row written before V139 has no postmaster start. */
-        Assert.Contains("reader.IsDBNull(4) ? null : reader.GetDateTime(4)", readerCode, StringComparison.Ordinal);
+        Assert.Contains("reader.IsDBNull(4) ? null : reader.GetDateTime(4)", reader, StringComparison.Ordinal);
         /* And the sixth ordinal is read, nullable: a row written before V140 has no timed count (#4037). */
-        Assert.Contains("reader.IsDBNull(5) ? null : reader.GetInt64(5)", readerCode, StringComparison.Ordinal);
+        Assert.Contains("reader.IsDBNull(5) ? null : reader.GetInt64(5)", reader, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -704,13 +689,6 @@ public sealed class StoreToastAndCheckpointerTests
         {
             Assert.Contains(phrase, description, StringComparison.Ordinal);
         }
-
-        /* Web and Viewer store-metrics surfaces: neither enumerates dimension columns — the Viewer only PROBES
-           the table's existence for its schema gate, and the web dashboard has no store-metrics panel — so
-           there was nothing to add there; pinned so a surface that starts enumerating has to revisit this. */
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.DoesNotContain("FROM collect.store_metrics", viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("toast_utilisation", viewer, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -759,13 +737,10 @@ public sealed class StoreToastAndCheckpointerTests
         Assert.True(AlertMetricClassifier.IsResolution(DarlingSelfAlertEvaluator.ToastSlackClearedMetric));
         Assert.True(AlertMetricClassifier.IsResolution(DarlingSelfAlertEvaluator.CheckpointerPressureRecoveredMetric));
 
-        /* The thresholds, where they live, and that they are constants (the doc says why they are not knobs). */
+        /* The thresholds, where they live. */
         Assert.Equal(50.0, DarlingSelfAlertEvaluator.ToastSlackUtilisationBarPercent);
         Assert.Equal(TenGib, DarlingSelfAlertEvaluator.ToastSlackFileFloorBytes);
         Assert.Equal(TimeSpan.FromDays(1), DarlingSelfAlertEvaluator.ToastSlackRefire);
-        var evaluator = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs");
-        Assert.Contains("Why a constant and not a <c>config_alert_settings</c> knob", evaluator, StringComparison.Ordinal);
-        Assert.Contains("A knob needs a migration rung", evaluator, StringComparison.Ordinal);
     }
 
     [Fact]

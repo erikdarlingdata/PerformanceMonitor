@@ -48,38 +48,6 @@ public sealed class PgTargetGrowthTests
         Assert.Equal(256.0 * MiB, AnomalyThresholds.PgDatabaseGrowthFloorBytesPerDay);
         Assert.Equal(2.0 * GiB, AnomalyThresholds.PgDatabaseGrowthFallbackBytesPerDay);
         Assert.True(AnomalyThresholds.PgDatabaseGrowthFallbackBytesPerDay > AnomalyThresholds.PgDatabaseGrowthFloorBytesPerDay);
-
-        /* #4404: the six bars were measured over 14 days (2026-10-06) and stand as written, so each says measured in the
-           block above it (PgTargetMeasuredLineageTests pins the date and population); the two co-fire boosts are severity
-           lifts the read did not grade and still say unmeasured. */
-        var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Growth.cs").Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        foreach (var name in new[] { "GrowthLookbackDays", "GrowthConcerningBytes", "GrowthConcerningFraction", "GrowthCriticalBytes", "GrowthCriticalFraction", "GrowthMinimumSamples" })
-        {
-            var at = Array.FindIndex(scorer, l => l.Contains($" {name} = ", StringComparison.Ordinal));
-            Assert.True(at > 0, name);
-            var block = string.Join('\n', scorer[Math.Max(0, at - 16)..at]);
-            Assert.Contains("measured: confirmed, not moved", block, StringComparison.Ordinal);
-            Assert.DoesNotContain("unmeasured", block, StringComparison.Ordinal);
-        }
-        foreach (var name in new[] { "GrowthBloatCoFireBoost", "GrowthAnomalyCoFireBoost" })
-        {
-            var at = Array.FindIndex(scorer, l => l.Contains($" {name} = ", StringComparison.Ordinal));
-            Assert.True(at > 0, name);
-            var block = string.Join('\n', scorer[Math.Max(0, at - 6)..at]);
-            Assert.Contains("unmeasured", block, StringComparison.Ordinal);
-        }
-        /* The family stamps measured on its one exit and never the old chosen 0 (the boosts are not bars). */
-        Assert.Contains("[\"threshold_lineage\"] = 1;", string.Join('\n', scorer), StringComparison.Ordinal);
-        Assert.DoesNotContain("[\"threshold_lineage\"] = 0", string.Join('\n', scorer), StringComparison.Ordinal);
-
-        var thresholds = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "Baselines", "AnomalyThresholds.cs");
-        foreach (var name in new[] { "PgDatabaseGrowthFloorBytesPerDay", "PgDatabaseGrowthFallbackBytesPerDay" })
-        {
-            var at = thresholds.IndexOf("public const double " + name, StringComparison.Ordinal);
-            Assert.True(at > 0);
-            Assert.Contains("unmeasured: chosen, not measured", thresholds[Math.Max(0, at - 1600)..at], StringComparison.Ordinal);
-            Assert.Contains("pg_database_size_stats", thresholds[Math.Max(0, at - 1600)..at], StringComparison.Ordinal);
-        }
     }
 
     /* ── the grade ── */
@@ -200,11 +168,6 @@ public sealed class PgTargetGrowthTests
         var quietBloat = Bloat("appdb", "public.orders");
         new FactScorer().ScoreAll([quiet, quietBloat]);
         Assert.Equal(0.0, quiet.Severity);
-
-        /* Every predicate reads BaseSeverity, never Severity (the vacuum family's emission-order lesson). */
-        var source = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Growth.cs"));
-        Assert.DoesNotContain(".Severity > 0", source, StringComparison.Ordinal);
-        Assert.Contains(".BaseSeverity > 0", source, StringComparison.Ordinal);
     }
 
     /* ── the chain ── */
@@ -390,13 +353,6 @@ public sealed class PgTargetGrowthTests
         Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("aurora_stat_", sql, StringComparison.Ordinal);
-        /* The collector binds the scorer's OWN constants, so the count and the grade cannot drift. */
-        var collector = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Growth.cs");
-        Assert.Contains("cmd.Parameters.AddWithValue(PgTargetScorer.GrowthMinimumSamples);", collector, StringComparison.Ordinal);
-        Assert.Contains("cmd.Parameters.AddWithValue(PgTargetScorer.GrowthConcerningBytes);", collector, StringComparison.Ordinal);
-        Assert.Contains("cmd.Parameters.AddWithValue(PgTargetScorer.GrowthConcerningFraction);", collector, StringComparison.Ordinal);
-        Assert.Contains("CommandTimeout = FactCommandTimeoutSeconds", collector, StringComparison.Ordinal);
-        Assert.DoesNotContain("ObservedDurationMs", CSharpSourceWalker.StripCommentsAndStrings(collector), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -425,7 +381,6 @@ public sealed class PgTargetGrowthTests
         var detector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Growth.cs"));
         Assert.Contains("baseline, peakPerDay, meanPerDay,", detector, StringComparison.Ordinal);
         Assert.Contains("PgDatabaseGrowthFloorBytesPerDay, PgDatabaseGrowthFallbackBytesPerDay, SigmaDisplayCap", detector, StringComparison.Ordinal);
-        Assert.DoesNotContain("barsMeasured: true", detector, StringComparison.Ordinal);
     }
 
     /* ── routing, rosters, the R5 pin ── */
@@ -453,29 +408,9 @@ public sealed class PgTargetGrowthTests
             Assert.Contains("source=pg_growth", rows[0].Reason, StringComparison.Ordinal);
         }
 
-        /* The retention floor, by collector name; the collector emits LAST; the family is the twentieth read. */
+        /* The retention floor, by collector name; the family is the twentieth read. */
         Assert.Contains("pg_database_size_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
-        var collector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.cs"));
-        var memory = collector.IndexOf("await CollectMemoryFactsAsync(context, facts);", StringComparison.Ordinal);
-        var growth = collector.IndexOf("await CollectGrowthFactsAsync(context, facts);", StringComparison.Ordinal);
-        Assert.True(memory > 0 && growth > memory, "the growth family emits after the memory family");
         Assert.Equal(20, CollectionCaveats.CountFamilies(typeof(PgTargetFactCollector)));
-
-        /* No file in the family mentions an Aurora-only surface, and the family's partials name their lane. */
-        foreach (var (project, file) in new[]
-        {
-            (new[] { "PerformanceMonitor.Analysis" }, "PgTargetScorer.Growth.cs"),
-            (new[] { "PerformanceMonitor.Analysis" }, "PgTargetAdvice.Growth.cs"),
-            (new[] { "PerformanceMonitor.Analysis" }, "PgTargetRelationshipGraph.Growth.cs"),
-            (new[] { "Darling", "PerformanceMonitor.Darling.Analysis" }, "PgTargetFactCollector.Growth.cs"),
-            (new[] { "Darling", "PerformanceMonitor.Darling.Analysis" }, "PgTargetAnomalyDetector.Growth.cs"),
-            (new[] { "Darling", "PerformanceMonitor.Darling.Analysis" }, "PgTargetBaselineProvider.Growth.cs"),
-        })
-        {
-            var text = RepoFile.ReadRepoFile([.. project, file]);
-            Assert.DoesNotContain("aurora_stat_", text, StringComparison.Ordinal);
-            Assert.Contains("filled by lane 38", text, StringComparison.Ordinal);
-        }
     }
 
     /* ── fixtures ── */

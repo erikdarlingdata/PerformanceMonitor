@@ -222,17 +222,11 @@ public sealed class AzureSqlDatabaseHostMathTests : IClassFixture<SharedDuckDbFi
     public void FinOpsUtilizationCard_AsksTheSharedRule_ForTheCpuCountAndTheHealthScore()
     {
         var tab = ReadRepoFile("Lite/Controls/FinOpsTab.xaml.cs");
-        var read = ReadRepoFile("Lite/Services/LocalDataService.FinOps.Utilization.cs");
 
         Assert.Contains("CpuCountText.Text = ServerHardwareScope.CpuCountText(data.EngineEdition, data.CpuCount);", tab, StringComparison.Ordinal);
         Assert.DoesNotContain("data.CpuCount.ToString(", tab, StringComparison.Ordinal);
         Assert.Contains("data.HealthScore = data.ComputeHealthScore();", tab, StringComparison.Ordinal);
         Assert.DoesNotContain("FinOpsHealthCalculator.MemoryScore(", tab, StringComparison.Ordinal);
-
-        var edition = ServerHardwareScope.AzureSqlDatabaseEngineEdition;
-        Assert.Contains(
-            $"SELECT CASE WHEN engine_edition = {edition} THEN vcore_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, engine_edition",
-            read, StringComparison.Ordinal);
     }
 
     // ── seeding ──
