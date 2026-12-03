@@ -204,8 +204,10 @@ public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<Defaul
 
     /// <summary>
     /// #10351: maximum number of sub-1-second <c>tempdb</c> (<c>DatabaseID = 2</c>) Data/Log File Auto Grow
-    /// rows kept per collection cycle. Captures normal bursts while preventing a 1 MB autogrowth storm from
-    /// flooding <c>default_trace_events</c>.
+    /// rows kept per collection cycle. Bounded at 50/cycle so a normal tempdb auto-grow storm (for example,
+    /// 8 data files growing several times in one cycle) is captured without loss, while a runaway 1 MB
+    /// autogrowth storm cannot flood <c>default_trace_events</c> (excess rows are counted in
+    /// <see cref="SubSecondTempDbAutoGrowsDroppedMeasurement"/>).
     /// </summary>
     public const int MaxSubSecondTempDbAutoGrowRowsPerCycle = 50;
 
