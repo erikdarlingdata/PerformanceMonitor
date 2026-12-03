@@ -746,8 +746,9 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
 
     /// <summary>
     /// The heal above F stops below the days the raw table can still rebuild. On a frozen store with a day above F where the two chains
-    /// differ (day 100: one interval seen twice), the interval hourly is dropped with CASCADE and rebuilt empty by the ensure sweep, and
-    /// the copy runs before the source refills: it heals below F only, and once the source refills from the raw table the corrected
+    /// differ (day 100: one interval seen twice), the interval hourly and the aggregates built on it are dropped and rebuilt empty by the
+    /// ensure sweep while the raw table keeps its rows, and the copy runs before the source refills: it heals below F only, and once the
+    /// source refills from the raw table the corrected
     /// daily's refresh rebuilds every day from F on with corrected values, never the legacy daily's.
     /// </summary>
     [Fact]
@@ -766,14 +767,23 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             var corrected = await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(13), D0.AddDays(129), ct);
             Assert.Contains((100, 10m), corrected);
 
-            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{IntervalHourly} CASCADE", connection))
+            /* TimescaleDB does not cascade a drop through a hierarchical aggregate, so the interval hourly's aggregates go first, leaves
+               first: the day-grain daily reads the interval daily, and the interval daily, the corrected daily and the corrected hourly read
+               the interval hourly. */
+            foreach (var view in new[] { TimescaleSupport.QueryStoreStatsDayGrainDailyView, TimescaleSupport.QueryStoreStatsIntervalDailyView, CorrectedDaily, CorrectedHourly, IntervalHourly })
             {
+                await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{view} CASCADE", connection);
                 await drop.ExecuteNonQueryAsync(ct);
             }
 
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
             Assert.Null(await FloorAsync(connection, IntervalHourly, ct));
+            Assert.Null(await FloorAsync(connection, CorrectedDaily, ct));
+            await using (var raw = new NpgsqlCommand("SELECT min(collection_time) FROM collect.query_store_stats", connection))
+            {
+                Assert.Equal(D0.AddDays(-60).AddHours(6).AddMinutes(30), await raw.ExecuteScalarAsync(ct));
+            }
 
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             Assert.Empty(await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(13), D0.AddDays(129), ct));
