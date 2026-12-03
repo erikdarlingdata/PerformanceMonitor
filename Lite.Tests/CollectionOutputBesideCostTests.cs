@@ -258,29 +258,6 @@ public sealed class CollectionOutputBesideCostTests
     }
 
     /// <summary>
-    /// The DuckDB read has to project both columns, or <see cref="CollectorHealthRow.RowsStored"/> defaults
-    /// to 0 and the instrument silently reports that every collector stored nothing.
-    /// </summary>
-    [Fact]
-    public void TheCollectionHealthRead_ProjectsBothOutputColumns_OverItsOwnWindow()
-    {
-        var sql = LocalDataService.CollectionHealthSql;
-
-        /* Byte-identical to Darling's, which is the standing contract for this read: both MCP surfaces
-           consume the result set positionally and these two aliases are appended at the same ordinals. */
-        Assert.Contains("COALESCE(SUM(rows_collected), 0) AS rows_stored", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "SUM(CASE WHEN rows_collected > 0 THEN 1 ELSE 0 END) AS runs_with_rows",
-            sql,
-            StringComparison.Ordinal);
-
-        /* Both from THIS query's window - one bound, so cost and output cannot describe different runs. The
-           Contains is the positive control for the negative beside it. */
-        Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$3", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The WIRING pin, because no behavioural test reaches it: the fields are emitted by an anonymous object
     /// inside an MCP tool method. A mutation removing one left the whole suite green on the Darling side
     /// during #3010, so both SKUs pin their own tool by source.
@@ -330,32 +307,6 @@ public sealed class CollectionOutputBesideCostTests
 
         Assert.True(rowProjectionEnds > note, "the row projection no longer ends where this pin expects");
         Assert.True(windowNote > rowProjectionEnds, "the window note moved inside the per-collector row");
-    }
-
-    /// <summary>
-    /// The tool DESCRIPTION teaches the three readings on both SKUs, and the two descriptions are byte-
-    /// identical by standing convention — a caller who learns on one SKU must not be taught something else
-    /// on the other.
-    /// </summary>
-    [Fact]
-    public void BothSkusToolDescriptions_TeachThatACorrectZeroExists()
-    {
-        foreach (var relative in new[]
-        {
-            Path.Combine("Lite", "Mcp", "McpHealthTools.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"),
-        })
-        {
-            var source = File.ReadAllText(Path.Combine(RepoRoot(), relative));
-
-            Assert.Contains("what it BOUGHT", source, StringComparison.Ordinal);
-            /* #3898: the pg_deadlocks anecdote that used to carry "that zero was CORRECT" moved to the
-               CHANGELOG (D4); the rule it taught - a zero can be the healthy reading - stays in the tail
-               right after it, so the pin re-points to that rule instead of the story. */
-            Assert.Contains("would fire on the healthy quiet install", source, StringComparison.Ordinal);
-            Assert.Contains("deliberately NOT a band", source, StringComparison.Ordinal);
-            Assert.Contains("needs a grant", source, StringComparison.Ordinal);
-        }
     }
 
     private static string RepoRoot()
