@@ -365,6 +365,68 @@ public sealed class IoHourlySuccessorReadersLiveTests
         Assert.Equal(0L, ExplainBuffers.RowsReadAtMost(plan, intervalChunks));
     }
 
+    /* ─────────────────────────── the io dailies under the Daily Summary ─────────────────────────── */
+
+    [Fact]
+    public Task DailySummary_DailyTier_ReadsTheIoDaily_AndEqualsTheIntervalDailysAnswer() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var day = await PlantAndRefreshBothFamiliesAsync(connection, ct);
+            await AssertDailySummaryReadsIoDailyAsync(scratch, connection, RetentionTier.Daily, day, day.AddDays(1), ct);
+        });
+
+    [Fact]
+    public Task DailySummary_HourlyTier_CountsClosedDaysFromTheIoDaily_AndEqualsTheIntervalDailysAnswer() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var day = await PlantAndRefreshBothFamiliesAsync(connection, ct);
+            await AssertDailySummaryReadsIoDailyAsync(scratch, connection, RetentionTier.Hourly, day, day.AddDays(1), ct);
+        });
+
+    /// <summary>Plants the seed's day and refreshes both hourlies and both dailies over it, so the interval and io families hold the same day. Returns that day.</summary>
+    private static async Task<DateTime> PlantAndRefreshBothFamiliesAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var day = WindowStart.Date;
+        await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, day, day.AddDays(1), ct);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, day, day.AddDays(1), ct);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, day, day.AddDays(1), ct);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoDailyView, day, day.AddDays(1), ct);
+        Assert.True(await CountAsync(connection, $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoDailyView}", ct) > 0, "the io daily holds the seeded day");
+        return day;
+    }
+
+    /// <summary>
+    /// The statement the Daily Summary routes with the io daily present names it where the interval daily would serve, and none of the interval daily, and its answer
+    /// over [start, end) equals the statement routed without the io daily, row for row, EXCEPT both ways. The plan reads the io daily's chunks and none of the interval daily's.
+    /// </summary>
+    private static async Task AssertDailySummaryReadsIoDailyAsync(
+        ScratchPostgres scratch, NpgsqlConnection connection, RetentionTier tier, DateTime start, DateTime end, CancellationToken ct)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        Assert.True(rollups.QueryGrainIoDaily);
+        var withIo = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var withoutIo = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups with { QueryGrainIoDaily = false, ProcedureGrainIoDaily = false }, ct);
+
+        var ioSql = DailySummarySql.RangeSqlFor(tier, withIo, start);
+        var intervalSql = DailySummarySql.RangeSqlFor(tier, withoutIo, start);
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoDailyView}", ioSql, StringComparison.Ordinal);
+        Assert.DoesNotContain($"collect.{TimescaleSupport.QueryStatsIntervalDailyView}", ioSql, StringComparison.Ordinal);
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalDailyView}", intervalSql, StringComparison.Ordinal);
+
+        var rows = await AssertSameAsync(connection, intervalSql, ioSql, start, end, ct);
+        Assert.True(rows >= 1, $"the window holds a row for the seeded day, got {rows}");
+
+        var ioChunks = await ChunkNamesAsync(connection, TimescaleSupport.QueryStatsIoDailyView, ct);
+        var intervalChunks = await ChunkNamesAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, ct);
+        Assert.NotEmpty(ioChunks);
+        Assert.NotEmpty(intervalChunks);
+        var plan = await ExplainAsync(connection, ioSql, start, end, ct);
+        Assert.True(ExplainBuffers.RowsReadAtLeast(plan, ioChunks) > 0, "the statement reads the io daily's chunks");
+        Assert.Equal(0L, ExplainBuffers.RowsReadAtMost(plan, intervalChunks));
+    }
+
     /* ─────────────────────────── the heat map and the duration trend ─────────────────────────── */
 
     [Fact]

@@ -2905,6 +2905,31 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         (ProcedureStatsIntervalHourlyView, ProcedureStatsIoHourlyView),
     };
 
+    /// <summary>
+    /// #10226: each interval daily and the io daily built from the io hourly that stands for its interval hourly. The io daily repeats every column of
+    /// the interval daily and adds the three I/O sums, so a daily reader moves by changing the relation name only.
+    /// <see cref="RollupCoverage.IoDailyFor"/> answers the io daily where it reaches as far back into the window as the interval daily does.
+    /// </summary>
+    public static readonly (string IntervalDaily, string IoDaily)[] IoSupersededDailyRollups =
+    {
+        (QueryStatsIntervalDailyView,     QueryStatsIoDailyView),
+        (ProcedureStatsIntervalDailyView, ProcedureStatsIoDailyView),
+    };
+
+    /// <summary>The io daily of <paramref name="intervalDaily"/> (<see cref="IoSupersededDailyRollups"/>), or <c>null</c> for any other relation.</summary>
+    public static string? IoDailyOf(string intervalDaily)
+    {
+        foreach (var (interval, io) in IoSupersededDailyRollups)
+        {
+            if (string.Equals(interval, intervalDaily, StringComparison.Ordinal))
+            {
+                return io;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>The io hourly sibling of <paramref name="intervalHourly"/> (<see cref="IoSupersededHourlyRollups"/>), or <c>null</c> for any
     /// other relation.</summary>
     public static string? IoSuccessorOf(string intervalHourly)
@@ -3253,6 +3278,14 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
 
     /// <summary><see cref="QueryStatsIoHourlyView"/>'s procedure_stats sibling (#5329).</summary>
     public const string ProcedureStatsIoHourlyView = "procedure_stats_io_hourly";
+
+    /// <summary>#10226: the daily built from <see cref="QueryStatsIoHourlyView"/>, <see cref="QueryStatsIntervalDailyView"/>'s columns plus the three
+    /// I/O sums. Off the grid and off the compression band (<see cref="OffGridAggregates"/>), so it takes no 24th band slot. A daily reader names it in
+    /// place of the interval daily where it reaches as far back (<see cref="RollupCoverage.IoDailyFor"/>).</summary>
+    public const string QueryStatsIoDailyView = "query_stats_io_daily";
+
+    /// <summary><see cref="QueryStatsIoDailyView"/>'s procedure_stats sibling, built from <see cref="ProcedureStatsIoHourlyView"/>.</summary>
+    public const string ProcedureStatsIoDailyView = "procedure_stats_io_daily";
 
     /// <summary>The INTERVAL-HONEST successor DAILY of <see cref="QueryStatsDailyView"/> (#3653, A6) —
     /// hierarchical from <see cref="QueryStatsIntervalHourlyView"/>, not from the legacy hourly its sibling
@@ -3779,6 +3812,64 @@ SELECT
     sum(sample_interval_seconds_sum) AS sample_interval_seconds_sum,
     sum(sample_count) AS sample_count
 FROM collect.procedure_stats_interval_hourly
+GROUP BY server_id, server_name, database_name, schema_name, object_name, time_bucket('1 day', bucket)
+WITH NO DATA";
+
+    /// <summary>#10226: <see cref="CreateQueryStatsIntervalDailySql"/>'s text built from <see cref="QueryStatsIoHourlyView"/>, plus the io hourly's three I/O
+    /// sums re-summed. The io hourly holds the interval hourly's rows under the same <c>WHERE</c>, so each day holds the interval daily's rows.
+    /// <c>WITH NO DATA</c>; created by the ensure sweep after its parent (<see cref="OffGridAggregates"/>).</summary>
+    public const string CreateQueryStatsIoDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_io_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    server_id,
+    server_name,
+    database_name,
+    query_hash,
+    sql_handle,
+    time_bucket('1 day', bucket) AS bucket,
+    sum(worker_time_sum) AS worker_time_sum,
+    min(worker_time_min) AS worker_time_min,
+    max(worker_time_max) AS worker_time_max,
+    sum(elapsed_time_sum) AS elapsed_time_sum,
+    min(elapsed_time_min) AS elapsed_time_min,
+    max(elapsed_time_max) AS elapsed_time_max,
+    sum(execution_count_sum) AS execution_count_sum,
+    min(execution_count_min) AS execution_count_min,
+    max(execution_count_max) AS execution_count_max,
+    sum(sample_interval_seconds_sum) AS sample_interval_seconds_sum,
+    sum(sample_count) AS sample_count,
+    sum(logical_reads_sum) AS logical_reads_sum,
+    sum(physical_reads_sum) AS physical_reads_sum,
+    sum(logical_writes_sum) AS logical_writes_sum
+FROM collect.query_stats_io_hourly
+GROUP BY server_id, server_name, database_name, query_hash, sql_handle, time_bucket('1 day', bucket)
+WITH NO DATA";
+
+    /// <summary>#10226: <see cref="CreateQueryStatsIoDailySql"/>'s procedure_stats sibling, built from <see cref="ProcedureStatsIoHourlyView"/>.</summary>
+    public const string CreateProcedureStatsIoDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.procedure_stats_io_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    server_id,
+    server_name,
+    database_name,
+    schema_name,
+    object_name,
+    time_bucket('1 day', bucket) AS bucket,
+    sum(worker_time_sum) AS worker_time_sum,
+    min(worker_time_min) AS worker_time_min,
+    max(worker_time_max) AS worker_time_max,
+    sum(elapsed_time_sum) AS elapsed_time_sum,
+    min(elapsed_time_min) AS elapsed_time_min,
+    max(elapsed_time_max) AS elapsed_time_max,
+    sum(execution_count_sum) AS execution_count_sum,
+    min(execution_count_min) AS execution_count_min,
+    max(execution_count_max) AS execution_count_max,
+    sum(sample_interval_seconds_sum) AS sample_interval_seconds_sum,
+    sum(sample_count) AS sample_count,
+    sum(logical_reads_sum) AS logical_reads_sum,
+    sum(physical_reads_sum) AS physical_reads_sum,
+    sum(logical_writes_sum) AS logical_writes_sum
+FROM collect.procedure_stats_io_hourly
 GROUP BY server_id, server_name, database_name, schema_name, object_name, time_bucket('1 day', bucket)
 WITH NO DATA";
 
@@ -12181,7 +12272,11 @@ AND   ca.view_name IN ({views})";
         $"to_regclass('collect.{WaitStatsDailyView}') IS NOT NULL, " +
         /* #8824: the hourly wait totals. Existence is the probe once more: a store on an older service has none, and the Daily Summary
            reads its open day from raw wait_stats for exactly that store. */
-        $"to_regclass('collect.{WaitStatsHourlyView}') IS NOT NULL";
+        $"to_regclass('collect.{WaitStatsHourlyView}') IS NOT NULL, " +
+        /* #10226: the io dailies. Existence is the probe once more: a store whose sweep has not made them has none, and its daily readers keep the
+           interval daily (RollupCoverage.IoDailyFor). */
+        $"to_regclass('collect.{QueryStatsIoDailyView}') IS NOT NULL, " +
+        $"to_regclass('collect.{ProcedureStatsIoDailyView}') IS NOT NULL";
 
     /// <summary>
     /// Detects which continuous-aggregate rollups exist in the store (<see cref="RollupProbeSql"/>). On a
@@ -12210,7 +12305,8 @@ AND   ca.view_name IN ({views})";
             reader.GetBoolean(11), reader.GetBoolean(12),
             reader.GetBoolean(13), reader.GetBoolean(14), reader.GetBoolean(15),
             reader.GetBoolean(16), reader.GetBoolean(17), reader.GetBoolean(18),
-            reader.GetBoolean(19), reader.GetBoolean(20), reader.GetBoolean(21), reader.GetBoolean(22));
+            reader.GetBoolean(19), reader.GetBoolean(20), reader.GetBoolean(21), reader.GetBoolean(22),
+            reader.GetBoolean(23), reader.GetBoolean(24));
     }
 
     /* ─────────────── rollup COVERAGE (the un-materialized-history guard, #1759) ─────────────── */
@@ -12304,6 +12400,11 @@ AND   ca.view_name IN ({views})";
         (QueryStatsIntervalDailyView, "query_stats", QueryStatsIntervalHourlyView, "bucket", DailyBucket),
         (ProcedureStatsIntervalDailyView, "procedure_stats", ProcedureStatsIntervalHourlyView, "bucket", DailyBucket),
         (QueryStatsDbIntervalDailyView, "query_stats", QueryStatsDbIntervalHourlyView, "bucket", DailyBucket),
+
+        /* #10226: the io dailies, hierarchical from the io hourlies. Registered here so the coverage probe measures their floors and ceilings
+           (RollupCoverage.IoDailyFor reads them), the backfill verb orders them after their hourly source, and the hole scan sees them. */
+        (QueryStatsIoDailyView, "query_stats", QueryStatsIoHourlyView, "bucket", DailyBucket),
+        (ProcedureStatsIoDailyView, "procedure_stats", ProcedureStatsIoHourlyView, "bucket", DailyBucket),
     };
 
     /// <summary>The three raw tables the rollups roll up, in coverage-probe order (deduplicated
@@ -15434,7 +15535,17 @@ WITH NO DATA";
            adding them moves no grid, compression or tail minute. */
         (IoHourlySampleCounts.CreateQueryStatsSql, IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.AddQueryStatsRefreshPolicySql),
         (IoHourlySampleCounts.CreateProcedureStatsSql, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
+        /* #10226: the io dailies, built from the io hourlies above them in the sweep. Off the grid and off the compression band, so they take no band
+           slot (a 24th daily target would overfill it). The daily tier's own policy: finish-to-start, daily cadence, no grid minute. */
+        (CreateQueryStatsIoDailySql, QueryStatsIoDailyView, AddQueryStatsIoDailyRefreshPolicySql),
+        (CreateProcedureStatsIoDailySql, ProcedureStatsIoDailyView, AddProcedureStatsIoDailyRefreshPolicySql),
     };
+
+    /// <summary>#10226: <see cref="QueryStatsIoDailyView"/>'s refresh policy, the daily tier's (<see cref="AddDailyRefreshPolicySql"/>).</summary>
+    public static string AddQueryStatsIoDailyRefreshPolicySql() => AddDailyRefreshPolicySql(QueryStatsIoDailyView);
+
+    /// <summary>#10226: <see cref="ProcedureStatsIoDailyView"/>'s refresh policy, the daily tier's (<see cref="AddDailyRefreshPolicySql"/>).</summary>
+    public static string AddProcedureStatsIoDailyRefreshPolicySql() => AddDailyRefreshPolicySql(ProcedureStatsIoDailyView);
 
     /// <summary>
     /// Builds the <c>DO</c> block that gives a FRESH migrate the EXACT index a store upgrading through
@@ -19527,7 +19638,8 @@ public readonly record struct RollupAvailability(
     bool QueryStoreIntervalDaily = false, bool QueryStoreDayGrainDaily = false,
     bool QueryGrainIntervalHourly = false, bool ProcedureGrainIntervalHourly = false, bool DbGrainIntervalHourly = false,
     bool QueryGrainIntervalDaily = false, bool ProcedureGrainIntervalDaily = false, bool DbGrainIntervalDaily = false,
-    bool QueryGrainIoHourly = false, bool ProcedureGrainIoHourly = false, bool WaitStatsDaily = false, bool WaitStatsHourly = false)
+    bool QueryGrainIoHourly = false, bool ProcedureGrainIoHourly = false, bool WaitStatsDaily = false, bool WaitStatsHourly = false,
+    bool QueryGrainIoDaily = false, bool ProcedureGrainIoDaily = false)
 {
     /// <summary>True when every rollup exists — the steady state on a TimescaleDB store, safe to cache
     /// permanently (a created continuous aggregate is never dropped outside the reshape sweep).</summary>
@@ -19538,13 +19650,14 @@ public readonly record struct RollupAvailability(
         && QueryStoreIntervalDaily && QueryStoreDayGrainDaily
         && QueryGrainIntervalHourly && ProcedureGrainIntervalHourly && DbGrainIntervalHourly
         && QueryGrainIntervalDaily && ProcedureGrainIntervalDaily && DbGrainIntervalDaily
-        && QueryGrainIoHourly && ProcedureGrainIoHourly && WaitStatsDaily && WaitStatsHourly;
+        && QueryGrainIoHourly && ProcedureGrainIoHourly && WaitStatsDaily && WaitStatsHourly
+        && QueryGrainIoDaily && ProcedureGrainIoDaily;
 
     /// <summary>No rollups at all — the plain-PostgreSQL shape, and the safe fallback when a probe fails.</summary>
     public static RollupAvailability None => default;
 
     /// <summary>Every flag true — the fully-built TimescaleDB shape (and the test shorthand for it).</summary>
-    public static RollupAvailability All => new(true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true);
+    public static RollupAvailability All => new(true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true);
 
     /// <summary>The pre-#5329 shape: every rollup up to and including the interval-honest dailies, none of the
     /// two hourly rollups that carry logical reads — a store whose ensure sweep has not created them yet. A
@@ -19600,6 +19713,8 @@ public readonly record struct RollupAvailability(
         TimescaleSupport.QueryStatsDbIntervalDailyView => DbGrainIntervalDaily,
         TimescaleSupport.QueryStatsIoHourlyView => QueryGrainIoHourly,
         TimescaleSupport.ProcedureStatsIoHourlyView => ProcedureGrainIoHourly,
+        TimescaleSupport.QueryStatsIoDailyView => QueryGrainIoDaily,
+        TimescaleSupport.ProcedureStatsIoDailyView => ProcedureGrainIoDaily,
         TimescaleSupport.WaitStatsDailyView => WaitStatsDaily,
         TimescaleSupport.WaitStatsHourlyView => WaitStatsHourly,
         _ => false,
@@ -19910,6 +20025,42 @@ public sealed class RollupCoverage
             && CeilingOf(intervalHourly) is DateTime intervalCeiling
             && FloorToHour(ioCeiling) < FloorToHour(intervalCeiling)
             ? intervalHourly
+            : io;
+    }
+
+    /// <summary>
+    /// #10226: the relation a reader of <paramref name="intervalDaily"/> (<see cref="TimescaleSupport.QueryStatsIntervalDailyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsIntervalDailyView"/>) names for a window starting at <paramref name="windowStartUtc"/>: the io daily
+    /// (<see cref="TimescaleSupport.IoSupersededDailyRollups"/>, same columns and same rows, plus the I/O sums) when this store has it, it has
+    /// materialized, it reaches at least as far back into the window as the interval daily does (<see cref="TimescaleSupport.PrefersSuccessor"/>)
+    /// and its ceiling is not in an earlier day than the interval daily's; otherwise <paramref name="intervalDaily"/> itself. Any other name is
+    /// answered unchanged. The caller has already decided the interval daily serves, so this changes the name and nothing else.
+    /// </summary>
+    public string IoDailyFor(string intervalDaily, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(intervalDaily);
+
+        var io = TimescaleSupport.IoDailyOf(intervalDaily);
+        if (io is null || !_availability.Has(io) || FloorOf(io) is null)
+        {
+            return intervalDaily;
+        }
+
+        if (!TimescaleSupport.PrefersSuccessor(
+                legacyExists: _availability.Has(intervalDaily),
+                legacyOldest: FloorOf(intervalDaily),
+                successorOldest: FloorOf(io),
+                windowStart: windowStartUtc))
+        {
+            return intervalDaily;
+        }
+
+        /* Both dailies refresh once a day, finish-to-start, so one can end a day short of the other. The interval daily keeps the window until the io
+           daily's ceiling is in the interval daily's day, as IoHourlyFor does by the hour. */
+        return CeilingOf(io) is DateTime ioCeiling
+            && CeilingOf(intervalDaily) is DateTime intervalCeiling
+            && ioCeiling.Date < intervalCeiling.Date
+            ? intervalDaily
             : io;
     }
 

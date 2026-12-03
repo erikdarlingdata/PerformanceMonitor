@@ -172,10 +172,17 @@ public static partial class TimescaleSupport
         RollupBackfill.Targets
             .Select(t => new MaterializationHoleTarget(
                 t.View, t.Source, t.SourceTimeColumn, t.BucketWidth,
-                HourlyAggregates.Concat(DailyAggregates).Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
+                HourlyAggregates.Concat(DailyAggregates).Concat(OffGridRollupCreates).Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
             .Concat(BaselineAggregates.Select(a => new MaterializationHoleTarget(
                 a.View, SourceTableFor(a.View), "collection_time", HourlyBucket, a.CreateSql)))
             .ToArray();
+
+    /// <summary>#10226: the CREATE of each <see cref="OffGridAggregates"/> member that is also a <see cref="RollupViews"/> member (the io dailies), so the
+    /// two target lists find its definition like any grid rollup's.</summary>
+    private static IEnumerable<(string CreateSql, string View)> OffGridRollupCreates =>
+        OffGridAggregates
+            .Where(a => RollupViews.Any(r => string.Equals(r.View, a.View, StringComparison.Ordinal)))
+            .Select(a => (a.CreateSql, a.View));
 
     /// <summary>
     /// #3653 A6, lane LC-a4: the same per-relation descriptor as <see cref="MaterializationHoleTargets"/>, but
@@ -196,7 +203,7 @@ public static partial class TimescaleSupport
         RollupViews
             .Select(r => new MaterializationHoleTarget(
                 r.View, r.Source, r.SourceTimeColumn, r.BucketWidth,
-                HourlyAggregates.Concat(DailyAggregates).Concat(FrozenRollupAggregates)
+                HourlyAggregates.Concat(DailyAggregates).Concat(FrozenRollupAggregates).Concat(OffGridRollupCreates)
                     .Single(a => string.Equals(a.View, r.View, StringComparison.Ordinal)).CreateSql))
             .Concat(BaselineAggregates.Select(a => new MaterializationHoleTarget(
                 a.View, SourceTableFor(a.View), "collection_time", HourlyBucket, a.CreateSql)))
