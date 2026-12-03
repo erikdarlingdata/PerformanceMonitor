@@ -23,8 +23,10 @@ namespace Darling.Tests;
 /// <summary>
 /// #10279: a run that resolves its scoped names to registry ids (<see cref="ComposeRunContext.ScopeByResolvedIds"/>) scopes every fact
 /// read as <c>server_id = ANY($ids)</c> on a bound <c>int[]</c>, where the default scopes it with a sub-select on the registry whose ids
-/// come from an InitPlan the planner cannot see when it plans the fact scan. These tests render the statements of every emitter and
-/// check the scope text, the one parameter the runner binds, the default that stays as it was, and the count guard's spelling.
+/// come from an InitPlan the planner cannot see when it plans the fact scan; the stamp relation's registry join and ledger probe read that
+/// array through an InitPlan too (<c>ANY(ARRAY(SELECT unnest($ids)))</c>), which keeps the planner off a per-id loop over the stamp
+/// index. These tests render the statements of every emitter and check the scope text, the one parameter the runner binds, the default
+/// that stays as it was, and the count guard's spelling.
 /// </summary>
 public sealed class ComposeResolvedServerIdsTests
 {
@@ -183,6 +185,12 @@ public sealed class ComposeResolvedServerIdsTests
         Assert.Equal(ServerScopeSql.ResolvedPredicate("f.", "$5", "$4"), ComposeCompiler.ServerScope("f.", null, "$4", null, "$5"));
         Assert.Equal(ServerScopeSql.ResolvedPredicate("f.", "$5", "$4"), ComposeCompiler.ServerScope("f.", "$3", "$4", null, "$5"));
         Assert.Equal(ServerScopeSql.Predicate("f.", "$3", "$4"), ComposeCompiler.ServerScope("f.", "$3", "$4"));
+
+        /* The InitPlan spelling is the same rows through ARRAY(SELECT unnest(...)); it applies only where ids are given. */
+        Assert.Equal("s.server_id = ANY(ARRAY(SELECT unnest($5)))", ServerScopeSql.ResolvedInitPlanPredicate("s.", "$5", null));
+        Assert.Equal("(s.server_id = ANY(ARRAY(SELECT unnest($5))) OR s.server_name = ANY($4))", ServerScopeSql.ResolvedInitPlanPredicate("s.", "$5", "$4"));
+        Assert.Equal(ServerScopeSql.ResolvedInitPlanPredicate("s.", "$5", "$4"), ComposeCompiler.ServerScope("s.", null, "$4", null, "$5", idsThroughInitPlan: true));
+        Assert.Equal(ServerScopeSql.Predicate("s.", "$3", "$4"), ComposeCompiler.ServerScope("s.", "$3", "$4", null, null, idsThroughInitPlan: true));
     }
 
     /// <summary>The count guard spells the same scope on both of its sides: the id array on <c>$3</c> (NULL for every server) in place of the
@@ -210,11 +218,15 @@ public sealed class ComposeResolvedServerIdsTests
     }
 
     /// <summary>The stamp route spells its own server scope, on the registry join its three arms share (<c>s.</c>) and on the ledger row its
-    /// stale arm probes (<c>b.</c>). A resolved compile scopes both by the bound id array and carries no registry sub-select.</summary>
+    /// stale arm probes (<c>b.</c>). A resolved compile reads the bound id array at those two sites through an InitPlan,
+    /// <c>ANY(ARRAY(SELECT unnest($ids)))</c>: the planner takes it as an array of unknown length, as it does the registry sub-select, and does
+    /// not loop the stamp index once per id and ledger hour. The outer fact predicate of each relation keeps the plain bound array, whose
+    /// known length tells the planner how few servers the read takes. The unregistered-name arm stays on the registry join, and no registry
+    /// sub-select is left.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AResolvedStampCompile_ScopesEveryArmAndTheLedgerProbe_ByTheBoundIdArray(bool withUnregisteredName)
+    public void AResolvedStampCompile_ReadsTheIdsThroughAnInitPlanOnTheArmsAndTheLedgerProbe_AndBoundOnTheOuterPredicate(bool withUnregisteredName)
     {
         var day = new DateTime(2026, 10, 7, 0, 0, 0, DateTimeKind.Unspecified);
         var context = new ComposeRunContext(
@@ -228,13 +240,22 @@ public sealed class ComposeResolvedServerIdsTests
         Assert.Contains("collect.query_store_compose_stamp AS f", compiled!.Sql, StringComparison.Ordinal);
 
         var ids = IdsPlaceholder(compiled);
-        var cited = Regex.Matches(compiled.Sql, @"\b([sb])\.server_id = ANY\((\$\d+)\)")
+        var cited = Regex.Matches(compiled.Sql, @"\b([sb])\.server_id = ANY\(ARRAY\(SELECT unnest\((\$\d+)\)\)\)")
             .Select(m => (Alias: m.Groups[1].Value, Parameter: m.Groups[2].Value))
             .ToList();
         var arms = cited.Count(c => c.Alias == "s");
-        Assert.True(arms >= 3 && arms % 3 == 0, $"each fact relation scopes its three arms on s.server_id, found {arms}");
-        Assert.True(cited.Count(c => c.Alias == "b") >= 1, "the stale arm scopes its ledger probe on b.server_id");
+        Assert.True(arms >= 3 && arms % 3 == 0, $"each fact relation scopes its three arms on s.server_id through an InitPlan, found {arms}");
+        Assert.True(cited.Count(c => c.Alias == "b") >= 1, "the stale arm scopes its ledger probe on b.server_id through an InitPlan");
         Assert.All(cited, c => Assert.Equal(ids, c.Parameter));
+
+        /* Neither site spells the bound array itself; the outer fact predicate of each relation does. */
+        Assert.DoesNotMatch(@"\b[sb]\.server_id = ANY\(\$\d+\)", compiled.Sql);
+        Assert.Equal(arms / 3, Regex.Matches(compiled.Sql, @"\bf\.server_id = ANY\(" + Regex.Escape(ids) + @"\)").Count);
+
+        /* The stored-name arm stays on the registry join, which carries the name; the ledger row carries none. */
+        var armed = Regex.Matches(compiled.Sql, @"\(s\.server_id = ANY\(ARRAY\(SELECT unnest\(" + Regex.Escape(ids) + @"\)\)\) OR s\.server_name = ANY\(\$\d+\)\)").Count;
+        Assert.Equal(withUnregisteredName ? arms : 0, armed);
+        Assert.DoesNotMatch(@"\bb\.server_name", compiled.Sql);
         Assert.DoesNotContain("AS reg", compiled.Sql, StringComparison.Ordinal);
         Assert.DoesNotContain("reg.server_id", compiled.Sql, StringComparison.Ordinal);
         Assert.DoesNotContain(compiled.Parameters, parameter => parameter.Value is string[] names && names.SequenceEqual(TwoServers));

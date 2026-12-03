@@ -823,12 +823,14 @@ public static class ComposeCompiler
             && string.Equals(plan.Measure.SourceTable, QueryStoreTable, StringComparison.Ordinal);
 
         /* The stamp relation's inputs: its partial columns, $stampThrough, and the server scope spelled on the registry join the
-           three arms share (`s.`), because the rollup rows and the wide rows both carry server_id and the registry row carries the name. */
+           three arms share (`s.`), because the rollup rows and the wide rows both carry server_id and the registry row carries the name.
+           A run that scopes by resolved ids reads them there, and on the ledger row (`b.`), through an InitPlan (see ServerScope); the
+           outer fact predicate keeps the bound array. */
         var stampRelation = stampPlan is null
             ? null
             : new StampRelation(stampPlan.Partials, stampThroughParam!,
-                AndScope(hasServerScope ? ServerScope("s.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"s.server_id <> ALL({splitRawParam})"),
-                AndScope(hasServerScope ? ServerScope("b.", serverScopeParam, null, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("s.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam, idsThroughInitPlan: true) : null, splitRawParam is null ? null : $"s.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("b.", serverScopeParam, null, authorizedParam, serverIdsParam, idsThroughInitPlan: true) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
                 ReadsFleetRollup(plan, context, hasServerScope, splitRawParam is not null));
 
         /* #9960: the module pre-aggregate, on every raw route that joins modules (raw and hourly-raw-edges, with either module CTE).
@@ -1474,6 +1476,15 @@ public static class ComposeCompiler
     /// That scope cites no names, so <paramref name="namesParam"/> is null for it, and a statement binds the names only where it reads
     /// the name-keyed module map.</para>
     ///
+    /// <para><b>Ids through an InitPlan.</b> The stamp relation's registry join and ledger probe pass <paramref name="idsThroughInitPlan"/>,
+    /// and the same ids are read as <see cref="ServerScopeSql.ResolvedInitPlanPredicate"/>: <c>&lt;prefix&gt;server_id = ANY(ARRAY(SELECT
+    /// unnest($ids)))</c>. A bound array there is planned by its length, and for one id the planner starts from the registry row and loops
+    /// an index scan of the stamp table once per ledger hour; read through an InitPlan the array's length is unknown to the planner, as the
+    /// registry sub-select's is, and it does not choose that loop. The relation's outer fact predicate (<c>f.</c>) keeps the bound array,
+    /// whose length tells the planner how few servers the read takes. At the lab's seed (a week of five-minute stamps, 12 servers, one
+    /// scoped) the series read hits 14,361 buffers with statistics and 257,201 without, where the registry sub-select hits 32,770 and
+    /// 854,676 and the bound array at every site 851,566 and 257,201.</para>
+    ///
     /// <para><b>Semantics.</b> A scoped name means the server or servers the registry (<c>collect.servers</c>) holds under that name
     /// NOW, with all of their rows. The registry holds one current <c>server_name</c> per <c>server_id</c> (a re-connect rewrites it),
     /// and its only key is <c>server_id</c>, so a name can be held by two rows. Fact rows keep the name they were written under, so:
@@ -1484,9 +1495,14 @@ public static class ComposeCompiler
     /// registry row resolves to no id (the runner finds those, <see cref="ComposeRunContext.UnregisteredServers"/>), so those
     /// names alone also match on the row's stored <c>server_name</c> through <paramref name="unregisteredParam"/>.</para>
     /// </summary>
-    internal static string ServerScope(string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null)
+    internal static string ServerScope(
+        string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null,
+        bool idsThroughInitPlan = false)
     {
-        var requested = resolvedIdsParam is not null ? ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam)
+        var requested = resolvedIdsParam is not null
+            ? idsThroughInitPlan
+                ? ServerScopeSql.ResolvedInitPlanPredicate(prefix, resolvedIdsParam, unregisteredParam)
+                : ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam)
             : namesParam is null ? null
             : ServerScopeSql.Predicate(prefix, namesParam, unregisteredParam);
         var authorized = authorizedParam is null ? null : $"{prefix}server_id = ANY({authorizedParam})";
