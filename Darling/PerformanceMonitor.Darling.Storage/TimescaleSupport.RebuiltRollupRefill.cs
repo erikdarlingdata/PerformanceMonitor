@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,47 +28,65 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>The marker.</b> The sweep writes one <c>collect.collector_state</c> row (server 0, <see cref="RebuiltRollupRefillOwner"/>,
 /// the view as the key) for each rollup on <see cref="RollupBackfill.Targets"/> it creates while that rollup's raw table holds rows.
-/// The row is durable, so the refill resumes after a restart, and it needs no store object of its own. A store whose raw table holds
-/// no rows writes none: its rollups will hold everything raw ever gets.</para>
+/// The row's value is the refill's slice width in the rollup's own buckets. The row is durable, so the refill resumes after a
+/// restart at the width it had reached, and it needs no store object of its own. A store whose raw table holds no rows writes none:
+/// its rollups will hold everything raw ever gets.</para>
 ///
 /// <para><b>The refill.</b> <see cref="RefillRebuiltRollupsAsync"/> runs inside a housekeeping pass's own budget and works the marked
 /// rollups in <see cref="RollupBackfill.Targets"/> order (by depth from raw), so an hourly is refilled before any daily on it: a marked
 /// rollup waits while any rollup in its source chain is still marked. Each rollup is planned the way the operator verb plans it
-/// (<see cref="RollupBackfill.Plan"/>, from its measured floor down to its source's oldest row) and refreshed by the verb's slice runner
-/// (<see cref="RollupBackfill.RunSliceAsync"/>), newest first, at most <c>maxSlices</c> slices per pass across every rollup. Each slice
-/// keeps the slice runner's bounds (one slice width, its timeout, its 55P03 wait). A pass cut off by its budget leaves the floor inside
-/// ground already refreshed, so the next pass re-plans from the measured floor and goes on (RollupBackfill's newest-first resume). The
-/// marker is deleted once the rollup's floor reaches its source's oldest row.</para>
+/// (<see cref="RollupBackfill.Plan"/> on its probe, from its measured floor down to its source's oldest row), passes the verb's disk
+/// preflight (<see cref="RollupBackfill.HasRoom"/>) before its first slice of the pass, and is refreshed by the verb's slice runner
+/// (<see cref="RollupBackfill.RunSliceAsync"/>) newest first, at most <c>maxSlices</c> slices per pass across every rollup.</para>
 ///
-/// <para><b>Beside the operator verb.</b> The verb and the refill plan from the same measured floor and the same invalidation log, and
-/// TimescaleDB serializes refreshes of one aggregate (55P03, which the slice runner waits out). A slice one of them has already refreshed
-/// has no invalidation left over it, so the other's plain refresh of that slice materializes nothing, and the floor it then reads is the
-/// deeper one. Once the verb is done, the refill's next plan is complete and it deletes the marker.</para>
+/// <para><b>The slice width.</b> A slice is a whole number of the rollup's own buckets, from one bucket up to one
+/// <see cref="RollupBackfill.SliceWidth"/>, starting at <see cref="RebuiltRollupRefillInitialWidthBuckets"/>. One raw hourly bucket can
+/// cost seconds on a large store, so a day-wide slice (or one engine batch of about ten buckets) can outrun the pass's child budget,
+/// and a slice cut before any of it commits leaves the floor where it was. So the width halves after a pass cut mid-slice with the
+/// floor unmoved (down to one bucket), and doubles after a slice that took under a quarter of the budget (up to one day). A cut at one
+/// bucket with the floor unmoved is a WARNING once per UTC day. The slice runner's 55P03 wait is bounded by what is left of the
+/// budget, so a collision with the rollup's own refresh policy defers the rollup to the next pass rather than spending the budget.</para>
+///
+/// <para><b>What a slice refreshes.</b> Every slice lies below the rollup's measured floor, so it holds no materialized bucket. A
+/// plain refresh materializes only the part of its window the invalidation log still covers, so a slice runs plain only when the log
+/// covers all of it, and forced otherwise. A refresh cut after the engine consumed part of a slice's entries therefore cannot leave a
+/// hole the next pass skips: the next pass reads the log again and forces that slice.</para>
+///
+/// <para><b>Beside the operator verb.</b> The verb and the refill plan from the same measured floor, and TimescaleDB serializes
+/// refreshes of one aggregate (55P03). Once the verb is done, the refill's next plan is complete and it deletes the marker.</para>
 /// </summary>
 public static partial class TimescaleSupport
 {
     /// <summary>The <c>collect.collector_state</c> owner of the rebuilt-rollup refill markers (#10320), under server 0.</summary>
     internal const string RebuiltRollupRefillOwner = "rebuilt_rollup_refill";
 
-    /// <summary>The most slices one housekeeping pass refreshes across every marked rollup (#10320). One slice is one
-    /// <see cref="RollupBackfill.SliceWidth"/>, so a pass rebuilds at most this many days of one rollup; the pass's own time budget
-    /// bounds it as well.</summary>
-    public const int RebuiltRollupRefillSlicesPerPass = 8;
+    /// <summary>The most slices one housekeeping pass refreshes across every marked rollup (#10320). A slice is one to 24 hourly
+    /// buckets (one bucket for a daily), so this is a runaway bound: the pass's own time budget is what normally ends it.</summary>
+    public const int RebuiltRollupRefillSlicesPerPass = 48;
 
-    /// <summary>Writes a rollup's refill marker: $1 the view, the raw table it is rebuilt from in the state value.</summary>
+    /// <summary>The slice width, in the rollup's own buckets, a new marker starts at (#10320).</summary>
+    public const int RebuiltRollupRefillInitialWidthBuckets = 6;
+
+    /// <summary>Writes a rollup's refill marker: $1 the view, $2 the starting slice width.</summary>
     private const string MarkRebuiltRollupSql = $@"
 INSERT INTO collect.collector_state AS s (server_id, collector_name, state_key, state_value, updated_at)
 VALUES (0, '{RebuiltRollupRefillOwner}', $1, $2, now() AT TIME ZONE 'UTC')
 ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
+
+    /// <summary>Keeps a standing marker's slice width ($1 the view, $2 the width). Never writes a marker that is gone.</summary>
+    private const string UpdateRebuiltRollupWidthSql = $@"
+UPDATE collect.collector_state
+SET state_value = $2, updated_at = now() AT TIME ZONE 'UTC'
+WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}' AND state_key = $1";
 
     /// <summary>Deletes a rollup's refill marker ($1 the view).</summary>
     private const string DeleteRebuiltRollupMarkerSql = $@"
 DELETE FROM collect.collector_state
 WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}' AND state_key = $1";
 
-    /// <summary>Every rollup that still has a refill marker.</summary>
+    /// <summary>Every rollup that still has a refill marker, with its slice width.</summary>
     private const string RebuiltRollupMarkersSql = $@"
-SELECT state_key
+SELECT state_key, state_value
 FROM collect.collector_state
 WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
@@ -74,29 +94,45 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     internal static RollupBackfillTarget? RebuiltRollupRefillTargetFor(string view)
         => Array.Find(RollupBackfill.Targets, t => string.Equals(t.View, view, StringComparison.Ordinal));
 
-    /// <summary>Writes the refill marker for <paramref name="view"/> (#10320).</summary>
-    internal static async Task MarkRebuiltRollupAsync(NpgsqlConnection connection, string view, string rawTable, CancellationToken cancellationToken)
+    /// <summary>Writes the refill marker for <paramref name="view"/> at the starting width (#10320).</summary>
+    internal static async Task MarkRebuiltRollupAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
     {
         using var mark = new NpgsqlCommand(MarkRebuiltRollupSql, connection) { CommandTimeout = SetupTimeoutSeconds };
         mark.Parameters.AddWithValue(view);
-        mark.Parameters.AddWithValue(rawTable);
+        mark.Parameters.AddWithValue(RebuiltRollupRefillInitialWidthBuckets.ToString(CultureInfo.InvariantCulture));
         await mark.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>The rollups that still have a refill marker (#10320), in no order.</summary>
     public static async Task<IReadOnlySet<string>> ReadRebuiltRollupMarkersAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+        => new HashSet<string>((await ReadRebuiltRollupWidthsAsync(connection, cancellationToken)).Keys, StringComparer.Ordinal);
+
+    /// <summary>Every standing refill marker and the slice width it holds, in the rollup's own buckets (#10320). A value that does
+    /// not parse reads as the starting width.</summary>
+    public static async Task<IReadOnlyDictionary<string, int>> ReadRebuiltRollupWidthsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
 
-        var marked = new HashSet<string>(StringComparer.Ordinal);
+        var widths = new Dictionary<string, int>(StringComparer.Ordinal);
         using var read = new NpgsqlCommand(RebuiltRollupMarkersSql, connection) { CommandTimeout = SetupTimeoutSeconds };
         await using var reader = await read.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            marked.Add(reader.GetString(0));
+            var text = reader.IsDBNull(1) ? null : reader.GetString(1);
+            widths[reader.GetString(0)] = int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var width) && width > 0
+                ? width
+                : RebuiltRollupRefillInitialWidthBuckets;
         }
 
-        return marked;
+        return widths;
+    }
+
+    private static async Task WriteRebuiltRollupWidthAsync(NpgsqlConnection connection, string view, int width, CancellationToken cancellationToken)
+    {
+        using var update = new NpgsqlCommand(UpdateRebuiltRollupWidthSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        update.Parameters.AddWithValue(view);
+        update.Parameters.AddWithValue(width.ToString(CultureInfo.InvariantCulture));
+        await update.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async Task DeleteRebuiltRollupMarkerAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
@@ -130,19 +166,92 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
         return false;
     }
 
+    /// <summary>The widest slice the refill takes for a rollup of <paramref name="bucketWidth"/>, in its buckets: one
+    /// <see cref="RollupBackfill.SliceWidth"/> (24 for an hourly, 1 for a daily), never under one.</summary>
+    public static int RebuiltRollupRefillMaxWidthBuckets(TimeSpan bucketWidth)
+        => bucketWidth <= TimeSpan.Zero ? 1 : Math.Max(1, (int)(RollupBackfill.SliceWidth.Ticks / bucketWidth.Ticks));
+
+    /// <summary>The width after a slice that finished in <paramref name="elapsed"/>: doubled (up to <paramref name="maxWidth"/>) when it
+    /// took under a quarter of <paramref name="budget"/>, unchanged otherwise.</summary>
+    public static int RebuiltRollupRefillWidthAfterSlice(int width, TimeSpan elapsed, TimeSpan budget, int maxWidth)
+        => elapsed < budget / 4 ? Math.Min(maxWidth, width * 2) : width;
+
+    /// <summary>The width after a pass was cut mid-slice with the floor unmoved: halved, never under one bucket.</summary>
+    public static int RebuiltRollupRefillWidthAfterCut(int width) => Math.Max(1, width / 2);
+
+    /// <summary>
+    /// The verb's disk preflight on the refill's plan (#10320): null when the store volume has room for
+    /// <paramref name="estimatedBytes"/> (<see cref="RollupBackfill.HasRoom"/>), otherwise why not, with the shortfall.
+    /// </summary>
+    public static string? RebuiltRollupRefillDiskRefusal(long estimatedBytes, long freeBytes, string? freeError)
+    {
+        if (freeError is not null)
+        {
+            return "the free space on the store volume is unknown: " + freeError;
+        }
+
+        if (RollupBackfill.HasRoom(estimatedBytes, freeBytes))
+        {
+            return null;
+        }
+
+        var required = RollupBackfill.RequiredBytes(estimatedBytes);
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"it needs {RollupBackfillPlan.FormatBytes(required)} free (an estimate of {RollupBackfillPlan.FormatBytes(estimatedBytes)} with {RollupBackfill.SafetyFactor:0.##}x headroom, plus the {RollupBackfillPlan.FormatBytes(RollupBackfill.ReserveBytes)} reserve) and the store volume has {RollupBackfillPlan.FormatBytes(freeBytes)}, short by {RollupBackfillPlan.FormatBytes(required - freeBytes)}.");
+    }
+
+    /// <summary>
+    /// True when the closed entries of <paramref name="invalidations"/> (see <see cref="RollupBackfill.ReadInvalidationLogAsync"/>)
+    /// cover the whole half-open window, so a plain refresh of it materializes all of it.
+    /// </summary>
+    public static bool PendingOverWholeWindow(IReadOnlyList<(long Lowest, long Greatest)> invalidations, DateTime fromUtc, DateTime toUtc)
+    {
+        ArgumentNullException.ThrowIfNull(invalidations);
+
+        var cursor = RollupBackfill.ToInternalMicroseconds(fromUtc);
+        var last = RollupBackfill.ToInternalMicroseconds(toUtc) - 1;
+        foreach (var (lowest, greatest) in invalidations.OrderBy(e => e.Lowest))
+        {
+            if (lowest > cursor)
+            {
+                return false;
+            }
+
+            if (greatest >= last)
+            {
+                return true;
+            }
+
+            cursor = Math.Max(cursor, greatest + 1);
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Works the refill markers the ensure sweep wrote (#10320); see the type's remarks above. Refreshes at most
-    /// <paramref name="maxSlices"/> slices in all. <paramref name="afterSlice"/> is called after each slice with the view and the
-    /// slice's bounds. Failure-isolated per rollup: a throw other than cancellation logs, counts, and the next rollup goes on.
-    /// Cancellation propagates, and the markers stay for the next pass.
+    /// <paramref name="maxSlices"/> slices in all. <paramref name="freeSpace"/> answers the disk preflight (the free bytes on the store
+    /// volume, or why they are unknown). <paramref name="budget"/> is the caller's time budget for the pass: it sets the width rule and
+    /// bounds the 55P03 wait, and the caller's <paramref name="cancellationToken"/> enforces it. <paramref name="warnings"/> keeps each
+    /// kind of WARNING to once per UTC day per rollup (null warns every time). <paramref name="beforeSlice"/> and
+    /// <paramref name="afterSlice"/> are called around each slice with the view and the slice's bounds. Failure-isolated per rollup: a
+    /// throw other than cancellation logs, counts, and the next rollup goes on. Cancellation propagates, and the markers stay for the
+    /// next pass.
     /// </summary>
     public static async Task<RebuiltRollupRefillSummary> RefillRebuiltRollupsAsync(
         NpgsqlConnection connection, ILogger? logger, int maxSlices, CancellationToken cancellationToken,
-        Action<string, DateTime, DateTime>? afterSlice = null)
+        Func<CancellationToken, Task<(long FreeBytes, string? Error)>> freeSpace, TimeSpan budget,
+        RebuiltRollupRefillWarnings? warnings = null,
+        Action<string, DateTime, DateTime>? afterSlice = null,
+        Action<string, DateTime, DateTime>? beforeSlice = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(freeSpace);
 
-        var marked = new HashSet<string>(await ReadRebuiltRollupMarkersAsync(connection, cancellationToken), StringComparer.Ordinal);
+        var passClock = Stopwatch.StartNew();
+        var widths = new Dictionary<string, int>(await ReadRebuiltRollupWidthsAsync(connection, cancellationToken), StringComparer.Ordinal);
+        var marked = new HashSet<string>(widths.Keys, StringComparer.Ordinal);
         if (marked.Count == 0)
         {
             return new RebuiltRollupRefillSummary(0, 0, 0, 0, 0);
@@ -153,6 +262,9 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
         var completed = 0;
         var deferred = 0;
         var failures = 0;
+
+        /* Each kind of WARNING once per UTC day per rollup, the repeats at Debug. */
+        LogLevel Daily(string view, string kind) => warnings is null || warnings.ShouldWarn(view, kind) ? LogLevel.Warning : LogLevel.Debug;
 
         /* A marker whose view is no longer a backfill target (frozen since, or retired) has nothing to refill. */
         foreach (var stale in marked.Where(v => RebuiltRollupRefillTargetFor(v) is null).ToArray())
@@ -176,13 +288,15 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
             try
             {
-                var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
-                var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, target.View, cancellationToken);
-                var plan = RollupBackfill.Plan(target.View, sourceOldest, floor, 0, 0, 0, target.BucketWidth);
+                var probe = await RollupBackfill.ProbeAsync(connection, target.View, target.Source, target.SourceTimeColumn, cancellationToken);
+                var rawBytes = await RollupBackfill.RawBytesAsync(connection, target.RawTable, cancellationToken);
+                var plan = RollupBackfill.Plan(
+                    target.View, probe.SourceOldestUtc, probe.CoverageOldestUtc, probe.MaterializedBuckets, probe.MaterializedBytes, rawBytes, target.BucketWidth);
                 if (plan.Refusal is not null)
                 {
                     failures++;
-                    logger?.LogWarning(
+                    logger?.Log(
+                        Daily(target.View, "refused"),
                         "Rebuilt rollup refill: {View} is not refilled, its plan is refused: {Refusal} The marker stays until --backfill-rollups or a later pass can refill it.",
                         target.View, plan.Refusal);
                     continue;
@@ -190,10 +304,25 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
                 if (!plan.IsComplete)
                 {
+                    var (freeBytes, freeError) = await freeSpace(cancellationToken);
+                    if (RebuiltRollupRefillDiskRefusal(plan.EstimatedBytes, freeBytes, freeError) is string noRoom)
+                    {
+                        deferred++;
+                        logger?.Log(
+                            Daily(target.View, "disk"),
+                            "Rebuilt rollup refill: {View} is not refilled this pass, {Refusal} The marker stays. Make room, or run --backfill-rollups (with --free-space when the store is on another host).",
+                            target.View, noRoom);
+                        continue;
+                    }
+
+                    var maxWidth = RebuiltRollupRefillMaxWidthBuckets(target.BucketWidth);
+                    var hasStored = widths.TryGetValue(target.View, out var stored);
+                    var width = Math.Clamp(hasStored ? stored : RebuiltRollupRefillInitialWidthBuckets, 1, maxWidth);
+                    var startWidth = hasStored ? stored : 0;
+                    var floorAtStart = probe.CoverageOldestUtc;
                     var invalidations = await RollupBackfill.ReadInvalidationLogAsync(connection, target.View, cancellationToken);
-                    var slices = RollupBackfill.Slices(plan.FromUtc, plan.ToUtc).ToList();
                     var ranAll = true;
-                    foreach (var (from, to) in slices)
+                    for (var end = plan.ToUtc; end > plan.FromUtc;)
                     {
                         if (slicesRun >= maxSlices)
                         {
@@ -201,10 +330,39 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                             break;
                         }
 
-                        var force = invalidations.Count > 0 && RollupBackfill.CountedAsBuilt(invalidations, from, to);
-                        await RollupBackfill.RunSliceAsync(connection, target.View, from, to, disclosure, cancellationToken, force: force);
+                        /* A budget already spent between slices is not a slice the width can be blamed for. */
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        var start = end - TimeSpan.FromTicks(target.BucketWidth.Ticks * width);
+                        if (start < plan.FromUtc)
+                        {
+                            start = plan.FromUtc;
+                        }
+
+                        var force = !PendingOverWholeWindow(invalidations, start, end);
+                        beforeSlice?.Invoke(target.View, start, end);
+                        var sliceClock = Stopwatch.StartNew();
+                        try
+                        {
+                            await RollupBackfill.RunSliceAsync(
+                                connection, target.View, start, end, disclosure, cancellationToken, force: force,
+                                budgetLeft: () => budget - passClock.Elapsed);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            await AfterCutMidSliceAsync(connection, logger, target.View, floorAtStart, width, Daily);
+                            throw;
+                        }
+
                         slicesRun++;
-                        afterSlice?.Invoke(target.View, from, to);
+                        afterSlice?.Invoke(target.View, start, end);
+                        width = RebuiltRollupRefillWidthAfterSlice(width, sliceClock.Elapsed, budget, maxWidth);
+                        end = start;
+                    }
+
+                    if (width != startWidth)
+                    {
+                        await WriteRebuiltRollupWidthAsync(connection, target.View, width, cancellationToken);
                     }
 
                     if (!ranAll)
@@ -213,8 +371,8 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                         continue;
                     }
 
-                    floor = await RollupBackfill.ReadCoverageFloorAsync(connection, target.View, cancellationToken);
-                    sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
+                    var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, target.View, cancellationToken);
+                    var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
                     if (sourceOldest is DateTime oldest && (floor is not DateTime reached || reached > oldest))
                     {
                         /* Every slice of the plan ran and the floor still stops short: the slice runner has done what it does, and the
@@ -230,6 +388,13 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                 completed++;
                 logger?.LogInformation("Rebuilt rollup refill: {View} holds its source's history again.", target.View);
             }
+            catch (PostgresException ex) when (ex.SqlState == RollupBackfill.ConcurrentRefreshSqlState)
+            {
+                /* The rollup's own refresh policy holds it and the budget left cannot wait it out: not now, next pass. */
+                deferred++;
+                logger?.LogInformation(
+                    "Rebuilt rollup refill: {View} is being refreshed by its policy; it resumes next pass from the measured floor.", target.View);
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failures++;
@@ -241,8 +406,68 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
         return new RebuiltRollupRefillSummary(slicesRun, completed, deferred, failures, marked.Count);
     }
+
+    /// <summary>A pass cut mid-slice: when the floor has not moved since the rollup's work in this pass began, the next pass takes
+    /// half the width, and a cut at one bucket says so once per UTC day. Runs on the cut pass's connection without its token, and
+    /// never hides the cut: a failure here is logged and the caller rethrows the cancellation.</summary>
+    private static async Task AfterCutMidSliceAsync(
+        NpgsqlConnection connection, ILogger? logger, string view, DateTime? floorAtStart, int width,
+        Func<string, string, LogLevel> daily)
+    {
+        try
+        {
+            var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, view, CancellationToken.None);
+            if (floor != floorAtStart)
+            {
+                await WriteRebuiltRollupWidthAsync(connection, view, width, CancellationToken.None);
+                return;
+            }
+
+            if (width > 1)
+            {
+                await WriteRebuiltRollupWidthAsync(connection, view, RebuiltRollupRefillWidthAfterCut(width), CancellationToken.None);
+                return;
+            }
+
+            logger?.Log(
+                daily(view, "stalled"),
+                "Rebuilt rollup refill: {View} made no progress this pass, its one-bucket slice below {Floor} did not finish inside the budget. The marker stays, and --backfill-rollups refills it without the pass's budget.",
+                view, floor);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug("Rebuilt rollup refill: the width of {View} was not kept after a cut: {Message}", view, ex.Message);
+        }
+    }
+}
+
+/// <summary>Keeps each kind of rebuilt-rollup refill WARNING (#10320) to once per UTC day per rollup. One instance per service
+/// process: a restart may say it once more.</summary>
+public sealed class RebuiltRollupRefillWarnings
+{
+    private readonly Dictionary<(string View, string Kind), DateTime> _warnedOn = new();
+    private readonly Func<DateTime> _utcNow;
+
+    public RebuiltRollupRefillWarnings(Func<DateTime>? utcNow = null) => _utcNow = utcNow ?? (() => DateTime.UtcNow);
+
+    /// <summary>True the first time <paramref name="kind"/> is asked for <paramref name="view"/> on a UTC day.</summary>
+    public bool ShouldWarn(string view, string kind)
+    {
+        var today = _utcNow().Date;
+        lock (_warnedOn)
+        {
+            if (_warnedOn.TryGetValue((view, kind), out var day) && day == today)
+            {
+                return false;
+            }
+
+            _warnedOn[(view, kind)] = today;
+            return true;
+        }
+    }
 }
 
 /// <summary>One pass of the rebuilt-rollup refill (#10320): slices refreshed, rollups finished (marker deleted), rollups left for a
-/// later pass (a source still marked, or the pass's slice cap reached), isolated failures, and markers still standing.</summary>
+/// later pass (a source still marked, the pass's slice cap reached, no room on the store volume, or a policy refresh in the way),
+/// isolated failures, and markers still standing.</summary>
 public readonly record struct RebuiltRollupRefillSummary(int SlicesRun, int Completed, int Deferred, int Failures, int MarkersLeft);

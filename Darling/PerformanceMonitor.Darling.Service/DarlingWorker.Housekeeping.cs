@@ -752,7 +752,10 @@ public sealed partial class DarlingWorker
         refillBudget.CancelAfter(s_rebuiltRollupRefillBudget);
         try
         {
-            var refill = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, refillBudget.Token);
+            var refill = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, refillBudget.Token,
+                token => DarlingCliCommands.ResolveStoreFreeSpaceAsync(connection, null, token),
+                s_rebuiltRollupRefillBudget, _rebuiltRollupRefillWarnings);
             if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
             {
                 _logger.LogInformation(
@@ -874,8 +877,17 @@ public sealed partial class DarlingWorker
             }
 
             /* #10320: a rollup the ensure sweep rebuilt WITH NO DATA while raw held rows is refilled from its source here, before the
-               coverage sweep, so a rollup that reaches raw again this pass lets the gate release in the same tick. */
-            await RefillRebuiltRollupsWithinBudgetAsync(connection, budget.Token, cancellationToken);
+               coverage sweep, so a rollup that reaches raw again this pass lets the gate release in the same tick. Skipped while a
+               full materialization-hole repair runs in this process, as the seam repair is: both would refresh the same aggregate on
+               two connections and only wait on each other (55P03). */
+            if (_materializationHoleRepairRunning)
+            {
+                _logger.LogDebug("Retention re-evaluation: skipping the rebuilt rollup refill this pass, a full materialization-hole repair is already running in this process.");
+            }
+            else
+            {
+                await RefillRebuiltRollupsWithinBudgetAsync(connection, budget.Token, cancellationToken);
+            }
 
             await TimescaleSupport.EnsureRetentionPoliciesAsync(
                 connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic,

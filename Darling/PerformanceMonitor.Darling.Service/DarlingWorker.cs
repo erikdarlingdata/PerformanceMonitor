@@ -205,6 +205,9 @@ public sealed partial class DarlingWorker : BackgroundService
        stops at TimescaleSupport.RebuiltRollupRefillSlicesPerPass slices, whichever comes first. */
     private static readonly TimeSpan s_rebuiltRollupRefillBudget = TimeSpan.FromMinutes(1);
 
+    /* #10320: each kind of refill WARNING (no room, a refused plan, a pass with no progress) once per UTC day per rollup. */
+    private readonly RebuiltRollupRefillWarnings _rebuiltRollupRefillWarnings = new();
+
     /* The whole-pass budget for the hourly TimescaleDB availability re-probe (#3815), the #2327 shape and a
        far tighter number than its neighbour above, from a different enclosing constraint. The probe is two
        statements — CREATE EXTENSION IF NOT EXISTS and a one-row pg_extension read — and both carry

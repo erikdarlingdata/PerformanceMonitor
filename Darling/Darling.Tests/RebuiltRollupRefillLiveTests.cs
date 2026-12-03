@@ -45,6 +45,201 @@ public sealed class RebuiltRollupRefillLiveTests
     /// product's slices per pass, need well under this.</summary>
     private const int MaxPasses = 40;
 
+    /// <summary>The pass budget the tests hand the refill: long enough that every slice here doubles the width, so the width a test
+    /// sees comes from its own cuts and never from how loaded the box is.</summary>
+    private static readonly TimeSpan Budget = TimeSpan.FromHours(1);
+
+    /// <summary>A store volume with room for anything these tests materialize.</summary>
+    private static Task<(long FreeBytes, string? Error)> Plenty(CancellationToken _) => Task.FromResult((200L * 1024 * 1024 * 1024, (string?)null));
+
+    /// <summary>A store volume with no room at all.</summary>
+    private static Task<(long FreeBytes, string? Error)> NoRoom(CancellationToken _) => Task.FromResult((0L, (string?)null));
+
+    [Fact]
+    public async Task NoRoomOnTheStoreVolume_TheRefillRunsNoSlice_KeepsEveryMarker_AndWarnsOncePerDay()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var logger = new ListLogger();
+            var warnings = new RebuiltRollupRefillWarnings();
+            for (var pass = 0; pass < 2; pass++)
+            {
+                var slices = new List<string>();
+                var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, default, NoRoom, Budget, warnings,
+                    afterSlice: (view, from, to) => slices.Add($"{view} [{from:O}, {to:O})"));
+                Assert.True(slices.Count == 0, $"a refill with no room must refresh nothing; it ran {string.Join("; ", slices)}");
+                Assert.Equal(0, summary.Completed);
+                Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).SetEquals(RebuiltChain()),
+                    "a refill with no room must leave every marker");
+            }
+
+            Assert.Null(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default));
+            var noRoom = logger.Warnings.Where(w => w.Contains("short by", StringComparison.Ordinal)).ToList();
+            Assert.True(noRoom.Count == 1 && noRoom[0].Contains(Dropped, StringComparison.Ordinal) && noRoom[0].Contains("--backfill-rollups", StringComparison.Ordinal),
+                $"two passes with no room must warn once, naming the rollup, the shortfall and the verb; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
+    [Fact]
+    public async Task ACutMidSlice_WithTheFloorUnmoved_HalvesTheWidth_AndThePassesStillFillEveryBucket()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            var now = await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+            Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
+
+            /* Three passes, each cut while its first slice's CALL waits on raw: 6 buckets to 3, to 1, then 1 with the stall warning. */
+            var logger = new ListLogger();
+            var warnings = new RebuiltRollupRefillWarnings();
+            foreach (var expected in new[] { 3, 1, 1 })
+            {
+                await CutTheFirstSliceAsync(connection, connectionString, logger, warnings);
+                Assert.Null(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default));
+                Assert.Equal(expected, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
+            }
+
+            var stalled = logger.Warnings.Where(w => w.Contains("made no progress", StringComparison.Ordinal)).ToList();
+            Assert.True(stalled.Count == 1 && stalled[0].Contains(Dropped, StringComparison.Ordinal),
+                $"a cut at one bucket with the floor unmoved must warn once per day; warned: {string.Join(" | ", logger.Warnings)}");
+
+            /* Two slices that finish well inside the budget: the width doubles after each, and the floor moves. */
+            var two = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, maxSlices: 2, default, Plenty, Budget);
+            Assert.Equal(2, two.SlicesRun);
+            Assert.Equal(4, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
+            var moved = await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default);
+            Assert.True(moved is DateTime floor && floor <= now.AddHours(-2), $"two slices of one and two buckets must move the floor at least two hours below {now:O}; it reads {moved:O}");
+
+            await RunPassesAsync(connection, TimescaleSupport.RebuiltRollupRefillSlicesPerPass);
+            await AssertEveryRawHourHeldAsync(connection);
+            await AssertEveryRawDayHeldAsync(connection, now);
+            Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
+    /// <summary>One refill pass cut mid-slice, with no timer: the hook holds raw in ACCESS EXCLUSIVE before the first slice, so its
+    /// CALL waits on the lock and cannot commit a batch, and a watcher cancels the pass's token once <c>pg_stat_activity</c> shows that
+    /// CALL waiting.</summary>
+    private static async Task CutTheFirstSliceAsync(NpgsqlConnection connection, string connectionString, ListLogger logger, RebuiltRollupRefillWarnings warnings)
+    {
+        await using var blocker = new NpgsqlConnection(connectionString);
+        await blocker.OpenAsync();
+        await using var watcher = new NpgsqlConnection(connectionString);
+        await watcher.OpenAsync();
+        var refillPid = connection.ProcessID;
+        using var cut = new CancellationTokenSource();
+        NpgsqlTransaction? hold = null;
+        Task? watch = null;
+        var slices = 0;
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, cut.Token, Plenty, Budget, warnings,
+                beforeSlice: (_, _, _) =>
+                {
+                    slices++;
+                    hold = blocker.BeginTransaction();
+                    using var lockRaw = new NpgsqlCommand($"LOCK TABLE collect.{Raw} IN ACCESS EXCLUSIVE MODE", blocker, hold);
+                    lockRaw.ExecuteNonQuery();
+                    watch = CancelOnceTheCallWaitsAsync(watcher, refillPid, cut);
+                }));
+            Assert.Equal(1, slices);
+            Assert.NotNull(watch);
+            await watch;
+        }
+        finally
+        {
+            if (hold is not null)
+            {
+                await hold.RollbackAsync();
+            }
+        }
+    }
+
+    private static async Task CancelOnceTheCallWaitsAsync(NpgsqlConnection watcher, int refillPid, CancellationTokenSource cut)
+    {
+        for (var look = 0; look < 30_000; look++)
+        {
+            await using var seen = new NpgsqlCommand(@"
+SELECT count(*) FROM pg_stat_activity
+WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 'CALL refresh_continuous_aggregate%'", watcher);
+            seen.Parameters.AddWithValue(refillPid);
+            if (await seen.ExecuteScalarAsync() is long waiting && waiting > 0)
+            {
+                await cut.CancelAsync();
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail("the slice's CALL never showed in pg_stat_activity as waiting on the raw lock");
+    }
+
+    /// <summary>Every hour raw holds is a bucket of each hourly-grain rollup in the rebuilt chain, bucket by bucket.</summary>
+    private static async Task AssertEveryRawHourHeldAsync(NpgsqlConnection connection)
+    {
+        var rawHours = (await DistinctAsync(connection, $"SELECT DISTINCT date_trunc('hour', collection_time) FROM collect.{Raw}")).ToHashSet();
+        Assert.Equal(RawHours, rawHours.Count);
+        var chain = RebuiltChain();
+        foreach (var target in RollupBackfill.Targets.Where(t => chain.Contains(t.View) && t.BucketWidth == TimeSpan.FromHours(1)))
+        {
+            var held = (await DistinctAsync(connection, $"SELECT DISTINCT bucket FROM collect.{target.View}")).ToHashSet();
+            var missing = rawHours.Where(h => !held.Contains(h)).OrderBy(h => h).ToList();
+            Assert.True(missing.Count == 0,
+                $"{target.View} must hold every hour raw holds; it misses {missing.Count} of {rawHours.Count}: {string.Join(", ", missing.Take(12).Select(h => h.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)))}");
+        }
+    }
+
+    private static async Task<List<DateTime>> DistinctAsync(NpgsqlConnection connection, string sql)
+    {
+        var values = new List<DateTime>();
+        await using var read = new NpgsqlCommand(sql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        await using var reader = await read.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            values.Add(reader.GetDateTime(0));
+        }
+
+        return values;
+    }
+
+    /// <summary>Keeps every WARNING the refill logs, formatted.</summary>
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        private readonly List<string> _warnings = new();
+
+        public IReadOnlyList<string> Warnings
+        {
+            get
+            {
+                lock (_warnings)
+                {
+                    return _warnings.ToList();
+                }
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                lock (_warnings)
+                {
+                    _warnings.Add(formatter(state, exception));
+                }
+            }
+        }
+    }
+
     [Fact]
     public async Task DroppedIntervalHourly_TheSweepRebuilds_ThePassesRefillEveryDayRawHolds()
     {
@@ -74,7 +269,7 @@ public sealed class RebuiltRollupRefillLiveTests
             await DropAndSweepAsync(connection);
 
             /* A pass whose slice cap is one: it refreshes the top slice of the hourly and leaves every marker. */
-            var first = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, maxSlices: 1, default);
+            var first = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, maxSlices: 1, default, Plenty, Budget);
             Assert.Equal(1, first.SlicesRun);
             Assert.Equal(0, first.Completed);
             Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).SetEquals(RebuiltChain()),
@@ -85,7 +280,7 @@ public sealed class RebuiltRollupRefillLiveTests
             {
                 var slices = 0;
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
-                    connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, budget.Token,
+                    connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, budget.Token, Plenty, Budget,
                     afterSlice: (_, _, _) =>
                     {
                         slices++;
@@ -142,7 +337,7 @@ public sealed class RebuiltRollupRefillLiveTests
 
             var slices = new List<string>();
             var pass = await TimescaleSupport.RefillRebuiltRollupsAsync(
-                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, default,
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, default, Plenty, Budget,
                 afterSlice: (view, from, to) => slices.Add($"{view} [{from:O}, {to:O})"));
             Assert.True(slices.Count == 0, $"the refill must refresh nothing the verb already filled; it ran {string.Join("; ", slices)}");
             Assert.Equal(RebuiltChain().Count, pass.Completed);
@@ -185,7 +380,7 @@ public sealed class RebuiltRollupRefillLiveTests
     {
         for (var pass = 1; pass <= MaxPasses; pass++)
         {
-            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, slicesPerPass, default);
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, slicesPerPass, default, Plenty, Budget);
             Assert.Equal(0, summary.Failures);
             if (summary.MarkersLeft == 0)
             {

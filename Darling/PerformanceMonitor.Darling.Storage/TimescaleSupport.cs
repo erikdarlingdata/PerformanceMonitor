@@ -7482,7 +7482,7 @@ WITH NO DATA";
                 {
                     if (createsRefillTarget && await RawHoldsRowsAsync(connection, refillTarget!.RawTable, cancellationToken))
                     {
-                        await MarkRebuiltRollupAsync(connection, view, refillTarget.RawTable, cancellationToken);
+                        await MarkRebuiltRollupAsync(connection, view, cancellationToken);
                         logger?.LogInformation(
                             "TimescaleDB: {View} was built WITH NO DATA while {RawTable} holds rows; the housekeeping pass refills it from its source.",
                             view, refillTarget.RawTable);

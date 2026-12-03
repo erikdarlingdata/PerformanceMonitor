@@ -10543,7 +10543,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
     /// would measure the WRONG volume: the login cannot read the setting, or the store is on another host so
     /// the path does not exist here.
     /// </summary>
-    private static Task<(long FreeBytes, string? Error)> ResolveStoreFreeSpaceAsync(
+    internal static Task<(long FreeBytes, string? Error)> ResolveStoreFreeSpaceAsync(
         NpgsqlConnection connection, long? givenFreeBytes, CancellationToken cancellationToken)
         => ResolveFreeSpaceAsync(
             givenFreeBytes,
