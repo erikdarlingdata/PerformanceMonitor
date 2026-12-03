@@ -34,6 +34,7 @@ namespace Darling.Tests;
 /// DATABASE and ALTER ANY LOGIN (dbcreator plus securityadmin). Each test creates its own database, login and user under a random name and
 /// drops all three in a finally block.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class AzureDatabaseGrantLiveSqlTests
 {
     private const string SkipMessage = "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live grant tests.";
