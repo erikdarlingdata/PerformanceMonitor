@@ -116,6 +116,7 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
         FileLatencyBreakdownSql,
         AutogrowthPercentFilesSql,
         TempDbBreakdownSql,
+        TempDbLogBreakdownSql,
         PgTempDbFileSetupReader.FilesSql
     };
 
@@ -236,8 +237,8 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
             if (pathKeys.Contains("LCK") || pathKeys.Contains("LCK_M_S") || pathKeys.Contains("LCK_M_IS"))
                 await CollectLockModeBreakdown(finding, context);
 
-            if (pathKeys.Contains("TEMPDB_USAGE"))
-                await CollectTempDbBreakdown(finding, context);
+            if (pathKeys.Contains("TEMPDB_USAGE") || pathKeys.Contains("TEMPDB_LOG_USAGE"))
+                await CollectTempDbBreakdown(finding, context, byLogUsage: pathKeys.Contains("TEMPDB_LOG_USAGE") && !pathKeys.Contains("TEMPDB_USAGE"));
 
             if (pathKeys.Contains("MEMORY_GRANT_PENDING"))
                 await CollectPendingGrants(finding, context);

@@ -403,6 +403,15 @@ public class RelationshipGraph
         AddEdge("TEMPDB_USAGE", "QUERY_SPILLS", "tempdb_pressure",
             "Query spills: spilling to TempDB consuming space",
             facts => HasFact(facts, "QUERY_SPILLS") && facts["QUERY_SPILLS"].BaseSeverity > 0);
+
+        // #10352: TEMPDB_LOG_USAGE ↔ TEMPDB_USAGE when both clear the root bar
+        AddEdge("TEMPDB_LOG_USAGE", "TEMPDB_USAGE", "tempdb_pressure",
+            "TempDB usage: data-file pressure alongside tempdb log pressure",
+            facts => HasFact(facts, "TEMPDB_USAGE") && FactScorer.ClearsRootBar(facts["TEMPDB_USAGE"]));
+
+        AddEdge("TEMPDB_USAGE", "TEMPDB_LOG_USAGE", "tempdb_pressure",
+            "TempDB log usage: tempdb transaction log pressure alongside data-file pressure",
+            facts => HasFact(facts, "TEMPDB_LOG_USAGE") && FactScorer.ClearsRootBar(facts["TEMPDB_LOG_USAGE"]));
     }
 
     /* ── Query-Level ── */

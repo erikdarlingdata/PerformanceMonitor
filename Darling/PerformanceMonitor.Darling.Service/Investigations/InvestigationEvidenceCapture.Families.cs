@@ -760,6 +760,189 @@ LIMIT $6";
     /// <summary>Characters of a top statement's sample text kept in <c>client_timeouts</c>.</summary>
     internal const int ClientTimeoutStatementMaxChars = 1000;
 
+    /// <summary>Characters of an active tempdb/log-using query's text kept in <c>tempdb</c> (#10352).</summary>
+    internal const int TempDbQueryMaxChars = 500;
+
+    /// <summary>Timeline points kept in <c>tempdb</c> (#10352).</summary>
+    internal const int TempDbTimelineMaxRows = 20;
+
+    internal const string TempDbTimelineSql = @"
+SELECT collection_time, user_object_reserved_mb, internal_object_reserved_mb,
+       version_store_reserved_mb, total_reserved_mb, unallocated_mb, max_size_mb,
+       log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc,
+       log_truncation_holdup_reason
+FROM v_tempdb_stats
+WHERE server_id = $1
+  AND collection_time > $2
+  AND collection_time <= $3
+ORDER BY collection_time DESC
+LIMIT 20";
+
+    /// <summary>Distinct historical tempdb log holders in the window (#10352), gated by the #9247 predicate.</summary>
+    internal const string TempDbLogHoldersSql = @"
+SELECT holder_session_id, holder_login_name, holder_program_name, holder_begin_time,
+       MIN(collection_time) AS first_seen,
+       MAX(collection_time) AS last_seen,
+       CAST(COUNT(*) AS BIGINT) AS samples,
+       MAX(holder_log_bytes_used) AS max_log_bytes_used,
+       MAX(holder_log_bytes_reserved) AS max_log_bytes_reserved,
+       MAX(log_used_percent) AS peak_log_used_percent
+FROM v_tempdb_stats
+WHERE server_id = $1
+  AND collection_time > $2
+  AND collection_time <= $3
+  AND (
+      UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
+      OR holder_session_id IS NOT NULL
+      OR holder_begin_time IS NOT NULL
+      OR holder_log_bytes_used IS NOT NULL
+  )
+  AND (
+      holder_session_id IS NOT NULL
+      OR holder_begin_time IS NOT NULL
+      OR holder_log_bytes_used IS NOT NULL
+  )
+GROUP BY holder_session_id, holder_login_name, holder_program_name, holder_begin_time
+ORDER BY MAX(holder_log_bytes_used) DESC NULLS LAST,
+         MAX(log_used_percent) DESC NULLS LAST,
+         MAX(collection_time) DESC
+LIMIT 10";
+
+    /// <summary>Active tempdb/log-using queries in the window from <c>query_snapshots</c> (#10352).</summary>
+    internal const string TempDbActiveQueriesSql = $@"
+SELECT collection_time, session_id, database_name, login_name, host_name, program_name,
+       status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
+       tran_log_used_mb, tran_start_time, open_transaction_count, query_text
+FROM (
+    SELECT DISTINCT ON (session_id, COALESCE(request_id, 0))
+           collection_time, session_id, database_name, login_name, host_name, program_name,
+           status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
+           tran_log_used_mb, tran_start_time, open_transaction_count, query_text
+    FROM v_query_snapshots
+    WHERE server_id = $1
+      AND collection_time > $2
+      AND collection_time <= $3
+      AND {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
+      AND (
+          COALESCE(tempdb_current_mb, 0) > 0
+          OR COALESCE(tempdb_allocations_mb, 0) > 0
+          OR COALESCE(tran_log_used_mb, 0) > 0
+      )
+    ORDER BY session_id, COALESCE(request_id, 0),
+             (COALESCE(tempdb_current_mb, 0) + COALESCE(tran_log_used_mb, 0)) DESC,
+             COALESCE(tempdb_allocations_mb, 0) DESC,
+             collection_time DESC
+) AS q
+ORDER BY (COALESCE(tempdb_current_mb, 0) + COALESCE(tran_log_used_mb, 0)) DESC,
+         COALESCE(tempdb_allocations_mb, 0) DESC,
+         collection_time DESC
+LIMIT 10";
+
+    /// <summary>
+    /// <c>tempdb</c> (#10352): freezes the tempdb capacity/log timeline from <c>v_tempdb_stats</c>, distinct historical log
+    /// holders in the window (gated by #9247), and active tempdb/log-using queries from <c>v_query_snapshots</c>. One summary
+    /// row; an empty list when none of the three reads found any rows in the window.
+    /// </summary>
+    private async Task<List<JsonObject>> ReadTempDbAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
+    {
+        await using var connection = await _store.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        async Task<List<JsonObject>> QueryRows(string sql, Func<NpgsqlDataReader, JsonObject> map)
+        {
+            await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = CommandTimeoutSeconds };
+            DarlingMcpReadParameters.AddWindow(command, serverId, from, to);
+            var rows = new List<JsonObject>();
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                rows.Add(map(reader));
+            return rows;
+        }
+
+        var timeline = await QueryRows(TempDbTimelineSql, r => new JsonObject
+        {
+            ["collection_time"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+            ["user_object_reserved_mb"] = Value(r.IsDBNull(1) ? null : r.GetValue(1)),
+            ["internal_object_reserved_mb"] = Value(r.IsDBNull(2) ? null : r.GetValue(2)),
+            ["version_store_reserved_mb"] = Value(r.IsDBNull(3) ? null : r.GetValue(3)),
+            ["total_reserved_mb"] = Value(r.IsDBNull(4) ? null : r.GetValue(4)),
+            ["unallocated_mb"] = Value(r.IsDBNull(5) ? null : r.GetValue(5)),
+            ["max_size_mb"] = Value(r.IsDBNull(6) ? null : r.GetValue(6)),
+            ["log_total_mb"] = Value(r.IsDBNull(7) ? null : r.GetValue(7)),
+            ["log_used_mb"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+            ["log_used_percent"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+            ["log_reuse_wait_desc"] = r.IsDBNull(10) ? null : r.GetString(10),
+            ["log_truncation_holdup_reason"] = r.IsDBNull(11) ? null : r.GetString(11),
+        }).ConfigureAwait(false);
+
+        var holders = await QueryRows(TempDbLogHoldersSql, r => new JsonObject
+        {
+            ["session_id"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+            ["login_name"] = r.IsDBNull(1) ? null : r.GetString(1),
+            ["program_name"] = r.IsDBNull(2) ? null : r.GetString(2),
+            ["begin_time"] = Value(r.IsDBNull(3) ? null : r.GetValue(3)),
+            ["first_seen"] = Value(r.IsDBNull(4) ? null : r.GetValue(4)),
+            ["last_seen"] = Value(r.IsDBNull(5) ? null : r.GetValue(5)),
+            ["samples"] = Value(r.IsDBNull(6) ? null : r.GetValue(6)),
+            ["max_log_bytes_used"] = Value(r.IsDBNull(7) ? null : r.GetValue(7)),
+            ["max_log_bytes_reserved"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+            ["peak_log_used_percent"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+        }).ConfigureAwait(false);
+
+        var queries = await QueryRows(TempDbActiveQueriesSql, r => new JsonObject
+        {
+            ["collection_time"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+            ["session_id"] = Value(r.IsDBNull(1) ? null : r.GetValue(1)),
+            ["database_name"] = r.IsDBNull(2) ? null : r.GetString(2),
+            ["login_name"] = r.IsDBNull(3) ? null : r.GetString(3),
+            ["host_name"] = r.IsDBNull(4) ? null : r.GetString(4),
+            ["program_name"] = r.IsDBNull(5) ? null : r.GetString(5),
+            ["status"] = r.IsDBNull(6) ? null : r.GetString(6),
+            ["wait_type"] = r.IsDBNull(7) ? null : r.GetString(7),
+            ["elapsed_ms"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+            ["tempdb_current_mb"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+            ["tempdb_allocations_mb"] = Value(r.IsDBNull(10) ? null : r.GetValue(10)),
+            ["tran_log_used_mb"] = Value(r.IsDBNull(11) ? null : r.GetValue(11)),
+            ["tran_start_time"] = Value(r.IsDBNull(12) ? null : r.GetValue(12)),
+            ["open_transaction_count"] = Value(r.IsDBNull(13) ? null : r.GetValue(13)),
+            ["sql_text"] = Cut(r.IsDBNull(14) ? null : r.GetString(14), TempDbQueryMaxChars),
+        }).ConfigureAwait(false);
+
+        if (timeline.Count == 0 && holders.Count == 0 && queries.Count == 0)
+            return new List<JsonObject>();
+
+        return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries) };
+    }
+
+    /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c>
+    /// if the envelope would otherwise exceed <see cref="MaxSectionBytes"/>.</summary>
+    internal static JsonObject FitTempDbRow(
+        DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries)
+    {
+        var row = new JsonObject
+        {
+            ["timeline"] = new JsonArray(timeline.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["log_holders"] = new JsonArray(holders.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+        };
+
+        bool Fits() => StoredBytes(new JsonObject
+        {
+            ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["rows"] = new JsonArray(row.DeepClone()),
+        }.ToJsonString()) <= MaxSectionBytes;
+
+        var activeArray = (JsonArray)row["active_queries"]!;
+        while (activeArray.Count > 0 && !Fits())
+            activeArray.RemoveAt(activeArray.Count - 1);
+
+        var timelineArray = (JsonArray)row["timeline"]!;
+        while (timelineArray.Count > 1 && !Fits())
+            timelineArray.RemoveAt(timelineArray.Count - 1);
+
+        return row;
+    }
+
     /// <summary>
     /// <c>client_timeouts</c> (#6553): the blocks <c>get_client_timeouts</c> answers for the window, from the same shared statements
     /// (<see cref="AttentionWindowSql"/>, bounded: <c>collection_time &gt; from</c> and <c>&lt;= to</c>): the exact <c>count</c> of the

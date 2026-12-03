@@ -827,6 +827,84 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         Assert.Equal("", kept[1]!["report_xml"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("tempdb Space")]
+    [InlineData("tempdb Log Space")]
+    [InlineData("tempdb Growth Fit")]
+    public async Task ATempDbAlertRequest_FreezesTimelineLogHoldersAndActiveQueries_ForAllThreeMetrics(string metric)
+    {
+        var (requestId, _) = await Open(metric, InvestigationFamily.Resources);
+        var at1 = T0.AddMinutes(-3).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var at2 = T0.AddMinutes(-2).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var beginAt = T0.AddMinutes(-10).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var ranAt = (T0 + LiteInvestigationEvidenceCapture.BreachTail + TimeSpan.FromSeconds(5)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+        Exec($@"INSERT INTO tempdb_stats
+                    (collection_id, collection_time, server_id, server_name,
+                     user_object_reserved_mb, internal_object_reserved_mb, version_store_reserved_mb,
+                     total_reserved_mb, unallocated_mb, max_size_mb,
+                     log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc, log_truncation_holdup_reason,
+                     holder_session_id, holder_login_name, holder_program_name, holder_begin_time, holder_log_bytes_used)
+                VALUES
+                    (9001, TIMESTAMP '{at1}', {Server}, 'srv', 2048, 1024, 1024, 4096, 1024, 8192,
+                     1024, 870, 85.0, 'ACTIVE_TRANSACTION', 'ACTIVE_TRANSACTION', 72, 'etl_writer', 'BulkLoader', TIMESTAMP '{beginAt}', 650000000),
+                    (9002, TIMESTAMP '{at2}', {Server}, 'srv', 256, 128, 128, 512, 4096, 8192,
+                     128, 96, 75.0, 'NOTHING', 'NOTHING', NULL, NULL, NULL, NULL, NULL)");
+        Exec($@"INSERT INTO query_snapshots
+                    (collection_id, collection_time, server_id, server_name, session_id, request_id,
+                     database_name, login_name, host_name, program_name, status, wait_type,
+                     total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
+                     open_transaction_count, query_text)
+                VALUES
+                    (9003, TIMESTAMP '{at2}', {Server}, 'srv', 72, 0, 'SalesDb', 'etl_writer', 'ETL-HOST-01', 'BulkLoader',
+                     'running', 'WRITELOG', 12000, 1800.0, 1800.0, 620.0, 1, 'INSERT INTO #stage SELECT 1')");
+        Exec($@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+                VALUES (9004, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
+
+        await Capture().CaptureOnceAsync(Ct);
+
+        var evidence = await _store.ReadEvidenceAsync(requestId, Ct);
+        var tempdbSection = Assert.Single(evidence, e => e.Section == "tempdb");
+        Assert.Equal("ready", tempdbSection.State);
+        Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(tempdbSection.ContentJson!) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+
+        var row = Assert.Single(JsonNode.Parse(tempdbSection.ContentJson!)!["rows"]!.AsArray())!.AsObject();
+        Assert.Equal(2, row["timeline"]!.AsArray().Count);
+        var holder = Assert.Single(row["log_holders"]!.AsArray())!.AsObject();
+        Assert.Equal(72, holder["session_id"]!.GetValue<long>());
+        Assert.Equal("etl_writer", holder["login_name"]!.GetValue<string>());
+        var active = Assert.Single(row["active_queries"]!.AsArray())!.AsObject();
+        Assert.Equal(72, active["session_id"]!.GetValue<long>());
+        Assert.Equal("INSERT INTO #stage SELECT 1", active["sql_text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void TempDbEvidence_FitsWithinMaxSectionBytes_WhenOversized()
+    {
+        var from = T0 - LiteInvestigationEvidenceCapture.BreachLeadIn;
+        var to = T0 + LiteInvestigationEvidenceCapture.BreachTail;
+        var hugeText = new string('x', 4000);
+        var timeline = Enumerable.Range(0, 20).Select(i => new JsonObject
+        {
+            ["collection_time"] = T0.AddMinutes(-i).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["total_reserved_mb"] = 1024 + i,
+            ["log_used_percent"] = 85.0,
+        }).ToList();
+        var holders = new List<JsonObject> { new() { ["session_id"] = 72, ["login_name"] = "etl_writer" } };
+        var queries = Enumerable.Range(0, 20).Select(i => new JsonObject
+        {
+            ["session_id"] = 100 + i,
+            ["sql_text"] = hugeText,
+        }).ToList();
+
+        var fitted = LiteInvestigationEvidenceCapture.FitTempDbRow(from, to, timeline, holders, queries);
+        var wrapped = LiteInvestigationEvidenceCapture.Fit(from, to, new List<JsonObject> { fitted });
+
+        Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(wrapped) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+        Assert.NotEmpty(fitted["timeline"]!.AsArray());
+        Assert.Single(fitted["log_holders"]!.AsArray());
+    }
+
     private static string? Scalar2(DuckDbInitializer db, string sql)
     {
         using var connection = db.CreateConnection();

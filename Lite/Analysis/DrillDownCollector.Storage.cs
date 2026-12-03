@@ -170,7 +170,7 @@ LIMIT 50";
             finding.DrillDown!["tempdb_files"] = TempDbFileSetup.DrillDownRows(files);
     }
 
-    private async Task CollectTempDbBreakdown(AnalysisFinding finding, AnalysisContext context)
+    private async Task CollectTempDbBreakdown(AnalysisFinding finding, AnalysisContext context, bool byLogUsage = false)
     {
         var plan = await _duckDb.PlanArchiveReadAsync("tempdb_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
@@ -178,9 +178,22 @@ LIMIT 50";
         await connection.OpenAsync(context.CancellationToken);
 
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
+        cmd.CommandText = byLogUsage
+            ? @"
 SELECT collection_time, user_object_reserved_mb, internal_object_reserved_mb,
-       version_store_reserved_mb, unallocated_mb
+       version_store_reserved_mb, unallocated_mb,
+       log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc,
+       log_truncation_holdup_reason, holder_session_id, holder_login_name, holder_program_name
+FROM v_tempdb_stats
+WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+ORDER BY log_used_percent DESC NULLS LAST,
+         (user_object_reserved_mb + internal_object_reserved_mb + version_store_reserved_mb) DESC
+LIMIT 5"
+            : @"
+SELECT collection_time, user_object_reserved_mb, internal_object_reserved_mb,
+       version_store_reserved_mb, unallocated_mb,
+       log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc,
+       log_truncation_holdup_reason, holder_session_id, holder_login_name, holder_program_name
 FROM v_tempdb_stats
 WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
 ORDER BY (user_object_reserved_mb + internal_object_reserved_mb + version_store_reserved_mb) DESC
@@ -201,7 +214,15 @@ LIMIT 5";
                 user_objects_mb = reader.IsDBNull(1) ? 0.0 : Convert.ToDouble(reader.GetValue(1)),
                 internal_objects_mb = reader.IsDBNull(2) ? 0.0 : Convert.ToDouble(reader.GetValue(2)),
                 version_store_mb = reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3)),
-                unallocated_mb = reader.IsDBNull(4) ? 0.0 : Convert.ToDouble(reader.GetValue(4))
+                unallocated_mb = reader.IsDBNull(4) ? 0.0 : Convert.ToDouble(reader.GetValue(4)),
+                log_total_mb = reader.IsDBNull(5) ? (double?)null : Convert.ToDouble(reader.GetValue(5)),
+                log_used_mb = reader.IsDBNull(6) ? (double?)null : Convert.ToDouble(reader.GetValue(6)),
+                log_used_percent = reader.IsDBNull(7) ? (double?)null : Convert.ToDouble(reader.GetValue(7)),
+                log_reuse_wait_desc = reader.IsDBNull(8) ? null : reader.GetString(8),
+                log_truncation_holdup_reason = reader.IsDBNull(9) ? null : reader.GetString(9),
+                holder_session_id = reader.IsDBNull(10) ? (int?)null : Convert.ToInt32(reader.GetValue(10)),
+                login_name = reader.IsDBNull(11) ? null : reader.GetString(11),
+                holder_program_name = reader.IsDBNull(12) ? null : reader.GetString(12)
             });
         }
 

@@ -1027,6 +1027,102 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             ServerId, Db, planId, digest, "0xQPH" + planId, DarlingMcpTestData.Naive(AlertAt));
     }
 
+    private static async Task PlantTempDbStatAsync(
+        NpgsqlConnection connection, CancellationToken ct, DateTime at,
+        double reservedMb, double unallocatedMb, double logTotalMb, double logUsedMb, double logUsedPct,
+        string? logReuseWait, string? holdupReason, int? holderSpid, string? holderLogin, string? holderProgram,
+        DateTime? holderBegin, long? holderLogBytesUsed) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.tempdb_stats
+                  (collection_id, collection_time, server_id, server_name,
+                   user_object_reserved_mb, internal_object_reserved_mb, version_store_reserved_mb,
+                   total_reserved_mb, unallocated_mb, max_size_mb,
+                   log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc, log_truncation_holdup_reason,
+                   holder_session_id, holder_login_name, holder_program_name, holder_begin_time, holder_log_bytes_used)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName,
+            reservedMb * 0.5, reservedMb * 0.3, reservedMb * 0.2, reservedMb, unallocatedMb, 8192.0,
+            logTotalMb, logUsedMb, logUsedPct, logReuseWait, holdupReason,
+            holderSpid, holderLogin, holderProgram, holderBegin is null ? null : DarlingMcpTestData.Naive(holderBegin.Value), holderLogBytesUsed);
+
+    private static async Task PlantTempDbQuerySnapshotAsync(
+        NpgsqlConnection connection, CancellationToken ct, DateTime at, int spid,
+        string login, string host, string program, double tempdbCurrentMb, double tranLogUsedMb, string queryText) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.query_snapshots
+                  (collection_id, collection_time, server_id, server_name, session_id, request_id,
+                   database_name, login_name, host_name, program_name, status, wait_type,
+                   total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
+                   open_transaction_count, query_text)
+              VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8,$9,'running','WRITELOG',12000,$10,$10,$11,1,$12)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, spid,
+            Db, login, host, program, tempdbCurrentMb, tranLogUsedMb, queryText);
+
+    [Theory]
+    [InlineData(AlertEngine.TempDbSpacePersistenceMetric)]
+    [InlineData(AlertEngine.TempDbLogSpacePersistenceMetric)]
+    [InlineData(AlertEngine.TempDbGrowthFitPersistenceMetric)]
+    public async Task ATempDbAlertRequest_FreezesTimelineLogHoldersAndActiveQueries_WithinBudget(string metric)
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), 4096, 1024, 1024, 870, 85.0,
+                "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", AlertAt.AddMinutes(-10), 650_000_000);
+            /* #9247 noise row: NOTHING with no holder — stays in timeline, never in log_holders. */
+            await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 512, 4096, 128, 96, 75.0,
+                "NOTHING", "NOTHING", null, null, null, null, null);
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72,
+                "etl_writer", "ETL-HOST-01", "BulkLoader", 1800.0, 620.0, "INSERT INTO #stage SELECT 'CANARYTEMPDB' FROM dbo.Orders");
+
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, metric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var row = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "tempdb"));
+            Assert.Equal(2, row["timeline"]!.AsArray().Count);
+            var holder = Assert.Single(row["log_holders"]!.AsArray());
+            Assert.Equal(72, holder!["session_id"]!.GetValue<long>());
+            Assert.Equal("etl_writer", holder["login_name"]!.GetValue<string>());
+            var active = Assert.Single(row["active_queries"]!.AsArray());
+            Assert.Equal(72, active!["session_id"]!.GetValue<long>());
+            Assert.Contains("CANARYTEMPDB", active["sql_text"]!.GetValue<string>(), StringComparison.Ordinal);
+
+            /* metadataOnly masks sql_text, login_name, and host_name. */
+            var sources = await new PgInvestigationBriefSourceReader(setup.DataSource, utcNow: () => setup.Clock.Now).ReadAsync(requestId, ct);
+            var masked = InvestigationBriefComposer.Compose(sources!, DarlingInvestigationBriefTools.Tools, McpDataDetail.MetadataOnly, setup.Clock.Now);
+            Assert.Contains("tempdb", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("CANARYTEMPDB", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("etl_writer", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("ETL-HOST-01", masked, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void TempDbEvidence_FitsWithinMaxSectionBytes_WhenOversized()
+    {
+        var hugeText = new string('x', 4000);
+        var timeline = Enumerable.Range(0, 20).Select(i => new JsonObject
+        {
+            ["collection_time"] = AlertAt.AddMinutes(-i).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["total_reserved_mb"] = 1024 + i,
+            ["log_used_percent"] = 85.0,
+        }).ToList();
+        var holders = new List<JsonObject> { new() { ["session_id"] = 72, ["login_name"] = "etl_writer" } };
+        var queries = Enumerable.Range(0, 20).Select(i => new JsonObject
+        {
+            ["session_id"] = 100 + i,
+            ["sql_text"] = hugeText,
+        }).ToList();
+
+        var fitted = InvestigationEvidenceCapture.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries);
+        var wrapped = InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted });
+
+        Assert.True(InvestigationEvidenceCapture.StoredBytes(wrapped) <= InvestigationEvidenceCapture.MaxSectionBytes);
+        Assert.NotEmpty(fitted["timeline"]!.AsArray());
+        Assert.Single(fitted["log_holders"]!.AsArray());
+    }
+
     private static Task PlantRunAsync(NpgsqlConnection connection, CancellationToken ct, string collector, DateTime at) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)

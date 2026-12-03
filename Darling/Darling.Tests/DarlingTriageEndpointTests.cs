@@ -80,6 +80,26 @@ public sealed class DarlingTriageEndpointTests
         Assert.NotSame(DarlingTriageEndpoint.DefaultSections, DarlingTriageEndpoint.SectionsFor(AlertEngine.DeadlockWatermarkMetric));
         /* #2711: the PG evaluator fires the SAME "Poison Wait" name, exported as its own constant. */
         Assert.NotSame(DarlingTriageEndpoint.DefaultSections, DarlingTriageEndpoint.SectionsFor(PostgresAlertEvaluator.PoisonWaitMetric));
+        /* #10352: tempdb Log Space and tempdb Growth Fit route to tempdb triage sections instead of the fallback. */
+        Assert.NotSame(DarlingTriageEndpoint.DefaultSections, DarlingTriageEndpoint.SectionsFor(AlertEngine.TempDbLogSpacePersistenceMetric));
+        Assert.NotSame(DarlingTriageEndpoint.DefaultSections, DarlingTriageEndpoint.SectionsFor(AlertEngine.TempDbGrowthFitPersistenceMetric));
+    }
+
+    [Theory]
+    [InlineData("tempdb Log Space")]
+    [InlineData("tempdb Log Space Resolved")]
+    [InlineData("tempdb Growth Fit")]
+    [InlineData("tempdb Growth Fit Resolved")]
+    public void TempDbLogSpaceAndGrowthFit_AndResolvedTitles_RouteToTempDbSections_NotDefaults(string metric)
+    {
+        var sections = DarlingTriageEndpoint.SectionsFor(metric);
+
+        Assert.NotSame(DarlingTriageEndpoint.DefaultSections, sections);
+        var reads = sections.Select(s => s.Read).ToArray();
+        Assert.Contains("get_tempdb_trend", reads);
+        Assert.Contains("get_active_queries", reads);
+        Assert.Contains("get_database_sizes", reads);
+        Assert.Contains("get_default_trace_events", reads);
     }
 
     [Fact]

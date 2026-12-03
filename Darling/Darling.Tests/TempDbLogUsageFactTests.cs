@@ -1,0 +1,184 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: live tests mint their own scratch store database through ScratchPostgres. */
+
+/// <summary>
+/// #10352: the <c>TEMPDB_LOG_USAGE</c> analysis fact, scorer, relationship graph, advice, tool recommendations,
+/// and <c>tempdb_breakdown</c> drill-down log context.
+/// </summary>
+public sealed class TempDbLogUsageFactTests
+{
+    private const int ServerId = -103520;
+
+    private static DateTime Clock(int minutesAgo)
+    {
+        var raw = DateTime.UtcNow.AddMinutes(-minutesAgo);
+        return DateTime.SpecifyKind(new DateTime(raw.Ticks - (raw.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);
+    }
+
+    private static AnalysisContext Context(int serverId) => new()
+    {
+        ServerId = serverId,
+        ServerName = $"srv-{serverId}",
+        TimeRangeStart = Clock(60),
+        TimeRangeEnd = Clock(0),
+    };
+
+    [Fact]
+    public void Scorer_ScoresTempDbLogUsage_OnThe75To90PercentCurve()
+    {
+        var low = new Fact { Source = "tempdb", Key = "TEMPDB_LOG_USAGE", Value = 0.50 };
+        var concerning = new Fact { Source = "tempdb", Key = "TEMPDB_LOG_USAGE", Value = 0.75 };
+        var critical = new Fact { Source = "tempdb", Key = "TEMPDB_LOG_USAGE", Value = 0.90 };
+
+        var scorer = new FactScorer();
+        scorer.ScoreAll(new List<Fact> { low, concerning, critical });
+
+        Assert.True(low.BaseSeverity < 0.5);
+        Assert.True(concerning.BaseSeverity >= 0.5);
+        Assert.Equal(1.0, critical.BaseSeverity, precision: 4);
+    }
+
+    [Fact]
+    public void AdviceReplicaScopeAndToolRecommendations_AreWiredForTempDbLogUsage()
+    {
+        var fact = new Fact
+        {
+            Source = "tempdb",
+            Key = "TEMPDB_LOG_USAGE",
+            Value = 0.88,
+            Metadata = new Dictionary<string, double>
+            {
+                ["max_log_used_percent"] = 88.0,
+                ["max_log_used_mb"] = 880.0,
+                ["max_log_total_mb"] = 1000.0,
+                ["held_log_samples"] = 3,
+                ["holder_samples"] = 2,
+            },
+        };
+
+        var composed = FactAdvice.Compose("TEMPDB_LOG_USAGE", new Dictionary<string, Fact> { ["TEMPDB_LOG_USAGE"] = fact });
+        Assert.NotNull(composed);
+        Assert.Contains("88.0%", composed!.Headline, StringComparison.Ordinal);
+        Assert.Contains("880 MB of 1,000 MB", composed.Headline, StringComparison.Ordinal);
+        Assert.Contains("2 samples", composed.Investigation, StringComparison.Ordinal);
+
+        Assert.NotNull(FactAdvice.GetForFactKey("TEMPDB_LOG_USAGE"));
+        Assert.Equal(FactReplicaKind.NodeLocal, FactReplicaScope.Of("TEMPDB_LOG_USAGE"));
+        var toolsJson = JsonSerializer.Serialize(ToolRecommendations.GetForStoryPath(StoryKeys.OfPath("TEMPDB_LOG_USAGE")));
+        Assert.Contains("\"get_tempdb_trend\"", toolsJson, StringComparison.Ordinal);
+        Assert.Contains("\"get_active_queries\"", toolsJson, StringComparison.Ordinal);
+        Assert.Contains("\"get_database_sizes\"", toolsJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InferenceEngine_BuildsStory_AndLinksTempDbLogUsageWithTempDbUsage()
+    {
+        var logFact = new Fact { Source = "tempdb", Key = "TEMPDB_LOG_USAGE", Value = 0.92 };
+        var spaceFact = new Fact { Source = "tempdb", Key = "TEMPDB_USAGE", Value = 0.82 };
+        var facts = new List<Fact> { logFact, spaceFact };
+        new FactScorer().ScoreAll(facts);
+
+        var story = Assert.Single(new InferenceEngine(new RelationshipGraph()).BuildStories(facts));
+        Assert.Equal("TEMPDB_LOG_USAGE", story.RootFactKey);
+        Assert.Contains("TEMPDB_USAGE", story.Path);
+    }
+
+    [Fact]
+    public async Task LiveStore_TempDbLogUsageFact_FiresOnHeldLog_StaysSilentOnNothingWithNoHolder_AndDrillsDown()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the TEMPDB_LOG_USAGE live store test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var collector = new PgFactCollector(dataSource);
+        var drillDown = new PgDrillDownCollector(dataSource);
+
+        /* Case 1: NOTHING with no holder — #9247 gate keeps TEMPDB_LOG_USAGE silent. */
+        var quietServer = ServerId;
+        await InsertTempDbRowAsync(connection, quietServer, Clock(5), 100, 900, 64, 58, 90.6, "NOTHING", "NOTHING", null, null, null, null, null, ct);
+        var quietFacts = await collector.CollectFactsAsync(Context(quietServer));
+        Assert.DoesNotContain(quietFacts, f => f.Key == "TEMPDB_LOG_USAGE");
+
+        /* Case 2: ACTIVE_TRANSACTION spike — TEMPDB_LOG_USAGE fires and scores past root bar. */
+        var activeServer = ServerId - 1;
+        await InsertTempDbRowAsync(connection, activeServer, Clock(5), 500, 500, 1024, 896, 87.5,
+            "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", Clock(12), 500_000_000, ct);
+        var activeContext = Context(activeServer);
+        var activeFacts = await collector.CollectFactsAsync(activeContext);
+        var logFact = Assert.Single(activeFacts, f => f.Key == "TEMPDB_LOG_USAGE");
+        Assert.Equal("tempdb", logFact.Source);
+        Assert.Equal(0.875, logFact.Value, precision: 4);
+        Assert.Equal(87.5, logFact.Metadata["max_log_used_percent"], precision: 2);
+        Assert.Equal(1, logFact.Metadata["holder_samples"]);
+
+        /* Drill-down includes tempdb log context. */
+        var finding = new AnalysisFinding
+        {
+            RootFactKey = "TEMPDB_LOG_USAGE",
+            StoryPath = "TEMPDB_LOG_USAGE",
+            PathKeys = ["TEMPDB_LOG_USAGE"],
+            DrillDown = new Dictionary<string, object>(),
+        };
+        await drillDown.EnrichFindingsAsync(new List<AnalysisFinding> { finding }, activeContext);
+        var breakdownJson = JsonSerializer.Serialize(finding.DrillDown["tempdb_breakdown"]);
+        Assert.Contains("\"log_used_percent\":87.5", breakdownJson, StringComparison.Ordinal);
+        Assert.Contains("\"log_reuse_wait_desc\":\"ACTIVE_TRANSACTION\"", breakdownJson, StringComparison.Ordinal);
+        Assert.Contains("\"holder_session_id\":72", breakdownJson, StringComparison.Ordinal);
+
+        /* Case 3: NOTHING with a captured holder — TEMPDB_LOG_USAGE fires. */
+        var heldServer = ServerId - 2;
+        await InsertTempDbRowAsync(connection, heldServer, Clock(5), 200, 800, 512, 420, 82.0,
+            "NOTHING", "NOTHING", 91, "batch_job", "Worker", Clock(10), 120_000_000, ct);
+        var heldFacts = await collector.CollectFactsAsync(Context(heldServer));
+        var heldFact = Assert.Single(heldFacts, f => f.Key == "TEMPDB_LOG_USAGE");
+        Assert.Equal(0.82, heldFact.Value, precision: 4);
+    }
+
+    private static Task InsertTempDbRowAsync(
+        NpgsqlConnection connection, int serverId, DateTime at,
+        double reservedMb, double unallocatedMb, double logTotalMb, double logUsedMb, double logUsedPct,
+        string? logReuseWait, string? holdupReason, int? holderSpid, string? holderLogin, string? holderProgram,
+        DateTime? holderBegin, long? holderLogBytesUsed, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.tempdb_stats
+                  (collection_id, collection_time, server_id, server_name,
+                   user_object_reserved_mb, internal_object_reserved_mb, version_store_reserved_mb,
+                   total_reserved_mb, unallocated_mb, max_size_mb,
+                   log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc, log_truncation_holdup_reason,
+                   holder_session_id, holder_login_name, holder_program_name, holder_begin_time, holder_log_bytes_used)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
+            CollectionIdGenerator.Next(), at, serverId, $"srv-{serverId}",
+            reservedMb * 0.5, reservedMb * 0.3, reservedMb * 0.2, reservedMb, unallocatedMb, 8192.0,
+            logTotalMb, logUsedMb, logUsedPct, logReuseWait, holdupReason,
+            holderSpid, holderLogin, holderProgram, holderBegin, holderLogBytesUsed);
+}
