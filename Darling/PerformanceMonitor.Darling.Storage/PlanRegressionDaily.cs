@@ -342,10 +342,10 @@ ORDER BY b.day;";
     /// never use up queue 1's cap, and a fleet larger than the cap
     /// still gets every server's today advanced each tick, under <see cref="MaxTickDuration"/>.</para>
     ///
-    /// <para><b>Queue 3, the valid days V330 marked for a rebuild with the statement hash</b> (<c>rehash_due</c>, #10262), server by
-    /// server and each server's newest day first, in what queue 1 leaves of $2, and last, so the tick's time budget cuts them before any
-    /// other build. A server's reads key by statement once none of its window's built days is marked, so taking the servers one at a time
-    /// gives each server its split as soon as its own days are rebuilt, not after the fleet's last batch. They stay valid while
+    /// <para><b>Queue 3, the valid days V330 marked for a rebuild with the statement hash</b> (<c>rehash_due</c>, #10262), in turns
+    /// across the servers: every server's newest marked day, then every server's second newest, and so on, in what queue 1 leaves of
+    /// $2, and last, so the tick's time budget cuts them before any other build. A server whose rebuilds keep failing takes one slot a
+    /// turn, so it cannot fill the slots queue 1 leaves and hold the other servers' marked days back. They stay valid while
     /// they wait, so a read takes them as built. A marked partial day (an open day) is here too and not in queue 2: it is built from its
     /// midnight again (<see cref="SeqSql"/>), not topped up, since its stored totals carry no statement hash. The third column says a
     /// day is of this queue: a server one of whose marked days fails to build is passed over for the rest of the tick
@@ -394,10 +394,14 @@ due AS
 
     UNION ALL
 
-    SELECT x.server_id, x.day, 3 AS queue, row_number() OVER (ORDER BY x.server_id, x.day DESC) AS slot
-    FROM days AS x
-    WHERE x.rehash_due
-    AND   (x.is_whole OR x.is_partial)
+    SELECT r.server_id, r.day, 3 AS queue, row_number() OVER (ORDER BY r.server_rank, r.server_id) AS slot
+    FROM
+    (
+        SELECT x.server_id, x.day, row_number() OVER (PARTITION BY x.server_id ORDER BY x.day DESC) AS server_rank
+        FROM days AS x
+        WHERE x.rehash_due
+        AND   (x.is_whole OR x.is_partial)
+    ) AS r
 )
 SELECT due.server_id, due.day, due.queue = 3
 FROM due
@@ -770,9 +774,9 @@ AND   day = $2::date;";
         var (advanced, stamped) = await StampWithoutBuildAsync(connection, nowUtc, cancellationToken);
         var plan = await PlanBuildsAsync(connection, nowUtc, cancellationToken);
 
-        /* #10262: the servers one of whose marked days (queue 3) failed to build this tick. Queue 3 runs server by server, so a server
-           whose rebuilds keep failing would take the whole time budget at the head of the queue every tick and no other server's marked
-           day would be built. Its other marked days wait for the next tick, as deferred, and the servers after it are built. */
+        /* #10262: the servers one of whose marked days (queue 3) failed to build this tick. A server whose rebuilds keep failing would
+           spend the time budget on a failure each turn of queue 3, every tick. Its other marked days wait for the next tick, as deferred,
+           and the other servers' marked days are built. */
         var failedRehash = new HashSet<int>();
         foreach (var item in plan)
         {

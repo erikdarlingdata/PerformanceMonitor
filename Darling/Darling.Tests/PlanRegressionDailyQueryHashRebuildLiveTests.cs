@@ -294,11 +294,10 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
 
     /// <summary>
     /// Two servers, each with every day of its coverage built whole and its three oldest days marked by V330. The builder's plan with room for three
-    /// builds takes one server's three marked days, newest first, and none of the other's: a server's reads key by statement once none of its days
-    /// is marked, so the servers are taken one at a time.
+    /// builds takes the marked days in turns across the servers: each server's newest marked day, then the first server's second newest.
     /// </summary>
     [Fact]
-    public async Task TheMarkedDays_AreRebuiltServerByServer_SoEachServerSplitsByStatementOnItsOwn()
+    public async Task TheMarkedDays_AreRebuiltInTurnsAcrossTheServers_EachServersNewestFirst()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
@@ -328,7 +327,47 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
             }
         }
 
-        Assert.Equal(["0|3", "0|4", "0|5"], planned);
+        Assert.Equal(["0|3", "1|3", "0|4"], planned);
+    }
+
+    /// <summary>
+    /// The first server has two days never built and three marked days, the second server one marked day. With a cap of the two never-built
+    /// days plus three, the marked days take the three slots queue 1 leaves in turns, so the second server's marked day gets one: a server
+    /// whose rebuilds keep failing cannot fill the slots queue 1 leaves.
+    /// </summary>
+    [Fact]
+    public async Task ALowIdServersMarkedDays_DoNotFillTheSlotsQueueOneLeaves_TheNextServerGetsOne()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var now = await StoreNowAsync(connection, ct);
+
+        await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (@s, 'srv10262r9a', TRUE), (@s + 1, 'srv10262r9b', TRUE)", ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES (@s, @f, @f), (@s + 1, @f, @f)", ct, ("f", now.Date.AddDays(-6)));
+        await ExecAsync(connection,
+            "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, built_seq, built_at, source_rows, rehash_due) "
+            + "SELECT v.server_id, d::date, 1, 1, @n, 0, CASE WHEN v.server_id = @s THEN d::date <= @t::date - 3 ELSE d::date = @t::date - 3 END "
+            + "FROM (VALUES (@s), (@s + 1)) AS v (server_id) CROSS JOIN generate_series((@t::date - 5)::timestamp, @t::date::timestamp, interval '1 day') AS d "
+            + "WHERE v.server_id <> @s OR d::date NOT IN (@t::date - 2, @t::date - 1)",
+            ct, ("n", now), ("t", now));
+
+        var planned = new List<string>();
+        await using (var plan = new NpgsqlCommand(PlanRegressionDaily.PlanSql, connection))
+        {
+            plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
+            plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 2 + 3 });
+            await using var reader = await plan.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                planned.Add((reader.GetInt32(0) - ServerId).ToString(CultureInfo.InvariantCulture) + "|"
+                    + (DateOnly.FromDateTime(now).DayNumber - reader.GetFieldValue<DateOnly>(1).DayNumber).ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        Assert.Equal(["0|1", "0|2", "0|3", "1|3", "0|4"], planned);
     }
 
     /// <summary>
@@ -369,6 +408,41 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         Assert.Equal("3,4,5", await TextAsync(connection, string.Format(CultureInfo.InvariantCulture, MarkedSql, ""), ct));
         Assert.Equal(1, result.Failed);
         Assert.Equal(2, result.Built);
+    }
+
+    /// <summary>
+    /// One server with yesterday never built and its day three back marked by V330, and the build of yesterday fails (a trigger on the built row
+    /// refuses it). A failure outside queue 3 does not pass the server over: its marked day is still rebuilt in the same tick.
+    /// </summary>
+    [Fact]
+    public async Task AFailedBuildOfADayWithNoBuild_DoesNotPassTheServerOver_ItsMarkedDayIsStillRebuilt()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = await StoreNowAsync(connection, ct);
+
+        await CoverAsync(connection, now.Date.AddDays(-6), ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, built_seq, built_at, source_rows, rehash_due) "
+            + "SELECT @s, d::date, 1, 1, @t, 0, d::date = @t::date - 3 "
+            + "FROM generate_series((@t::date - 5)::timestamp, @t::date::timestamp, interval '1 day') AS d WHERE d::date <> @t::date - 1",
+            ct, ("t", now));
+        await DdlAsync(connection,
+            "CREATE FUNCTION public.t10262_refuse_yesterday() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+            + "IF NEW.day = (now() AT TIME ZONE 'UTC')::date - 1 THEN "
+            + "RAISE EXCEPTION 'the build of server % day % fails', NEW.server_id, NEW.day; END IF; RETURN NEW; END $$", ct);
+        await DdlAsync(connection,
+            "CREATE TRIGGER t10262_refuse_yesterday BEFORE INSERT OR UPDATE ON collect.plan_regression_daily_built FOR EACH ROW EXECUTE FUNCTION public.t10262_refuse_yesterday()", ct);
+
+        var result = await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, () => TimeSpan.Zero, ct);
+
+        Assert.Equal("", await TextAsync(connection,
+            "SELECT COALESCE(string_agg(((now() AT TIME ZONE 'UTC')::date - day)::text, ','), '') FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due", ct));
+        Assert.Equal(1, result.Failed);
+        Assert.Equal(1, result.Built);
     }
 
     /// <summary>
