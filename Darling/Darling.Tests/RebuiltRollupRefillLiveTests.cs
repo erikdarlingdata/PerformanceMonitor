@@ -1055,6 +1055,46 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>#10338: the same marker on a store whose freeze reads Unknown (the latch written and the policy detached, with no copy
+    /// marker and the corrected hourly short of the hourly tier's horizon). The pass runs no slice on the legacy hourly and keeps its
+    /// marker for a pass that can read the freeze.</summary>
+    [Fact]
+    public async Task AMarkerOnTheLegacyQueryStoreHourly_OfAStoreWhoseFreezeReadsUnknown_RunsNoSlice_AndStays()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await MarkTheLegacyQueryStoreHourlyAsync(connection);
+            await ExecuteAsync(connection, TimescaleSupport.RemoveFrozenRollupRefreshPolicySql(LegacyQueryStoreHourly));
+            await using (var latch = new NpgsqlCommand(
+                "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC')",
+                connection))
+            {
+                latch.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+                latch.Parameters.AddWithValue(TimescaleSupport.LegacyQueryStoreFreezeLatchKey);
+                latch.Parameters.AddWithValue(now.ToString("o"));
+                await latch.ExecuteNonQueryAsync();
+            }
+
+            Assert.Null(await ScalarAsync(connection,
+                $"SELECT state_value FROM collect.collector_state WHERE server_id = 0 AND collector_name = '{TimescaleSupport.QueryStoreDailyCopyOwner}' AND state_key = '{TimescaleSupport.QueryStoreDailyCopyKey}'"));
+            Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(
+                await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsCorrectedHourlyView}") as DateTime?, now));
+            Assert.Equal(LegacyQueryStoreFreeze.Unknown, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
+
+            var sliced = new List<string>();
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
+                beforeSlice: (view, _, _) => sliced.Add(view), utcNow: now);
+
+            Assert.True(!sliced.Contains(LegacyQueryStoreHourly) && summary.SlicesRun == 0,
+                $"a pass whose freeze reads Unknown must run no slice on the legacy Query Store hourly; it ran {summary.SlicesRun}, on [{string.Join(", ", sliced.Distinct())}]");
+            Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).SetEquals(new[] { LegacyQueryStoreHourly }),
+                "a pass whose freeze reads Unknown must keep the legacy Query Store hourly's marker");
+            Assert.Equal(new RebuiltRollupRefillSummary(0, 0, 1, 0, 1), summary);
+            Assert.Null(await TimescaleSupport.RebuiltRollupRefillFloorAsync(connection, LegacyQueryStoreHourly, default));
+        });
+    }
+
     /// <summary>#10335: on a store that froze the legacy Query Store hourly, a sweep that recreates the dropped view while raw holds rows
     /// writes it no marker, and the pass after it runs no slice on it.</summary>
     [Fact]
@@ -1079,6 +1119,57 @@ public sealed class RebuiltRollupRefillLiveTests
                 beforeSlice: (view, _, _) => sliced += view == LegacyQueryStoreHourly ? 1 : 0, utcNow: now);
             Assert.Equal(0, sliced);
             Assert.Null(await TimescaleSupport.RebuiltRollupRefillFloorAsync(connection, LegacyQueryStoreHourly, default));
+        });
+    }
+
+    /// <summary>#10338: on a store that has not frozen the legacy Query Store hourly, a sweep that recreates the dropped view while raw holds
+    /// rows still writes its marker, and a pass slices the view.</summary>
+    [Fact]
+    public async Task TheSweepRecreatingTheLegacyQueryStoreHourly_OfAStoreNotFrozen_WritesItsMarker_AndAPassSlicesIt()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await SeedRawAsync(connection);
+            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
+
+            await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{LegacyQueryStoreHourly} CASCADE");
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
+            Assert.True(await ScalarAsync(connection, $"SELECT to_regclass('collect.{LegacyQueryStoreHourly}') IS NOT NULL") is true, "the sweep must recreate the dropped legacy Query Store hourly");
+
+            var markers = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default);
+            Assert.True(markers.Contains(LegacyQueryStoreHourly),
+                $"the sweep must write a marker for the legacy Query Store hourly it recreated on a store not frozen; markers [{string.Join(", ", markers.OrderBy(v => v, StringComparer.Ordinal))}]");
+
+            var sliced = 0;
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
+                beforeSlice: (view, _, _) => sliced += view == LegacyQueryStoreHourly ? 1 : 0, utcNow: now);
+            Assert.Equal(0, summary.Failures);
+            Assert.True(sliced > 0, "a pass must slice the legacy Query Store hourly the sweep recreated on a store not frozen");
+        });
+    }
+
+    /// <summary>#10338: on a store that froze the legacy Query Store hourly, a marker on the legacy daily built on it runs no slice (its
+    /// source holds no rows) and is deleted, and the pass does not say the daily holds its source's history again.</summary>
+    [Fact]
+    public async Task AMarkerOnTheLegacyDaily_OfAFrozenLegacyHourly_IsDeleted_AndIsNotSaidToHoldItsSourcesHistory()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await MarkTheLegacyQueryStoreHourlyAsync(connection);
+            await TimescaleSupport.MarkRebuiltRollupAsync(connection, TimescaleSupport.QueryStoreStatsDailyView, default);
+            await FreezeTheLegacyQueryStoreHourlyAsync(connection, now);
+
+            var logger = new ListLogger();
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, utcNow: now);
+
+            Assert.Equal(0, summary.SlicesRun);
+            Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+            Assert.True(logger.Informations.All(i => !i.Contains("holds its source's history again", StringComparison.Ordinal)),
+                $"a legacy daily whose frozen source holds no rows must not read as refilled; said: {string.Join(" | ", logger.Informations)}");
+            Assert.Contains(logger.Informations, i => i.Contains(TimescaleSupport.QueryStoreStatsDailyView, StringComparison.Ordinal)
+                && i.Contains("holds no rows, so there is nothing to refill", StringComparison.Ordinal));
         });
     }
 
