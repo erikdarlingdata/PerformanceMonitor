@@ -682,8 +682,9 @@ deduped AS
     -- AnalysisContext.PlanRegressionOffenders), otherwise every query ($5 NULL). The top five this read
     -- returns are the head of the ranking the fact has already computed -- the same detection over the same
     -- window -- so deduplicating the server's whole slice again to find them was the pass's most expensive
-    -- read run twice. The two reads fold plans the same way (plan_agg, then plan_dedup) and rank the same
-    -- way (the CPU the regression lost, then the factor: PlanRegressionRanking, #7417), so this read's top five are among the fact's twenty. The lists are matched independently, which
+    -- read run twice. The two reads fold plans the same way (plan_agg, then plan_dedup), pick each query's latest and best
+    -- plan the same way (a tie between two hash groups breaks on the hash), and rank the same way (the CPU the regression lost, then the factor:
+    -- PlanRegressionRanking, #7417), so this read's top five are among the fact's twenty. The lists are matched independently, which
     -- admits every pairing of the listed databases and query ids: a superset of the offenders, never a
     -- subset.
     AND   ($5::VARCHAR[] IS NULL
@@ -744,11 +745,12 @@ ranked AS
 (
     -- Rank WITHIN a replica: a regression means this replica's current plan is worse than the best plan
     -- this replica has run, never a cross-replica comparison of two different workloads. Within one statement too (#10262):
-    -- the plans of two statements that share a renumbered query_id are ranked apart.
+    -- the plans of two statements that share a renumbered query_id are ranked apart. A tie breaks on the
+    -- hash as in the PLAN_REGRESSION fact (DuckDbFactCollector.PlanRegressionCost.cs), so the card names the fact's plans.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, replica_role ORDER BY last_exec DESC) AS recency,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, replica_role ORDER BY last_exec DESC, query_plan_hash DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, replica_role ORDER BY cpu_per_exec ASC, query_plan_hash) AS cheapness
     FROM plan_dedup
 ),
 compared AS

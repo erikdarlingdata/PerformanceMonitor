@@ -52,7 +52,7 @@ public sealed class PlanUndoPlanHashTests
         var refusal = DarlingMcpPlanForceTools.UndoPlanHashRefusal(Unforce(H1), Force(20), Live(20, H2), "db");
 
         Assert.NotNull(refusal);
-        Assert.Contains("No plan is forced for query 10", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("The unforce left no plan forced for query 10", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("call force_query_store_plan", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("expected_plan_hash", refusal.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("stays forced", refusal.Message, StringComparison.Ordinal);
@@ -71,7 +71,8 @@ public sealed class PlanUndoPlanHashTests
 
     /// <summary>
     /// Every retry of the undo reads the same moved plan and refuses again, so the refusal names the plan the change forced (20), says it stays forced, and gives
-    /// the routes that remove it: the unforce tool for that plan, or sp_query_store_unforce_plan by hand.
+    /// the routes that remove it: the unforce tool for that plan, or Query Store's unforce procedure by hand (the service assembly carries no unforce statement text,
+    /// <c>PlanForceNoWritePathTests</c>).
     /// </summary>
     [Fact]
     public void TheUndoOfAForceThatReplacedAPlan_RefusedAsPlanHashChanged_NamesThePlanThatStaysForced_AndHowToUnforceIt()
@@ -81,7 +82,7 @@ public sealed class PlanUndoPlanHashTests
         Assert.NotNull(refusal);
         Assert.Contains("Plan 20 stays forced", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("call unforce_query_store_plan for plan 20", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("sp_query_store_unforce_plan in db", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("unforce it by hand in db", refusal.Message, StringComparison.Ordinal);
     }
 
     [Fact]

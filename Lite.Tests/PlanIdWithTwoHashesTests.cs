@@ -202,6 +202,60 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
         Assert.Equal("0xB4", tiedLatest.BestHash);
     }
 
+    /// <summary>
+    /// The drill-down breaks the cost read's ties the same way, so the card names the fact's plans (Darling's rows 800 and 810, in its live test). Query 800's two cheapest
+    /// groups (0xC81, 0xC82) both cost 100 us a call and query 820's (0xC91, 0xC92) too, the lower hash the best: in 800 the best is the lower plan_id, in 820 the higher. Query
+    /// 810's two newest groups (0xR81, 0xR82) share one last execution and query 830's (0xR91, 0xR92) too, the higher hash the latest: in 810 the latest is the higher plan_id,
+    /// in 830 the lower. Each winner is seeded second. So an order that follows the plan_id, or the order the rows were written, leaves at least one query's pick wrong.
+    /// Each row below is <c>query|latest hash|best hash|best plan_id</c>.
+    /// </summary>
+    [Fact]
+    public async Task TheRegressedQueriesDrillDown_BreaksATieBetweenTwoHashGroupsAsTheCostReadDoes()
+    {
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            connection.Open();
+            foreach (var sql in new[]
+            {
+                Row(plan: 8002, hash: "0xC82", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 600, cpu: 100, query: 800),
+                Row(plan: 8001, hash: "0xC81", interval: 2, collected: Old.AddHours(2).AddMinutes(1), lastExec: Old.AddHours(2), executions: 600, cpu: 100, query: 800),
+                Row(plan: 8003, hash: "0xL8", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 1000, query: 800),
+                Row(plan: 8201, hash: "0xC92", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 600, cpu: 100, query: 820),
+                Row(plan: 8202, hash: "0xC91", interval: 2, collected: Old.AddHours(2).AddMinutes(1), lastExec: Old.AddHours(2), executions: 600, cpu: 100, query: 820),
+                Row(plan: 8203, hash: "0xL9", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 1000, query: 820),
+                Row(plan: 8103, hash: "0xB81", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 600, cpu: 100, query: 810),
+                Row(plan: 8101, hash: "0xR81", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 900, query: 810),
+                Row(plan: 8102, hash: "0xR82", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 1000, query: 810),
+                Row(plan: 8303, hash: "0xB83", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 600, cpu: 100, query: 830),
+                Row(plan: 8302, hash: "0xR91", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 900, query: 830),
+                Row(plan: 8301, hash: "0xR92", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 1000, query: 830),
+            })
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        var queries = new[] { 800L, 810L, 820L, 830L };
+        var candidates = await ReadCostAsync(Context(), TestContext.Current.CancellationToken);
+        var fact = string.Join("\n", queries.Select(q => Assert.Single(candidates, c => c.QueryId == q))
+            .Select(c => $"{c.QueryId}|{c.LatestHash}|{c.BestHash}|{c.BestPlanId}"));
+        Assert.Equal("800|0xL8|0xC81|8001\n810|0xR82|0xB81|8103\n820|0xL9|0xC91|8202\n830|0xR92|0xB83|8303", fact);
+
+        for (var i = 0; i < Runs; i++)
+        {
+            var rows = await ReadDrillDownRowsAsync();
+            var drillDown = string.Join("\n", queries.Select(q => RowOf(rows, q)).Select(r => string.Join("|",
+                r.GetProperty("query_id").GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                r.GetProperty("latest_plan_hash").GetString(),
+                r.GetProperty("best_plan_hash").GetString(),
+                r.GetProperty("best_plan_id").GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture))));
+            Assert.Equal(fact, drillDown);
+        }
+    }
+
     private async Task<List<DuckDbFactCollector.PlanRegressionCandidate>> ReadCostAsync(AnalysisContext context, System.Threading.CancellationToken token)
     {
         var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), token);

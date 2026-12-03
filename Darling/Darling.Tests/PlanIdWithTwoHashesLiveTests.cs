@@ -226,7 +226,9 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
     /// <summary>
     /// Two hash groups that tie break on the hash in all three reads, as both evidence reads and Lite's cost read do: query 800's two cheapest groups both cost 100 us a call,
-    /// and the lower hash (0xC81) is the best; query 810's two newest groups share one last execution, and the higher hash (0xR82) is the latest.
+    /// and the lower hash (0xC81) is the best; query 810's two newest groups share one last execution, and the higher hash (0xR82) is the latest. Queries 820 and 830 are the
+    /// same ties with the plan_ids the other way round: in 800 the best is the lower plan_id and in 820 the higher, in 810 the latest is the higher plan_id and in 830 the
+    /// lower. Each winner is seeded second. So an order that follows the plan_id, or the order the rows were written, leaves at least one query's pick wrong.
     /// </summary>
     [Fact]
     public async Task TheThreePlanRegressionReads_BreakATieBetweenTwoHashGroupsOnTheHash()
@@ -246,6 +248,8 @@ public sealed class PlanIdWithTwoHashesLiveTests
         [
             (1, 800, 8002, "0xC82", 600, 100), (2, 800, 8001, "0xC81", 600, 100), (8, 800, 8003, "0xL8", 40000, 1000),
             (1, 810, 8103, "0xB81", 600, 100), (8, 810, 8101, "0xR81", 40000, 900), (8, 810, 8102, "0xR82", 40000, 1000),
+            (1, 820, 8201, "0xC92", 600, 100), (2, 820, 8202, "0xC91", 600, 100), (8, 820, 8203, "0xL9", 40000, 1000),
+            (1, 830, 8303, "0xB83", 600, 100), (8, 830, 8302, "0xR91", 40000, 900), (8, 830, 8301, "0xR92", 40000, 1000),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
@@ -256,13 +260,14 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
         var expected = string.Join("\n",
             "800|1000|100|8003|8001|0xL8|0xC81",
-            "810|1000|100|8102|8103|0xR82|0xB81");
+            "810|1000|100|8102|8103|0xR82|0xB81",
+            "820|1000|100|8203|8202|0xL9|0xC91",
+            "830|1000|100|8301|8303|0xR92|0xB83");
         Assert.Equal(expected, Summarize(await RawRowsAsync(connection, ct)));
         Assert.Equal(expected, Summarize(await TableRowsAsync(connection, ct)));
         Assert.Equal(expected, Summarize(await DailyRowsAsync(connection, ct)));
 
-        /* The drill-down's latest and cheapest break the same ties the same way on each of its routes, so the card names the fact's plans. Each winner is
-           seeded second, so an insertion-order pick does not pass. */
+        /* The drill-down's latest and cheapest break the same ties the same way on each of its routes, so the card names the fact's plans. */
         static string Hashes(JsonElement r) => string.Join("|",
             r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
             r.GetProperty("latest_plan_hash").GetString(),
@@ -270,7 +275,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
         Assert.NotEmpty(await BuiltDaysAsync(connection, ct));
         foreach (var route in new[] { "raw", "table", "daily" })
         {
-            Assert.Equal("800|0xL8|0xC81\n810|0xR82|0xB81", await DrillDownRowsAsync(postgres, route, [800, 810], ct, Hashes));
+            Assert.Equal("800|0xL8|0xC81\n810|0xR82|0xB81\n820|0xL9|0xC91\n830|0xR92|0xB83", await DrillDownRowsAsync(postgres, route, [800, 810, 820, 830], ct, Hashes));
         }
     }
 
@@ -423,7 +428,6 @@ public sealed class PlanIdWithTwoHashesLiveTests
         Assert.Equal("0xB21", row.GetProperty("best_plan_hash").GetString());
     }
 
-    /// <summary>The drill-down for <paramref name="queries"/> of database qsA on one route, a line per row: the query, best_plan_id, forceable, the reason and shared.</summary>
     /// <summary>
     /// The force target's three columns for a best hash that has no <c>plan_pick</c> group. plan_dedup and plan_pick read the same <c>plan_pairs</c>, which
     /// the statement computes once, so no rows reach that case; the drill-down's own expressions and join run here over a hand-made <c>top_five</c> and
