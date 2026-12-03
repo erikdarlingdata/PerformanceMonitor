@@ -191,22 +191,22 @@ WITH multi_plan AS
 ),
 plan_agg AS
 (
-    -- Execution-weighted per-exec cost per plan_id, per replica. Keeping replica_role in the grain all
+    -- Execution-weighted per-exec cost per plan_id and plan hash, per replica. Keeping replica_role in the grain all
     -- the way down is what makes the wider dedup key an improvement rather than a blend: were it dropped
     -- here, both replicas' rows would survive the dedup and then be summed into one number, and primary
     -- and secondary workload would be indistinguishable in the output.
+    -- The hash is in the grain too (#10260, as in Darling's reads): one plan_id can carry two hashes, because Query Store renumbers its ids
+    -- from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two generations share a
+    -- (database, query_id, plan_id), and a plan can change its content under its id (the plan fetch's hash_stale case). Each hash is then
+    -- its own plan, costed on its own executions, where one cost over the plan_id would blend a cheap plan and an expensive one. plan_dedup
+    -- sums the rows that share a hash. A NULL hash is a row of its own.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role," + Pair(@"
         win,") + @"
-        -- The hash of the plan_id's newest row, ties on the hash (the same pick as Darling's reads), so a NULL time ranks last and a NULL hash is
-        -- skipped (PlanIdHashPickSql). One plan_id can carry two hashes: Query Store renumbers its ids from the start after a clear, a restore or
-        -- a drop and recreate of a same-named database, so rows of two generations share a (database, query_id, plan_id), and a plan can change
-        -- its content under its id (the plan fetch's hash_stale case). plan_dedup groups by this value, so an arbitrary pick would move the
-        -- plan's executions between its hash groups from run to run (#10200).
-        " + PlanIdHashPickSql.Expression + @" AS query_plan_hash,
+        query_plan_hash,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS cpu_per_exec,
         SUM(avg_duration_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS dur_per_exec,
@@ -221,7 +221,7 @@ plan_agg AS
              ELSE SUM(avg_rowcount * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0)
         END AS rows_per_exec
     FROM deduped
-    GROUP BY " + Pair("win, ") + @"database_name, query_id, plan_id, replica_role
+    GROUP BY " + Pair("win, ") + @"database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 plan_dedup AS
 (
@@ -244,26 +244,38 @@ plan_dedup AS
         -- #5630: one representative plan_id per plan group, for the compiled-inputs check. The latest group's is
         -- the plan that ran last; the best group's is the one that ran most. Their XML is fetched live, for
         -- candidates only.
-        -- Ties break on plan_id (the struct orders by its second field), as Darling's read does, so the pick is the
-        -- same on every pass and in both products.
-        arg_max(plan_id, (last_exec, plan_id)) AS newest_plan_id,
-        arg_max(plan_id, (execs, plan_id)) AS busiest_plan_id,
+        -- #10260: a plan_id that no other hash group of the query holds comes first (plan_hashes = 1), as in Darling's reads: the
+        -- input check fetches the one plan stored under an id, which is the plan of one hash only. Then the newest (a NULL last_exec
+        -- is the oldest) or the most executed, and ties break on plan_id (the struct orders by its later fields), as Darling's read
+        -- does, so the pick is the same on every pass and in both products.
+        arg_max(plan_id, (plan_hashes = 1, COALESCE(last_exec, '-infinity'), plan_id)) AS newest_plan_id,
+        arg_max(plan_id, (plan_hashes = 1, execs, plan_id)) AS busiest_plan_id,
         -- #5631: NULL when any plan_id of the group has none.
         CASE WHEN COUNT(rows_per_exec) < COUNT(*) THEN NULL
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec
-    FROM plan_agg
+    FROM
+    (
+        -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair, and it does not make
+        -- its plan_id shared. plan_hashes is the number of hash groups the plan_id appears in within its query and replica.
+        SELECT
+            *,
+            COUNT(*) OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role, plan_id) AS plan_hashes
+        FROM plan_agg
+        WHERE query_plan_hash IS NOT NULL
+    ) AS hashed
     GROUP BY " + Pair("win, ") + @"database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ranked AS
 (
     -- Rank WITHIN a replica: a regression means this replica's current plan is worse than the best plan
-    -- this replica has run, never a cross-replica comparison of two different workloads.
+    -- this replica has run, never a cross-replica comparison of two different workloads. A tie breaks on the
+    -- hash, as the evidence read's does, so both apps pick the same plan from the same rows.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role ORDER BY last_exec DESC) AS recency,
-        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
+        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role ORDER BY last_exec DESC, query_plan_hash DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role ORDER BY cpu_per_exec ASC, query_plan_hash) AS cheapness
     FROM plan_dedup
 ),
 compared AS
@@ -316,7 +328,9 @@ compared AS
         -- #5631: rows per call of the two plans, for the output rule (a newer plan that returns far more rows).
         l.rows_per_exec AS latest_rows,
         b.rows_per_exec AS best_rows,
-        l.text_collection_id
+        l.text_collection_id,
+        -- #10260: the two groups' hashes, with their plan_ids the key of the compiled-inputs check: one plan_id can stand for two plans.
+        b.query_plan_hash AS best_plan_hash
     FROM ranked AS l
     JOIN ranked AS b
       ON  b.database_name = l.database_name
@@ -380,7 +394,10 @@ SELECT
     -- #9353: appended, the ranking key, so a read that took the databases one at a time can put their rows in this statement's order.
     c.lost_cpu_us,
     -- #9353: appended, the last part of that order's unique key (below).
-    c.replica_role" + Pair(@",
+    c.replica_role,
+    -- #10260: appended, the two groups' plan hashes.
+    c.latest_plan_hash,
+    c.best_plan_hash" + Pair(@",
     -- #9994: appended, the window the row belongs to.
     c.win") + @"
 FROM candidates AS c
@@ -455,7 +472,10 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             LatestPlanId: reader.IsDBNull(11) ? null : ToInt64(reader.GetValue(11)),
             BestPlanId: reader.IsDBNull(12) ? null : ToInt64(reader.GetValue(12)),
             LatestRows: reader.IsDBNull(13) ? null : Convert.ToDouble(reader.GetValue(13)),
-            BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)));
+            BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)),
+            /* #10260: the two groups' hashes, the compiled-inputs check's key beside the plan ids. */
+            LatestHash: reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null,
+            BestHash: reader.FieldCount > 18 && !reader.IsDBNull(18) ? reader.GetString(18) : null);
         /* NULL sorts last in the statement's ORDER BY, so a row with no lost CPU ranks below every other. */
         var lostCpu = reader.FieldCount > 15 && !reader.IsDBNull(15) ? Convert.ToDouble(reader.GetValue(15)) : double.NegativeInfinity;
         return new RankedPlanRegression(candidate, lostCpu, reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null);

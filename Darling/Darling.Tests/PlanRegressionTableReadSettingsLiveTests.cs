@@ -25,10 +25,10 @@ namespace Darling.Tests;
 /// <summary>
 /// #10200: the interval table read runs with <see cref="PgFactCollector.PlanRegressionTableReadSettingsSql"/> (<c>enable_sort</c> and
 /// <c>enable_incremental_sort</c> off). On a store whose table holds millions of interval rows, the planner estimates the (plan key,
-/// hash) groups of <c>plan_agg</c> far above the real count, costs both hash levels as spilling, and takes a sorted path: a Sort or an
-/// Incremental Sort under a GroupAggregate at each level. That sorted <c>plan_agg</c> has a known output order, and the two candidate
-/// lookups (latest plan, best plan) become merge joins over it. With both sorts off, <c>plan_agg</c> hashes at both levels and the
-/// lookups are hash joins.
+/// hash) groups of <c>plan_agg</c> far above the real count, costs the hash aggregate as spilling, and takes a sorted path: a Sort or an
+/// Incremental Sort under a GroupAggregate. That sorted <c>plan_agg</c> has a known output order, and the two candidate
+/// lookups (latest plan, best plan) become merge joins over it. With both sorts off, <c>plan_agg</c> hashes (it is one aggregate on the
+/// plan_id grain with the hash, #10260) and the lookups are hash joins.
 ///
 /// <para>The plant is 5.4 million interval rows (150,000 plans of 36 intervals) of one server, the table's per-column distinct counts
 /// pinned well above the real ones as a table shared by many servers has them, and the collector's own index on
@@ -53,7 +53,7 @@ public sealed class PlanRegressionTableReadSettingsLiveTests
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public async Task TheIntervalTableRead_HashesPlanAggAtBothLevels_UnderItsSettings_AndReturnsTheRowsTheSortedPathReturns()
+    public async Task TheIntervalTableRead_HashesPlanAgg_UnderItsSettings_AndReturnsTheRowsTheSortedPathReturns()
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10200 table read settings test.");
@@ -76,7 +76,7 @@ public sealed class PlanRegressionTableReadSettingsLiveTests
         Assert.NotEmpty(MergeJoinsOverPlanAgg(without.Plan.RootElement[0].GetProperty("Plan")));
 
         var with = await ReadAsync(connection, today, withSettings: true, ct);
-        AssertBothLevelsHashed(with.Plan, "the read run under the settings constant");
+        AssertPlanAggHashed(with.Plan, "the read run under the settings constant");
 
         /* The same rows, in the same order: the regressed queries, with their costs. */
         Assert.Equal(Regressed, without.Rows.Count);
@@ -121,7 +121,7 @@ public sealed class PlanRegressionTableReadSettingsLiveTests
         }
 
         Assert.Equal("off/off", Assert.Single(collectorSettings));
-        AssertBothLevelsHashed(Assert.Single(collectorPlans), "the read in the collector's transaction");
+        AssertPlanAggHashed(Assert.Single(collectorPlans), "the read in the collector's transaction");
     }
 
     /// <summary>
@@ -168,12 +168,15 @@ public sealed class PlanRegressionTableReadSettingsLiveTests
         Assert.Equal("on/on", Assert.Single(collectorSettings));
     }
 
-    /// <summary>Every aggregate of plan_agg (the plan_id grain and the grain with the hash) is a HashAggregate, and no candidate lookup is a merge join over it.</summary>
-    private static void AssertBothLevelsHashed(JsonDocument plan, string which)
+    /// <summary>
+    /// plan_agg (the plan_id grain with the hash, 5 keys) is one HashAggregate, no aggregate groups on the plan_id grain alone (4 keys: the level a
+    /// pick of one hash per plan_id would add), and no candidate lookup is a merge join over it.
+    /// </summary>
+    private static void AssertPlanAggHashed(JsonDocument plan, string which)
     {
         var aggs = PlanAggs(plan);
-        Assert.Contains(aggs, a => a.Keys == 4);
         Assert.Contains(aggs, a => a.Keys == 5);
+        Assert.DoesNotContain(aggs, a => a.Keys == 4);
         Assert.All(aggs, a => Assert.True(a.Strategy == "Hashed", $"plan_agg ({a.Names}) of {which} ran as the {a.Strategy} aggregate, not a HashAggregate"));
         Assert.Empty(MergeJoinsOverPlanAgg(plan.RootElement[0].GetProperty("Plan")));
     }
