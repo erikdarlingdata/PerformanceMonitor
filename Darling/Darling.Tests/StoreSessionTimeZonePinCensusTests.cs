@@ -66,6 +66,11 @@ public sealed class StoreSessionTimeZonePinCensusTests
            PostgreSQL collector's connection) and CreatePinnedConnection (DarlingWorker's statement-text fetch and
            hypothetical-index experiment, both on runtime.ConnectionString): always a MONITORED target. */
         "PostgresTargetProvider.cs:BuildDataSource",
+
+        /* #10242: the connection PostgresRemediationExecutor signs in with on a MONITORED target to end a backend. The entry point of
+           PostgresConnectionOpen that takes a connection string makes it, so the second open of a sign-in that lost its reply is built
+           from the string the executor built. Never the store. */
+        "PostgresConnectionOpen.cs:OpenAsync",
     };
 
     [Fact]
