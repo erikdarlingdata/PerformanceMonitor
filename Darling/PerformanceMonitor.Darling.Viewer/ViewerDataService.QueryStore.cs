@@ -2005,14 +2005,14 @@ public sealed partial class ViewerDataService
     /// whole hour at or after the read start and ends on a midnight, and the interval-table arms lie before and after it. So each bin's
     /// totals and count come from one side, and they are the stacked statement's. The parameters are the same.
     /// </summary>
-    internal static string QueryStoreSlicerHourBinSql(string rollupStatement) => SlicerHourBin(rollupStatement, SlicerHourlyDistinctSql);
-
-    /// <summary>
-    /// #10111: <see cref="QueryStoreSlicerHourBinSql"/> with no DISTINCT aggregate in <c>hourly</c>: the rollup's rows of an hour are summed
-    /// per query first, and the hour's query count is the count of those groups with a query id. Both steps can hash or run in parallel,
-    /// where a DISTINCT aggregate needs its input sorted on the hour. The answers and the parameters are the same.
-    /// </summary>
-    internal static string QueryStoreSlicerHourBinGroupedSql(string rollupStatement) => SlicerHourBin(rollupStatement, SlicerHourlyGroupedSql);
+    internal static string QueryStoreSlicerHourBinSql(string rollupStatement)
+    {
+        var rollupFrom = SlicerAnchorAt(rollupStatement, SlicerHourlyFromAnchor, before: null);
+        var separator = SlicerAnchorAt(rollupStatement, SlicerArmSeparatorAnchor, before: rollupFrom);
+        var table = QueryStoreSlicerTableSql;
+        var sumsAndCounts = table[SlicerAnchorAt(table, SlicerSumsAnchor, before: null)..SlicerAnchorAt(table, SlicerPartsAnchor, before: null)];
+        return rollupStatement[..separator].TrimEnd() + "\n),\n" + sumsAndCounts + QueryStoreSlicerHourBinTail;
+    }
 
     /// <summary>The rollup arm of the statement <see cref="QueryStoreSlicerHourBinSql"/> rewrites, found once in it.</summary>
     internal const string SlicerHourlyFromAnchor = "FROM query_store_slicer_hourly";
@@ -2027,15 +2027,6 @@ public sealed partial class ViewerDataService
     /// <summary>The end of the sums and the counts in <see cref="QueryStoreSlicerTableSql"/>, found once in it.</summary>
     internal const string SlicerPartsAnchor = "parts AS (";
 
-    private static string SlicerHourBin(string rollupStatement, string hourly)
-    {
-        var rollupFrom = SlicerAnchorAt(rollupStatement, SlicerHourlyFromAnchor, before: null);
-        var separator = SlicerAnchorAt(rollupStatement, SlicerArmSeparatorAnchor, before: rollupFrom);
-        var table = QueryStoreSlicerTableSql;
-        var sumsAndCounts = table[SlicerAnchorAt(table, SlicerSumsAnchor, before: null)..SlicerAnchorAt(table, SlicerPartsAnchor, before: null)];
-        return rollupStatement[..separator].TrimEnd() + "\n),\n" + sumsAndCounts + hourly + QueryStoreSlicerHourBinTail;
-    }
-
     /// <summary>Where <paramref name="anchor"/> starts in <paramref name="text"/>: its first place, or with <paramref name="before"/> its last
     /// place ahead of that index. A text without it throws, naming it, so the read's fallback logs which anchor the statement lost.</summary>
     private static int SlicerAnchorAt(string text, string anchor, int? before)
@@ -2048,8 +2039,8 @@ public sealed partial class ViewerDataService
             : throw new InvalidOperationException($"#10111: the slicer's hour-bin statement found no \"{anchor}\" in the statement it rewrites.");
     }
 
-    /// <summary>The <c>hourly</c> aggregate of <see cref="QueryStoreSlicerHourBinSql"/>.</summary>
-    private const string SlicerHourlyDistinctSql = """
+    /// <summary>The <c>hourly</c> aggregate and the stacked tail of <see cref="QueryStoreSlicerHourBinSql"/>.</summary>
+    private const string QueryStoreSlicerHourBinTail = """
         hourly AS (
             /* #10111: the rollup's rows, read once. A 60 minute bin is the row's hour, so the grouping is on hour_utc and the distinct query
                count of an hour needs no (bin, query) pairs of its own. A NULL query_id is not counted, as in counts, but its work is in
@@ -2069,47 +2060,6 @@ public sealed partial class ViewerDataService
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             GROUP BY hour_utc
         ),
-
-        """;
-
-    /// <summary>The <c>hourly</c> aggregate of <see cref="QueryStoreSlicerHourBinGroupedSql"/>.</summary>
-    private const string SlicerHourlyGroupedSql = """
-        hourly AS (
-            /* #10111: the rollup's rows, read once. A 60 minute bin is the row's hour, so an hour's rows are summed per query and the hour's
-               distinct query count is the number of those groups with a query id. The NULL query_id group is not counted, as in counts,
-               but its work is in the sums. */
-            SELECT
-                hour_utc AS bucket,
-                COUNT(query_id) AS query_count,
-                SUM(cpu) AS cpu,
-                SUM(dur) AS dur,
-                SUM(reads) AS reads,
-                SUM(writes) AS writes,
-                SUM(preads) AS preads
-            FROM
-            (
-                SELECT
-                    hour_utc,
-                    query_id,
-                    SUM(cpu_wsum) AS cpu,
-                    SUM(duration_wsum) AS dur,
-                    SUM(logical_reads_wsum) AS reads,
-                    SUM(logical_writes_wsum) AS writes,
-                    SUM(physical_reads_wsum) AS preads
-                FROM query_store_slicer_hourly
-                WHERE server_id = $1
-                AND   hour_utc >= $6::timestamp
-                AND   hour_utc < $7::timestamp
-                AND   ($4::text[] IS NULL OR database_name = ANY($4))
-                GROUP BY hour_utc, query_id
-            ) AS per_query
-            GROUP BY hour_utc
-        ),
-
-        """;
-
-    /// <summary>The stacked tail of <see cref="QueryStoreSlicerHourBinSql"/> and <see cref="QueryStoreSlicerHourBinGroupedSql"/>.</summary>
-    private const string QueryStoreSlicerHourBinTail = """
         parts AS (
             SELECT bucket, CAST(NULL AS bigint) AS query_count, cpu, dur, reads, writes, preads
             FROM sums

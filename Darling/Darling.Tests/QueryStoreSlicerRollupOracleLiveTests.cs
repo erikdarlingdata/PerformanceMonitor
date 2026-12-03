@@ -289,13 +289,11 @@ FROM (VALUES ('rollA', 900005), ('rollB', 900006)) AS r(database_name, interval_
                     Assert.Equal(Lines(expected), Lines(runExpected));
                     foreach (var (form, stacked) in new[] { ("one-floor", RollupOneFloorSql), ("split", ViewerDataService.QueryStoreSlicerRollupSplitSql(TimeSpan.FromHours(1))) })
                     {
+                        var hourBin = ViewerDataService.QueryStoreSlicerHourBinSql(stacked);
+                        Assert.True(Lines(expected).SequenceEqual(Lines(await RunAsync(direct, hourBin, start, readStart, end, databases, run, ct))),
+                            $"{stage}, {form} hour-bin statement, run from {run.Start:O}: the points differ from the one-floor statement's");
                         Assert.Equal(2, await CountScansAsync(direct, stacked, "query_store_slicer_hourly", start, readStart, end, databases, run, ct));
-                        foreach (var (shape, hourBin) in new[] { ("distinct", ViewerDataService.QueryStoreSlicerHourBinSql(stacked)), ("grouped", ViewerDataService.QueryStoreSlicerHourBinGroupedSql(stacked)) })
-                        {
-                            Assert.True(Lines(expected).SequenceEqual(Lines(await RunAsync(direct, hourBin, start, readStart, end, databases, run, ct))),
-                                $"{stage}, {form} {shape} hour-bin statement, run from {run.Start:O}: the points differ from the one-floor statement's");
-                            Assert.Equal(1, await CountScansAsync(direct, hourBin, "query_store_slicer_hourly", start, readStart, end, databases, run, ct));
-                        }
+                        Assert.Equal(1, await CountScansAsync(direct, hourBin, "query_store_slicer_hourly", start, readStart, end, databases, run, ct));
                     }
                 }
             }
@@ -375,12 +373,10 @@ FROM (VALUES ('rollA', 900005), ('rollB', 900006)) AS r(database_name, interval_
             ("split", ViewerDataService.QueryStoreSlicerRollupSplitSql(TimeSpan.FromHours(1)), 4),
         })
         {
-            foreach (var hourBin in new[] { ViewerDataService.QueryStoreSlicerHourBinSql(stacked), ViewerDataService.QueryStoreSlicerHourBinGroupedSql(stacked) })
-            {
-                /* Every interval-table arm is kept, and the rollup is read once, in hourly. */
-                Assert.Equal(arms, Occurrences(hourBin, "FROM query_store_interval_wide"));
-                Assert.Equal(1, Occurrences(hourBin, ViewerDataService.SlicerHourlyFromAnchor));
-            }
+            /* Every interval-table arm is kept, and the rollup is read once, in hourly. */
+            var hourBin = ViewerDataService.QueryStoreSlicerHourBinSql(stacked);
+            Assert.Equal(arms, Occurrences(hourBin, "FROM query_store_interval_wide"));
+            Assert.Equal(1, Occurrences(hourBin, ViewerDataService.SlicerHourlyFromAnchor));
 
             Assert.True(1 == Occurrences(stacked, ViewerDataService.SlicerHourlyFromAnchor), $"{form}: the rollup arm's anchor is not found once");
             Assert.Equal(arms, Occurrences(stacked, "FROM query_store_interval_wide"));
