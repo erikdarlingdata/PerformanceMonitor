@@ -837,7 +837,7 @@ public sealed class DarlingMcpHostService : BackgroundService
 
                 frontDoor = new DarlingFrontDoorRouter(
                     frontDoorDirectory, frontDoorPeers, config.FrontDoor.EffectivePeerTimeout(), _logger);
-                postgres = NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc("Host=front-door.invalid"));
+                postgres = PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc("Host=front-door.invalid"));
                 _appDataSource = postgres;
             }
             else
