@@ -200,6 +200,9 @@ public partial class DuckDbInitializer : IDisposable
        from inside the code under test (see OnArchiveViewRebuildForTests), not from a thread of its own. */
     internal static bool IsWriteLockHeldForTests => s_dbLock.IsWriteLockHeld;
 
+    /* Test seam (#9994): whether the calling thread holds the read lock, read from inside the code under test as the one above is. */
+    internal static bool IsReadLockHeldForTests => s_dbLock.IsReadLockHeld;
+
     /* Test seam (#5371): how many threads are parked waiting for a read lock right now. A test that holds the write lock reads it
        to know a read has reached the lock wait, instead of sleeping and hoping the pool started it. */
     internal static int WaitingReadCountForTests => s_dbLock.WaitingReadCount;
@@ -219,6 +222,11 @@ public partial class DuckDbInitializer : IDisposable
        reads its own writers whatever the other initializers in the process are doing. */
     internal int PollingWriterCountForTests => Volatile.Read(ref _pollingWriters);
     internal int ParkedWriterCountForTests => Volatile.Read(ref _parkedWriters);
+
+    /* Test seam (#9994): runs on the budgeted writer's own thread as it becomes a parked writer, after it is counted in
+       ParkedWriterCountForTests and before it waits for the lock. A test waits on what it signals rather than sampling the count,
+       which is above zero only for the length of the tail, a window a starved sampler can miss. Null in the product. */
+    internal Action? WriterParkedForTests { get; set; }
 
     /* Test seam (#8490): this initializer's own readers between asking for the read lock and holding it. Per instance, unlike
        WaitingReadCountForTests, for the same reason as the writer counts above. */
@@ -450,6 +458,7 @@ public partial class DuckDbInitializer : IDisposable
         Interlocked.Increment(ref _parkedWriters);
         try
         {
+            WriterParkedForTests?.Invoke();
             if (!s_dbLock.TryEnterWriteLock(remaining))
             {
                 return null;

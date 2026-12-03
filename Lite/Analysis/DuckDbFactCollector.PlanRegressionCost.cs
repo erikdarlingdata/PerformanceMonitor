@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -579,11 +580,14 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// The longest hold of the store's read lock one batch of databases aims for in a compare's two-window read (#9994). Longer than
     /// <see cref="PlanRegressionHoldTarget"/>, because each batch is a statement of its own and the compare's first call waits for all of
-    /// them. Three seconds, because a budgeted writer that arrives during a batch still gets in: its park tail is 1.25 times the
-    /// longest recent read hold, and a hold counts toward the tail only up to 0.8 of the writer's budget (#9196), 4 s of the 5 s the
-    /// housekeeping writers wait. So a hold up to 3.2 s is outwaited in full.
+    /// them. 1.3 s, so that the largest first hold the read takes whole, <see cref="PlanRegressionOneHoldTolerance"/> times the target
+    /// priced at 1.95 s, ends inside the 4 s a budgeted writer's park tail can follow even when its rows cost twice their price. The tail
+    /// is 1.25 times the longest recent read hold, and a hold counts toward it only up to 0.8 of the writer's budget (#9196), 4 s of the
+    /// 5 s the housekeeping writers wait; a hold past that is outwaited only by a writer that arrives while it runs. Twice the price is
+    /// the slowest lab regime (one DuckDB thread, the lab process sharing its core with a busy loop) with every derived file removed
+    /// and the failures read beside the statement.
     /// </summary>
-    internal static readonly TimeSpan PlanRegressionComparePairHoldTarget = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan PlanRegressionComparePairHoldTarget = TimeSpan.FromMilliseconds(1300);
 
     /// <summary>
     /// How many rows the next batch may read: the rows the last batch read, scaled by how far its hold was from <paramref name="target"/>.
@@ -599,83 +603,186 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     }
 
     /// <summary>
-    /// The fixed cost of one cost statement, in times the database list took in the same hold. At field size on the Windows build box
-    /// (3.6 million rows of 80 databases in 17 derived files, at 2, 4 and 8 threads) the list took 37 to 67 ms and the statement for
-    /// the two smallest databases about 250 ms, 4 to 7 times the list. Eight, so the estimate errs long.
+    /// The fixed cost of one cost statement's hold: the source build and the decode of the columns every statement reads whichever
+    /// databases it keeps. 250 ms, measured on the Windows build box with the statement over the two smallest databases of a lab store.
     /// </summary>
-    internal const double PlanRegressionStatementFixedListTimes = 8;
+    internal static readonly TimeSpan PlanRegressionStatementFixedCost = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
-    /// The cost of the cost statement's rows, in times the database list took to read the same rows. On the same store the statement
-    /// took 12 to 15 times the list per row. Twenty, so the estimate errs long.
+    /// What one row of the window is priced at for the cost statement, in microseconds (#9994). A row costs the lab's build box about a
+    /// quarter of that. The slow-host lab regime (one DuckDB thread, the lab process sharing its core with a busy loop) is the slowest
+    /// host the lab has measured: its rows cost up to 2 microseconds with the derived files in use and up to 2.5 with every one removed,
+    /// once the fixed cost (<see cref="PlanRegressionStatementFixedCost"/>) is taken out. The price is the same on every host because it
+    /// comes from the rows the list returns, not from the list's time, which moves by a factor of several from one run to the next on
+    /// the same store; the target and <see cref="PlanRegressionOneHoldTolerance"/> are chosen so that a read priced at its limit still
+    /// ends inside the 4 s a writer's park tail can follow when its rows cost twice the price, and on a faster host the price errs long
+    /// and a read splits a little early.
     /// </summary>
-    internal const double PlanRegressionStatementRowListTimes = 20;
+    internal const double PlanRegressionStatementRowMicroseconds = 1.25;
 
     /// <summary>
-    /// The lowest statement / list ratio a measurement prices a first batch at (#9994): the lab constants' own total
-    /// (<see cref="PlanRegressionStatementFixedListTimes"/> plus <see cref="PlanRegressionStatementRowListTimes"/>). A server's ratio
-    /// moves with the window as well as the data (13 to 59 on one server), so one cheap window must not price a heavier one below
-    /// what the lab measured. A measurement can only make the estimate longer than the constants, never shorter.
+    /// How far past the target a read that nearly fits is let run in one hold (#9994): 1.5 times the target, 1.95 s for a compare's 1.3 s
+    /// target. A read estimated within it is one statement, because splitting it costs more than the hold does (every statement decodes
+    /// the window's columns again). A hold that runs past the target logs its estimate and its actual time
+    /// (<see cref="DescribeHoldPastTarget"/>).
     /// </summary>
-    internal const double PlanRegressionStatementRatioFloor = PlanRegressionStatementFixedListTimes + PlanRegressionStatementRowListTimes;
+    internal const double PlanRegressionOneHoldTolerance = 1.5;
 
     /// <summary>
-    /// The highest ratio a measurement prices a first batch at (#9994): four times the floor, above every ratio seen in the field (59
-    /// at most). A ratio past it is a hold that stalled on a busy host, and pricing the next read from it would split reads that fit.
-    /// At the ceiling the first batch is already the largest database alone for any list over about 25 ms.
+    /// The time the cost statement is estimated to take over <paramref name="rows"/> source rows: the fixed cost and a cost for every row,
+    /// times <paramref name="priceFactor"/> (<see cref="PlanRegressionHoldPrice"/>: 1 or more, so the estimate is never below the
+    /// row price's).
     /// </summary>
-    internal const double PlanRegressionStatementRatioCeiling = 4 * PlanRegressionStatementRatioFloor;
-
-    /// <summary>
-    /// The statement / list ratio a first batch is priced at: <paramref name="measured"/>, the store's own last measurement for the
-    /// server, held between <see cref="PlanRegressionStatementRatioFloor"/> and <see cref="PlanRegressionStatementRatioCeiling"/>, or
-    /// the floor (the lab constants) when the server has none.
-    /// </summary>
-    internal static double StatementRatioUsed(double? measured) =>
-        measured is { } m && double.IsFinite(m)
-            ? Math.Clamp(m, PlanRegressionStatementRatioFloor, PlanRegressionStatementRatioCeiling)
-            : PlanRegressionStatementRatioFloor;
-
-    /// <summary>
-    /// The statement / list ratio a first batch's statement showed, as it would read for every listed row: the fixed cost is the lab's
-    /// (it does not move with the data), and the rest of the statement's time is scaled from the <paramref name="rowsRead"/> the
-    /// statement read to <paramref name="listedRows"/>. A statement that took less than the fixed cost has no row cost to scale, so it
-    /// shows the fixed cost alone. Null when the list was too quick to time or no row was read.
-    /// </summary>
-    internal static double? MeasuredStatementRatio(TimeSpan statement, TimeSpan listTime, long rowsRead, long listedRows)
+    internal static TimeSpan EstimatedStatement(long rows, double priceFactor = 1.0)
     {
-        if (listTime <= TimeSpan.Zero || rowsRead <= 0 || listedRows <= 0) return null;
-        var rowListTimes = Math.Max(0, statement.TotalSeconds / listTime.TotalSeconds - PlanRegressionStatementFixedListTimes);
-        var ratio = PlanRegressionStatementFixedListTimes + rowListTimes * ((double)listedRows / Math.Min(rowsRead, listedRows));
-        return double.IsFinite(ratio) ? ratio : null;
+        var micros = (PlanRegressionStatementFixedCost.TotalMicroseconds + Math.Max(0, rows) * PlanRegressionStatementRowMicroseconds) * Math.Max(1.0, priceFactor);
+        return micros >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(micros);
     }
 
     /// <summary>
-    /// How many rows the first batch may read when it runs under the hold that listed the databases (#9994): the rows whose statement
-    /// is expected to end inside <paramref name="target"/>, counted from the start of the hold. Nothing has been read at a known rate
-    /// yet, so the statement's time is estimated from the list's: a fixed <see cref="PlanRegressionStatementFixedListTimes"/> list
-    /// times, plus the rest of <see cref="StatementRatioUsed"/> list times for all the <paramref name="listedRows"/>. The lab's
-    /// constants are above what the lab measured, so the batch is smaller than it could be, never larger. The store's own ratio
-    /// (<paramref name="statementListRatio"/>, the last first batch's measured statement / list ratio for the server) replaces the
-    /// lab's rest when it has one, because the ratio follows the data's key uniqueness and a list is a cheap scan that does not.
-    /// Zero when even the fixed cost does not fit: the batch is then the largest database alone.
+    /// Whether a read of <paramref name="rows"/> source rows, started after the hold had run for <paramref name="heldSoFar"/>, is
+    /// expected to end within <see cref="PlanRegressionOneHoldTolerance"/> times <paramref name="target"/>: every database goes into
+    /// the first hold, as one statement. The estimate is scaled by <paramref name="priceFactor"/>.
     /// </summary>
-    internal static long FirstBatchRows(long listedRows, TimeSpan listTime, TimeSpan heldSoFar, TimeSpan target, double? statementListRatio = null)
+    internal static bool FitsOneHold(long rows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0) =>
+        heldSoFar + EstimatedStatement(rows, priceFactor) <= target * PlanRegressionOneHoldTolerance;
+
+    /// <summary>
+    /// How many rows the first batch may read when it runs under the hold that listed the databases (#9994). Every listed row when the
+    /// whole read <see cref="FitsOneHold"/>. Otherwise the rows whose statement, scaled by <paramref name="priceFactor"/>, is expected
+    /// to end inside <paramref name="target"/>, counted from the start of the hold. Zero when even the fixed cost does not fit. The
+    /// batch takes the databases that fit these rows and skips the rest, or the smallest database alone when none fits
+    /// (<see cref="TakeBatch"/>).
+    /// </summary>
+    internal static long FirstBatchRows(long listedRows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0)
     {
-        if (listTime <= TimeSpan.Zero) return long.MaxValue;
-        var listTimes = (target - heldSoFar).TotalSeconds / listTime.TotalSeconds - PlanRegressionStatementFixedListTimes;
-        if (!(listTimes > 0)) return 0;
-        var rows = listedRows * (listTimes / (StatementRatioUsed(statementListRatio) - PlanRegressionStatementFixedListTimes));
+        if (FitsOneHold(listedRows, heldSoFar, target, priceFactor)) return long.MaxValue;
+        var room = (target - heldSoFar).TotalMicroseconds / Math.Max(1.0, priceFactor) - PlanRegressionStatementFixedCost.TotalMicroseconds;
+        if (!(room > 0)) return 0;
+        var rows = room / PlanRegressionStatementRowMicroseconds;
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
     }
 
-    /// <summary>The time <see cref="FirstBatchRows"/> expects a statement over <paramref name="batchRows"/> of <paramref name="listedRows"/> to take.</summary>
-    internal static TimeSpan EstimatedFirstStatement(long batchRows, long listedRows, TimeSpan listTime, double? statementListRatio)
+    /// <summary>
+    /// Whether what is left of a read after its first hold goes in one final hold (#9994): its rows are within
+    /// <see cref="PlanRegressionOneHoldTolerance"/> times what <paramref name="budget"/> says one target can read. Without it a
+    /// remainder a little over the budget is a hold for each database, and every one of them decodes the window's columns again.
+    /// </summary>
+    internal static bool RemainderFitsOneHold(long remainderRows, long budget) =>
+        budget >= long.MaxValue || remainderRows <= budget * PlanRegressionOneHoldTolerance;
+
+    /// <summary>
+    /// Whether no database of <paramref name="pending"/> (largest first) fits <paramref name="budget"/> alone: the smallest holds more
+    /// rows than the budget allows. A batch is then one database whose hold is priced past its target.
+    /// </summary>
+    internal static bool NoDatabaseFits(List<PlanRegressionDatabase> pending, long budget) => pending.Count > 0 && pending[^1].Rows > budget;
+
+    /// <summary>
+    /// Takes the next batch off <paramref name="pending"/> (largest database first): databases while their rows fit
+    /// <paramref name="budget"/>, and always at least one. With <paramref name="foldRemainder"/> every database that is left when they
+    /// all <see cref="RemainderFitsOneHold"/>, so what is left of a read that split is one final hold. With
+    /// <paramref name="onlyWhatFits"/>, the compare's priced first batch (<see cref="FirstBatchRows"/>), the batch takes, largest first,
+    /// every database whose rows still fit the budget and skips each one that does not, so a database larger than the budget is left
+    /// for the holds after it. When none fits (<see cref="NoDatabaseFits"/>), the batch is the smallest database alone: a database is
+    /// never split, so it is the least the hold can read, where the largest would hold the lock for as long as its rows take.
+    /// </summary>
+    internal static (List<string> Databases, long Rows) TakeBatch(
+        List<PlanRegressionDatabase> pending, long budget, bool foldRemainder, bool onlyWhatFits = false)
     {
-        var share = listedRows > 0 ? Math.Min(1.0, (double)batchRows / listedRows) : 1.0;
-        var listTimes = PlanRegressionStatementFixedListTimes + (StatementRatioUsed(statementListRatio) - PlanRegressionStatementFixedListTimes) * share;
-        return listTime * listTimes;
+        if (onlyWhatFits)
+        {
+            if (NoDatabaseFits(pending, budget))
+            {
+                var smallest = pending[^1];
+                pending.RemoveAt(pending.Count - 1);
+                return ([smallest.Name], smallest.Rows);
+            }
+
+            var fits = new List<string>();
+            long fitRows = 0;
+            for (var i = 0; i < pending.Count;)
+            {
+                if (pending[i].Rows <= budget - fitRows)
+                {
+                    fits.Add(pending[i].Name);
+                    fitRows += pending[i].Rows;
+                    pending.RemoveAt(i);
+                }
+                else
+                {
+                    i++;
+                }
+            }
+
+            return (fits, fitRows);
+        }
+
+        var batch = new List<string>();
+        long batchRows = 0;
+        var everything = foldRemainder && RemainderFitsOneHold(pending.Sum(d => d.Rows), budget);
+        do
+        {
+            batch.Add(pending[0].Name);
+            batchRows += pending[0].Rows;
+            pending.RemoveAt(0);
+        }
+        while (pending.Count > 0 && (everything || batchRows + pending[0].Rows <= budget));
+        return (batch, batchRows);
     }
+
+    /// <summary>
+    /// The log line for a hold of the two-window read that ran past its target (#9994): the rows it read, the time it was estimated to
+    /// take and the time it took, so the writers' park tail and a trip of the housekeeping guard can be read against the estimate.
+    /// A price scaled by <paramref name="priceFactor"/> above 1 (<see cref="PlanRegressionHoldPrice"/>) says so at the end of the line.
+    /// </summary>
+    internal static string DescribeHoldPastTarget(
+        string serverName, int serverId, int hold, long rows, TimeSpan estimated, TimeSpan actual, TimeSpan target, double priceFactor = 1.0)
+    {
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        var scaled = priceFactor > 1.0 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", price factor {priceFactor:0.00}") : "";
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"Plan regression cost read hold {hold} for {serverName} (server {serverId}) ran past its target of {Ms(target)} ms: {rows} source rows, estimated {Ms(estimated)} ms, actual {Ms(actual)} ms{scaled}");
+    }
+
+    private static readonly AsyncLocal<List<string>?> s_holdLines = new();
+    private static readonly AsyncLocal<List<bool>?> s_holdLinesUnderReadLock = new();
+
+    /// <summary>A test seam, per async flow: collects the lines <see cref="DescribeHoldPastTarget"/> wrote on this flow from here on.</summary>
+    internal static List<string> CaptureHoldLinesForTests()
+    {
+        var lines = new List<string>();
+        s_holdLines.Value = lines;
+        return lines;
+    }
+
+    /// <summary>
+    /// The same capture, and for each line written whether the writing thread held the store's read lock at that moment, in
+    /// <paramref name="underReadLock"/>: a line is written with no read lock held.
+    /// </summary>
+    internal static List<string> CaptureHoldLinesForTests(List<bool> underReadLock)
+    {
+        s_holdLinesUnderReadLock.Value = underReadLock;
+        return CaptureHoldLinesForTests();
+    }
+
+    private static readonly AsyncLocal<TimeSpan?> s_firstHeldBefore = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time a compare read's first hold counts as already spent when its statement starts, in place of
+    /// the time it has spent, so a test can say how much of the target a read's first hold has left without timing anything. Null
+    /// for the time the hold has spent, as in production.
+    /// </summary>
+    internal static void SetFirstHoldSpentForTests(TimeSpan? spent) => s_firstHeldBefore.Value = spent;
+
+    private static readonly AsyncLocal<TimeSpan?> s_holdActual = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time every hold of a compare read counts as having run when it is reported to the store's price
+    /// and to the overrun log, in place of the time it ran, so a test can say that a hold ended past its target, and with
+    /// <see cref="SetFirstHoldSpentForTests"/> how long its statement took, without timing anything. Null for the time the hold ran, as in
+    /// production.
+    /// </summary>
+    internal static void SetHoldActualForTests(TimeSpan? actual) => s_holdActual.Value = actual;
 
     internal static IOrderedEnumerable<T> InRankOrder<T>(IEnumerable<T> rows, Func<T, PlanRegressionRankKey> key) =>
         rows.OrderByDescending(r => key(r).LostCpu)
@@ -717,19 +824,22 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <para>
     /// With <paramref name="firstBatchInListHold"/> (#9994) the list and the first batch share one hold, one read transaction and one
     /// source, built for the windows the statement filters on: a row the statement can return is a row of that source inside
-    /// <paramref name="window"/>, so the list names its database. The first batch takes databases, largest first, while their rows fit
-    /// <see cref="FirstBatchRows"/>, and always at least one. When it takes every listed database and <paramref name="onlyDatabases"/>
-    /// is null, it is one statement with no database predicate, and the read is that statement under one hold. A read that does not
-    /// fit goes on in batches, each under a hold of its own with a source of its own, sized by <see cref="NextBatchRows"/> from the
-    /// whole hold before it. The first batch is priced from the statement / list ratio <paramref name="keep"/> holds for the server
-    /// when it holds one (<see cref="FirstBatchRows"/>), and the first statement's own ratio is kept for the next read.
+    /// <paramref name="window"/>, so the list names its database. The first hold is priced from the rows the list returns and a cost
+    /// for each row (<see cref="EstimatedStatement"/>), not from the list's time: every database goes into it, as one statement with no
+    /// database predicate, when the read is expected to end within <see cref="PlanRegressionOneHoldTolerance"/> times the target
+    /// (<see cref="FitsOneHold"/>). A read that does not fit takes, largest first, every database whose rows still fit
+    /// <see cref="FirstBatchRows"/> and skips each one that does not, or the smallest database alone when none fits. What is
+    /// left goes in one final hold when its rows are within that
+    /// tolerance of what the first hold's rate says one target reads (<see cref="RemainderFitsOneHold"/>), and otherwise in batches,
+    /// each under a hold of its own with a source of its own, sized by <see cref="NextBatchRows"/> from the whole hold before it. A
+    /// hold that runs past the target logs its estimate and its actual time (<see cref="DescribeHoldPastTarget"/>).
     /// </para>
     /// </summary>
     internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
         Func<DuckDBConnection, IReadOnlyList<string>?, QueryStoreReducedSource?, Task<List<T>>> readOne, Action? betweenReads, ISet<string>? onlyDatabases,
         TimeSpan? holdTarget, PlanRegressionCostWindow? window, IReadOnlyList<QueryStoreReducedSource.Window>? reducedWindows,
-        bool firstBatchInListHold = false, PlanRegressionCostKeep? keep = null)
+        bool firstBatchInListHold = false)
     {
         var time = default(PlanRegressionStatementTime);
         var rows = new List<T>();
@@ -739,11 +849,14 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var budget = 0L;
         var first = true;
         var listedRows = 0L;
-        var firstList = TimeSpan.Zero;
-        var firstRatio = PlanRegressionStatementRatioFloor;
-        var firstMeasured = false;
         var firstEstimatedHold = TimeSpan.Zero;
+        var firstHeldBefore = TimeSpan.Zero;
+        var firstPriceFactor = 1.0;
         var firstPriced = false;
+        var firstNoRoom = false;
+        var holds = 0;
+        var holdPrice = firstBatchInListHold ? PlanRegressionHoldPrice.For(duckDb) : null;
+        var overrunLines = new List<string>();
 
         void Listed(List<PlanRegressionDatabase> databases)
         {
@@ -759,16 +872,43 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         (List<string>? Databases, long Rows) NextBatch()
         {
             if (!readBatches) return (null, 0);
-            var batch = new List<string>();
-            long batchRows = 0;
-            do
+            /* #9994: what is left of a compare's read goes in one final hold when it nearly fits the budget, and the compare's priced
+               first batch takes only the databases that fit, or the smallest alone when none does. */
+            return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first, onlyWhatFits: firstBatchInListHold && first);
+        }
+
+        /* #9994: a hold of a compare's read that ran past its target says so, with the time it was estimated to take, in a line that
+           WriteHoldLines writes once the hold's read lock is let go, so the log sink never runs under the lock. The hold's statement time
+           against the time the row price gives it, whatever factor the hold was priced with, goes to the store's price: a hold past its
+           target times the tolerance (an overrun) that ran slower than its price raises the factor when the first hold before it overran
+           too, and any other first hold moves it back toward 1. A first hold with no room for any database (noRoom) reads the smallest
+           alone, so its time says nothing of the read's rows and it only ages the price. A later hold of the call is sized from the first
+           hold's measured rate and teaches the price nothing: the price counts first holds only. A hold takes at least one database, so a
+           later hold whose largest database alone is past what that rate allows runs past its target, as the hold after a first hold
+           with no room does. */
+        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold, bool noRoom)
+        {
+            holds++;
+            if (!firstBatchInListHold) return;
+            actual = s_holdActual.Value ?? actual;
+            var pastTarget = actual > target;
+            /* A hold whose read faults or is cancelled throws before it is reported: it carries no time, so it neither raises the factor
+               nor ends the run of overruns. */
+            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target), firstHold, noRoom);
+            if (!pastTarget) return;
+            overrunLines.Add(DescribeHoldPastTarget(
+                context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
+        }
+
+        void WriteHoldLines()
+        {
+            foreach (var line in overrunLines)
             {
-                batch.Add(pending[0].Name);
-                batchRows += pending[0].Rows;
-                pending.RemoveAt(0);
+                AppLogger.Info("DuckDbFactCollector", line);
+                s_holdLines.Value?.Add(line);
+                s_holdLinesUnderReadLock.Value?.Add(DuckDbInitializer.IsReadLockHeldForTests);
             }
-            while (pending.Count > 0 && batchRows + pending[0].Rows <= budget);
-            return (batch, batchRows);
+            overrunLines.Clear();
         }
 
         {
@@ -781,6 +921,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
             var statementFrom = Stopwatch.GetTimestamp();
             var firstBatchRows = 0L;
+            var firstCovered = 0L;
             if (reducedWindows is null)
             {
                 Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window));
@@ -798,37 +939,40 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                     connection, duckDb, plan, context.ServerId, reducedWindows,
                     async source =>
                     {
-                        var listFrom = Stopwatch.GetTimestamp();
                         Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
-                        firstList = Stopwatch.GetElapsedTime(listFrom);
-                        var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
-                        double? remembered = keep is not null && keep.TryGetStatementRatio(context.ServerId, out var kept) ? kept : null;
+                        /* The statement reads Regular runs only, as the list does: a list with no database is a window with no row the
+                           statement could return, so no statement runs (the failures read beside it reads non-Regular rows, and has its own). */
+                        if (listedRows == 0) return new List<T>();
+                        var heldBefore = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
                         firstPriced = true;
-                        firstMeasured = remembered is not null;
-                        firstRatio = StatementRatioUsed(remembered);
-                        budget = FirstBatchRows(listedRows, firstList, heldBefore, target, remembered);
+                        /* The row price scaled by what the store's earlier holds taught it: 1 until a hold ran past its target. */
+                        firstPriceFactor = holdPrice!.Factor;
+                        firstHeldBefore = heldBefore;
+                        budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
+                        firstNoRoom = readBatches && NoDatabaseFits(pending, budget);
                         var (batch, batchRows) = NextBatch();
                         firstBatchRows = batchRows;
                         /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
                         if (pending.Count == 0 && onlyDatabases is null) batch = null;
                         var covered = batch is null ? listedRows : batchRows;
-                        firstEstimatedHold = heldBefore + EstimatedFirstStatement(covered, listedRows, firstList, remembered);
-
-                        var statementStarted = Stopwatch.GetTimestamp();
-                        var read = await readOne(connection, batch, source);
-                        /* The next read for this server prices its first batch from what this statement cost against the list. */
-                        if (MeasuredStatementRatio(Stopwatch.GetElapsedTime(statementStarted), firstList, covered, listedRows) is { } measured)
-                            keep?.RememberStatementRatio(context.ServerId, measured);
-                        return read;
+                        firstEstimatedHold = heldBefore + EstimatedStatement(covered, firstPriceFactor);
+                        firstCovered = covered;
+                        return await readOne(connection, batch, source);
                     },
                     context.CancellationToken));
                 first = false;
             }
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
             time.Held = Stopwatch.GetElapsedTime(heldFrom);
-            if (firstPriced) time.FirstBatch = new FirstBatchPricing(firstList, firstRatio, firstMeasured, firstEstimatedHold, time.Held);
+            if (firstPriced)
+            {
+                time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
+                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom);
+            }
             if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
         }
+
+        WriteHoldLines();
 
         while (first || pending.Count > 0)
         {
@@ -839,22 +983,37 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             if (!first) betweenReads?.Invoke();
             first = false;
 
-            var waitStarted = Stopwatch.GetTimestamp();
-            using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
-            var heldFrom = Stopwatch.GetTimestamp();
-            time.Wait += Stopwatch.GetElapsedTime(waitStarted, heldFrom);
-            using var connection = duckDb.CreateConnection();
-            await connection.OpenAsync(context.CancellationToken);
+            {
+                var waitStarted = Stopwatch.GetTimestamp();
+                using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
+                var heldFrom = Stopwatch.GetTimestamp();
+                time.Wait += Stopwatch.GetElapsedTime(waitStarted, heldFrom);
+                using var connection = duckDb.CreateConnection();
+                await connection.OpenAsync(context.CancellationToken);
 
-            var statementFrom = Stopwatch.GetTimestamp();
-            rows.AddRange(reducedWindows is null
-                ? await readOne(connection, batch, null)
-                : await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows, source => readOne(connection, batch, source), context.CancellationToken));
-            time.Statement += Stopwatch.GetElapsedTime(statementFrom);
-            var held = Stopwatch.GetElapsedTime(heldFrom);
-            if (held > time.Held) time.Held = held;
-            budget = NextBatchRows(batchRows, held, target);
+                var statementFrom = Stopwatch.GetTimestamp();
+                /* What the hold has spent when its statement starts: the connection open and, for a reduced read, the source build. The
+                   estimate adds it to the statement's, so the estimate and the actual measure the same span, from the lock to the end of the
+                   statement, as the first hold's do. */
+                var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                rows.AddRange(reducedWindows is null
+                    ? await readOne(connection, batch, null)
+                    : await QueryStoreReducedSource.RunAsync(
+                        connection, duckDb, plan, context.ServerId, reducedWindows,
+                        source =>
+                        {
+                            heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                            return readOne(connection, batch, source);
+                        },
+                        context.CancellationToken));
+                time.Statement += Stopwatch.GetElapsedTime(statementFrom);
+                var held = Stopwatch.GetElapsedTime(heldFrom);
+                if (held > time.Held) time.Held = held;
+                ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
+                budget = NextBatchRows(batchRows, held, target);
+            }
+
+            WriteHoldLines();
         }
 
         return (rows, time);
@@ -969,24 +1128,191 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// or when the two cannot share a statement: different servers, different secondary-replica scopes (a failover between the windows),
     /// or one window. A read that fails is reported and returns false: each fact pass then runs its own statement.
     /// </summary>
-    internal async Task<bool> ReadPlanRegressionCostForBothAsync(AnalysisContext first, AnalysisContext second)
+    internal async Task<bool> ReadPlanRegressionCostForBothAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap = null)
     {
         try
         {
+            return await ReadPlanRegressionCostForBothCoreAsync(first, second, overlap);
+        }
+        finally
+        {
+            /* A read that ends before it has read the failures leaves each window to read its own. */
+            overlap?.NoFailuresRead();
+        }
+    }
+
+    /// <summary>
+    /// #9994: the failures of both windows of a compare, read in one scan on a connection and a hold of the read lock of their own, at
+    /// the same time as the cost read (as each window's own read would run beside it, but one read and one lock instead of two). The
+    /// rows go to <paramref name="overlap"/> as soon as they are read, and it hands each window its own. A read that fails is reported
+    /// and leaves each window to read its own, which it does once the cost read has let go of its last hold (the call that ran the cost
+    /// read tells <paramref name="overlap"/> then): the failed read's own hold has ended, so the cost read's holds and the two windows'
+    /// own reads are never open together. Returns the time the read took.
+    /// </summary>
+    private async Task<TimeSpan> ReadPlanRegressionFailuresBesideAsync(AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, CompareOverlap overlap)
+    {
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            BeforePlanRegressionFailuresPairHoldForTests?.Invoke();
+            using var readLock = _duckDb.AcquireReadLock(first.CancellationToken);
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(first.CancellationToken);
+            InPlanRegressionFailuresPairHoldForTests?.Invoke();
+            var (firstRows, secondRows) = await ReadPlanRegressionFailuresForBothAsync(connection, first, second, plan);
+            Interlocked.Increment(ref _planRegressionFailurePairReads);
+            overlap.FailuresRead(firstRows, secondRows);
+        }
+        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))
+        {
+            /* record: false logs the failure without marking the family unread: each window's own read still runs, and the windows are
+               told so when the cost read ends, not now: their own reads would otherwise open beside the cost read's hold. */
+            ReportCollectionFailure(ex, first, record: false);
+        }
+        finally
+        {
+            AfterPlanRegressionFailuresPairReadForTests?.Invoke();
+        }
+
+        return Stopwatch.GetElapsedTime(started);
+    }
+
+    /// <summary>
+    /// A test seam: runs when a compare's one read of both windows' failures has ended, whatever it ended with, holding no store lock
+    /// (#9994), so a test can look at what the compare has told its windows by then. Null in production.
+    /// </summary>
+    internal Action? AfterPlanRegressionFailuresPairReadForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: whether <paramref name="context"/>'s compare has told its windows what became of the failures read beside its cost
+    /// read, rows or a decision to read their own (#9994). False for a pass that is not part of a compare.
+    /// </summary>
+    internal bool CompareFailuresDecidedForTests(AnalysisContext context) =>
+        _compareOverlaps.TryGetValue(context, out var overlap) && overlap.Failures.IsCompleted;
+
+    /// <summary>
+    /// A test seam: runs inside the hold of the read lock of a compare's one read of both windows' failures, before its statement
+    /// (#9994), so a test can keep that hold open while the cost read's hold is open too. Null in production.
+    /// </summary>
+    internal Action? InPlanRegressionFailuresPairHoldForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: runs in a compare's two-window cost read once both windows' rows are in the keep, holding no store lock (#9994), so
+    /// a test can let a read that waits for the kept rows go on without polling the keep. Null in production.
+    /// </summary>
+    internal Action? AfterComparePairCostKeptForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: runs inside the hold of the read lock of a window's own failures read (#9994), before its statement, so a test can
+    /// keep that hold open and see which other holds are open at the same time. Null in production.
+    /// </summary>
+    internal Action? InPlanRegressionFailuresOwnHoldForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: whether the gate of this store's compare cost reads is free now (#9994): no compare holds it, and none has left it
+    /// taken. True for a store that never made a compare read.
+    /// </summary>
+    internal bool ComparePairReadGateIsFreeForTests => !s_pairReadGates.TryGetValue(_duckDb, out var gate) || gate.CurrentCount == 1;
+
+    /// <summary>
+    /// A test seam: runs in a compare's one read of both windows' failures before it asks for the read lock (#9994), holding none, so
+    /// a test can let the cost read end first. A read that holds the lock while it waits for a read that still needs it is a cycle
+    /// as soon as a writer from another test class queues between them, and the lock is one for the whole process. Null in production.
+    /// </summary>
+    internal Action? BeforePlanRegressionFailuresPairHoldForTests { get; set; }
+
+    /// <summary>
+    /// One gate for each store's compare cost reads: a compare's read of both windows (its cost holds and the failures read beside them)
+    /// holds it from before the failures read starts to after the last hold is let go, so a second compare at the same time waits
+    /// instead of opening its own holds beside the first's. The most holds one compare's read has open is two, and two compares at
+    /// once keep to that. Keyed by the store's initializer, which is one for the app, so a test's own store has a gate of its own.
+    /// </summary>
+    private static readonly ConditionalWeakTable<DuckDbInitializer, SemaphoreSlim> s_pairReadGates = new();
+
+    /// <summary>
+    /// A test seam: runs when a compare's read of both windows finds the store's gate taken, before it waits for it, holding no store
+    /// lock (#9994). Null in production.
+    /// </summary>
+    internal Action? ComparePairReadWaitsForGateForTests { get; set; }
+
+    /// <summary>
+    /// The steps a compare's read of both windows passes before its cost statement is in flight (#9994), in the order it passes them.
+    /// </summary>
+    internal enum ComparePairReadStep
+    {
+        Started,
+        WindowsResolved,
+        KeepChecked,
+        ArchiveReadStarted,
+        ArchiveReadEnded,
+        GateAsked,
+        GateTaken,
+    }
+
+    /// <summary>
+    /// A test seam: runs as a compare's read of both windows reaches each of its <see cref="ComparePairReadStep"/>s, holding no store
+    /// lock (#9994), so a test that waits for the read can say which step it last reached. Null in production.
+    /// </summary>
+    internal Action<ComparePairReadStep>? ComparePairReadStepReachedForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: how many compares hold the gate of this store's compare cost reads now (#9994), one while a compare holds it or has
+    /// left it taken, else none.
+    /// </summary>
+    internal int ComparePairReadGateHoldersForTests => s_pairReadGates.TryGetValue(_duckDb, out var gate) ? 1 - gate.CurrentCount : 0;
+
+    private async Task<bool> ReadPlanRegressionCostForBothCoreAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap)
+    {
+        Task<TimeSpan>? failuresRead = null;
+        SemaphoreSlim? gate = null;
+        var gateTaken = false;
+        try
+        {
             var readStarted = Stopwatch.GetTimestamp();
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.Started);
             var firstScan = await ResolvePlanRegressionCostWindowAsync(first);
             var secondScan = await ResolvePlanRegressionCostWindowAsync(second);
             var firstKey = CostKeepKey(first, firstScan);
             var secondKey = CostKeepKey(second, secondScan);
             if (first.ServerId != second.ServerId || firstKey.Secondaries != secondKey.Secondaries || firstKey == secondKey) return false;
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.WindowsResolved);
 
             var keep = CostKeep;
             if (keep.Holds(firstKey) || keep.Holds(secondKey)) return false;
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.KeepChecked);
 
             var both = new PlanRegressionCostWindow(
                 firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
                 firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadStarted);
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadEnded);
+
+            /* One compare's read at a time on the store, with no store lock held while it waits; the call's token ends the wait. */
+            gate = s_pairReadGates.GetValue(_duckDb, static _ => new SemaphoreSlim(1, 1));
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.GateAsked);
+            if (!gate.Wait(0))
+            {
+                ComparePairReadWaitsForGateForTests?.Invoke();
+                await gate.WaitAsync(first.CancellationToken);
+            }
+
+            gateTaken = true;
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.GateTaken);
+
+            /* A compare that waited for the gate may find the call ahead of it has stored one of its windows: the keep is checked again
+               here, and the read then returns as the keep-hit path does, with no statement. The gate is let go in the finally. */
+            if (keep.Holds(secondKey) || keep.Holds(firstKey)) return false;
+
+            /* The failures read starts on a thread of its own, before the cost read asks for the lock, and ends when its one statement does. */
+            if (overlap is { } handOver)
+            {
+                failuresRead = Task.Run(() => ReadPlanRegressionFailuresBesideAsync(first, second, plan, handOver));
+                /* A call that ends under a fired token does not wait for the read, which ends at its next cancellation point: this marks its
+                   abandonment observed, so it is never an unobserved task exception. */
+                _ = failuresRead.ContinueWith(
+                    static read => read.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             ComparePairReadInFlightForTests?.Invoke();
@@ -999,11 +1325,13 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 },
                 AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
                 [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
-                firstBatchInListHold: true, keep: keep);
+                firstBatchInListHold: true);
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);
+            AfterComparePairCostKeptForTests?.Invoke();
 
+            var failuresTime = failuresRead is null ? TimeSpan.Zero : await failuresRead.WaitAsync(first.CancellationToken);
             var total = Stopwatch.GetElapsedTime(readStarted);
             if (total > ReadLockWaitTally.SlowReadThreshold)
             {
@@ -1011,7 +1339,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 AppLogger.Info("DuckDbFactCollector",
                     string.Create(System.Globalization.CultureInfo.InvariantCulture,
                         $"Plan regression cost read for two windows took {Ms(total)} ms for {first.ServerName} (server {first.ServerId}): one scan, " +
-                        $"statement {Ms(time.Statement)} ms for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
+                        $"{(overlap is null ? "" : "failures read for both windows " + Ms(failuresTime) + " ms, ")}statement {Ms(time.Statement)} ms for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}"));
             }
 
@@ -1023,19 +1351,51 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             ReportCollectionFailure(ex, first, record: false);
             return false;
         }
+        finally
+        {
+            /* No read of this call outlives a call that is not abandoned, a failed cost read included: the failures read has let go of its
+               hold when this returns. A fired token ends the wait at once, and the call ends with that abandonment whatever the cost read
+               ended with: the read does not hold the call up, because its statement is interrupted by the same token (DuckDB.NET aborts a
+               running statement when the token passed to it fires) and its lock wait gives way to it. That read reports every fault but
+               the abandonment of the call's token, so what the wait throws is that abandonment and nothing else. The gate is let go on
+               every exit, once this call's holds are over: a call that is abandoned ends while its failures read may still hold the
+               store until its next cancellation point, and the gate is let go when that read ends, so a second compare's holds never open
+               beside it and the most holds open at once stays at two. */
+            try
+            {
+                if (failuresRead is not null) await failuresRead.WaitAsync(first.CancellationToken);
+            }
+            finally
+            {
+                if (gateTaken)
+                {
+                    if (failuresRead is { IsCompleted: false } holding)
+                    {
+                        _ = holding.ContinueWith(
+                            static (_, taken) => ((SemaphoreSlim)taken!).Release(), gate, CancellationToken.None,
+                            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                    else
+                    {
+                        gate!.Release();
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>
-    /// The log line's account of how the first batch was priced (#9994), so a slow hold can be read without a replica: the database
-    /// list's time, the statement / list ratio the estimate used and where it came from, the estimated hold and the first hold's actual
-    /// time. Empty when the read priced no batch.
+    /// The log line's account of how the first hold was priced (#9994), so a slow hold can be read without a replica: the rows the
+    /// database list returned, the cost for each row the estimate used, the estimated hold and the first hold's actual time. Empty when
+    /// the read priced no hold.
     /// </summary>
     internal static string DescribeFirstBatch(FirstBatchPricing? pricing)
     {
         if (pricing is not { } p) return "";
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        var scaled = p.PriceFactor > 1.0 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" times a price factor of {p.PriceFactor:0.00}") : "";
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $", first batch priced from list {Ms(p.List)} ms at statement / list ratio {p.Ratio:0.0} ({(p.Measured ? "measured by an earlier read" : "lab constants")}): " +
+            $", first hold priced from {p.ListedRows} listed rows at {PlanRegressionStatementRowMicroseconds:0.00} microseconds a row plus {Ms(PlanRegressionStatementFixedCost)} ms{scaled}: " +
             $"estimated hold {Ms(p.EstimatedHold)} ms, actual hold {Ms(p.ActualHold)} ms");
     }
 
@@ -1066,6 +1426,15 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
     /// <summary>A test seam: how many times the cost statement ran for this collector, a read answered from the keep not counted (#9888).</summary>
     internal int PlanRegressionCostStatementRunsForTests => Volatile.Read(ref _planRegressionCostStatementRuns);
+
+    private int _planRegressionFailurePairReads;
+    private int _planRegressionFailureOwnReads;
+
+    /// <summary>A test seam: how many reads of both windows' failures in one scan this collector made (#9994).</summary>
+    internal int PlanRegressionFailurePairReadsForTests => Volatile.Read(ref _planRegressionFailurePairReads);
+
+    /// <summary>A test seam: how many reads of one window's own failures this collector made (#9994).</summary>
+    internal int PlanRegressionFailureOwnReadsForTests => Volatile.Read(ref _planRegressionFailureOwnReads);
 
     /// <summary>The most rows the cost statement returns, and so the most a pass that reads its databases in turn keeps of all of them.</summary>
     internal const int PlanRegressionCandidateLimit = 100;

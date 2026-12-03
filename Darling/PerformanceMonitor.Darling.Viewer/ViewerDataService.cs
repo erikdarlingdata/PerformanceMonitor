@@ -584,7 +584,7 @@ public sealed partial class ViewerDataService : IAsyncDisposable
         /* #4479: the managed derivation already carries ApplicationName (ViewerSettings.BuiltApplicationName,
            set on the builder there, #9436); this is the BYO connection string's turn — set-if-absent, so an
            operator's own ApplicationName on a bring-your-own store wins. */
-        _dataSource = NpgsqlDataSource.Create(
+        _dataSource = PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinSessionTimeZoneUtc(NameStoreConnection(effectiveConnectionString)));
         StoreIsOnThisMachine = StoreHostIsLoopback(connectionString);
         StoreConnectionIdentity = ViewerPasswordKey.StoreIdentityOf(connectionString);

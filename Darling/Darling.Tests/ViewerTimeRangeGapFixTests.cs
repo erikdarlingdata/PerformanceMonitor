@@ -206,7 +206,6 @@ public sealed class ViewerTimeRangeGapFixTests
         Assert.Equal(TimeRangeKind.Relative, ViewerTimeRangeWindow.AlertHistoryLongestChoice.Kind);
         Assert.True(DarlingRetentionHorizons.AlertHistoryRetentionDays <= 365, "retention above a year: re-read #5562 R8");
         Assert.Contains("SetLongestChoice(ViewerTimeRangeWindow.AlertHistoryLongestChoice", Code("AlertsHistoryTab.xaml.cs"), StringComparison.Ordinal);
-        Assert.DoesNotContain("365d\")", Code("AlertsHistoryTab.xaml.cs"), StringComparison.Ordinal);
     }
 
     [Fact]

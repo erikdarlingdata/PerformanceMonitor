@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Common;
@@ -38,7 +39,9 @@ public sealed class ChangeWatchLiveTests
         NpgsqlConnection Connection, NpgsqlDataSource Source, ChangeWatchStore Store, DateTime Now, Func<ChangeWatchPass> NewPass,
         Func<Func<DateTime>, ChangeWatchPass> NewPassAt, Action<DateTime> SetStoreNow,
         /* The string the harness connection opened with; Npgsql leaves the password out of the ConnectionString read back from the connection itself. */
-        string ConnectionString);
+        string ConnectionString,
+        /* A pass on the given clock that logs to the given logger, for a fact that reads what the pass says. */
+        Func<Func<DateTime>, ILogger, ChangeWatchPass> NewPassLogged);
 
     private static DateTime Minute(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, t.Minute, 0, DateTimeKind.Utc);
 
@@ -69,9 +72,10 @@ public sealed class ChangeWatchLiveTests
         /* A new pass over the same store and the same data source holds no state, as a restarted service would. */
         ChangeWatchPass NewPass() => new(source, store, dispatcher.Core, NullLogger.Instance, 30, () => now);
         ChangeWatchPass NewPassAt(Func<DateTime> clock) => new(source, store, dispatcher.Core, NullLogger.Instance, 30, clock);
+        ChangeWatchPass NewPassLogged(Func<DateTime> clock, ILogger logger) => new(source, store, dispatcher.Core, logger, 30, clock);
         /* The store's clock and the passes' clock are one value unless a fact moves the store's: a fact that runs a pass at several times sets it, so a watch is due by the store's clock when it is due by the pass's. */
         void SetStoreNow(DateTime time) => now = time;
-        await body(new Harness(connection, source, store, now, NewPass, NewPassAt, SetStoreNow, storeString), ct);
+        await body(new Harness(connection, source, store, now, NewPass, NewPassAt, SetStoreNow, storeString, NewPassLogged), ct);
     }
 
     internal static async Task SeedAsync(NpgsqlConnection connection, string table, IReadOnlyDictionary<string, object> values, CancellationToken ct)

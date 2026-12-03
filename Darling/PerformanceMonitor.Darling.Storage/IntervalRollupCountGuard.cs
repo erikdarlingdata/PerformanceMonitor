@@ -50,8 +50,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// collector's append-only COPY writes and its whole-row retention; a live pin in the runner change records that dependency
 /// (#4605).</para>
 /// <para>Every instant is bound: <c>$1</c> is the start, inclusive, and <c>$2</c> the end, exclusive, both naive UTC
-/// <c>timestamp</c>; <c>$3</c> is a <c>text[]</c> of server names, or NULL for every server. Both sides take the scope the
-/// panel read takes (<see cref="ServerScopeSql.Predicate"/>, #5525): the <c>server_id</c> of every registry row that carries one of
+/// <c>timestamp</c>; <c>$3</c> is a <c>text[]</c> of server names, or NULL for every server (in the form that takes resolved ids,
+/// <see cref="SqlFor(string, bool, bool, bool)"/>, an <c>int[]</c> of registry ids, or NULL). Both sides take the scope the
+/// panel read takes (<see cref="ServerScopeSql.Predicate"/>, or <see cref="ServerScopeSql.ResolvedPredicate"/> over the ids the read
+/// resolved, #5525, #10279): the <c>server_id</c> of every registry row that carries one of
 /// the names, so a renamed server's hours under its earlier name are proven too, not only the hours stored under its current name.
 /// When the runner found scoped names that the registry does not hold, <see cref="SqlFor"/> adds <c>$4</c>, a <c>text[]</c> of them,
 /// and each side also matches those on the row's stored <c>server_name</c>. The coverage test compares the store-wide <c>counted_since</c> with <c>$1</c>, so a window that
@@ -112,10 +114,24 @@ public static class IntervalRollupCountGuard
     /// truncated) keeps the child's count until the child is rebuilt. Only the parent's retention drops its chunks, after
     /// <see cref="TimescaleSupport.HourlyRetentionInterval"/>, and the guard's window starts inside raw's retention, which is shorter.</para>
     /// </summary>
-    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts)
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts) =>
+        SqlFor(source, withUnregisteredServers, withSampleCounts, byResolvedIds: false);
+
+    /// <summary>
+    /// <see cref="SqlFor(string, bool, bool)"/>, and when <paramref name="byResolvedIds"/> is true <c>$3</c> is an <c>int[]</c> of registry
+    /// <c>server_id</c>s (NULL for every server) instead of a <c>text[]</c> of names, and every scope in the statement is
+    /// <see cref="ServerScopeSql.ResolvedPredicate"/>. The run resolves the names once, in the snapshot's transaction
+    /// (<see cref="ServerScopeSql.ResolveIdsSql"/>), and binds the same array to the guard and to the panel statement it vouches for, so the
+    /// guard counts exactly the rows the read takes. An empty array scopes no registered row, and <c>$4</c> (the unregistered names) still
+    /// matches on the stored name. Nothing else in the statement differs.
+    /// </summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, bool byResolvedIds)
     {
         var tables = Tables(source);
-        var scope = "$3::text[] IS NULL OR " + ServerScopeSql.Predicate(string.Empty, "$3", withUnregisteredServers ? "$4" : null);
+        var unregistered = withUnregisteredServers ? "$4" : null;
+        var scope = byResolvedIds
+            ? "$3::int[] IS NULL OR " + ServerScopeSql.ResolvedPredicate(string.Empty, "$3", unregistered)
+            : "$3::text[] IS NULL OR " + ServerScopeSql.Predicate(string.Empty, "$3", unregistered);
         if (withSampleCounts)
         {
             return $@"

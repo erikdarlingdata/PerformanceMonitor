@@ -2758,7 +2758,7 @@ public sealed class DarlingManagedPostgres
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
             await connection.OpenAsync(cancellationToken);
             await using var before = new NpgsqlCommand("SELECT pg_catalog.pg_conf_load_time()", connection)
             {
@@ -2819,7 +2819,7 @@ FROM (
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var probe = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')", connection)
@@ -3707,7 +3707,7 @@ FROM (
     {
         Func<CancellationToken, Task<IReadOnlyList<FileSettingRow>>> snapshot = async ct =>
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(MigrationSnapshotConnectionString(connectionString)));
             await connection.OpenAsync(ct);
             await using var command = new NpgsqlCommand(ManagedConfFileSettings.SnapshotSql, connection)
@@ -5641,7 +5641,7 @@ FROM (
         var builder = new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" };
         for (var attempt = 1; ; attempt++)
         {
-            var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+            var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
             try
             {
                 await connection.OpenAsync(cancellationToken);
@@ -6994,7 +6994,7 @@ FROM (
                 IReadOnlyList<string>? extras;
                 try
                 {
-                    await using var connection = new NpgsqlConnection(DarlingStoreConnection.WithApplicationName(
+                    await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.WithApplicationName(
                         DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString), ServiceApplicationName));
                     await connection.OpenAsync(cancellationToken);
                     extras = await DarlingManagedRoles.ReadAlertSourceGroupExtrasAsync(connection, cancellationToken);
@@ -7130,7 +7130,7 @@ FROM (
         var exposed = plan.Mode == NetworkMode.Exposed;
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var errors = new NpgsqlCommand(
@@ -7241,7 +7241,7 @@ FROM (
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
             await connection.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand("SHOW listen_addresses", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
             var liveListen = await command.ExecuteScalarAsync(cancellationToken) as string ?? string.Empty;

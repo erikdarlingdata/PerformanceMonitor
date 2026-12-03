@@ -62,12 +62,14 @@ internal sealed class QueryStoreReducedSource
     private readonly IReadOnlyList<string> _rawStraddling;
     private readonly IReadOnlyList<string> _derivedStraddling;
     private readonly IReadOnlyList<DateTime?> _fileLowestFirst;
+    private readonly int _outsideFiles;
 
     private QueryStoreReducedSource(
         IReadOnlyList<Window> windows, bool ready, bool hotOnly, IReadOnlyList<DateTime?> lowestFirst,
         IReadOnlyList<string> derived, IReadOnlyList<string> rawUnmatched, IReadOnlyList<string> rawStraddling,
-        IReadOnlyList<string> derivedStraddling, IReadOnlyList<DateTime?> fileLowestFirst)
+        IReadOnlyList<string> derivedStraddling, IReadOnlyList<DateTime?> fileLowestFirst, int outsideFiles)
     {
+        _outsideFiles = outsideFiles;
         _windows = windows;
         _ready = ready;
         _hotOnly = hotOnly;
@@ -92,13 +94,15 @@ internal sealed class QueryStoreReducedSource
     /// A test seam, per async flow: what the sources built on the flow cost. <see cref="Builds"/> is the sources built,
     /// <see cref="KeyReads"/> the builds that read the keys of the derived files a window may cut through, and
     /// <see cref="DerivedFileReads"/> the reads of every derived file: one for each place a statement reads a source that holds
-    /// derived files.
+    /// derived files, and <see cref="OutsideFilesSkipped"/> the archive files a statement would have read, each counted for each
+    /// statement that reads the source, that lie wholly outside every window and so are not read.
     /// </summary>
     internal sealed class ReadTally
     {
         internal int Builds;
         internal int KeyReads;
         internal int DerivedFileReads;
+        internal int OutsideFilesSkipped;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -187,6 +191,7 @@ internal sealed class QueryStoreReducedSource
         var straddling = new List<string>();
         var derivedStraddling = new List<string>();
         var fileLowest = new DateTime?[windows.Count];
+        var outsideFiles = 0;
         if (!hotOnly)
         {
             var folder = QueryStoreDerivedFiles.FolderFor(duckDb.ArchivePath);
@@ -206,14 +211,19 @@ internal sealed class QueryStoreReducedSource
                 }
             }
 
-            /* Only a derived file whose bounds can hold a straddling key for some window is read key by key: the bounds of every
-               other file show that each of its keys is exact for every window. */
-            var candidates = new List<string>();
+            var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in derived)
             {
-                var bounds = await BoundsAsync(connection, path, cancellationToken);
-                if (windows.Any(w => bounds.MayStraddle(w))) candidates.Add(path);
+                boundsByPath[path] = await BoundsAsync(connection, path, cancellationToken);
             }
+
+            /* A derived file wholly outside every window holds no row that any window's filter passes, and neither does its source: the
+               bounds cover every raw row of every key. Neither is read. */
+            outsideFiles = derived.RemoveAll(path => windows.All(w => boundsByPath[path].AllOut(w)));
+
+            /* Only a derived file whose bounds can hold a straddling key for some window is read key by key: the bounds of every
+               other file show that each of its keys is exact for every window. */
+            var candidates = derived.Where(path => windows.Any(w => boundsByPath[path].MayStraddle(w))).ToList();
 
             if (candidates.Count > 0)
             {
@@ -253,7 +263,7 @@ internal sealed class QueryStoreReducedSource
             }
         }
 
-        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling, fileLowest);
+        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling, fileLowest, outsideFiles);
     }
 
     /// <summary>
@@ -268,13 +278,25 @@ internal sealed class QueryStoreReducedSource
         /// False only when no key inside these bounds can straddle <paramref name="window"/>. A key straddles when it is neither exact in
         /// (<c>min_let &gt;= S AND collection_time &lt;= E</c>) nor exact out (<c>max_let &lt; S OR first_ct &gt; E</c>), so it needs
         /// <c>first_ct &lt;= E</c>, a <c>max_let</c> that is NULL or at least S, and a <c>min_let</c> that is NULL or below S or a
-        /// <c>collection_time</c> after E. Each of those holds for some key only if it holds for the file's bounds.
+        /// <c>collection_time</c> after E. Each of those holds for some key only if it holds for the file's bounds. The start is compared as
+        /// the statement's parameter is, cut to the microsecond (<see cref="Micro"/>): a <c>max_let</c> equal to the cut start passes the
+        /// statement's <c>max_let &lt; S</c> test, so a start with sub-microsecond ticks must not rule that file out.
         /// </summary>
         internal bool MayStraddle(Window window) =>
             MinFirstCt is { } firstCt && firstCt <= window.End
-            && (AnyNullMaxLet || MaxMaxLet >= window.Start)
+            && (AnyNullMaxLet || MaxMaxLet >= Micro(window.Start))
             && (AnyNullMinLet || MinMinLet < window.Start || MaxCollectionTime > window.End);
+
+        /// <summary>True when no row of the file passes <paramref name="window"/>'s filter: every key's newest <c>last_execution_time</c> is before its start, or every row was collected after its end. The end is cut to the microsecond as the start is: for a file's own times (microseconds) the cut changes nothing, and it is kept as a defensive match with how the statement compares both bounds.</summary>
+        internal bool AllOut(Window window) =>
+            (!AnyNullMaxLet && MaxMaxLet is { } maxLet && maxLet < Micro(window.Start)) || (MinFirstCt is { } firstCt && firstCt > Micro(window.End));
     }
+
+    /// <summary>
+    /// <paramref name="at"/> cut to the microsecond, the precision of the file's times and of the window bounds the statement compares them
+    /// with (DuckDB cuts a DateTime parameter to it), so a window bound with 100 ns ticks classifies a file as the statement's own test does.
+    /// </summary>
+    private static DateTime Micro(DateTime at) => new(at.Ticks - at.Ticks % 10, at.Kind);
 
     /* A derived file never changes once written (a new build is a new file, or the same path with a new write time), so its bounds are
        read once per path, length and write time. */
@@ -408,15 +430,29 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
             }
         }
 
+        if (s_tally.Value is { } skipped && _outsideFiles > 0)
+        {
+            Interlocked.Add(ref skipped.OutsideFilesSkipped, _outsideFiles * StatementsOf(sql));
+        }
+
         if (s_tally.Value is { } tally && !_hotOnly && _derived.Count > 0)
         {
-            for (var at = sql.IndexOf(Marker, StringComparison.Ordinal); at >= 0; at = sql.IndexOf(Marker, at + Marker.Length, StringComparison.Ordinal))
-            {
-                Interlocked.Increment(ref tally.DerivedFileReads);
-            }
+            Interlocked.Add(ref tally.DerivedFileReads, StatementsOf(sql));
         }
 
         var source = "(\n" + string.Join("\nUNION ALL BY NAME\n", branches) + "\n)";
         return sql.Replace(Marker, source, StringComparison.Ordinal);
+    }
+
+    /// <summary>How many times <paramref name="sql"/> reads the source: once for each <see cref="Marker"/>.</summary>
+    private static int StatementsOf(string sql)
+    {
+        var count = 0;
+        for (var at = sql.IndexOf(Marker, StringComparison.Ordinal); at >= 0; at = sql.IndexOf(Marker, at + Marker.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 }

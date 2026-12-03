@@ -44,7 +44,7 @@ public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.
         var role = "wuf_" + Guid.NewGuid().ToString("N")[..8];
         var password = "Aa1" + Guid.NewGuid().ToString("N");
 
-        await using var admin = new NpgsqlConnection(target.SuperuserConnectionString);
+        await using var admin = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
         await admin.OpenAsync(ct);
         /* The role first: with the standby set, a default (on) commit of this cluster waits, CREATE ROLE's included. */
         await ExecAsync(admin, $"CREATE ROLE \"{role}\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '{password}'", ct);
@@ -55,7 +55,7 @@ public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.
             await TestWait.UntilAsync(
                 async () =>
                 {
-                    await using var probe = new NpgsqlConnection(target.SuperuserConnectionString);
+                    await using var probe = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
                     await probe.OpenAsync(ct);
                     await using var show = new NpgsqlCommand("SHOW synchronous_standby_names", probe);
                     return (string?)await show.ExecuteScalarAsync(ct) == "absent_standby";
@@ -65,7 +65,7 @@ public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.
                 ct);
 
             var builder = new NpgsqlConnectionStringBuilder(target.ConnectionString(role, password)) { Pooling = true };
-            await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+            await using var source = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateDataSource(builder.ConnectionString);
 
             /* The premise: the same transaction with `on` waits for the absent standby, so it ends only when the command timeout cancels
                it. PostgreSQL answers that cancel by finishing the commit locally with a warning ("canceling wait for synchronous

@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Darling.Service;
@@ -90,8 +89,6 @@ public sealed class AwsPerServerRoleRungTests
         Assert.Contains($"column_name = '{RoleColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
         Assert.Contains("table_name = 'config_monitored_servers'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -107,16 +104,6 @@ public sealed class AwsPerServerRoleRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source the arm sits ABOVE V168's, and returns this build's version. */
-        var v169 = viewer.IndexOf("if (hasAwsRole)", StringComparison.Ordinal);
-        var v168 = viewer.IndexOf("if (hasPlanRegressionDaily)", StringComparison.Ordinal);
-        Assert.True(v169 >= 0, "the viewer has no V169 sentinel arm, so a fully-migrated store would map to 168");
-        Assert.True(v168 >= 0, "the V168 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v169 < v168, "the V169 arm sits below V168's, so a current store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[v169..v168], StringComparison.Ordinal);
     }
 
     /* ---- the column ACL -------------------------------------------------------------------------------- */

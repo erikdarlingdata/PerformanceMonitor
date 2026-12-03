@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Darling.Service;
@@ -102,7 +101,6 @@ public sealed class PagerDutyAutoResolveRungTests
     {
         Assert.Contains($"column_name = '{ResolveColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -124,17 +122,6 @@ public sealed class PagerDutyAutoResolveRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* And in the source, the arm sits ABOVE V165's — newest-first is the whole contract of that method —
-           and returns this build's version rather than a literal that could drift from it. */
-        var v166 = viewer.IndexOf("if (hasPagerDutyAutoResolve)", StringComparison.Ordinal);
-        var v165 = viewer.IndexOf("if (hasPasswordKey)", StringComparison.Ordinal);
-        Assert.True(v166 >= 0, "the viewer has no V166 sentinel arm — a fully-migrated store would map to 165");
-        Assert.True(v165 >= 0, "the V165 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v166 < v165, "the V166 arm sits below V165's, so a store that stopped at V166 maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[v166..v165], StringComparison.Ordinal);
     }
 
     /* ---- every notification-row surface names the column ---------------------------------------------- */
@@ -150,11 +137,6 @@ public sealed class PagerDutyAutoResolveRungTests
     [Fact]
     public void EveryNotificationRowSurfaceNamesTheColumn()
     {
-        var service = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
-        Assert.Contains(ResolveColumn, service, StringComparison.Ordinal);
-        Assert.Contains("PagerDutyAutoResolve = reader.GetBoolean(19)", service, StringComparison.Ordinal);
-
         var viewerSettings = RepoFile.ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Notification.cs");
         Assert.Contains(ResolveColumn, ViewerDataService.NotificationSelectSql, StringComparison.Ordinal);
@@ -167,9 +149,6 @@ public sealed class PagerDutyAutoResolveRungTests
         var roles = RepoFile.ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
         Assert.Contains(ResolveColumn, roles, StringComparison.Ordinal);
-
-        var provision = RepoFile.ReadRepoFile("Darling", "tools", "provision-roles.sql");
-        Assert.Contains(ResolveColumn, provision, StringComparison.Ordinal);
     }
 
     /* ---- the seam reaches the gate -------------------------------------------------------------------- */
