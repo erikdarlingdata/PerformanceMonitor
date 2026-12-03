@@ -354,13 +354,17 @@ public sealed class IoHourlySuccessorReadersTests
     }
 
     [Fact]
-    public void DailySummary_StitchedSuccessorHalf_KeepsTheIntervalHourly_WhenTheIoHourlyStartsAfterTheBoundary()
+    public void DailySummary_StitchedSuccessorHalf_ReadsTheIntervalHourlyBelowTheIoFloor_AndTheIoHourlyFromIt_WhenTheIoHourlyStartsAfterTheBoundary()
     {
+        /* The interval hourly is frozen behind the io hourly, so the successor half reads the interval hourly up to the io hourly's first whole day
+           and the io hourly from it (the hourly three-way stitch). With no io hourly the text keeps the interval hourly alone. */
         var late = DailySummary(QueryCoverage(80, 30, 20), 40);
 
-        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", late, StringComparison.Ordinal);
-        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, late, StringComparison.Ordinal);
-        Assert.Equal(DailySummary(QueryCoverage(80, 30, 20, NoIo), 40), late);
+        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView} WHERE bucket < ", late, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE bucket >= ", late, StringComparison.Ordinal);
+        var noIo = DailySummary(QueryCoverage(80, 30, 20, NoIo), 40);
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", noIo, StringComparison.Ordinal);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, noIo, StringComparison.Ordinal);
     }
 
     /* ─────────────────────────── the heat map rollup ─────────────────────────── */

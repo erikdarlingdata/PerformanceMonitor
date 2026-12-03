@@ -32,6 +32,9 @@ public sealed class IoHourlyJumpStoreStitchLiveTests
     private const int ServerId = -1022619;
     private const string ServerName = "a10226-io-hourly-jump";
 
+    /* The fixed anchor every seeded bucket is placed from, so no run depends on the clock. */
+    private static readonly DateTime D0 = new(2026, 3, 2, 0, 0, 0, DateTimeKind.Unspecified);
+
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
@@ -54,9 +57,9 @@ public sealed class IoHourlyJumpStoreStitchLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
-            /* One clock read: every bucket below is a whole day or hour off this midnight. The legacy hourly holds one hour on each of days 10 to 4 ago, the
-               interval hourly nothing, the io hourly one hour on each of the last 3 days. */
-            var today = LiveClock.Now().Date;
+            /* Every bucket below is a whole day or hour off the fixed anchor D0, so a run that crosses midnight reads the same buckets. The legacy hourly
+               holds one hour on each of days 10 to 4 before D0, the interval hourly nothing, the io hourly one hour on each of the 3 days before D0. */
+            var today = D0;
             await SeedAsync(connection, TimescaleSupport.QueryStatsHourlyView, today, firstDaysAgo: 4, lastDaysAgo: 10, hourOffset: 1, ct);
             await SeedAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, today, firstDaysAgo: 1, lastDaysAgo: 3, hourOffset: 1, ct);
             Assert.Equal(0L, await ScalarAsync(connection, $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", ct));
