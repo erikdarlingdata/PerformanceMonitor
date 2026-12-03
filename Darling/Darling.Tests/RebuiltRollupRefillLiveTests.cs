@@ -1287,7 +1287,8 @@ public sealed class RebuiltRollupRefillLiveTests
     private static int UnknownFreezeWarnings(ListLogger logger, string view)
         => logger.Warnings.Count(w => w.Contains($" {view} ", StringComparison.Ordinal)
             && w.Contains("Unknown", StringComparison.Ordinal) && w.Contains("marker stays", StringComparison.Ordinal)
-            && w.Contains("--backfill-rollups", StringComparison.Ordinal));
+            && w.Contains("Frozen or NotReached", StringComparison.Ordinal) && w.Contains("--backfill-rollups", StringComparison.Ordinal)
+            && !w.Contains("missing-not-zero", StringComparison.Ordinal));
 
     /// <summary>#10335: on a store that froze the legacy Query Store hourly, a sweep that recreates the dropped view while raw holds rows
     /// writes it no marker, and the pass after it runs no slice on it.</summary>
