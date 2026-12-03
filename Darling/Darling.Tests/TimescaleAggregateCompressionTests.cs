@@ -209,7 +209,8 @@ public sealed class TimescaleAggregateCompressionTests
            that matched nothing. */
         /* #5329: the two io hourlies are leaves with a retention policy and a compression target, so two
            more: 14 + 2 = 16. */
-        Assert.Equal(17 - 3 + 2, checkedTiers);
+        /* #10226 froze the query and procedure interval hourlies off HourlyAggregates, so two fewer: 16 - 2 = 14. */
+        Assert.Equal(17 - 3 + 2 - 2, checkedTiers);
     }
 
     /// <summary>
@@ -248,7 +249,8 @@ public sealed class TimescaleAggregateCompressionTests
         var secondsPastHeaviest = (minute - TimescaleSupport.HeaviestRefreshStartMinute) * 60;
         /* #5329: (35 - 17) * 60 = 1,080 s past the heaviest start (1,200 s at :15 before the two io hourlies),
            184 s over the 896 s ceiling (was 304 s). #8053: (34 - 16) * 60, the same 1,080 s. */
-        Assert.Equal(1080, secondsPastHeaviest);
+        /* #10226: (34 - 14) * 60 = 1,200 s past the heaviest start at :14, 304 s over the 896 s ceiling. */
+        Assert.Equal(1200, secondsPastHeaviest);
         Assert.True(
             secondsPastHeaviest > TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds,
             $"the daily band's minute is {secondsPastHeaviest}s past the heaviest refresh's start against a "
@@ -856,7 +858,9 @@ public sealed class TimescaleAggregateCompressionTests
                entirely (EnsureAggregateCompressionAsync never attaches it a policy to drift), so the alter_job
                below would match no row. procedure_stats_interval_hourly, its interval-honest successor, is
                still hourly-tier compressed and stands in as the example. */
-            var view = TimescaleSupport.ProcedureStatsIntervalHourlyView;
+            /* #10226: the procedure interval hourly is frozen too, off AggregateCompressionTargets; its io hourly is
+               hourly-tier compressed and stands in. */
+            var view = TimescaleSupport.ProcedureStatsIoHourlyView;
 
             /* Drift one policy the way an older build would have left it: the raw tier's window and tick, an
                anchor off the band. */

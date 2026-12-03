@@ -119,9 +119,10 @@ public sealed class TimescaleContinuousAggregateTests
     [Fact]
     public void ContinuousAggregatePolicy_IsTheConservativeHourlyShape_Idempotent()
     {
-        var sql = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIntervalHourlyView);
+        /* #10226: the query interval hourly is frozen and carries no refresh policy; its io hourly is the refreshed one. */
+        var sql = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIoHourlyView);
 
-        Assert.Contains("add_continuous_aggregate_policy('collect.query_stats_interval_hourly'", sql, StringComparison.Ordinal);
+        Assert.Contains("add_continuous_aggregate_policy('collect.query_stats_io_hourly'", sql, StringComparison.Ordinal);
         Assert.Contains("end_offset => INTERVAL '1 hour'", sql, StringComparison.Ordinal);
         Assert.Contains("schedule_interval => INTERVAL '1 hour'", sql, StringComparison.Ordinal);
         Assert.Contains("if_not_exists => true", sql, StringComparison.Ordinal);
@@ -201,13 +202,15 @@ public sealed class TimescaleContinuousAggregateTests
            — and the seven baseline aggregates. Twelve of them light; the heaviest is answered by identity. */
         /* #5329 appended the two io hourlies: eight registered hourly rollups, fifteen hourly refreshes, fourteen
            of them light. */
-        Assert.Equal(8, TimescaleSupport.HourlyAggregates.Length);
+        /* #10226 froze the query and procedure interval hourlies: six registered hourly rollups, thirteen hourly
+           refreshes, eleven of them light. */
+        Assert.Equal(6, TimescaleSupport.HourlyAggregates.Length);
         Assert.Equal(7, TimescaleSupport.BaselineAggregates.Length);
         /* #8053: one of the fifteen is built from another hourly (the corrected Query Store hourly, from the
            interval hourly) and takes the hour's tail rather than a light position, so thirteen are light. */
-        Assert.Equal(15, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
+        Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
         Assert.Single(HourlyRefreshLineage.HierarchicalPairs());
-        Assert.Equal(13, TimescaleSupport.LightHourlyRefreshCount);
+        Assert.Equal(11, TimescaleSupport.LightHourlyRefreshCount);
 
         var phases = TimescaleSupport.HourlyRefreshPhaseOrder
             .Select(TimescaleSupport.RefreshPhaseMinutesFor)
@@ -484,10 +487,12 @@ public sealed class TimescaleContinuousAggregateTests
            rollups (query-grain and per-database) and the query_stats baseline — the widest contention group
            on the grid after the legacy trio left the phase grid at LC, every one on its own minute. */
         /* Four since #5329: query_stats_io_hourly joins the two interval-honest rollups and the baseline. */
-        Assert.Equal(4, sourceOf.Count(kv => string.Equals(kv.Value, "query_stats", StringComparison.Ordinal)));
+        /* Three since #10226 froze the query interval hourly: the io hourly, the per-database interval rollup and the baseline. */
+        Assert.Equal(3, sourceOf.Count(kv => string.Equals(kv.Value, "query_stats", StringComparison.Ordinal)));
         /* procedure_stats has ONE consumer since A6: only ProcedureStatsIntervalHourlyView (the legacy left the grid). */
         /* Two since #5329: procedure_stats_io_hourly sits beside it. */
-        Assert.Equal(2, sourceOf.Count(kv => string.Equals(kv.Value, "procedure_stats", StringComparison.Ordinal)));
+        /* One since #10226 froze the procedure interval hourly: procedure_stats_io_hourly alone. */
+        Assert.Equal(1, sourceOf.Count(kv => string.Equals(kv.Value, "procedure_stats", StringComparison.Ordinal)));
         Assert.Equal(2, sourceOf.Count(kv => string.Equals(kv.Value, "query_store_stats", StringComparison.Ordinal)));
 
         var views = new HashSet<string>(definitions.Select(a => a.View), StringComparer.Ordinal);
