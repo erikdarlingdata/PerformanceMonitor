@@ -60,7 +60,7 @@ public partial class DuckDbFactCollector
     {
         string Pair(string text) => pair ? text : "";
         string Overlap(string text) => pair && overlapPass ? text : "";
-        const string order = PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + ", c.database_name, c.query_id, c.replica_role";
+        const string order = PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + ", c.database_name, c.query_id, c.query_hash NULLS LAST, c.replica_role";
         const string intervalKey = "database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time";
         const string multiPlanJoin = @"SEMI JOIN multi_plan AS m
             ON  m.database_name = q.database_name
@@ -147,6 +147,8 @@ WITH multi_plan AS
         w.last_execution_time AS last_execution_time,
         w.is_forced_plan AS is_forced_plan,
         w.force_failure_count AS force_failure_count,
+        -- #10262: the statement's hash, the compare key below.
+        w.query_hash AS query_hash,
         -- #9195: the row's key, carried so the candidates' text is read by it after the gates (`texts` below).
         w.collection_id AS collection_id
     FROM
@@ -200,9 +202,13 @@ plan_agg AS
     -- (database, query_id, plan_id), and a plan can change its content under its id (the plan fetch's hash_stale case). Each hash is then
     -- its own plan, costed on its own executions, where one cost over the plan_id would blend a cheap plan and an expensive one. plan_dedup
     -- sums the rows that share a hash. A NULL hash is a row of its own.
+    -- #10262: the statement's query_hash is in the grain as well, as in Darling's reads and Lite's drill-down. After a renumbering one query_id
+    -- can hold two statements, one per generation, and their plans are plans of two queries, never two plans of one. A NULL query_hash is a
+    -- key of its own: GROUP BY and PARTITION BY put NULLs together, and the compare's join is NULL-safe on it.
     SELECT
         database_name,
         query_id,
+        query_hash,
         plan_id,
         replica_role," + Pair(@"
         win,") + @"
@@ -221,7 +227,7 @@ plan_agg AS
              ELSE SUM(avg_rowcount * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0)
         END AS rows_per_exec
     FROM deduped
-    GROUP BY " + Pair("win, ") + @"database_name, query_id, plan_id, replica_role, query_plan_hash
+    GROUP BY " + Pair("win, ") + @"database_name, query_id, query_hash, plan_id, replica_role, query_plan_hash
 ),
 plan_dedup AS
 (
@@ -230,6 +236,7 @@ plan_dedup AS
     SELECT
         database_name,
         query_id,
+        query_hash,
         replica_role," + Pair(@"
         win,") + @"
         query_plan_hash,
@@ -257,25 +264,26 @@ plan_dedup AS
     FROM
     (
         -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair, and it does not make
-        -- its plan_id shared. plan_hashes is the number of hash groups the plan_id appears in within its query and replica.
+        -- its plan_id shared. plan_hashes is the number of hash groups the plan_id appears in within its query and replica, over every
+        -- statement of the query_id (#10262), as in Darling's reads: a stored plan is one per plan_id, and a renumbered id can stand for both.
         SELECT
             *,
             COUNT(*) OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role, plan_id) AS plan_hashes
         FROM plan_agg
         WHERE query_plan_hash IS NOT NULL
     ) AS hashed
-    GROUP BY " + Pair("win, ") + @"database_name, query_id, replica_role, query_plan_hash
+    GROUP BY " + Pair("win, ") + @"database_name, query_id, query_hash, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ranked AS
 (
     -- Rank WITHIN a replica: a regression means this replica's current plan is worse than the best plan
-    -- this replica has run, never a cross-replica comparison of two different workloads. A tie breaks on the
-    -- hash, as the evidence read's does, so both apps pick the same plan from the same rows.
+    -- this replica has run, never a cross-replica comparison of two different workloads. And within a statement (#10262).
+    -- A tie breaks on the hash, as the evidence read's does, so both apps pick the same plan from the same rows.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role ORDER BY last_exec DESC, query_plan_hash DESC) AS recency,
-        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role ORDER BY cpu_per_exec ASC, query_plan_hash) AS cheapness
+        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, query_hash, replica_role ORDER BY last_exec DESC, query_plan_hash DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, query_hash, replica_role ORDER BY cpu_per_exec ASC, query_plan_hash) AS cheapness
     FROM plan_dedup
 ),
 compared AS
@@ -286,7 +294,8 @@ compared AS
     -- match nothing and silently disable plan-regression detection for the overwhelming majority of
     -- installs. The NULL-safe operator groups those rows the same way the PARTITION BYs above do.
     SELECT
-        l.query_id," + Pair(@"
+        l.query_id,
+        l.query_hash," + Pair(@"
         l.win AS win,") + @"
         -- #9195: the latest plan's group, so the statement text is read from that group's rows, as it was when it rode through the steps above.
         l.replica_role AS replica_role,
@@ -335,6 +344,8 @@ compared AS
     JOIN ranked AS b
       ON  b.database_name = l.database_name
       AND b.query_id = l.query_id
+      -- #10262: one statement's plans only, NULL-safe as replica_role is, so a NULL query_hash pairs with itself.
+      AND b.query_hash IS NOT DISTINCT FROM l.query_hash
       AND b.replica_role IS NOT DISTINCT FROM l.replica_role" + Pair(@"
       AND b.win = l.win") + @"
       AND b.cheapness = 1
@@ -397,7 +408,9 @@ SELECT
     c.replica_role,
     -- #10260: appended, the two groups' plan hashes.
     c.latest_plan_hash,
-    c.best_plan_hash" + Pair(@",
+    c.best_plan_hash,
+    -- #10262: appended, the row's statement, which keys the input check's exclusion and the offender.
+    c.query_hash" + Pair(@",
     -- #9994: appended, the window the row belongs to.
     c.win") + @"
 FROM candidates AS c
@@ -408,7 +421,8 @@ LEFT JOIN texts AS t
 WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
 -- #7417: by the CPU the regression lost, the factor second. The first row leads the card and its force statement.
 -- #9353: then the row's own key, so two rows that tie on both come out in the same order every time, and a read that took the
--- databases one at a time (PlanRegressionRankKey) can put its rows in exactly this order. One row per (database, query, replica).
+-- databases one at a time (PlanRegressionRankKey) can put its rows in exactly this order. One row per (database, query, statement hash,
+-- replica), a NULL query_hash last (#10262).
 -- #5630: more rows than the fact keeps (the limit). The C# side drops the rows the shared input rule rules out and keeps
 -- the first MaxPlanRegressionOffenders (20) of what is left, so a dropped row does not leave the fact one
 -- offender short.
@@ -475,7 +489,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)),
             /* #10260: the two groups' hashes, the compiled-inputs check's key beside the plan ids. */
             LatestHash: reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null,
-            BestHash: reader.FieldCount > 18 && !reader.IsDBNull(18) ? reader.GetString(18) : null);
+            BestHash: reader.FieldCount > 18 && !reader.IsDBNull(18) ? reader.GetString(18) : null,
+            /* #10262: the row's statement. Column 19 is the statement hash in both statements (the two-window one appends its window after it). */
+            QueryHash: reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : null);
         /* NULL sorts last in the statement's ORDER BY, so a row with no lost CPU ranks below every other. */
         var lostCpu = reader.FieldCount > 15 && !reader.IsDBNull(15) ? Convert.ToDouble(reader.GetValue(15)) : double.NegativeInfinity;
         return new RankedPlanRegression(candidate, lostCpu, reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null);
@@ -521,15 +537,16 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>A cost statement row with the two things its order needs besides the candidate's own fields.</summary>
     internal readonly record struct RankedPlanRegression(PlanRegressionCandidate Candidate, double LostCpu, string? ReplicaRole)
     {
-        internal PlanRegressionRankKey Key => new(LostCpu, Candidate.RegressionFactor, Candidate.DatabaseName, Candidate.QueryId, ReplicaRole);
+        internal PlanRegressionRankKey Key => new(LostCpu, Candidate.RegressionFactor, Candidate.DatabaseName, Candidate.QueryId, Candidate.QueryHash, ReplicaRole);
     }
 
     /// <summary>
-    /// What the plan regression statements order by (#9353): the CPU the regression lost, the factor, then (database, query, replica),
-    /// which is unique to a row. A pass that reads its databases in turn puts their rows through <see cref="InRankOrder"/>, and the
-    /// result is the one statement's order, ties included. NULL sorts last in the statement, as -infinity does here.
+    /// What the plan regression statements order by (#9353): the CPU the regression lost, the factor, then (database, query, statement
+    /// hash, replica), which is unique to a row (#10262: a query_id renumbered after a Query Store clear holds two statements). A pass
+    /// that reads its databases in turn puts their rows through <see cref="InRankOrder"/>, and the result is the one statement's order,
+    /// ties included. NULL sorts last in the statement, as -infinity and a NULL hash or replica do here.
     /// </summary>
-    internal readonly record struct PlanRegressionRankKey(double LostCpu, double Factor, string Database, long QueryId, string? ReplicaRole);
+    internal readonly record struct PlanRegressionRankKey(double LostCpu, double Factor, string Database, long QueryId, string? QueryHash, string? ReplicaRole);
 
     /// <summary>
     /// The statement's database predicate for its <c>/*DB*/</c> marker (#9353), the names written into it as string constants
@@ -833,6 +850,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             .ThenByDescending(r => key(r).Factor)
             .ThenBy(r => key(r).Database, StringComparer.Ordinal)
             .ThenBy(r => key(r).QueryId)
+            .ThenBy(r => key(r).QueryHash is null ? 1 : 0)
+            .ThenBy(r => key(r).QueryHash, StringComparer.Ordinal)
             .ThenBy(r => key(r).ReplicaRole is null ? 1 : 0)
             .ThenBy(r => key(r).ReplicaRole, StringComparer.Ordinal);
 

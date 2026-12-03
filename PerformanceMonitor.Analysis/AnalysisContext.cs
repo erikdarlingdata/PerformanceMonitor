@@ -591,8 +591,35 @@ public sealed class AnomalyReadBesideFamilies(Func<AnalysisContext, Task<List<Fa
     public SemaphoreSlim? FamilyGate { get; set; }
 }
 
-/// <summary>One query the PLAN_REGRESSION fact reported (#3902) — see <see cref="AnalysisContext.PlanRegressionOffenders"/>.</summary>
-public readonly record struct PlanRegressionOffender(string DatabaseName, long QueryId);
+/// <summary>
+/// One statement the PLAN_REGRESSION fact reported (#3902) — see <see cref="AnalysisContext.PlanRegressionOffenders"/>. #10262: a
+/// renumbered query_id can hold two statements, so the offender carries its statement's <see cref="QueryHash"/>. A NULL hash is a
+/// statement the read could not tell apart, and it names every statement of the query.
+/// </summary>
+public readonly record struct PlanRegressionOffender(string DatabaseName, long QueryId, string? QueryHash = null)
+{
+    /// <summary>The key separator in <see cref="StatementFilter"/>'s keys: chr(1), which neither a database name nor a hash holds.</summary>
+    private const char KeySeparator = '\u0001';
+
+    /// <summary>
+    /// #10262: the drill-down's statement filter, as two key lists. <c>Queries</c> holds <c>database chr(1) query_id</c> for each
+    /// query every offender of which has a known hash, and <c>Statements</c> holds <c>database chr(1) query_id chr(1) query_hash</c>
+    /// for those offenders. A drill-down row of such a query is kept only when its own statement is listed, so a statement the
+    /// fact left out never reaches the drill-down or a force. That holds for its NULL-hash rows too: the fact named no NULL-hash
+    /// statement of the query, so the input check never judged one with it. Every row of a query one of whose offenders has a
+    /// NULL hash is kept as before: the check judged that query whole, and the statement cannot be told apart there.
+    /// </summary>
+    public static (string[] Queries, string[] Statements) StatementFilter(IEnumerable<PlanRegressionOffender> offenders)
+    {
+        var byQuery = offenders.GroupBy(o => (o.DatabaseName, o.QueryId)).Where(g => g.All(o => o.QueryHash is not null)).ToList();
+        return (
+            byQuery.Select(g => QueryKey(g.Key.DatabaseName, g.Key.QueryId)).ToArray(),
+            byQuery.SelectMany(g => g.Select(o => QueryKey(o.DatabaseName, o.QueryId) + KeySeparator + o.QueryHash)).Distinct(StringComparer.Ordinal).ToArray());
+    }
+
+    private static string QueryKey(string database, long queryId) =>
+        database + KeySeparator + queryId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+}
 
 /// <summary>
 /// How a family read failed (#3691) — the three-outcome degrade the collectors already classify for their log

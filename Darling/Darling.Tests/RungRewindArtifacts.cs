@@ -1082,6 +1082,9 @@ END $$;"),
         new(328, "hasSevereErrorAlertSwitch", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS severe_error_enabled;"),
         // V329 (#10163): the group_database_id column on collect.database_protection. It is the probe's newest sentinel. The rewind drops it, so a re-run of V329 adds it back, NULL.
         new(329, "hasDatabaseProtectionGroupDatabaseId", "ALTER TABLE IF EXISTS collect.database_protection DROP COLUMN IF EXISTS group_database_id;"),
+        // V330 (#10262): the query_hash column on collect.plan_regression_daily and collect.plan_regression_block. The daily table's column is the probe's newest sentinel.
+        // The rewind drops both, so a re-run of V330 adds them back, NULL.
+        new(330, "hasPlanRegressionDailyQueryHash", "ALTER TABLE IF EXISTS collect.plan_regression_daily DROP COLUMN IF EXISTS query_hash; ALTER TABLE IF EXISTS collect.plan_regression_block DROP COLUMN IF EXISTS query_hash;"),
     ];
 
     /// <summary>

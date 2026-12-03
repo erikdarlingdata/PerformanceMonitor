@@ -639,8 +639,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 }
 
                 /* #3902: both keys are join keys of the comparison above, so neither is ever NULL here. Two
-                   replicas of one query are two rows and one offender. */
-                var offender = new PlanRegressionOffender(row.DatabaseName, row.QueryId);
+                   replicas of one query are two rows and one offender. #10262: two statements of one query are two. */
+                var offender = new PlanRegressionOffender(row.DatabaseName, row.QueryId, row.QueryHash);
                 if (!offenders.Contains(offender))
                     offenders.Add(offender);
             }

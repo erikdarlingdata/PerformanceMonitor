@@ -117,6 +117,7 @@ ORDER BY q.sql_handle, q.statement_start_offset, q.statement_end_offset, q.colle
 WITH deduped AS (
     SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
            (array_agg(query_plan_hash ORDER BY collection_time DESC, execution_count DESC))[1] AS query_plan_hash,
+           (array_agg(query_hash ORDER BY collection_time DESC, execution_count DESC))[1] AS query_hash,
            (array_agg(execution_count ORDER BY collection_time DESC, execution_count DESC))[1] AS execution_count,
            (array_agg(avg_cpu_time_us ORDER BY collection_time DESC, execution_count DESC))[1] AS avg_cpu_time_us,
            (array_agg(last_execution_time ORDER BY collection_time DESC, execution_count DESC))[1] AS last_execution_time
@@ -130,14 +131,16 @@ WITH deduped AS (
 ), plan_hashes AS (
     -- One row per (plan_id, hash) (#10260): Query Store reuses a plan_id after a clear, a restore or a database recreate renumbers its ids, so one plan_id can name two plans, each
     -- with its own cost. hashes_of_plan_id counts the hashes the plan_id carries in the query (a NULL hash names no plan), for the pick of a plan_id below.
-    SELECT database_name, query_id, plan_id, query_plan_hash,
+    -- #10262: query_hash is in the grain, so the two statements a renumbered query_id can hold are never two plans of one query. A NULL query_hash
+    -- is a key of its own. hashes_of_plan_id stays over every statement of the query_id: the stored plan is one per plan_id.
+    SELECT database_name, query_id, query_hash, plan_id, query_plan_hash,
            SUM(execution_count) AS executions,
            SUM(avg_cpu_time_us * execution_count)::double precision / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
            COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions,
            COUNT(query_plan_hash) OVER (PARTITION BY database_name, query_id, plan_id) AS hashes_of_plan_id
     FROM deduped
-    GROUP BY database_name, query_id, plan_id, query_plan_hash
+    GROUP BY database_name, query_id, query_hash, plan_id, query_plan_hash
     HAVING SUM(execution_count) > 0
 ), hash_groups AS (
     -- The fact's plan_dedup grain: one group per (database, query, hash) over its plan_ids. A group is eligible to be compared when it has a hash and at least 25 executions, the
@@ -146,7 +149,7 @@ WITH deduped AS (
     -- plan_id is the group's pick: the third element of the largest (one hash, last run, id) triple, a plain max over text[] the planner can hash-aggregate. The first element is 1
     -- for a plan_id that carries one hash in the query, so a plan_id another hash group also holds is picked only when the group has no other. The time is a fixed-width digit
     -- string ('' for a NULL time, below every date), the id is left-padded, and every element carries COLLATE ""C"", so the max compares bytes.
-    SELECT database_name, query_id, query_plan_hash,
+    SELECT database_name, query_id, query_hash, query_plan_hash,
            SUM(executions) AS executions,
            SUM(cpu_per_exec_us * executions) / NULLIF(SUM(executions), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
@@ -156,17 +159,17 @@ WITH deduped AS (
                        lpad(plan_id::text, 20, '0') COLLATE ""C""]))[3])::bigint AS plan_id,
            (query_plan_hash IS NOT NULL AND SUM(executions) >= 25) AS eligible
     FROM plan_hashes
-    GROUP BY database_name, query_id, query_plan_hash
+    GROUP BY database_name, query_id, query_hash, query_plan_hash
 ), ranked AS (
     SELECT h.*,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) AS newest,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY cpu_per_exec_us ASC NULLS LAST, query_plan_hash) AS cheapest
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, eligible ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) AS newest,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, eligible ORDER BY cpu_per_exec_us ASC NULLS LAST, query_plan_hash) AS cheapest
     FROM hash_groups AS h
 ), pairs AS (
     -- One row per query that holds its newest and its cheapest eligible hash group side by side: each side is the one row of its rank, taken with a conditional aggregate, so the
     -- statement has no join of the ranked rows to themselves, whose row estimate (a rank of one in a partition) the planner cannot tell from a handful of rows and so plans as a nested
     -- loop that rescans the CTE per row. The query's last run and its window executions are over every hash group of the query, an ineligible group included.
-    SELECT database_name, query_id,
+    SELECT database_name, query_id, query_hash,
            MAX(last_execution_time) AS query_last_execution,
            SUM(window_executions) AS query_window_executions,
            MAX(plan_id) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_id,
@@ -178,7 +181,7 @@ WITH deduped AS (
            MAX(cpu_per_exec_us) FILTER (WHERE eligible AND newest = 1) AS bad_cpu_per_exec_us,
            MAX(executions) FILTER (WHERE eligible AND newest = 1) AS bad_executions
     FROM ranked
-    GROUP BY database_name, query_id
+    GROUP BY database_name, query_id, query_hash
 )
 SELECT p.database_name, p.query_id,
        p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us AS regression_factor,
@@ -203,7 +206,7 @@ WHERE p.good_plan_hash IS NOT NULL
                     AND (lower(x.query_sql_text) ~ '" + InternalStatements.LowerTextPattern + @"'
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
-ORDER BY p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us DESC, p.database_name, p.query_id
+ORDER BY p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us DESC, p.database_name, p.query_id, p.query_hash NULLS LAST
 LIMIT $6";
 
     /// <summary>
