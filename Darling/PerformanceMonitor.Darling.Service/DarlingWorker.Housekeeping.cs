@@ -1046,8 +1046,8 @@ AND   j.hypertable_name = '{relation}'", connection))
                         continue;
                     }
 
-                    /* #5329: the io hourlies never hold the raw purge (the #1661 rule), the same as the coverage
-                       verdict above, which leaves them out of RawTierCoverage. See RawPurgeUngatedRollups. */
+                    /* A rollup on RawPurgeUngatedRollups (none today) never holds the raw purge. Every other
+                       rollup that reads this raw relation, the io hourlies included, is scanned for a hole. */
                     if (!TimescaleSupport.HoldsRawPurge(target.View))
                     {
                         continue;

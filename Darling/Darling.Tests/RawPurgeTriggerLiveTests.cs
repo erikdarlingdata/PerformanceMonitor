@@ -120,7 +120,7 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
     /// fall hours before an hour-aligned <paramref name="from"/>, so a refresh window that starts exactly at
     /// <paramref name="from"/> leaves that gap unmaterialized — a real hole by the gate's own definition, but
     /// one this pin does not intend to create.</summary>
-    private static async Task RefreshSuccessorsAsync(NpgsqlConnection connection, DateTime from, DateTime to)
+    private static async Task RefreshSuccessorsAsync(NpgsqlConnection connection, DateTime from, DateTime to, bool includeIoHourly = true)
     {
         async Task RefreshAsync(string view)
         {
@@ -132,6 +132,12 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
 
         await RefreshAsync(TimescaleSupport.QueryStatsIntervalHourlyView);
         await RefreshAsync(TimescaleSupport.QueryStatsDbIntervalHourlyView);
+
+        /* The io hourly reads query_stats directly and holds its purge like the interval hourlies. */
+        if (includeIoHourly)
+        {
+            await RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+        }
 
         /* query_stats_baseline is also a MaterializationHoleTarget over collect.query_stats (SourceTableFor),
            so the hole gate checks it too. */
@@ -209,13 +215,12 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
         }
     }
 
-    /// <summary>#5329: a store that took the io rollups holds raw hours the io views never saw (they are created WITH
-    /// NO DATA and their refresh policy reaches back one day), and the repair closes 24 buckets a start. The io
-    /// views must not hold the raw purge (the #1661 rule), so a purge over a range the io views only cover for the
-    /// last day still drops chunks and records "ran". RED on 9aae0d75c: the hole gate walked the io views and held
-    /// query_stats for as long as the io floor sat above raw's.</summary>
+    /// <summary>A store that took the io rollups holds raw hours the io views never saw (they are created WITH NO DATA
+    /// and their refresh policy reaches back one day). The io hourlies hold the raw purge like the interval hourlies,
+    /// so a purge over a range the io views only cover for the last day drops nothing and does not run, and once the
+    /// io views are filled back over the range the same purge drops chunks and records "ran".</summary>
     [Fact]
-    public async Task IoRollupsFilledOnlyForTheLastDay_DoNotHoldThePurge()
+    public async Task IoRollupsFilledOnlyForTheLastDay_HoldThePurge_UntilTheyAreFilledBack()
     {
         var (connection, scratch) = await OpenAsync();
         var bodySucceeded = false;
@@ -226,7 +231,7 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
 
             var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
             var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
-            await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
+            await RefreshSuccessorsAsync(connection, dropFrom, dropTo, includeIoHourly: false);
 
             /* What the io views hold on an upgraded store: the policy's one-day window and nothing earlier. */
             foreach (var io in new[] { TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
@@ -237,16 +242,36 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
                 await refresh.ExecuteNonQueryAsync();
             }
 
-            var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
-            Assert.True(periodic.Armed >= 1, "the seeded and fully-refreshed raw relation must read Covered this pass");
+            await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
             await StampCurrentEpochAsync(connection, Raw);
 
             var before = await ChunkCountAsync(connection);
+            Assert.True(before > 0, "the seed must have produced at least one raw chunk, or this pin proves nothing");
+            var heldLogger = new CapturingTestLogger();
+            await DarlingWorker.TriggerRawPurgeCoreAsync(connection, heldLogger, default);
+
+            Assert.Equal(before, await ChunkCountAsync(connection));
+            var held = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, Raw, null, default);
+            Assert.NotNull(held);
+            Assert.NotEqual("ran", held!.Outcome);
+
+            /* The io views filled back over the whole range hold nothing, and the same purge drops chunks. */
+            foreach (var io in new[] { TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
+            {
+                await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{io}'::regclass, $1::timestamp, $2::timestamp)", connection) { CommandTimeout = SetupTimeoutSeconds };
+                refresh.Parameters.AddWithValue(DateTime.SpecifyKind(dropFrom.AddDays(-1), DateTimeKind.Unspecified));
+                refresh.Parameters.AddWithValue(DateTime.SpecifyKind(dropTo, DateTimeKind.Unspecified));
+                await refresh.ExecuteNonQueryAsync();
+            }
+
+            await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
+            await StampCurrentEpochAsync(connection, Raw);
+
             var logger = new CapturingTestLogger();
             await DarlingWorker.TriggerRawPurgeCoreAsync(connection, logger, default);
 
             var after = await ChunkCountAsync(connection);
-            Assert.True(after < before, $"an io rollup that is only filled for the last day must not hold the raw purge (before={before}, after={after}); log: {logger.Joined}");
+            Assert.True(after < before, $"io rollups filled back over the range must release the raw purge (before={before}, after={after}); log: {logger.Joined}");
             var rec = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, Raw, null, default);
             Assert.NotNull(rec);
             Assert.Equal("ran", rec!.Outcome);
@@ -428,6 +453,90 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
             var rec = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, Raw, null, default);
             Assert.NotNull(rec);
             Assert.Equal("hole", rec!.Outcome);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                var batch = new LiveCleanupBatch(cleanup);
+                await batch.RemoveRetentionPolicyAsync(Raw, cleanupCt);
+            });
+            await connection.DisposeAsync();
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>A hole only the io hourly has: every rollup is refreshed over the whole range, then one bucket is
+    /// deleted from the io hourly's materialization, inside the window the purge is about to drop. The interval
+    /// hourly still holds that hour, so a reader that names the io hourly on its floor and ceiling alone would
+    /// drop the hour. The hole gate holds the purge (chunk count unchanged, outcome "hole"), the repair walk
+    /// fills the io hourly's bucket, and the next purge runs. RED with the io hourlies back on
+    /// <c>RawPurgeUngatedRollups</c>: the gate skips them and the first purge drops the chunks.</summary>
+    [Fact]
+    public async Task AnIoOnlyHoleMidWindow_HoldsThePurge_AndTheRepairWalkFillsIt()
+    {
+        var (connection, scratch) = await OpenAsync();
+        var bodySucceeded = false;
+        try
+        {
+            await ArmRawJobAsync(connection, Raw);
+            await SeedRawAsync(connection);
+
+            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
+
+            var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
+            Assert.True(periodic.Armed >= 1, "the seeded and fully-refreshed raw relation must read Covered this pass");
+            await StampCurrentEpochAsync(connection, Raw);
+
+            var ioTarget = TimescaleSupport.MaterializationHoleTargets.Single(
+                t => string.Equals(t.View, TimescaleSupport.QueryStatsIoHourlyView, StringComparison.Ordinal));
+            var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, ioTarget.View, default);
+            Assert.NotNull(materialization);
+            var holeBucket = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+
+            async Task<long> IoRowsAtHoleAsync()
+            {
+                await using var count = new NpgsqlCommand(
+                    $"SELECT count(*) FROM {materialization!.Value.Schema}.{materialization.Value.Name} WHERE bucket = $1", connection) { CommandTimeout = SetupTimeoutSeconds };
+                count.Parameters.AddWithValue(holeBucket);
+                return (long)(await count.ExecuteScalarAsync())!;
+            }
+
+            Assert.True(await IoRowsAtHoleAsync() > 0, "the io hourly must hold the bucket before it is punched, or this pin proves nothing");
+            await using (var punch = new NpgsqlCommand(
+                $"DELETE FROM {materialization!.Value.Schema}.{materialization.Value.Name} WHERE bucket = $1", connection) { CommandTimeout = SetupTimeoutSeconds })
+            {
+                punch.Parameters.AddWithValue(holeBucket);
+                Assert.True(await punch.ExecuteNonQueryAsync() > 0);
+            }
+
+            var before = await ChunkCountAsync(connection);
+            Assert.True(before > 0, "the seed must have produced at least one raw chunk, or this pin proves nothing");
+
+            await DarlingWorker.TriggerRawPurgeCoreAsync(connection, NullLogger.Instance, default);
+
+            Assert.Equal(before, await ChunkCountAsync(connection));
+            var held = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, Raw, null, default);
+            Assert.NotNull(held);
+            Assert.Equal("hole", held!.Outcome);
+
+            var repair = await TimescaleSupport.RepairMaterializationHolesAsync(connection, NullLogger.Instance, DateTime.UtcNow, default);
+            Assert.True(repair.BucketsRepaired >= 1, $"the repair walk must close the io-only hole (found {repair.BucketsFound}, repaired {repair.BucketsRepaired})");
+            Assert.True(await IoRowsAtHoleAsync() > 0, "the repair walk must have rebuilt the io hourly's bucket");
+
+            await StampCurrentEpochAsync(connection, Raw);
+            var logger = new CapturingTestLogger();
+            await DarlingWorker.TriggerRawPurgeCoreAsync(connection, logger, default);
+
+            var after = await ChunkCountAsync(connection);
+            Assert.True(after < before, $"a repaired io hourly must release the raw purge (before={before}, after={after}); log: {logger.Joined}");
+            var rec = await TimescaleSupport.ReadRawLastPurgeOutcomeAsync(connection, Raw, null, default);
+            Assert.NotNull(rec);
+            Assert.Equal("ran", rec!.Outcome);
 
             bodySucceeded = true;
         }

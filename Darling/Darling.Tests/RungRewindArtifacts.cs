@@ -1084,6 +1084,7 @@ END $$;"),
         new(329, "hasDatabaseProtectionGroupDatabaseId", "ALTER TABLE IF EXISTS collect.database_protection DROP COLUMN IF EXISTS group_database_id;"),
         // V330 (#10226): the hourly sample-count children of the two io hourlies. The sentinel is each child present or its parent absent, so the rewind drops the children,
         // and the probe reads the rung below on a store whose parents exist. A store with no parent rollup keeps the sentinel, and the earlier rung's rewind removes the marks the arm also needs.
+        // The query io hourly's covering hash index stays: a re-run of V330 finds it covering and builds nothing.
         new(330, "hasIoHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_io_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_io_hour_counts;"),
     ];
 

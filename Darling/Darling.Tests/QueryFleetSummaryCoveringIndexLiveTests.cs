@@ -374,6 +374,47 @@ public sealed class QueryFleetSummaryCoveringIndexLiveTests
         }
     }
 
+    /// <summary>The query io hourly (#10226, V330) carries the covering hash index V284 gives the interval hourly. The ensure sweep's per-view map names it,
+    /// a fresh store has it (the sweep built it), a store without it gets it back from V330 (built once, a second run builds nothing), and the interval
+    /// hourly's index is left alone. The procedure io hourly has no query_hash and no entry.</summary>
+    [Fact]
+    public async Task TheIoHourly_HasTheCoveringHashIndex_OnAFreshStore_FromTheSweepMap_AndFromTheRung()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var c = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            var name = TimescaleSupport.QueryStatsIoHourlyHashCoveringIndexName;
+            Assert.True(TimescaleSupport.QueryStatsHourlyCoveringIndexSql.ContainsKey(TimescaleSupport.QueryStatsIoHourlyView));
+            Assert.False(TimescaleSupport.QueryStatsHourlyCoveringIndexSql.ContainsKey(TimescaleSupport.ProcedureStatsIoHourlyView));
+            Assert.True(await IsCoveringAsync(c, name, ct), "a fresh store has the io hourly's covering hash index");
+            Assert.Equal(1, await IndexCountAsync(c, name, ct));
+
+            await Exec(c, $@"DO $$ DECLARE v regclass; BEGIN FOR v IN SELECT c.oid::regclass FROM pg_class c WHERE c.relkind = 'i' AND c.relname = '{name}'
+                LOOP EXECUTE format('DROP INDEX %s', v); END LOOP; END $$;", ct);
+            Assert.Null(await IsCoveringAsync(c, name, ct));
+            Assert.True(await IsCoveringAsync(c, TimescaleSupport.QueryStatsIntervalHourlyHashCoveringIndexName, ct));
+
+            for (var run = 1; run <= 2; run++)
+            {
+                await using var tx = await c.BeginTransactionAsync(ct);
+                await Exec(c, PgMigrations.Scripts.Single(m => m.Version == IoHourlySampleCounts.Version).Sql, ct);
+                await tx.CommitAsync(ct);
+                Assert.True(await IsCoveringAsync(c, name, ct), $"{name} after run {run}");
+                Assert.Equal(1, await IndexCountAsync(c, name, ct));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
     /// <summary>V284 on a store that has V246's narrow Query Store index and no plan cache covering index: all three indexes end covering, the narrow index is
     /// gone (one index of that name, no temporary one left), and a second run changes nothing.</summary>
     [Fact]

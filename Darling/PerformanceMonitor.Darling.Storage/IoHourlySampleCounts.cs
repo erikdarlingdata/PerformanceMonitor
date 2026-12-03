@@ -113,9 +113,10 @@ WITH NO DATA";
     /// <summary>
     /// The rung's text. Each child is created only when its parent is a continuous aggregate in <c>collect</c>, read from
     /// <c>timescaledb_information.continuous_aggregates</c> through <c>EXECUTE</c> so the reference is parsed only on a store that has the
-    /// extension. Anywhere else the rung does nothing. Idempotent.
+    /// extension. Anywhere else the rung does nothing. Idempotent. After the children it builds the query io hourly's covering hash index
+    /// (<see cref="TimescaleSupport.CreateQueryStatsIoHourlyHashCoveringIndexSql"/>, V284's block and lock timeout), a catalog read when the index is there.
     /// </summary>
-    public static readonly string MigrationSql = BuildMigrationSql();
+    public static readonly string MigrationSql = BuildMigrationSql() + "\n" + TimescaleSupport.CreateQueryStatsIoHourlyHashCoveringIndexSql;
 
     private static string BuildMigrationSql()
     {

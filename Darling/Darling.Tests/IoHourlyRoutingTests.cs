@@ -125,6 +125,74 @@ public sealed class IoHourlyRoutingTests
         }
     }
 
+    private static RollupCoverage CoverageWithCeilings(string interval, string io, DateTime? intervalCeiling, DateTime? ioCeiling)
+    {
+        var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal) { [interval] = DaysAgo(30), [io] = DaysAgo(30) };
+        var ceilings = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        if (intervalCeiling is DateTime i)
+        {
+            ceilings[interval] = i;
+        }
+
+        if (ioCeiling is DateTime o)
+        {
+            ceilings[io] = o;
+        }
+
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
+    }
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void KeepsTheIntervalView_WhenTheIoCeilingIsInAnEarlierHourThanTheIntervalCeiling(string interval, string io)
+    {
+        /* The io refresh slot (:15) follows the interval slots (:13 and :14), so between the two the interval hourly holds the newest hour and the io hourly
+           does not. A read that named the io hourly would end an hour before the interval route's answer does. */
+        var lagging = CoverageWithCeilings(interval, io, intervalCeiling: Now.AddHours(-1), ioCeiling: Now.AddHours(-2));
+        Assert.Equal(interval, lagging.IoHourlyFor(interval, DaysAgo(5)));
+        Assert.Equal(interval, lagging.IoHourlyFor(interval, Now.AddHours(-1)));
+
+        /* A ceiling is judged by its hour: minutes apart inside one hour is not a lag. */
+        var sameHour = CoverageWithCeilings(interval, io, intervalCeiling: Now.AddHours(-1).AddMinutes(50), ioCeiling: Now.AddHours(-1));
+        Assert.Equal(io, sameHour.IoHourlyFor(interval, DaysAgo(5)));
+
+        /* The io hourly ahead of the interval hourly is not a lag either. */
+        var ahead = CoverageWithCeilings(interval, io, intervalCeiling: Now.AddHours(-2), ioCeiling: Now.AddHours(-1));
+        Assert.Equal(io, ahead.IoHourlyFor(interval, DaysAgo(5)));
+    }
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void NamesTheIoHourly_WhenACeilingIsNotMeasured_BecauseALagCannotBeShown(string interval, string io)
+    {
+        /* Neither ceiling measured: nothing shows a lag, so the io hourly is named, as it is where the ceilings agree. */
+        Assert.Equal(io, CoverageWithCeilings(interval, io, null, null).IoHourlyFor(interval, DaysAgo(5)));
+
+        /* One side measured and the other not: still no lag to show. */
+        Assert.Equal(io, CoverageWithCeilings(interval, io, Now.AddHours(-1), null).IoHourlyFor(interval, DaysAgo(5)));
+        Assert.Equal(io, CoverageWithCeilings(interval, io, null, Now.AddHours(-3)).IoHourlyFor(interval, DaysAgo(5)));
+    }
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void FollowsALateSample_FromTheIntervalView_UntilTheIoHourlyRefreshesToo(string interval, string io)
+    {
+        /* Both views refreshed through the same hour: the io hourly. */
+        var settled = CoverageWithCeilings(interval, io, intervalCeiling: Now.AddHours(-1), ioCeiling: Now.AddHours(-1));
+        Assert.Equal(io, settled.IoHourlyFor(interval, DaysAgo(5)));
+
+        /* A sample lands late, in the hour after both refreshed, and the interval refresh slot materializes it first: the interval hourly keeps the window,
+           for a window that ends in that hour and for a single-hour window that starts in it. */
+        var interim = CoverageWithCeilings(interval, io, intervalCeiling: Now, ioCeiling: Now.AddHours(-1));
+        Assert.Equal(interval, interim.IoHourlyFor(interval, DaysAgo(5)));
+        Assert.Equal(interval, interim.IoHourlyFor(interval, Now));
+
+        /* The io refresh slot follows: the io hourly again, for the long window and for the single-hour one. */
+        var caughtUp = CoverageWithCeilings(interval, io, intervalCeiling: Now, ioCeiling: Now);
+        Assert.Equal(io, caughtUp.IoHourlyFor(interval, DaysAgo(5)));
+        Assert.Equal(io, caughtUp.IoHourlyFor(interval, Now));
+    }
+
     [Fact]
     public void EachIoHourlyIsTheSiblingOfOneIntervalHourly_AndBothAreRefreshedHourlyAggregates()
     {

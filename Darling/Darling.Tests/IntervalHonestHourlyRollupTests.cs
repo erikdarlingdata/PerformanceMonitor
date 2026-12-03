@@ -190,11 +190,10 @@ public sealed class IntervalHonestHourlyRollupTests
             var expectedConsumers = TimescaleSupport.RollupViews
                 .Where(r => string.Equals(r.Source, row.Relation, StringComparison.Ordinal))
                 .Where(r => !TimescaleSupport.IsFrozenRollupAggregate(r.View))
-                /* #5329: the two io hourlies read raw directly and are deliberately NOT named in a raw purge
-                   gate (the #1661 rule: a fresh rollup must not hold the raw purge; the hole below an io
-                   floor is --backfill-rollups' job). The exemption is the product's own list
-                   (RawPurgeUngatedRollups, which the hole gate honors too) so a THIRD raw-direct consumer
-                   still has to be named or exempted. */
+                /* The two io hourlies read raw directly and are named in the raw purge gate like every other
+                   raw-direct rollup. An exemption is the product's own list (RawPurgeUngatedRollups, which
+                   the hole gate honors too, empty today) so a raw-direct consumer still has to be named or
+                   exempted. */
                 .Where(r => TimescaleSupport.HoldsRawPurge(r.View))
                 .Select(r => r.View)
                 .OrderBy(v => v, StringComparer.Ordinal)
@@ -205,16 +204,16 @@ public sealed class IntervalHonestHourlyRollupTests
     }
 
     /// <summary>
-    /// #5329: the raw purge's hole gate skips exactly the two io hourlies (the #1661 rule), every other rollup
-    /// still holds the purge, and every exempt view is a registered rollup (so a rename cannot leave a stale name
-    /// that exempts nothing).
+    /// The raw purge's hole gate exempts no rollup: the two io hourlies hold the purge like every other rollup
+    /// that reads a raw table, and every exempt view (none today) is a registered rollup, so a rename cannot
+    /// leave a stale name that exempts nothing.
     /// </summary>
     [Fact]
-    public void TheHoleGateExemption_IsExactlyTheTwoIoHourlies()
+    public void TheHoleGateExemption_IsEmpty_SoTheTwoIoHourliesHoldTheRawPurge()
     {
-        Assert.Equal(
-            new[] { TimescaleSupport.ProcedureStatsIoHourlyView, TimescaleSupport.QueryStatsIoHourlyView },
-            TimescaleSupport.RawPurgeUngatedRollups.OrderBy(v => v, StringComparer.Ordinal).ToArray());
+        Assert.Empty(TimescaleSupport.RawPurgeUngatedRollups);
+        Assert.True(TimescaleSupport.HoldsRawPurge(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.True(TimescaleSupport.HoldsRawPurge(TimescaleSupport.ProcedureStatsIoHourlyView));
         foreach (var view in TimescaleSupport.RawPurgeUngatedRollups)
         {
             Assert.Contains(TimescaleSupport.MaterializationHoleTargets, t => t.View == view);

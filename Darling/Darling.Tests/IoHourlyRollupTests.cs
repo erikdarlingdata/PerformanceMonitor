@@ -81,12 +81,15 @@ public sealed class IoHourlyRollupRegistrationTests
             Assert.Equal(TimescaleSupport.HourlyBucket, row.BucketWidth);
             Assert.False(RollupBackfill.Targets.Single(t => t.View == view).IsHierarchical);
 
-            /* THE LEAF RULE: 90 days, Coverage is itself; not in the raw purge gate, not stitched. */
+            /* THE LEAF RULE: 90 days, Coverage is itself; named in its raw table's purge gate, not stitched. */
             var policy = TimescaleSupport.RetentionPolicies.Single(p => p.Relation == view);
             Assert.Equal(TimescaleSupport.HourlyRetentionInterval, policy.DropAfter);
             Assert.Equal("bucket", policy.TimeColumn);
             Assert.Equal(new[] { view }, policy.Coverage);
-            Assert.All(TimescaleSupport.RawTierCoverage, tier => Assert.DoesNotContain(view, tier.Coverage));
+            Assert.Contains(view, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == row.Source).Coverage);
+            Assert.All(
+                TimescaleSupport.RawTierCoverage.Where(t => t.Relation != row.Source),
+                tier => Assert.DoesNotContain(view, tier.Coverage));
             Assert.DoesNotContain(TimescaleSupport.SupersededHourlyRollups, s => s.Legacy == view || s.Successor == view);
             Assert.True(TimescaleSupport.IsAggregateCompressionTarget(view));
         }

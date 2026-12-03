@@ -3184,28 +3184,23 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// The rollups that read a raw table directly and must NOT hold its purge (#5329, the #1661 rule: a fresh
-    /// rollup must not hold the raw purge): the two io hourlies. Both raw-purge gates honor it: the coverage
-    /// verdict leaves them out of <see cref="RawTierCoverage"/>, and the service-triggered purge's hole gate
-    /// (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) skips them through <see cref="HoldsRawPurge"/>.
+    /// The rollups that read a raw table directly and are exempt from holding its purge (the #1661 rule: a fresh
+    /// rollup must not hold the raw purge). None: the two io hourlies hold the purge like the interval hourlies.
+    /// Both raw-purge gates agree: <see cref="RawTierCoverage"/> names the io hourlies, and the service-triggered
+    /// purge's hole gate (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) walks them through
+    /// <see cref="HoldsRawPurge"/>, so raw is held until an hour the io hourly lacks is repaired.
     ///
-    /// <para><b>Why the hole gate needs its own exemption.</b> The hole gate walks
-    /// <see cref="MaterializationHoleTargets"/>, which derives from every registered rollup, so registering an
-    /// io view put it under the gate without anyone naming it. An io view is created WITH NO DATA and its
-    /// refresh policy reaches back only <see cref="HourlyRefreshStartSpan"/> (a day), so a store that took this
-    /// build holds up to <see cref="RawRetentionSpan"/> of raw hours the io view never saw. The purge range
-    /// starts at the oldest raw chunk, so those hours sit in it until the chunk drops, and the repair walk
-    /// closes at most <see cref="MaterializationHoleRepairCapBuckets"/> (24) buckets per start. A purge gated on
-    /// them would hold query_stats and procedure_stats (the largest tables) for as many restarts as it takes,
-    /// which is the unbounded raw growth the #1661 rule exists to prevent. What the exemption costs is the
-    /// documented one: the io view is partial for that window (<c>--backfill-rollups</c> fills it), and every
-    /// reader already falls back to raw below the io floor.</para>
+    /// <para><b>Why the io hourlies hold the purge.</b> Readers name an io hourly on its floor and ceiling alone
+    /// (<see cref="RollupCoverage.PrefersSuccessor"/>), so an hour missing from the middle of an io hourly while
+    /// the interval hourly holds it would be dropped silently from the top lists and the fleet summary, and once
+    /// raw ages out nothing could rebuild it. The hole gate walks <see cref="MaterializationHoleTargets"/>, which
+    /// derives from every registered rollup, from the oldest raw chunk (<see cref="RawPurgeHoleScanFrom"/>), and
+    /// the repair walk (<see cref="RepairMaterializationHolesAsync"/>) fills the io hourlies' holes the way it
+    /// fills the interval hourlies'. An io view is created WITH NO DATA and its refresh policy reaches back only
+    /// <see cref="HourlyRefreshStartSpan"/>, so a store that took the io hourlies holds the raw purge until the
+    /// repair walk or <c>--backfill-rollups</c> has filled the io hourlies back to the oldest raw chunk.</para>
     /// </summary>
-    public static readonly IReadOnlyList<string> RawPurgeUngatedRollups = new[]
-    {
-        QueryStatsIoHourlyView,
-        ProcedureStatsIoHourlyView,
-    };
+    public static readonly IReadOnlyList<string> RawPurgeUngatedRollups = Array.Empty<string>();
 
     /// <summary>Does <paramref name="view"/> hold the raw purge when it has a hole? False for
     /// <see cref="RawPurgeUngatedRollups"/>; true for every other rollup that reads a raw table.</summary>
@@ -4214,6 +4209,10 @@ END $$;";
     /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsHourlyView"/>'s materialization (#9149, V284).</summary>
     public const string QueryStatsHourlyHashCoveringIndexName = "ix_query_stats_hourly_hash_cov";
 
+    /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsIoHourlyView"/>'s materialization (#10226, V330). The procedure io hourly has no
+    /// query_hash column and no hash-filtered read, so it has no such index.</summary>
+    public const string QueryStatsIoHourlyHashCoveringIndexName = "ix_query_stats_io_hourly_hash_cov";
+
     /// <summary>The columns <c>get_query_fleet_summary</c>'s plan cache arms read besides the hash and the bucket: the pair's keys and the three sums.</summary>
     private const string PlanCacheFleetSummaryIncludeColumns = "server_id, database_name, execution_count_sum, worker_time_sum, elapsed_time_sum";
 
@@ -4324,13 +4323,26 @@ END $$;";
         + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
 
     /// <summary>
+    /// #10226 (V330): the covering hash index under the plan cache arms of <c>get_query_fleet_summary</c>, the per-query trend walk and the heat map, on
+    /// the io hourly those reads name where it holds the window. Built exactly as V284 builds the interval hourly's: the same block (a catalog read when
+    /// the index is there, a plain <c>CREATE INDEX</c> issued against the aggregate's view otherwise) and the same <c>SET LOCAL lock_timeout</c> of
+    /// V284's rung, so a large io hourly is built under the same lock behavior. The io hourly carries every column the interval hourly does, so the
+    /// include list is the same.
+    /// </summary>
+    public static readonly string CreateQueryStatsIoHourlyHashCoveringIndexSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
+
+    /// <summary>
     /// #9149: the plan cache hourly rollups' covering hash indexes by view, run right after each view is created (a fresh store) and on every
-    /// convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. A catalog read when the index is there.
+    /// convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. A catalog read when the index is there. The io hourly's entry
+    /// (#10226) is the same block, so a fresh store and an upgraded one end with the same index.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> QueryStatsHourlyCoveringIndexSql = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [QueryStatsIntervalHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIntervalHourlyView, QueryStatsIntervalHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
         [QueryStatsHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
+        [QueryStatsIoHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
     };
 
     /// <summary>
@@ -9322,8 +9334,8 @@ AND   j.hypertable_name = '{relation}'";
            successor AND query_stats_db_interval_hourly (CreateQueryStatsDbIntervalHourlySql), the db-grain
            successor, both read raw collect.query_stats directly, so raw cannot purge over history either is
            missing. */
-        ("query_stats", "collection_time", new[] { RequireSuccessorOf(QueryStatsHourlyView), RequireSuccessorOf(QueryStatsDbHourlyView) }),
-        ("procedure_stats", "collection_time", new[] { RequireSuccessorOf(ProcedureStatsHourlyView) }),
+        ("query_stats", "collection_time", new[] { RequireSuccessorOf(QueryStatsHourlyView), RequireSuccessorOf(QueryStatsDbHourlyView), QueryStatsIoHourlyView }),
+        ("procedure_stats", "collection_time", new[] { RequireSuccessorOf(ProcedureStatsHourlyView), ProcedureStatsIoHourlyView }),
         /* query_store_stats is not one of #3653's legacy six (see FrozenRollupAggregates) — both consumers
            below go on refreshing, so their coverage is still named directly. */
         ("query_store_stats", "collection_time", new[] { QueryStoreStatsHourlyView, QueryStoreStatsIntervalHourlyView }),
@@ -12278,8 +12290,9 @@ AND   ca.view_name IN ({views})";
 
         /* The two hourly rollups that carry logical reads (#5329): raw-sourced, depth 0 in the backfill order,
            hourly-bucketed. Registering them HERE puts them on --backfill-rollups, in the coverage probe and in
-           MaterializationHoleTargets. They are NOT in RawTierCoverage (#1661: a fresh rollup must not hold the
-           raw purge) and NOT in SupersededHourlyRollups (nothing older is stitched to them). */
+           MaterializationHoleTargets. They are named in RawTierCoverage (readers name them on floors and
+           ceilings alone, so raw is held until a hole in them is repaired) and NOT in SupersededHourlyRollups
+           (nothing older is stitched to them). */
         (QueryStatsIoHourlyView, "query_stats", "query_stats", "collection_time", HourlyBucket),
         (ProcedureStatsIoHourlyView, "procedure_stats", "procedure_stats", "collection_time", HourlyBucket),
 
