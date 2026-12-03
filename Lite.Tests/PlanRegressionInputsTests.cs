@@ -694,6 +694,43 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(["0xCHEAP85|0xCOSTLY86"], rows);
     }
 
+    [Fact]
+    public async Task ANullHashStatementInsideTheCut_OfAQueryWhoseHashedStatementIsARealRegression_LeavesTheWholeQueryOut()
+    {
+        /* #10262: the same query ManifestsB with 47 recompiling queries and one real regression (RealRegression) above it, so its hashed
+           statement (0xQHMIX, a real regression) is the 49th candidate and its NULL-hash statement, whose two plans were compiled for
+           different values, the 50th, inside the cost read's cap (PlanRegressionCostCap, 50). The input check judges the NULL-hash pair,
+           finds a change of input and leaves ManifestsB out whole, so the fact names the real regression above it alone and the drill-down
+           lists no row of ManifestsB. */
+        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 3;
+        var source = new FixturePlanSource();
+        for (long q = 1000; q < 1000 + Fillers; q++)
+        {
+            await SeedRegressionAsync(q, RecompileText, factor: q);
+        }
+
+        await SeedRegressionAsync(RealRegression, PlainText, factor: 40);
+        source.Add(CheapPlanId(RealRegression), "7");
+        source.Add(CostlyPlanId(RealRegression), "7");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: "0xQHMIX");
+        source.Add(85, "7");
+        source.Add(86, "7");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: NoQueryHash);
+        source.Add(87, "7");
+        source.Add(88, "1");
+
+        var pass = NewContext();
+        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
+            .Single(f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(Fillers + 1, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal([$"{RealRegression}|0xQH{RealRegression}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+        var rows = (await DrillDownRowsAsync(pass))
+            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
+            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString());
+        Assert.Empty(rows);
+    }
+
     /// <summary>A query hash <see cref="SeedPlanAsync"/> writes as NULL, as a statement the read cannot tell apart.</summary>
     private const string NoQueryHash = "<null>";
 
