@@ -134,6 +134,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "compare_analysis 11111 FanOut server_name",
         "create_custom_alert_rule 01111 StoreRequired",
         "create_custom_view 01100 StoreRequired",
+        "correct_investigation_report 00011 StoreRequired",
         "create_known_pattern 01100 StoreRequired",
         "create_mute_rule 01111 StoreRequired server_name",
         "create_notification_route 01100 StoreRequired",
