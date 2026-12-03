@@ -233,6 +233,48 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     /// shutdown) neither halves the width nor counts as a stall.</summary>
     public static bool RebuiltRollupRefillCutBlamesWidth(TimeSpan ran, TimeSpan budget) => ran >= budget / 4;
 
+    /// <summary>The refill's probe of one rollup (#10320): the source's oldest row, the rollup's oldest and newest buckets and its
+    /// materialized bytes. The verb's <see cref="RollupBackfill.ProbeSql"/> counts the rollup's distinct buckets, a scan that grows
+    /// with every slice the refill adds. Here the bucket count is the span from the oldest to the newest bucket
+    /// (<see cref="RebuiltRollupRefillBucketsSpanned"/>), read as two index lookups, so the probe a pass runs costs the same over a
+    /// rollup the refill has filled as over an empty one. The span counts time buckets, the same unit as the buckets the plan adds.</summary>
+    public static string RebuiltRollupRefillProbeSql(string view, string source, string sourceTimeColumn) => $@"
+SELECT
+    (SELECT min({sourceTimeColumn}) FROM collect.{source}) AS source_oldest,
+    (SELECT min(bucket) FROM collect.{view}) AS coverage_oldest,
+    (SELECT max(bucket) FROM collect.{view}) AS coverage_newest,
+    (SELECT hypertable_size(format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass)
+     FROM timescaledb_information.continuous_aggregates AS c
+     WHERE c.view_schema = 'collect' AND c.view_name = '{view}') AS materialized_bytes";
+
+    /// <summary>The buckets of <paramref name="width"/> from <paramref name="oldest"/> to <paramref name="newest"/>, both counted, or 0 when
+    /// the rollup holds nothing.</summary>
+    public static long RebuiltRollupRefillBucketsSpanned(DateTime? oldest, DateTime? newest, TimeSpan width)
+        => oldest is DateTime from && newest is DateTime to && to >= from && width > TimeSpan.Zero ? ((to - from).Ticks / width.Ticks) + 1 : 0;
+
+    /// <summary>Runs <see cref="RebuiltRollupRefillProbeSql"/> for <paramref name="target"/>.</summary>
+    public static async Task<RollupBackfillProbe> RebuiltRollupRefillProbeAsync(
+        NpgsqlConnection connection, RollupBackfillTarget target, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(target);
+
+        using var command = new NpgsqlCommand(RebuiltRollupRefillProbeSql(target.View, target.Source, target.SourceTimeColumn), connection)
+        {
+            CommandTimeout = SetupTimeoutSeconds,
+        };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return new RollupBackfillProbe(null, null, 0, 0);
+        }
+
+        DateTime? At(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetDateTime(ordinal);
+        var oldest = At(1);
+        return new RollupBackfillProbe(
+            At(0), oldest, RebuiltRollupRefillBucketsSpanned(oldest, At(2), target.BucketWidth), reader.IsDBNull(3) ? 0 : reader.GetInt64(3));
+    }
+
     /// <summary>
     /// The verb's disk preflight on the refill's plan (#10320): null when the store volume has room for
     /// <paramref name="estimatedBytes"/> (<see cref="RollupBackfill.HasRoom"/>), otherwise why not, with the shortfall.
@@ -313,6 +355,8 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
         var disclosure = new RefreshDisclosure(message => logger?.LogWarning("Rebuilt rollup refill: {Message}", message));
         var slicesRun = 0;
+        /* What the standing markers already worked this pass still have to write: a later rollup's preflight counts it too. */
+        var pendingBytes = 0L;
         var completed = 0;
         var deferred = 0;
         var failures = 0;
@@ -342,9 +386,10 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
             var startWidth = 0;
             var width = 0;
+            var estimate = 0L;
             try
             {
-                var probe = await RollupBackfill.ProbeAsync(connection, target.View, target.Source, target.SourceTimeColumn, cancellationToken);
+                var probe = await RebuiltRollupRefillProbeAsync(connection, target, cancellationToken);
                 var rawBytes = await RollupBackfill.RawBytesAsync(connection, target.RawTable, cancellationToken);
                 var plan = RollupBackfill.Plan(
                     target.View, probe.SourceOldestUtc, probe.CoverageOldestUtc, probe.MaterializedBuckets, probe.MaterializedBytes, rawBytes, target.BucketWidth);
@@ -360,6 +405,7 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
                 if (!plan.IsComplete)
                 {
+                    estimate = plan.EstimatedBytes;
                     var (freeBytes, freeError) = await freeSpace(cancellationToken);
                     if (freeError is not null)
                     {
@@ -373,13 +419,16 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                         continue;
                     }
 
-                    if (RebuiltRollupRefillDiskRefusal(plan.EstimatedBytes, freeBytes, freeError) is string noRoom)
+                    if (RebuiltRollupRefillDiskRefusal(plan.EstimatedBytes + pendingBytes, freeBytes, freeError) is string noRoom)
                     {
                         deferred++;
+                        var earlier = pendingBytes > 0
+                            ? " The estimate includes " + RollupBackfillPlan.FormatBytes(pendingBytes) + " the rollups before it in this pass still have to write."
+                            : "";
                         logger?.Log(
                             Daily(target.View, "disk"),
-                            "Rebuilt rollup refill: {View} is not refilled this pass, {Refusal} The marker stays. Make room, or run --backfill-rollups (with --free-space when the store is on another host).",
-                            target.View, noRoom);
+                            "Rebuilt rollup refill: {View} is not refilled this pass, {Refusal}{Earlier} The marker stays. Make room, or run --backfill-rollups (with --free-space when the store is on another host).",
+                            target.View, noRoom, earlier);
                         continue;
                     }
 
@@ -477,6 +526,13 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                 logger?.LogWarning(
                     "Rebuilt rollup refill of {View} failed; the marker stays and a later pass resumes it from the measured floor: {Message}",
                     target.View, ex.Message);
+            }
+            finally
+            {
+                if (marked.Contains(target.View))
+                {
+                    pendingBytes += estimate;
+                }
             }
         }
 

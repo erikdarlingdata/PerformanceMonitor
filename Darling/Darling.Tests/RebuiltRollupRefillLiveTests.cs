@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -275,6 +276,83 @@ public sealed class RebuiltRollupRefillLiveTests
             Assert.Null(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default));
             Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
             Assert.True(logger.Warnings.Count == 0, $"a shutdown during the wait after a 55P03 must not warn; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
+    /// <summary>The probe each pass runs reads no more rows over the hourly the refill filled than over the empty one the sweep
+    /// rebuilt: its plan, run, is counted row by row, not timed.</summary>
+    [Fact]
+    public async Task TheRefillProbe_ReadsNoMoreRowsOverTheFilledRollupThanOverTheEmptyOne()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+            var target = RollupBackfill.Targets.Single(t => t.View == Dropped);
+            var empty = await ProbeRowsReadAsync(connection, target);
+
+            await RunPassesAsync(connection, TimescaleSupport.RebuiltRollupRefillSlicesPerPass);
+            var buckets = (await DistinctAsync(connection, $"SELECT DISTINCT bucket FROM collect.{Dropped}")).Count;
+            Assert.True(buckets >= RawHours - 1, $"the refill must fill the hourly before the probe is read again; it holds {buckets} bucket(s)");
+            var filled = await ProbeRowsReadAsync(connection, target);
+            Assert.True(filled <= empty + 20,
+                $"the refill's probe must not read more rows as the rollup fills: {empty} over the empty hourly, {filled} over {buckets} buckets");
+
+            var probe = await TimescaleSupport.RebuiltRollupRefillProbeAsync(connection, target, default);
+            Assert.True(probe.MaterializedBuckets >= buckets, $"the bucket span must count every bucket held; it counts {probe.MaterializedBuckets} of {buckets}");
+        });
+    }
+
+    /// <summary>Two rollups that each fit the store volume alone but not together: the first is worked and stays standing (its slice
+    /// fails), so the second's preflight counts what the first still has to write, refuses, and runs no slice.</summary>
+    [Fact]
+    public async Task TwoRollupsThatEachFitAlone_ButNotTogether_TheSecondCountsTheFirstsRemainder()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            /* The hourly alone: the pass is cut as the first rollup on it starts. */
+            using (var cut = new CancellationTokenSource())
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, cut.Token,
+                    beforeSlice: (view, _, _) =>
+                    {
+                        if (view != Dropped)
+                        {
+                            cut.Cancel();
+                        }
+                    }));
+            }
+
+            Assert.DoesNotContain(Dropped, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+
+            const string First = TimescaleSupport.QueryStoreStatsCorrectedHourlyView;
+            const string Second = TimescaleSupport.QueryStoreStatsCorrectedDailyView;
+            var first = await EstimateAsync(connection, First);
+            var second = await EstimateAsync(connection, Second);
+            var free = RollupBackfill.RequiredBytes(Math.Max(first, second));
+            Assert.True(RollupBackfill.HasRoom(first, free) && RollupBackfill.HasRoom(second, free) && !RollupBackfill.HasRoom(first + second, free),
+                $"the stub must fit each alone and not both: {first} and {second} bytes against {free} free");
+
+            var logger = new ListLogger();
+            var sliced = new List<string>();
+            await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, _ => Task.FromResult((free, (string?)null)), Budget, default,
+                beforeSlice: (view, _, _) =>
+                {
+                    sliced.Add(view);
+                    if (view == First)
+                    {
+                        throw new InvalidOperationException("the first rollup's slice fails");
+                    }
+                });
+
+            Assert.True(!sliced.Contains(Second), $"the second rollup must not run a slice past the first's remainder; slices ran for {string.Join(", ", sliced)}");
+            Assert.True(logger.Warnings.Any(w => w.Contains(Second, StringComparison.Ordinal) && w.Contains("still have to write", StringComparison.Ordinal)),
+                $"the second rollup's refusal must name the first's remainder; warned: {string.Join(" | ", logger.Warnings)}");
         });
     }
 
@@ -563,6 +641,42 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
 
             await ExecuteAsync(connection, "RESET lock_timeout");
         }
+    }
+
+    /// <summary>The rows <see cref="TimescaleSupport.RebuiltRollupRefillProbeSql"/> reads for <paramref name="target"/>: every node of its
+    /// plan, run, rows times loops.</summary>
+    private static async Task<long> ProbeRowsReadAsync(NpgsqlConnection connection, RollupBackfillTarget target)
+    {
+        await using var explain = new NpgsqlCommand(
+            "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF, COSTS OFF) " + TimescaleSupport.RebuiltRollupRefillProbeSql(target.View, target.Source, target.SourceTimeColumn),
+            connection) { CommandTimeout = SetupTimeoutSeconds };
+        using var plan = JsonDocument.Parse((string)(await explain.ExecuteScalarAsync())!);
+        return RowsRead(plan.RootElement[0].GetProperty("Plan"));
+    }
+
+    private static long RowsRead(JsonElement node)
+    {
+        var rows = (long)Math.Ceiling(node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble());
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                rows += RowsRead(child);
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>The refill's own estimate for <paramref name="view"/>: its probe and the verb's plan.</summary>
+    private static async Task<long> EstimateAsync(NpgsqlConnection connection, string view)
+    {
+        var target = RollupBackfill.Targets.Single(t => t.View == view);
+        var probe = await TimescaleSupport.RebuiltRollupRefillProbeAsync(connection, target, default);
+        var raw = await RollupBackfill.RawBytesAsync(connection, target.RawTable, default);
+        var plan = RollupBackfill.Plan(view, probe.SourceOldestUtc, probe.CoverageOldestUtc, probe.MaterializedBuckets, probe.MaterializedBytes, raw, target.BucketWidth);
+        Assert.False(plan.IsComplete, $"{view} must still have a plan to refill");
+        return plan.EstimatedBytes;
     }
 
     /// <summary>Every hour raw holds is a bucket of each hourly-grain rollup in the rebuilt chain, bucket by bucket.</summary>
