@@ -52,9 +52,19 @@ AND   collection_time > $2
 AND   collection_time <= $3
 ORDER BY collection_time";
 
+    internal const string HotspotEarliestTempDbHotSql = @"
+SELECT MIN(collection_time)
+FROM tempdb_stats
+WHERE server_id = $1";
+
     internal const string HotspotEarliestTempDbTimeSql = @"
 SELECT MIN(collection_time)
 FROM v_tempdb_stats
+WHERE server_id = $1";
+
+    internal const string HotspotEarliestQuerySnapshotHotSql = @"
+SELECT MIN(collection_time)
+FROM query_snapshots
 WHERE server_id = $1";
 
     internal const string HotspotEarliestQuerySnapshotTimeSql = @"
@@ -102,14 +112,15 @@ ORDER BY file_type_desc, file_name";
 SELECT
     collection_time,
     counter_name,
-    CAST(delta_cntr_value AS DOUBLE) / CAST(sample_interval_seconds AS DOUBLE) AS rate_kb_per_sec
+    cntr_value,
+    delta_cntr_value,
+    sample_interval_seconds,
+    cntr_type
 FROM v_perfmon_stats
 WHERE server_id = $1
 AND   collection_time > $2
 AND   collection_time <= $3
 AND   counter_name IN ('Version Generation rate (KB/s)', 'Version Cleanup rate (KB/s)')
-AND   delta_cntr_value IS NOT NULL
-AND   sample_interval_seconds > 0
 ORDER BY collection_time";
 
     /// <summary>
@@ -170,7 +181,8 @@ SELECT
     query_text
 FROM ranked
 WHERE rn = 1
-ORDER BY collection_time, session_id";
+ORDER BY collection_time, session_id
+LIMIT 20000";
 
     internal async Task<List<HotspotPayloads.TempDbHotspotSample>> GetHotspotTempDbSamplesAsync(
         int serverId, DateTime startUtc, DateTime endUtc)
@@ -213,11 +225,26 @@ ORDER BY collection_time, session_id";
         return items;
     }
 
-    internal async Task<DateTime?> GetHotspotEarliestTimeAsync(string sql, int serverId)
+    internal async Task<DateTime?> GetHotspotEarliestTimeAsync(string hotSql, string archiveSql, int serverId, DateTime windowStartUtc)
     {
         using var connection = await OpenConnectionAsync();
+        using (var hotCmd = connection.CreateCommand())
+        {
+            hotCmd.CommandText = hotSql;
+            hotCmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            var hotResult = await hotCmd.ExecuteScalarAsync();
+            if (hotResult is DateTime hotDt)
+            {
+                var hotUtc = DateTime.SpecifyKind(hotDt, DateTimeKind.Utc);
+                if (hotUtc <= windowStartUtc)
+                {
+                    return hotUtc;
+                }
+            }
+        }
+
         using var command = connection.CreateCommand();
-        command.CommandText = sql;
+        command.CommandText = archiveSql;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         var result = await command.ExecuteScalarAsync();
         return result is DateTime dt ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : null;
@@ -321,9 +348,12 @@ ORDER BY collection_time, session_id";
         while (await reader.ReadAsync())
         {
             items.Add(new HotspotPayloads.TempDbPerfmonVersionRate(
-                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
-                reader.GetString(1),
-                ToDouble(reader.GetValue(2))));
+                CollectionTimeUtc: DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                CounterName: reader.GetString(1),
+                CntrValue: reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2)),
+                DeltaCntrValue: reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3)),
+                SampleIntervalSeconds: reader.IsDBNull(4) ? null : Convert.ToInt32(reader.GetValue(4)),
+                CntrType: reader.IsDBNull(5) ? null : Convert.ToInt32(reader.GetValue(5))));
         }
 
         return items;
@@ -366,56 +396,23 @@ ORDER BY collection_time, session_id";
         return items;
     }
 
-    internal const string HotspotTempDbDefaultTraceSql = @"
-SELECT DISTINCT
-    event_time,
-    event_name,
-    filename,
-    duration_us,
-    integer_data,
-    login_name,
-    application_name,
-    spid,
-    event_sequence
-FROM v_default_trace_events
-WHERE server_id = $1
-AND   database_name = 'tempdb'
-AND   event_time >= $2
-AND   event_time <= $3
-ORDER BY event_time DESC";
-
     internal async Task<List<HotspotPayloads.TempDbDefaultTraceGrowthEvent>> GetHotspotTempDbDefaultTraceEventsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, ServerClock serverClock)
     {
-        var items = new List<HotspotPayloads.TempDbDefaultTraceGrowthEvent>();
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-        command.CommandText = HotspotTempDbDefaultTraceSql;
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        /* Pre-filter widely in server-local time (+/- 15h covers all UTC offsets + DST), then apply exact UTC bounds via serverClock.ToUtc. */
-        command.Parameters.Add(new DuckDBParameter { Value = startUtc.AddHours(-15) });
-        command.Parameters.Add(new DuckDBParameter { Value = endUtc.AddHours(15) });
+        var rows = await GetDefaultTraceEventsAsync(
+            serverId, fromDate: startUtc, toDate: endUtc, databaseNames: ["tempdb"], serverClock: serverClock);
 
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            var eventTimeUtc = reader.IsDBNull(0) ? (DateTime?)null : serverClock.ToUtc(reader.GetDateTime(0));
-            if (eventTimeUtc is { } utc && (utc <= startUtc || utc > endUtc))
-            {
-                continue;
-            }
-
-            items.Add(new HotspotPayloads.TempDbDefaultTraceGrowthEvent(
-                EventTimeUtc: eventTimeUtc,
-                EventName: reader.IsDBNull(1) ? null : reader.GetString(1),
-                Filename: reader.IsDBNull(2) ? null : reader.GetString(2),
-                DurationUs: reader.IsDBNull(3) ? null : reader.GetInt64(3),
-                IntegerData: reader.IsDBNull(4) ? null : reader.GetInt64(4),
-                LoginName: reader.IsDBNull(5) ? null : reader.GetString(5),
-                ApplicationName: reader.IsDBNull(6) ? null : reader.GetString(6),
-                Spid: reader.IsDBNull(7) ? null : reader.GetInt32(7)));
-        }
-
-        return items;
+        return rows
+            .Where(r => DefaultTraceEventSignificance.Classify(r.EventName) == DefaultTraceEventCategory.AutoGrowShrink)
+            .Select(r => new HotspotPayloads.TempDbDefaultTraceGrowthEvent(
+                EventTimeUtc: r.EventTimeUtc,
+                EventName: r.EventName,
+                Filename: r.Filename,
+                DurationUs: r.DurationUs,
+                IntegerData: r.IntegerData,
+                LoginName: r.LoginName,
+                ApplicationName: r.ApplicationName,
+                Spid: r.Spid))
+            .ToList();
     }
 }

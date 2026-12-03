@@ -31,7 +31,7 @@ public sealed class McpHotspotTools
 
     [McpServerTool(Name = "find_hotspots"), Description(
         "Scans a time window in fixed buckets to find and rank pressure hotspots for an area (currently area='tempdb'), returning padded windows and exact next_call arguments for analyze_window. " +
-        "For area='tempdb', scans tempdb_stats and nearest database_size_stats growth-fit state, applies the #9247 log-reuse gate (ignoring NOTHING log_reuse_wait_desc with no captured holder unless log_total_mb grew), merges contiguous qualifying buckets with a duration bonus, and embeds a compact analyze_window summary when auto_analyze_single=true and one bucket qualifies (or top=1) while staying within the 32 KB response budget. " +
+        "For area='tempdb', scans tempdb_stats and nearest database_size_stats growth-fit state, applies the log-reuse gate (ignoring NOTHING log_reuse_wait_desc with no captured holder unless log_total_mb grew), merges contiguous qualifying buckets with a duration bonus, and embeds a compact analyze_window summary when auto_analyze_single=true and one bucket qualifies (or top=1) while staying within the 32 KB response budget. " +
         "Returns raw ranked evidence only." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> FindHotspots(
         LocalDataService dataService,
@@ -63,22 +63,29 @@ public sealed class McpHotspotTools
         {
             var windowStartUtc = windowEndUtc.AddHours(-hours_back);
             var samples = await dataService.GetHotspotTempDbSamplesAsync(resolved.ServerId, windowStartUtc, windowEndUtc);
-            var earliestUtc = await dataService.GetHotspotEarliestTimeAsync(LocalDataService.HotspotEarliestTempDbTimeSql, resolved.ServerId);
+            var earliestUtc = await dataService.GetHotspotEarliestTimeAsync(
+                LocalDataService.HotspotEarliestTempDbHotSql, LocalDataService.HotspotEarliestTempDbTimeSql, resolved.ServerId, windowStartUtc);
             var nearestFiles = await dataService.GetHotspotNearestTempDbFilesAsync(resolved.ServerId, windowEndUtc, lookAfterIfMissing: true);
 
             if (samples.Count == 0)
             {
-                return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats", awsRdsKind: AwsRdsKind.None)
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats")
-                    ?? await McpRuntimePrecondition.NeverRanAsync(
-                        dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats",
-                        await McpQueryTools.OfflineInsteadOfEmptyAsync(
-                            dataService, resolved.ServerId, windowEndUtc,
-                            McpHelpers.Status("empty", $"No TempDB snapshots for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}."),
-                            windowStartUtc));
+                var emptyBase = await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats");
+                if (emptyBase is not null) return emptyBase;
+
+                var emptyWithNotice = await McpQueryTools.WithEmptyWindowNoticeAsync(
+                    McpHelpers.Status("empty", $"No TempDB snapshots for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}."),
+                    dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowStartUtc, windowEndUtc, "tempdb_stats");
+
+                return await McpRuntimePrecondition.NeverRanAsync(
+                    dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats",
+                    await McpQueryTools.OfflineInsteadOfEmptyAsync(
+                        dataService, resolved.ServerId, windowEndUtc,
+                        emptyWithNotice,
+                        windowStartUtc));
             }
 
-            var buckets = HotspotPayloads.ScoreTempDbHotspots(
+            var (buckets, totalHotspotsFound) = HotspotPayloads.ScoreTempDbHotspotsWithTotal(
                 samples, nearestFiles, windowStartUtc, windowEndUtc,
                 bucket_minutes, normalizedFocus, pad_minutes, data_pressure_free_pct, log_pressure_free_pct, top);
 
@@ -86,15 +93,20 @@ public sealed class McpHotspotTools
             DateTime? nearestDbSizeUtc = nearestFiles.Count > 0 ? nearestFiles[0].CollectionTimeUtc : null;
 
             JsonObject? embeddedAnalysis = null;
+            bool autoAnalyzeCapped = false;
+            double? autoAnalyzeEpisodeMinutes = null;
             if (auto_analyze_single && buckets.Count > 0 && (buckets.Count == 1 || top == 1))
             {
-                var target = buckets[0];
-                embeddedAnalysis = await BuildAnalyzeWindowTempDbAsync(
+                var (autoStartUtc, autoEndUtc, capped, episodeMinutes) = HotspotPayloads.ComputeAutoAnalyzeWindow(buckets[0]);
+                autoAnalyzeCapped = capped;
+                autoAnalyzeEpisodeMinutes = episodeMinutes;
+                var (analysisObj, _) = await BuildAnalyzeWindowTempDbAsync(
                     dataService, resolved.ServerId, resolved.DisplayName,
-                    target.PaddedStartUtc, target.PaddedEndUtc,
+                    autoStartUtc, autoEndUtc,
                     sessionId: null, normalizedFocus,
                     bucketMinutes: HotspotPayloads.DefaultAnalyzeBucketMinutes,
                     top: HotspotPayloads.DefaultTop);
+                embeddedAnalysis = analysisObj;
             }
 
             return HotspotPayloads.BuildFindHotspotsEnvelope(
@@ -102,7 +114,8 @@ public sealed class McpHotspotTools
                 windowStartUtc, windowEndUtc, earliestUtc,
                 bucket_minutes, normalizedFocus,
                 samples.Count, snapshotsWithHolder, nearestDbSizeUtc,
-                buckets, embeddedAnalysis, McpResponseBudget.DefaultBytes);
+                buckets, embeddedAnalysis, McpResponseBudget.DefaultBytes,
+                totalHotspotsFound, autoAnalyzeCapped, autoAnalyzeEpisodeMinutes);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -141,9 +154,27 @@ public sealed class McpHotspotTools
 
         try
         {
-            var analysis = await BuildAnalyzeWindowTempDbAsync(
+            var (analysis, hasAnyData) = await BuildAnalyzeWindowTempDbAsync(
                 dataService, resolved.ServerId, resolved.DisplayName,
                 startUtc, endUtc, session_id, normalizedFocus, bucket_minutes, top);
+
+            if (!hasAnyData)
+            {
+                var emptyBase = await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats");
+                if (emptyBase is not null) return emptyBase;
+
+                var emptyWithNotice = await McpQueryTools.WithEmptyWindowNoticeAsync(
+                    McpHelpers.Status("empty", $"No TempDB, query snapshot, or default trace data for {resolved.DisplayName} between {HotspotPayloads.FormatUtc(startUtc)} and {HotspotPayloads.FormatUtc(endUtc)}."),
+                    dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, startUtc, endUtc, "tempdb_stats");
+
+                return await McpRuntimePrecondition.NeverRanAsync(
+                    dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats",
+                    await McpQueryTools.OfflineInsteadOfEmptyAsync(
+                        dataService, resolved.ServerId, endUtc,
+                        emptyWithNotice,
+                        startUtc));
+            }
 
             return analysis.ToJsonString(McpHelpers.JsonOptions);
         }
@@ -153,7 +184,7 @@ public sealed class McpHotspotTools
         }
     }
 
-    private static async Task<JsonObject> BuildAnalyzeWindowTempDbAsync(
+    private static async Task<(JsonObject Analysis, bool HasAnyData)> BuildAnalyzeWindowTempDbAsync(
         LocalDataService dataService,
         int serverId,
         string serverDisplayName,
@@ -170,10 +201,13 @@ public sealed class McpHotspotTools
         var snapshots = await dataService.GetHotspotCollapsedQuerySnapshotsAsync(serverId, startUtc, endUtc);
         var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, serverId);
         var traceEvents = await dataService.GetHotspotTempDbDefaultTraceEventsAsync(serverId, startUtc, endUtc, serverClock);
-        var earliestTempDb = await dataService.GetHotspotEarliestTimeAsync(LocalDataService.HotspotEarliestTempDbTimeSql, serverId);
-        var earliestQs = await dataService.GetHotspotEarliestTimeAsync(LocalDataService.HotspotEarliestQuerySnapshotTimeSql, serverId);
+        var earliestTempDb = await dataService.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestTempDbHotSql, LocalDataService.HotspotEarliestTempDbTimeSql, serverId, startUtc);
+        var earliestQs = await dataService.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestQuerySnapshotHotSql, LocalDataService.HotspotEarliestQuerySnapshotTimeSql, serverId, startUtc);
 
-        return HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+        bool hasAnyData = samples.Count > 0 || snapshots.Count > 0 || traceEvents.Count > 0;
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
             serverDisplayName,
             startUtc,
             endUtc,
@@ -190,5 +224,7 @@ public sealed class McpHotspotTools
             earliestTempDb,
             earliestQs,
             McpResponseBudget.DefaultBytes);
+
+        return (obj, hasAnyData);
     }
 }

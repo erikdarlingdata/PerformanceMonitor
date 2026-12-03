@@ -38,6 +38,8 @@ public static class HotspotPayloads
     public const int DefaultPressureFreePct = 50;
     public const int MaxAnalyzeWindowHours = 168;
     public const int MaxBucketMinutes = 1440;
+    public const int MaxMergedEpisodeMinutes = 360;
+    public const int MaxAutoAnalyzeMinutes = 60;
     public const int DefaultQueryTextPreviewLength = 400;
     public const int CompactQueryTextPreviewLength = 160;
 
@@ -124,7 +126,10 @@ public static class HotspotPayloads
     public sealed record TempDbPerfmonVersionRate(
         DateTime CollectionTimeUtc,
         string CounterName,
-        double RateKbPerSec);
+        long CntrValue,
+        long? DeltaCntrValue,
+        int? SampleIntervalSeconds,
+        int? CntrType);
 
     public sealed record TempDbQuerySnapshotRow(
         DateTime CollectionTimeUtc,
@@ -347,7 +352,46 @@ public static class HotspotPayloads
         double? LogGrowthMb,
         long PeakSessionsUsingTempDb,
         bool HasLogHolder,
-        string? LogReuseWaitDesc);
+        string? LogReuseWaitDesc,
+        DateTime? PeakBucketStartUtc = null,
+        DateTime? PeakBucketEndUtc = null);
+
+    /// <summary>
+    /// Computes the bounded UTC window for <c>auto_analyze_single</c> inside <c>find_hotspots</c>.
+    /// Episodes longer than <see cref="MaxAutoAnalyzeMinutes"/> are centered on the episode's peak bucket
+    /// and clamped to the padded episode bounds so chronic plateaus never trigger unbounded multi-hour drills.
+    /// </summary>
+    public static (DateTime StartUtc, DateTime EndUtc, bool Capped, double EpisodeMinutes) ComputeAutoAnalyzeWindow(
+        TempDbHotspotBucket bucket)
+    {
+        var episodeMinutes = Math.Max(0, (bucket.PaddedEndUtc - bucket.PaddedStartUtc).TotalMinutes);
+        if (episodeMinutes <= MaxAutoAnalyzeMinutes)
+        {
+            return (bucket.PaddedStartUtc, bucket.PaddedEndUtc, false, episodeMinutes);
+        }
+
+        var peakStart = bucket.PeakBucketStartUtc ?? bucket.BucketStartUtc;
+        var peakEnd = bucket.PeakBucketEndUtc ?? bucket.BucketEndUtc;
+        var peakMid = peakStart.AddSeconds((peakEnd - peakStart).TotalSeconds / 2.0);
+        var halfSpan = TimeSpan.FromMinutes(MaxAutoAnalyzeMinutes / 2.0);
+        var start = peakMid - halfSpan;
+        var end = peakMid + halfSpan;
+
+        if (start < bucket.PaddedStartUtc)
+        {
+            start = bucket.PaddedStartUtc;
+            end = start.AddMinutes(MaxAutoAnalyzeMinutes);
+        }
+        else if (end > bucket.PaddedEndUtc)
+        {
+            end = bucket.PaddedEndUtc;
+            start = end.AddMinutes(-MaxAutoAnalyzeMinutes);
+        }
+
+        if (start < bucket.PaddedStartUtc) start = bucket.PaddedStartUtc;
+        if (end > bucket.PaddedEndUtc) end = bucket.PaddedEndUtc;
+        return (start, end, true, episodeMinutes);
+    }
 
     internal static bool HasCapturedHolder(TempDbHotspotSample s) =>
         s.HolderSessionId.HasValue || s.HolderBeginTimeUtc.HasValue || s.HolderLogBytesUsed.HasValue;
@@ -373,11 +417,30 @@ public static class HotspotPayloads
         int padMinutes,
         int dataPressureFreePct,
         int logPressureFreePct,
+        int top) =>
+        ScoreTempDbHotspotsWithTotal(
+            samples, nearestFileStates, windowStartUtc, windowEndUtc,
+            bucketMinutes, focus, padMinutes, dataPressureFreePct, logPressureFreePct, top).Buckets;
+
+    /// <summary>
+    /// Scores and merges qualifying tempdb hotspot buckets, returning both the top-capped list and the total
+    /// number of merged episodes found before applying <paramref name="top"/>.
+    /// </summary>
+    public static (List<TempDbHotspotBucket> Buckets, int TotalFound) ScoreTempDbHotspotsWithTotal(
+        IReadOnlyList<TempDbHotspotSample> samples,
+        IReadOnlyList<TempDbFileGrowthState> nearestFileStates,
+        DateTime windowStartUtc,
+        DateTime windowEndUtc,
+        int bucketMinutes,
+        string focus,
+        int padMinutes,
+        int dataPressureFreePct,
+        int logPressureFreePct,
         int top)
     {
         if (samples.Count == 0)
         {
-            return [];
+            return ([], 0);
         }
 
         bool scoreData = focus is "BOTH" or "DATA";
@@ -423,14 +486,14 @@ public static class HotspotPayloads
 
             double? peakLogUsedPct = null;
             double? peakLogUsedMb = null;
-            double? minLogTotalMb = null;
-            double? maxLogTotalMb = null;
+            double? prevLogTotalMb = null;
+            double positiveLogGrowthMb = 0;
             bool anyHolder = false;
             bool allNothing = true;
             bool anyNonNothingAboveThreshold = false;
             string? worstWaitDesc = null;
 
-            foreach (var s in bucketSamples)
+            foreach (var s in bucketSamples.OrderBy(x => x.CollectionTimeUtc))
             {
                 if (s.UnallocatedMb < minUnalloc) minUnalloc = s.UnallocatedMb;
                 var totalDataMb = s.TotalReservedMb + s.UnallocatedMb;
@@ -450,8 +513,11 @@ public static class HotspotPayloads
                 }
                 if (s.LogTotalMb is { } ltm)
                 {
-                    if (minLogTotalMb is null || ltm < minLogTotalMb.Value) minLogTotalMb = ltm;
-                    if (maxLogTotalMb is null || ltm > maxLogTotalMb.Value) maxLogTotalMb = ltm;
+                    if (prevLogTotalMb is { } prev && ltm > prev + 0.01)
+                    {
+                        positiveLogGrowthMb += ltm - prev;
+                    }
+                    prevLogTotalMb = ltm;
                 }
 
                 if (HasCapturedHolder(s))
@@ -472,8 +538,8 @@ public static class HotspotPayloads
             }
 
             if (minUnalloc == double.MaxValue) minUnalloc = 0;
-            double? logGrowthMb = (minLogTotalMb.HasValue && maxLogTotalMb.HasValue && maxLogTotalMb.Value > minLogTotalMb.Value + 0.01)
-                ? Math.Round(maxLogTotalMb.Value - minLogTotalMb.Value, 2)
+            double? logGrowthMb = positiveLogGrowthMb > 0.01
+                ? Math.Round(positiveLogGrowthMb, 2)
                 : null;
             bool logGrew = logGrowthMb is > 0;
 
@@ -578,22 +644,28 @@ public static class HotspotPayloads
                 LogGrowthMb: logGrowthMb,
                 PeakSessionsUsingTempDb: peakSessions,
                 HasLogHolder: anyHolder,
-                LogReuseWaitDesc: worstWaitDesc)));
+                LogReuseWaitDesc: worstWaitDesc,
+                PeakBucketStartUtc: bStart,
+                PeakBucketEndUtc: bEnd)));
         }
 
         if (rawQualifying.Count == 0)
         {
-            return [];
+            return ([], 0);
         }
 
-        /* Merge contiguous qualifying buckets so sustained crunches form one hotspot span and earn a duration bonus. */
+        /* Merge contiguous qualifying buckets so sustained crunches form one hotspot span and earn a duration bonus,
+           capped at MaxMergedEpisodeMinutes so chronic multi-day plateaus split into bounded episodes. */
         var merged = new List<TempDbHotspotBucket>();
         int i = 0;
         while (i < rawQualifying.Count)
         {
             var runStart = i;
             var runEnd = i;
-            while (runEnd + 1 < rawQualifying.Count && rawQualifying[runEnd + 1].Index == rawQualifying[runEnd].Index + 1)
+            var runStartTime = rawQualifying[runStart].Bucket.BucketStartUtc;
+            while (runEnd + 1 < rawQualifying.Count
+                   && rawQualifying[runEnd + 1].Index == rawQualifying[runEnd].Index + 1
+                   && (rawQualifying[runEnd + 1].Bucket.BucketEndUtc - runStartTime).TotalMinutes <= MaxMergedEpisodeMinutes)
             {
                 runEnd++;
             }
@@ -658,17 +730,20 @@ public static class HotspotPayloads
                 LogGrowthMb: totalLogGrowth > 0 ? Math.Round(totalLogGrowth, 2) : null,
                 PeakSessionsUsingTempDb: peakSessions,
                 HasLogHolder: anyHolder,
-                LogReuseWaitDesc: waitDesc));
+                LogReuseWaitDesc: waitDesc,
+                PeakBucketStartUtc: peakBucket.BucketStartUtc,
+                PeakBucketEndUtc: peakBucket.BucketEndUtc));
 
             i = runEnd + 1;
         }
 
-        return merged
+        var ranked = merged
             .OrderByDescending(b => b.SeverityScore)
             .ThenByDescending(b => b.DurationBuckets)
             .ThenByDescending(b => b.BucketStartUtc)
-            .Take(top)
             .ToList();
+
+        return (ranked.Take(top).ToList(), ranked.Count);
     }
 
     /* ───────────────────────── Envelope builders (<= 32 KB) ───────────────────────── */
@@ -686,7 +761,10 @@ public static class HotspotPayloads
         DateTime? nearestDbSizeStatsUtc,
         IReadOnlyList<TempDbHotspotBucket> buckets,
         JsonObject? embeddedWindowAnalysis = null,
-        int budgetBytes = McpResponseBudget.DefaultBytes)
+        int budgetBytes = McpResponseBudget.DefaultBytes,
+        int? totalHotspotsFound = null,
+        bool autoAnalyzeWindowCapped = false,
+        double? autoAnalyzeEpisodeMinutes = null)
     {
         bool windowTruncated = earliestRetainedUtc.HasValue && earliestRetainedUtc.Value > windowStartUtc;
         DateTime effectiveStartUtc = windowTruncated ? earliestRetainedUtc!.Value : windowStartUtc;
@@ -751,6 +829,7 @@ public static class HotspotPayloads
                     nearest_database_size_stats_utc = nearestDbSizeStatsUtc.HasValue ? FormatUtc(nearestDbSizeStatsUtc.Value) : null,
                     nearest_database_size_stats_age_minutes = dbSizeAgeMinutes,
                 }, McpHelpers.JsonOptions),
+                ["hotspots_total"] = totalHotspotsFound ?? buckets.Count,
                 ["hotspots_found"] = buckets.Count,
                 ["buckets_returned"] = bucketCount,
                 ["buckets"] = JsonSerializer.SerializeToNode(BuildBucketItems(bucketCount), McpHelpers.JsonOptions),
@@ -759,6 +838,14 @@ public static class HotspotPayloads
             if (analysisNode is not null)
             {
                 root["window_analysis"] = analysisNode.DeepClone();
+                if (autoAnalyzeWindowCapped)
+                {
+                    root["auto_analyze_window_capped"] = true;
+                    if (autoAnalyzeEpisodeMinutes.HasValue)
+                    {
+                        root["auto_analyze_episode_minutes"] = Math.Round(autoAnalyzeEpisodeMinutes.Value, 1);
+                    }
+                }
             }
 
             if (budgetTrimmed)
@@ -880,7 +967,8 @@ public static class HotspotPayloads
         double minDataFreePct = 100.0;
         long peakSessions = 0;
         double? peakLogUsedMb = null, peakLogUsedPct = null;
-        double? firstLogTotalMb = null, lastLogTotalMb = null;
+        double? firstLogTotalMb = null, lastLogTotalMb = null, prevLogTotalMb = null;
+        double positiveLogGrowthMb = 0;
         int snapshotsWithHolder = 0;
         var waitDescs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -902,6 +990,11 @@ public static class HotspotPayloads
             if (s.LogTotalMb is { } ltm)
             {
                 firstLogTotalMb ??= ltm;
+                if (prevLogTotalMb is { } prev && ltm > prev + 0.01)
+                {
+                    positiveLogGrowthMb += ltm - prev;
+                }
+                prevLogTotalMb = ltm;
                 lastLogTotalMb = ltm;
             }
             if (HasCapturedHolder(s)) snapshotsWithHolder++;
@@ -928,26 +1021,30 @@ public static class HotspotPayloads
             || (peakReserved > 0 && (peakVersion / peakReserved) >= ElevatedVersionStoreShare);
 
         /* 2. Global capacity timeline (NEVER filtered by session_id). */
-        var versionRatesByBucket = new Dictionary<long, (List<double> Gen, List<double> Clean)>();
+        var versionRatesByBucket = new Dictionary<long, (double GenDelta, long GenSeconds, double CleanDelta, long CleanSeconds)>();
         if (versionStoreElevated && versionRates.Count > 0)
         {
             foreach (var r in versionRates)
             {
+                if (DeltaSeriesShaping.BasisFor(r.CounterName, r.CntrType) != DeltaBasis.PerSecond
+                    || r.DeltaCntrValue is not { } delta
+                    || r.SampleIntervalSeconds is not > 0)
+                {
+                    continue;
+                }
+
                 var idx = (long)Math.Floor((r.CollectionTimeUtc - startUtc).TotalMinutes / bucketMinutes);
                 if (idx < 0) idx = 0;
-                if (!versionRatesByBucket.TryGetValue(idx, out var pair))
-                {
-                    pair = ([], []);
-                    versionRatesByBucket[idx] = pair;
-                }
+                versionRatesByBucket.TryGetValue(idx, out var acc);
                 if (r.CounterName.Contains("Generation", StringComparison.OrdinalIgnoreCase))
                 {
-                    pair.Gen.Add(r.RateKbPerSec);
+                    acc = (acc.GenDelta + delta, acc.GenSeconds + r.SampleIntervalSeconds.Value, acc.CleanDelta, acc.CleanSeconds);
                 }
                 else if (r.CounterName.Contains("Cleanup", StringComparison.OrdinalIgnoreCase))
                 {
-                    pair.Clean.Add(r.RateKbPerSec);
+                    acc = (acc.GenDelta, acc.GenSeconds, acc.CleanDelta + delta, acc.CleanSeconds + r.SampleIntervalSeconds.Value);
                 }
+                versionRatesByBucket[idx] = acc;
             }
         }
 
@@ -963,8 +1060,6 @@ public static class HotspotPayloads
                 var bStart = startUtc.AddMinutes(g.Key * bucketMinutes);
                 var list = g.ToList();
                 versionRatesByBucket.TryGetValue(g.Key, out var vr);
-                double? genKb = vr.Gen is { Count: > 0 } ? Math.Round(vr.Gen.Average(), 1) : null;
-                double? cleanKb = vr.Clean is { Count: > 0 } ? Math.Round(vr.Clean.Average(), 1) : null;
 
                 var pt = new JsonObject
                 {
@@ -990,8 +1085,8 @@ public static class HotspotPayloads
 
                 if (versionStoreElevated)
                 {
-                    if (genKb.HasValue) pt["version_generation_kb_per_sec"] = genKb.Value;
-                    if (cleanKb.HasValue) pt["version_cleanup_kb_per_sec"] = cleanKb.Value;
+                    if (vr.GenSeconds > 0) pt["version_generation_kb_per_sec"] = Math.Round(vr.GenDelta / vr.GenSeconds, 1);
+                    if (vr.CleanSeconds > 0) pt["version_cleanup_kb_per_sec"] = Math.Round(vr.CleanDelta / vr.CleanSeconds, 1);
                 }
 
                 return pt;
@@ -1036,6 +1131,19 @@ public static class HotspotPayloads
             .ToList();
 
         /* 4. Active requests from already-collapsed per-(collection_time, session_id) query_snapshots. */
+        var holderBytesBySession = new Dictionary<int, long>();
+        foreach (var h in logHolders)
+        {
+            if (h.session_id is { } spid)
+            {
+                var bytes = h.peak_log_bytes_used ?? 0;
+                if (!holderBytesBySession.TryGetValue(spid, out var existing) || bytes > existing)
+                {
+                    holderBytesBySession[spid] = bytes;
+                }
+            }
+        }
+
         var filteredSnapshots = sessionId.HasValue
             ? collapsedQuerySnapshots.Where(q => q.SessionId == sessionId.Value).ToList()
             : collapsedQuerySnapshots;
@@ -1046,19 +1154,23 @@ public static class HotspotPayloads
                 .GroupBy(q => q.SessionId)
                 .Select(g =>
                 {
-                    var ordered = g.OrderByDescending(x => x.TempDbCurrentMb ?? 0)
-                        .ThenByDescending(x => x.TranLogUsedMb ?? 0)
+                    var ordered = (focus == "LOG"
+                            ? g.OrderByDescending(x => x.TranLogUsedMb ?? 0).ThenByDescending(x => x.TempDbCurrentMb ?? 0)
+                            : g.OrderByDescending(x => x.TempDbCurrentMb ?? 0).ThenByDescending(x => x.TranLogUsedMb ?? 0))
                         .ThenByDescending(x => x.CollectionTimeUtc)
                         .ToList();
                     var peak = ordered[0];
                     var peakTempDbCurrent = g.Max(x => x.TempDbCurrentMb ?? 0);
                     var peakTempDbAlloc = g.Max(x => x.TempDbAllocationsMb ?? 0);
                     var peakTranLog = g.Max(x => x.TranLogUsedMb ?? 0);
+                    var isLogHolder = holderBytesBySession.TryGetValue(g.Key, out var holderPeakBytes);
                     var queryText = peak.QueryText;
 
                     return new
                     {
                         SessionId = g.Key,
+                        IsLogHolder = isLogHolder,
+                        HolderPeakBytes = holderPeakBytes,
                         PeakTempDbCurrent = peakTempDbCurrent,
                         PeakTranLog = peakTranLog,
                         Samples = g.Count(),
@@ -1088,7 +1200,7 @@ public static class HotspotPayloads
                 });
 
             var ranked = focus == "LOG"
-                ? grouped.OrderByDescending(x => x.PeakTranLog).ThenByDescending(x => x.PeakTempDbCurrent).ThenByDescending(x => x.Samples)
+                ? grouped.OrderByDescending(x => x.IsLogHolder).ThenByDescending(x => x.HolderPeakBytes).ThenByDescending(x => x.PeakTranLog).ThenByDescending(x => x.PeakTempDbCurrent).ThenByDescending(x => x.Samples)
                 : grouped.OrderByDescending(x => x.PeakTempDbCurrent).ThenByDescending(x => x.PeakTranLog).ThenByDescending(x => x.Samples);
 
             return ranked.Take(maxRows).Select(x => x.Node).ToList();
@@ -1183,21 +1295,21 @@ public static class HotspotPayloads
             })
             .ToList();
 
-        double? logGrewMb = (firstLogTotalMb.HasValue && lastLogTotalMb.HasValue)
-            ? Math.Round(lastLogTotalMb.Value - firstLogTotalMb.Value, 2)
-            : null;
+        double? logGrewMb = positiveLogGrowthMb > 0.01
+            ? Math.Round(positiveLogGrowthMb, 2)
+            : (firstLogTotalMb.HasValue && lastLogTotalMb.HasValue ? 0.0 : null);
 
-        JsonObject Assemble(int reqCount, int stmtCount, int timelineCount, int traceCount, int previewLen, bool trimmed, string? note)
+        JsonObject Assemble(int reqCount, int stmtCount, int timelineCount, int traceCount, int holderCount, int previewLen, bool trimmed, string? note)
         {
             var summaryObj = new JsonObject
             {
-                ["peak_total_reserved_mb"] = Math.Round(peakReserved, 2),
-                ["min_unallocated_mb"] = Math.Round(minUnalloc, 2),
-                ["min_data_free_pct"] = Math.Round(minDataFreePct, 1),
-                ["peak_user_objects_mb"] = Math.Round(peakUser, 2),
-                ["peak_internal_objects_mb"] = Math.Round(peakInternal, 2),
-                ["peak_version_store_mb"] = Math.Round(peakVersion, 2),
-                ["peak_sessions_using_tempdb"] = peakSessions,
+                ["peak_total_reserved_mb"] = tempDbSamples.Count > 0 ? Math.Round(peakReserved, 2) : null,
+                ["min_unallocated_mb"] = tempDbSamples.Count > 0 ? Math.Round(minUnalloc, 2) : null,
+                ["min_data_free_pct"] = tempDbSamples.Count > 0 ? Math.Round(minDataFreePct, 1) : null,
+                ["peak_user_objects_mb"] = tempDbSamples.Count > 0 ? Math.Round(peakUser, 2) : null,
+                ["peak_internal_objects_mb"] = tempDbSamples.Count > 0 ? Math.Round(peakInternal, 2) : null,
+                ["peak_version_store_mb"] = tempDbSamples.Count > 0 ? Math.Round(peakVersion, 2) : null,
+                ["peak_sessions_using_tempdb"] = tempDbSamples.Count > 0 ? peakSessions : (long?)null,
                 ["peak_log_used_mb"] = peakLogUsedMb.HasValue ? Math.Round(peakLogUsedMb.Value, 2) : null,
                 ["peak_log_used_percent"] = peakLogUsedPct.HasValue ? Math.Round(peakLogUsedPct.Value, 1) : null,
                 ["log_total_mb_start"] = firstLogTotalMb.HasValue ? Math.Round(firstLogTotalMb.Value, 2) : null,
@@ -1208,6 +1320,11 @@ public static class HotspotPayloads
                 ["log_growth_will_fail"] = logGrowthWillFail,
                 ["version_store_elevated"] = versionStoreElevated,
             };
+
+            if (tempDbSamples.Count == 0)
+            {
+                summaryObj["data_status"] = "no_tempdb_samples";
+            }
 
             if (sessionId.HasValue)
             {
@@ -1239,7 +1356,7 @@ public static class HotspotPayloads
                 ["tran_log_used_mb_note"] = "peak_all_databases_tran_log_used_mb reflects sys.dm_tran_database_transactions across ALL databases on the instance, not tempdb alone.",
                 ["default_trace_scope_note"] = "default_trace_growth_events are server-wide tempdb file events and are not attributed to individual sessions.",
                 ["capacity_timeline"] = new JsonArray(timeline.Take(timelineCount).Select(n => n.DeepClone()).ToArray()),
-                ["log_holders"] = JsonSerializer.SerializeToNode(logHolders, McpHelpers.JsonOptions),
+                ["log_holders"] = JsonSerializer.SerializeToNode(logHolders.Take(holderCount).ToList(), McpHelpers.JsonOptions),
                 ["active_requests"] = new JsonArray(BuildActiveRequests(reqCount, previewLen).Select(n => (JsonNode)n).ToArray()),
                 ["concurrent_statements"] = new JsonArray(BuildConcurrentStatements(stmtCount, previewLen).Select(n => (JsonNode)n).ToArray()),
                 ["database_size_context"] = dbSizeContext.DeepClone(),
@@ -1265,9 +1382,10 @@ public static class HotspotPayloads
         int stmtCap = top;
         int tlCap = timeline.Count;
         int trCap = traceEvents.Count;
+        int holderCap = logHolders.Count;
         int preview = DefaultQueryTextPreviewLength;
 
-        var obj = Assemble(reqCap, stmtCap, tlCap, trCap, preview, false, null);
+        var obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, false, null);
         if (Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) <= budgetBytes)
         {
             return obj;
@@ -1275,32 +1393,37 @@ public static class HotspotPayloads
 
         /* Step 1: tighten statement text preview length. */
         preview = CompactQueryTextPreviewLength;
-        obj = Assemble(reqCap, stmtCap, tlCap, trCap, preview, true, "Statement previews were shortened to fit the 32 KB response budget.");
+        obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Statement previews were shortened to fit the 32 KB response budget.");
         if (Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) <= budgetBytes)
         {
             return obj;
         }
 
-        /* Step 2: trim concurrent_statements, then active_requests, then timeline, then trace events. */
+        /* Step 2: trim concurrent_statements, active_requests, timeline, log_holders, then trace events. */
         while (stmtCap > 1 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
         {
             stmtCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
         }
         while (reqCap > 1 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
         {
             reqCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
         }
         while (tlCap > 1 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
         {
             tlCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+        }
+        while (holderCap > 1 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
+        {
+            holderCap /= 2;
+            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
         }
         while (trCap > 0 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
         {
             trCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
         }
 
         return obj;

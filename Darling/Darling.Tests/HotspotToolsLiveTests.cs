@@ -31,6 +31,7 @@ public sealed class HotspotToolsLiveTests
 {
     private const string ServerName = "darling-hotspots-e2e";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+    private static long _nextCollectionId = -1035300;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
     private static DateTime End => LiveClock.AnchoredEndNotAfterNow();
@@ -66,11 +67,12 @@ public sealed class HotspotToolsLiveTests
         string? logReuseWait = "NOTHING", int? holderSpid = null, DateTime? holderBeginUtc = null,
         long? holderBytesUsed = null, string? holderLogin = null)
     {
+        var collectionId = Interlocked.Decrement(ref _nextCollectionId);
         await using var conn = await postgres.OpenConnectionAsync(ct);
         await DarlingMcpTestData.ExecAsync(conn, ct,
             """
             INSERT INTO tempdb_stats (
-                collection_time, server_id, server_name,
+                collection_id, collection_time, server_id, server_name,
                 user_object_reserved_mb, internal_object_reserved_mb, version_store_reserved_mb,
                 total_reserved_mb, unallocated_mb, total_sessions_using_tempdb,
                 top_session_id, top_session_tempdb_mb,
@@ -78,16 +80,16 @@ public sealed class HotspotToolsLiveTests
                 holder_session_id, holder_login_name, holder_begin_time,
                 holder_log_bytes_used, holder_log_bytes_reserved
             ) VALUES (
-                $1, $2, $3,
-                $4, $5, 10,
-                $6, $7, 5,
-                55, $8,
-                $9, $10, $11, $12,
-                $13, $14, $15,
-                $16, $16
+                $1, $2, $3, $4,
+                $5, $6, 10,
+                $7, $8, 5,
+                55, $9,
+                $10, $11, $12, $13,
+                $14, $15, $16,
+                $17, $17
             )
             """,
-            DarlingMcpTestData.Naive(atUtc), ServerId, ServerName,
+            collectionId, DarlingMcpTestData.Naive(atUtc), ServerId, ServerName,
             reservedMb * 0.5, reservedMb * 0.4,
             reservedMb, unallocatedMb, reservedMb * 0.5,
             (object?)logTotalMb ?? DBNull.Value,
@@ -105,24 +107,25 @@ public sealed class HotspotToolsLiveTests
         int sessionId, int requestId, double tempDbCurrentMb, double tranLogUsedMb,
         string queryHash, string queryText)
     {
+        var collectionId = Interlocked.Decrement(ref _nextCollectionId);
         await using var conn = await postgres.OpenConnectionAsync(ct);
         await DarlingMcpTestData.ExecAsync(conn, ct,
             """
             INSERT INTO query_snapshots (
-                collection_time, server_id, server_name,
+                collection_id, collection_time, server_id, server_name,
                 session_id, request_id, database_name, login_name, host_name, program_name,
                 status, wait_type, total_elapsed_time_ms, cpu_time_ms,
                 tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
                 open_transaction_count, query_hash, query_text
             ) VALUES (
-                $1, $2, $3,
-                $4, $5, 'AppDb', 'app_user', 'app-host', 'MyApp',
+                $1, $2, $3, $4,
+                $5, $6, 'AppDb', 'app_user', 'app-host', 'MyApp',
                 'running', 'PAGELATCH_UP', 5000, 1200,
-                $6, $6, $7,
-                1, $8, $9
+                $7, $7, $8,
+                1, $9, $10
             )
             """,
-            DarlingMcpTestData.Naive(atUtc), ServerId, ServerName,
+            collectionId, DarlingMcpTestData.Naive(atUtc), ServerId, ServerName,
             sessionId, requestId, tempDbCurrentMb, tranLogUsedMb, queryHash, queryText);
     }
 

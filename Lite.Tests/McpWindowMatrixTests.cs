@@ -130,6 +130,7 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
                     /* #7005 part 4: get_wait_trend's wait_type is a required string, so BindArgs passes null, which no MCP client can send; with a wait_stats row in the store its miss path then
                        throws on waitType.Trim(). The seeded wait type is what a caller would ask for. */
                     if (method.GetParameters().Any(p => p.Name == "wait_type")) overrides["wait_type"] = "CXPACKET";
+                    if (method.GetParameters().Any(p => p.Name == "area")) overrides["area"] = "tempdb";
                     if (hasHours) overrides["hours_back"] = hours;
                     if (hasAsOf && asOfCase != AsOfCase.None) overrides["as_of"] = end.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 

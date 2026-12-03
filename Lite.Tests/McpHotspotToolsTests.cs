@@ -78,6 +78,7 @@ public sealed class McpHotspotToolsTests : IClassFixture<SharedDuckDbFixture>, I
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var conn = _duckDb.CreateConnection();
+        await conn.OpenAsync();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
 INSERT INTO tempdb_stats (
@@ -132,6 +133,7 @@ INSERT INTO tempdb_stats (
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var conn = _duckDb.CreateConnection();
+        await conn.OpenAsync();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
 INSERT INTO query_snapshots (

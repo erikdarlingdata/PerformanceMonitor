@@ -8,10 +8,12 @@
 
 using System;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
@@ -27,12 +29,93 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpHotspotTools
 {
+    /// <summary>Web read registration for <c>find_hotspots</c> (#9477).</summary>
+    internal sealed class FindHotspotsRegistration : IReadToolRegistration
+    {
+        public ReadToolRegistration Read { get; } = new(
+            "find_hotspots",
+            (c, pg, an) => FindHotspots(
+                pg,
+                DarlingWebEndpoints.Str(c, "area") ?? string.Empty,
+                DarlingWebEndpoints.Str(c, "server") ?? DarlingWebEndpoints.Str(c, "server_name"),
+                DarlingWebEndpoints.Hours(c, HotspotPayloads.DefaultHoursBack),
+                DarlingWebEndpoints.AsOf(c),
+                DarlingWebEndpoints.QueryInt(c, "bucket_minutes", null, HotspotPayloads.DefaultFindBucketMinutes),
+                DarlingWebEndpoints.Rows(c, "top", HotspotPayloads.DefaultTop),
+                DarlingWebEndpoints.Str(c, "focus") ?? "BOTH",
+                DarlingWebEndpoints.QueryInt(c, "pad_minutes", null, HotspotPayloads.DefaultPadMinutes),
+                DarlingWebEndpoints.QueryInt(c, "data_pressure_free_pct", null, HotspotPayloads.DefaultPressureFreePct),
+                DarlingWebEndpoints.QueryInt(c, "log_pressure_free_pct", null, HotspotPayloads.DefaultPressureFreePct),
+                ParseBool(c, "auto_analyze_single", true),
+                c.RequestAborted),
+            new(
+                DarlingWebEndpoints.CatAnalysis,
+                "Scans a time window in fixed buckets to find and rank pressure hotspots for an area (currently area='tempdb'), returning padded windows and next_call arguments for analyze_window.",
+                new[]
+                {
+                    DarlingWebEndpoints.PReqText("area"),
+                    DarlingWebEndpoints.PServer(),
+                    DarlingWebEndpoints.PHours(HotspotPayloads.DefaultHoursBack),
+                    DarlingWebEndpoints.PAsOf(),
+                    DarlingWebEndpoints.PInt("bucket_minutes", HotspotPayloads.DefaultFindBucketMinutes),
+                    DarlingWebEndpoints.PTop(HotspotPayloads.DefaultTop),
+                    DarlingWebEndpoints.PTextDefault("focus", "BOTH"),
+                    DarlingWebEndpoints.PInt("pad_minutes", HotspotPayloads.DefaultPadMinutes),
+                    DarlingWebEndpoints.PInt("data_pressure_free_pct", HotspotPayloads.DefaultPressureFreePct),
+                    DarlingWebEndpoints.PInt("log_pressure_free_pct", HotspotPayloads.DefaultPressureFreePct),
+                    DarlingWebEndpoints.PBool("auto_analyze_single", true),
+                }));
+
+        private static bool ParseBool(HttpContext context, string key, bool def)
+        {
+            var raw = DarlingWebEndpoints.Str(context, key);
+            if (string.IsNullOrWhiteSpace(raw)) return def;
+            if (bool.TryParse(raw, out var b)) return b;
+            return raw == "1" || (raw != "0" && def);
+        }
+    }
+
+    /// <summary>Web read registration for <c>analyze_window</c> (#9477).</summary>
+    internal sealed class AnalyzeWindowRegistration : IReadToolRegistration
+    {
+        public ReadToolRegistration Read { get; } = new(
+            "analyze_window",
+            (c, pg, an) => AnalyzeWindow(
+                pg,
+                DarlingWebEndpoints.Str(c, "area") ?? string.Empty,
+                DarlingWebEndpoints.Str(c, "start_utc") ?? string.Empty,
+                DarlingWebEndpoints.Str(c, "end_utc") ?? string.Empty,
+                DarlingWebEndpoints.Str(c, "server") ?? DarlingWebEndpoints.Str(c, "server_name"),
+                ParseOptionalInt(c, "session_id"),
+                DarlingWebEndpoints.Str(c, "focus") ?? "BOTH",
+                DarlingWebEndpoints.QueryInt(c, "bucket_minutes", null, HotspotPayloads.DefaultAnalyzeBucketMinutes),
+                DarlingWebEndpoints.Rows(c, "top", HotspotPayloads.DefaultTop),
+                c.RequestAborted),
+            new(
+                DarlingWebEndpoints.CatAnalysis,
+                "Drills into a specific UTC window [start_utc, end_utc] for an area (currently area='tempdb'), returning global capacity summary, timeline, historical log holders, MARS-collapsed active requests, concurrent statements, file size context, and default trace growth events.",
+                new[]
+                {
+                    DarlingWebEndpoints.PReqText("area"),
+                    DarlingWebEndpoints.PReqText("start_utc"),
+                    DarlingWebEndpoints.PReqText("end_utc"),
+                    DarlingWebEndpoints.PServer(),
+                    DarlingWebEndpoints.PInt("session_id"),
+                    DarlingWebEndpoints.PTextDefault("focus", "BOTH"),
+                    DarlingWebEndpoints.PInt("bucket_minutes", HotspotPayloads.DefaultAnalyzeBucketMinutes),
+                    DarlingWebEndpoints.PTop(HotspotPayloads.DefaultTop),
+                }));
+
+        private static int? ParseOptionalInt(HttpContext context, string key) =>
+            int.TryParse(DarlingWebEndpoints.Str(context, key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : null;
+    }
+
     /* ───────────────────────── find_hotspots ───────────────────────── */
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "find_hotspots"), Description(
         "Scans a time window in fixed buckets to find and rank pressure hotspots for an area (currently area='tempdb'), returning padded windows and exact next_call arguments for analyze_window. " +
-        "For area='tempdb', scans tempdb_stats and nearest database_size_stats growth-fit state, applies the #9247 log-reuse gate (ignoring NOTHING log_reuse_wait_desc with no captured holder unless log_total_mb grew), merges contiguous qualifying buckets with a duration bonus, and embeds a compact analyze_window summary when auto_analyze_single=true and one bucket qualifies (or top=1) while staying within the 32 KB response budget. " +
+        "For area='tempdb', scans tempdb_stats and nearest database_size_stats growth-fit state, applies the log-reuse gate (ignoring NOTHING log_reuse_wait_desc with no captured holder unless log_total_mb grew), merges contiguous qualifying buckets with a duration bonus, and embeds a compact analyze_window summary when auto_analyze_single=true and one bucket qualifies (or top=1) while staying within the 32 KB response budget. " +
         "Returns raw ranked evidence only." + McpHelpers.UtcStampsDescription)]
     public static Task<string> FindHotspots(
         NpgsqlDataSource postgres,
@@ -82,14 +165,9 @@ public sealed class DarlingMcpHotspotTools
         {
             var windowStartUtc = windowEndUtc.AddHours(-hoursBack);
 
-            var samplesTask = DarlingHotspotReader.GetTempDbSamplesAsync(postgres, resolved.ServerId, windowStartUtc, windowEndUtc, cancellationToken);
-            var earliestTask = DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, resolved.ServerId, cancellationToken);
-            var filesTask = DarlingHotspotReader.GetNearestTempDbFilesAsync(postgres, resolved.ServerId, windowEndUtc, lookAfterIfMissing: true, cancellationToken);
-            await Task.WhenAll(samplesTask, earliestTask, filesTask);
-
-            var samples = await samplesTask;
-            var earliestUtc = await earliestTask;
-            var nearestFiles = await filesTask;
+            var samples = await DarlingHotspotReader.GetTempDbSamplesAsync(postgres, resolved.ServerId, windowStartUtc, windowEndUtc, cancellationToken);
+            var earliestUtc = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, resolved.ServerId, cancellationToken);
+            var nearestFiles = await DarlingHotspotReader.GetNearestTempDbFilesAsync(postgres, resolved.ServerId, windowEndUtc, lookAfterIfMissing: true, cancellationToken);
 
             if (samples.Count == 0)
             {
@@ -101,16 +179,19 @@ public sealed class DarlingMcpHotspotTools
                     return precondition;
                 }
 
+                var notice = await DarlingMcpWindowNotice.ReadForCollectorTableAsync(
+                    postgres, "tempdb_stats", resolved.ServerName, windowStartUtc, windowEndUtc, emptyAnswer: true, logger: null, cancellationToken);
+
                 return await DarlingRuntimePrecondition.NeverRanAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats",
-                    await DarlingServerOfflineNote.EmptyAsync(
+                    await DarlingMcpWindowNotice.FinishEmptyAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, windowEndUtc,
-                        McpHelpers.Status("empty", $"No TempDB snapshots for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}."),
-                        cancellationToken, windowStartUtc),
+                        McpHelpers.Status("empty", $"No TempDB snapshots for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}.", notice.AsHints()),
+                        notice, cancellationToken, windowStartUtc),
                     cancellationToken);
             }
 
-            var buckets = HotspotPayloads.ScoreTempDbHotspots(
+            var (buckets, totalHotspotsFound) = HotspotPayloads.ScoreTempDbHotspotsWithTotal(
                 samples, nearestFiles, windowStartUtc, windowEndUtc,
                 bucketMinutes, normalizedFocus, padMinutes, dataPressureFreePct, logPressureFreePct, top);
 
@@ -118,16 +199,21 @@ public sealed class DarlingMcpHotspotTools
             DateTime? nearestDbSizeUtc = nearestFiles.Count > 0 ? nearestFiles[0].CollectionTimeUtc : null;
 
             JsonObject? embeddedAnalysis = null;
+            bool autoAnalyzeCapped = false;
+            double? autoAnalyzeEpisodeMinutes = null;
             if (autoAnalyzeSingle && buckets.Count > 0 && (buckets.Count == 1 || top == 1))
             {
-                var target = buckets[0];
-                embeddedAnalysis = await BuildAnalyzeWindowTempDbAsync(
+                var (autoStartUtc, autoEndUtc, capped, episodeMinutes) = HotspotPayloads.ComputeAutoAnalyzeWindow(buckets[0]);
+                autoAnalyzeCapped = capped;
+                autoAnalyzeEpisodeMinutes = episodeMinutes;
+                var (analysisObj, _) = await BuildAnalyzeWindowTempDbAsync(
                     postgres, resolved.ServerId, resolved.DisplayName,
-                    target.PaddedStartUtc, target.PaddedEndUtc,
+                    autoStartUtc, autoEndUtc,
                     sessionId: null, normalizedFocus,
                     bucketMinutes: HotspotPayloads.DefaultAnalyzeBucketMinutes,
                     top: HotspotPayloads.DefaultTop,
                     cancellationToken);
+                embeddedAnalysis = analysisObj;
             }
 
             return HotspotPayloads.BuildFindHotspotsEnvelope(
@@ -135,7 +221,8 @@ public sealed class DarlingMcpHotspotTools
                 windowStartUtc, windowEndUtc, earliestUtc,
                 bucketMinutes, normalizedFocus,
                 samples.Count, snapshotsWithHolder, nearestDbSizeUtc,
-                buckets, embeddedAnalysis, McpResponseBudget.DefaultBytes);
+                buckets, embeddedAnalysis, McpResponseBudget.DefaultBytes,
+                totalHotspotsFound, autoAnalyzeCapped, autoAnalyzeEpisodeMinutes);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -189,9 +276,31 @@ public sealed class DarlingMcpHotspotTools
 
         try
         {
-            var analysis = await BuildAnalyzeWindowTempDbAsync(
+            var (analysis, hasAnyData) = await BuildAnalyzeWindowTempDbAsync(
                 postgres, resolved.ServerId, resolved.DisplayName,
                 startUtc, endUtc, sessionId, normalizedFocus, bucketMinutes, top, cancellationToken);
+
+            if (!hasAnyData)
+            {
+                var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", cancellationToken);
+                if (notCollected is not null) return notCollected;
+
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
+
+                var notice = await DarlingMcpWindowNotice.ReadForCollectorTableAsync(
+                    postgres, "tempdb_stats", resolved.ServerName, startUtc, endUtc, emptyAnswer: true, logger: null, cancellationToken);
+
+                return await DarlingRuntimePrecondition.NeverRanAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats",
+                    await DarlingMcpWindowNotice.FinishEmptyAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, endUtc,
+                        McpHelpers.Status("empty", $"No TempDB, query snapshot, or default trace data for {resolved.DisplayName} between {HotspotPayloads.FormatUtc(startUtc)} and {HotspotPayloads.FormatUtc(endUtc)}.", notice.AsHints()),
+                        notice, cancellationToken, startUtc),
+                    cancellationToken);
+            }
 
             return analysis.ToJsonString(McpHelpers.JsonOptions);
         }
@@ -201,7 +310,7 @@ public sealed class DarlingMcpHotspotTools
         }
     }
 
-    private static async Task<JsonObject> BuildAnalyzeWindowTempDbAsync(
+    private static async Task<(JsonObject Analysis, bool HasAnyData)> BuildAnalyzeWindowTempDbAsync(
         NpgsqlDataSource postgres,
         int serverId,
         string serverDisplayName,
@@ -213,18 +322,17 @@ public sealed class DarlingMcpHotspotTools
         int top,
         CancellationToken cancellationToken)
     {
-        var samplesTask = DarlingHotspotReader.GetTempDbSamplesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-        var filesTask = DarlingHotspotReader.GetBracketingTempDbFilesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-        var versionRatesTask = DarlingHotspotReader.GetTempDbVersionRatesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-        var snapshotsTask = DarlingHotspotReader.GetCollapsedQuerySnapshotsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-        var traceTask = DarlingHotspotReader.GetTempDbDefaultTraceEventsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-        var earliestTempDbTask = DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, serverId, cancellationToken);
-        var earliestQsTask = DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestQuerySnapshotTimeSql, serverId, cancellationToken);
+        /* Run sequentially to avoid fanning out 7+ concurrent pool connections per MCP call. */
+        var samples = await DarlingHotspotReader.GetTempDbSamplesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+        var (beforeFiles, afterFiles) = await DarlingHotspotReader.GetBracketingTempDbFilesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+        var versionRates = await DarlingHotspotReader.GetTempDbVersionRatesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+        var snapshots = await DarlingHotspotReader.GetCollapsedQuerySnapshotsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+        var traceEvents = await DarlingHotspotReader.GetTempDbDefaultTraceEventsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+        var earliestTempDb = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, serverId, cancellationToken);
+        var earliestQs = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestQuerySnapshotTimeSql, serverId, cancellationToken);
 
-        await Task.WhenAll(samplesTask, filesTask, versionRatesTask, snapshotsTask, traceTask, earliestTempDbTask, earliestQsTask);
-
-        var (beforeFiles, afterFiles) = await filesTask;
-        return HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+        bool hasAnyData = samples.Count > 0 || snapshots.Count > 0 || traceEvents.Count > 0;
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
             serverDisplayName,
             startUtc,
             endUtc,
@@ -232,14 +340,16 @@ public sealed class DarlingMcpHotspotTools
             focus,
             bucketMinutes,
             top,
-            await samplesTask,
+            samples,
             beforeFiles,
             afterFiles,
-            await versionRatesTask,
-            await snapshotsTask,
-            await traceTask,
-            await earliestTempDbTask,
-            await earliestQsTask,
+            versionRates,
+            snapshots,
+            traceEvents,
+            earliestTempDb,
+            earliestQs,
             McpResponseBudget.DefaultBytes);
+
+        return (obj, hasAnyData);
     }
 }

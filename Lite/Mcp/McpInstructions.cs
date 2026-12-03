@@ -21,7 +21,7 @@ internal static class McpInstructions
     /// <summary>The census of the whole catalog, as <see cref="Text"/> carries it. The count the investigations setting adds is the
     /// size of <see cref="McpInvestigationPolicy.InvestigationTools"/>, so it follows the set (#8463).</summary>
     private static string CatalogCensus =>
-        $"130 tools (104 by default; `{McpWritePolicy.WritesSetting}` adds the twenty-one write tools, `{McpWritePolicy.ServerAdminSetting}` with it the {McpWritePolicy.ServerAdminTools.Count} server admin tools, `{McpInvestigationPolicy.InvestigationsSetting}` the {McpInvestigationPolicy.InvestigationTools.Count} claim and report tools)";
+        $"133 tools (106 by default; `{McpWritePolicy.WritesSetting}` adds the twenty-one write tools, `{McpWritePolicy.ServerAdminSetting}` with it the {McpWritePolicy.ServerAdminTools.Count} server admin tools, `{McpInvestigationPolicy.InvestigationsSetting}` the {McpInvestigationPolicy.InvestigationTools.Count} claim and report tools)";
 
     /// <summary>
     /// #5789: the instructions THIS server sends. The census counts <paramref name="served"/> (the tools left after

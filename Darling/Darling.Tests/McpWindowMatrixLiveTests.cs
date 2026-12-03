@@ -469,6 +469,7 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
             case "get_server_trend": yield return new("metric", "total_waits"); break;
             case "get_perfmon_trend": yield return new("counter_name", "Batch Requests/sec"); break;
             case "get_wait_trend": yield return new("wait_type", "SOS_SCHEDULER_YIELD"); break;
+            case "find_hotspots": yield return new("area", "tempdb"); break;
             case "get_plan_force_precheck":
                 yield return new("database_name", "TenantDb00");
                 yield return new("query_id", 1000L);

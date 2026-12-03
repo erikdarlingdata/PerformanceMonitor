@@ -106,18 +106,21 @@ internal static class DarlingHotspotReader
         ORDER BY file_type_desc, file_name
         """;
 
+    public const int MaxCollapsedQuerySnapshotRows = 20_000;
+
     public const string TempDbVersionRatesSql = """
         SELECT
             collection_time,
             counter_name,
-            CAST(delta_cntr_value AS double precision) / CAST(sample_interval_seconds AS double precision) AS rate_kb_per_sec
+            cntr_value,
+            delta_cntr_value,
+            sample_interval_seconds,
+            cntr_type
         FROM v_perfmon_stats
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   counter_name IN ('Version Generation rate (KB/s)', 'Version Cleanup rate (KB/s)')
-        AND   delta_cntr_value IS NOT NULL
-        AND   sample_interval_seconds > 0
         ORDER BY collection_time
         """;
 
@@ -180,6 +183,7 @@ internal static class DarlingHotspotReader
         FROM ranked
         WHERE rn = 1
         ORDER BY collection_time, session_id
+        LIMIT 20000
         """;
 
     public static async Task<List<HotspotPayloads.TempDbHotspotSample>> GetTempDbSamplesAsync(
@@ -249,13 +253,9 @@ internal static class DarlingHotspotReader
     public static async Task<(List<HotspotPayloads.TempDbFileGrowthState> BeforeOrStart, List<HotspotPayloads.TempDbFileGrowthState> AfterOrEnd)> GetBracketingTempDbFilesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
-        var beforeTimeTask = ProbeSnapshotTimeAsync(postgres, NearestTempDbSizeSnapshotBeforeSql, serverId, startUtc, cancellationToken);
-        var endTimeTask = ProbeSnapshotTimeAsync(postgres, NearestTempDbSizeSnapshotBeforeSql, serverId, endUtc, cancellationToken);
-        var afterTimeTask = ProbeSnapshotTimeAsync(postgres, NearestTempDbSizeSnapshotAfterSql, serverId, endUtc, cancellationToken);
-        await Task.WhenAll(beforeTimeTask, endTimeTask, afterTimeTask);
-
-        var beforeTime = await beforeTimeTask;
-        var afterOrEndTime = await endTimeTask ?? await afterTimeTask;
+        var beforeTime = await ProbeSnapshotTimeAsync(postgres, NearestTempDbSizeSnapshotBeforeSql, serverId, startUtc, cancellationToken);
+        var endTime = await ProbeSnapshotTimeAsync(postgres, NearestTempDbSizeSnapshotBeforeSql, serverId, endUtc, cancellationToken);
+        var afterOrEndTime = endTime ?? await ProbeSnapshotTimeAsync(postgres, NearestTempDbSizeSnapshotAfterSql, serverId, endUtc, cancellationToken);
 
         List<HotspotPayloads.TempDbFileGrowthState> beforeFiles = [];
         List<HotspotPayloads.TempDbFileGrowthState> afterFiles = [];
@@ -324,9 +324,12 @@ internal static class DarlingHotspotReader
         while (await reader.ReadAsync(cancellationToken))
         {
             items.Add(new HotspotPayloads.TempDbPerfmonVersionRate(
-                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
-                reader.GetString(1),
-                reader.GetDouble(2)));
+                CollectionTimeUtc: DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                CounterName: reader.GetString(1),
+                CntrValue: reader.IsDBNull(2) ? 0L : reader.GetInt64(2),
+                DeltaCntrValue: reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                SampleIntervalSeconds: reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                CntrType: reader.IsDBNull(5) ? null : reader.GetInt32(5)));
         }
 
         return items;
@@ -372,6 +375,7 @@ internal static class DarlingHotspotReader
             postgres, serverId, startUtc, endUtc, DatabaseFilter.One("tempdb"), cancellationToken);
 
         return rows
+            .Where(r => DefaultTraceEventSignificance.Classify(r.EventName) == DefaultTraceEventCategory.AutoGrowShrink)
             .Select(r => new HotspotPayloads.TempDbDefaultTraceGrowthEvent(
                 EventTimeUtc: r.EventTimeUtc,
                 EventName: r.EventName,
