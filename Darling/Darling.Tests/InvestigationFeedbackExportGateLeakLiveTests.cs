@@ -31,7 +31,8 @@ namespace Darling.Tests;
 /// <summary>
 /// The investigation export's one-export gate (#6236) is given back on every path after it is taken (#10289): a caller that leaves the
 /// read-admission queue before its turn, an admission that refuses the export, and a step that fails before the first byte of the body.
-/// The answer to a failure before the body is a plain 500 that carries no download header, and no work file is left behind. A held
+/// The answer to a failure before the body (a step before the copy, the copy's own first write, or the statement check's refusal) is a
+/// plain 500 that carries no download header, and no work file is left behind: the files the route opened are closed, on every OS. A held
 /// gate answers every later export 429 until the service restarts, so each test sends the next export once the gate is free and
 /// expects it served.
 /// </summary>
@@ -66,9 +67,9 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
         {
             await send.WaitAsync(QueueWait, ct);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            /* The aborted request ends in a cancellation on the client's side, which is the point. */
+            /* The aborted request ends in a cancellation on the client's side, which is the point. The test's own cancellation is not it. */
         }
         catch (IOException)
         {
@@ -87,6 +88,71 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
                 || name.StartsWith("X-Export-", StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
+    /// <summary>The work files the route opened (<see cref="InvestigationExportGate.ScratchOpened"/>) are all closed. Counted from the handles
+    /// the route opened, so it holds on every OS: the folder check alone cannot fail where the name is removed as the file is created.</summary>
+    private static void AssertWorkFilesClosed(ConcurrentQueue<FileStream> opened)
+    {
+        Assert.NotEmpty(opened);
+        Assert.All(opened, file => Assert.False(file.CanWrite, "an export left its work file open"));
+    }
+
+    /// <summary>The response body of the test server, except that its first write fails: the caller's connection went bad before the first
+    /// byte. Every later write goes through.</summary>
+    private sealed class FirstWriteFailsStream(Stream inner) : Stream
+    {
+        private bool _failed;
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            FailTheFirst();
+            inner.Write(buffer, offset, count);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            FailTheFirst();
+            return inner.WriteAsync(buffer, offset, count, cancellationToken);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            FailTheFirst();
+            return inner.WriteAsync(buffer, cancellationToken);
+        }
+
+        private void FailTheFirst()
+        {
+            if (_failed)
+                return;
+            _failed = true;
+            throw new IOException("the connection went bad before the first byte");
+        }
+    }
+
     [Fact]
     public async Task AnExportThatLeavesTheAdmissionQueue_GivesTheGateBack_AndTheNextExportIsServed()
     {
@@ -95,6 +161,8 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
         var admission = new ReadAdmission();
         admission.Configure(1);
         var sent = new ConcurrentQueue<HttpContext>();
+        var opened = new ConcurrentQueue<FileStream>();
+        gate.ScratchOpened = file => opened.Enqueue(file);
 
         try
         {
@@ -128,6 +196,7 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
                 Assert.Contains(request.ToString(), Encoding.UTF8.GetString(next.Raw), StringComparison.Ordinal);
                 await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
                 Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
             }, exportGate: gate, readAdmission: admission, onRequest: http => sent.Enqueue(http));
         }
         finally
@@ -145,6 +214,8 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
 
         /* A wait cap of zero refuses a heavy read at once while the one slot is taken. */
         var admission = new ReadAdmission(TimeProvider.System, TimeSpan.Zero, null, maxHeavyReads: 1);
+        var opened = new ConcurrentQueue<FileStream>();
+        gate.ScratchOpened = file => opened.Enqueue(file);
 
         try
         {
@@ -171,6 +242,7 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
                 Assert.Contains(request.ToString(), Encoding.UTF8.GetString(next.Raw), StringComparison.Ordinal);
                 await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
                 Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
             }, exportGate: gate, readAdmission: admission);
         }
         finally
@@ -186,6 +258,8 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
         var folder = NewFolder();
         var gate = new InvestigationExportGate(folder);
         var sent = new ConcurrentQueue<HttpContext>();
+        var opened = new ConcurrentQueue<FileStream>();
+        gate.ScratchOpened = file => opened.Enqueue(file);
         var withServer = ExportPath + "?server=" + InvestigationFeedbackLiveTests.ServerName.ToLowerInvariant();
 
         try
@@ -205,10 +279,11 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
                     carried.Length == 0,
                     "A 500 answer carries the download headers a browser saves it by (it would be saved as the export): " + string.Join(", ", carried));
                 Assert.StartsWith("application/json", failedAnswer!.Response.ContentType, StringComparison.Ordinal);
+                await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
                 Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
 
                 /* The headers are on the answer that is the download. */
-                await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
                 gate.BeforeSend = null;
                 var served = await Send("GET", withServer, null, null);
                 Assert.True(sent.TryDequeue(out var servedAnswer), "the harness did not hand over the request it sent");
@@ -219,6 +294,119 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
                 Assert.Contains(request.ToString(), Encoding.UTF8.GetString(served.Raw), StringComparison.Ordinal);
                 await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
                 Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
+                Assert.Equal(2, opened.Count);
+            }, exportGate: gate, onRequest: http => sent.Enqueue(http));
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AnExportWhoseBodyFailsOnItsFirstWrite_AnswersAPlain500WithNoDownloadHeader_AndGivesTheGateBack()
+    {
+        var folder = NewFolder();
+        var gate = new InvestigationExportGate(folder);
+        var sent = new ConcurrentQueue<HttpContext>();
+        var opened = new ConcurrentQueue<FileStream>();
+        gate.ScratchOpened = file => opened.Enqueue(file);
+        var failTheBody = true;
+        var withServer = ExportPath + "?server=" + InvestigationFeedbackLiveTests.ServerName.ToLowerInvariant();
+
+        try
+        {
+            await InvestigationFeedbackLiveTests.WithRawWebRoutesAsync("admin", AdminSeat, McpDataDetail.Full, null, async (owner, request, Send, ct) =>
+            {
+                await new InvestigationFeedbackStore(owner, 30).RecordAsync(
+                    new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
+
+                /* The cases are written and the route sets the download headers, then the first write of the body fails: nothing of the
+                   download has reached the caller, so the answer is a plain 500 and not a download. */
+                var failed = await Send("GET", withServer, null, null);
+                Assert.True(sent.TryDequeue(out var failedAnswer), "the harness did not hand over the request it sent");
+                Assert.Equal(500, failed.Status);
+                var carried = DownloadHeaders(failedAnswer!);
+                Assert.True(
+                    carried.Length == 0,
+                    "A 500 answer carries the download headers a browser saves it by (it would be saved as the export): " + string.Join(", ", carried));
+                var declared = failedAnswer!.Response.ContentLength;
+                Assert.True(
+                    declared is null || declared == failed.Raw.Length,
+                    $"The 500 declares a body of {declared} bytes and carries {failed.Raw.Length}: the length of the file it was going to send is still on it.");
+                Assert.StartsWith("application/json", failedAnswer.Response.ContentType, StringComparison.Ordinal);
+                await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+                Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
+
+                /* The gate went back, so the next export is served with the headers of a download. */
+                failTheBody = false;
+                var served = await Send("GET", withServer, null, null);
+                Assert.True(sent.TryDequeue(out var servedAnswer), "the harness did not hand over the request it sent");
+                Assert.Equal(200, served.Status);
+                Assert.Equal("attachment; filename=\"investigation-cases.jsonl\"", servedAnswer!.Response.Headers.ContentDisposition.ToString());
+                Assert.Contains(request.ToString(), Encoding.UTF8.GetString(served.Raw), StringComparison.Ordinal);
+                await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+                Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
+            }, exportGate: gate, onRequest: http =>
+            {
+                sent.Enqueue(http);
+                if (failTheBody)
+                    http.Response.Body = new FirstWriteFailsStream(http.Response.Body);
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AnExportTheStatementCheckRefuses_AnswersTheChecksOwn500WithNoDownloadHeader_AndGivesTheGateBack()
+    {
+        var folder = NewFolder();
+        var gate = new InvestigationExportGate(folder);
+        var sent = new ConcurrentQueue<HttpContext>();
+        var opened = new ConcurrentQueue<FileStream>();
+        gate.ScratchOpened = file => opened.Enqueue(file);
+        var withServer = ExportPath + "?server=" + InvestigationFeedbackLiveTests.ServerName.ToLowerInvariant();
+
+        try
+        {
+            await InvestigationFeedbackLiveTests.WithRawWebRoutesAsync("admin", AdminSeat, McpDataDetail.Full, null, async (owner, request, Send, ct) =>
+            {
+                await new InvestigationFeedbackStore(owner, 30).RecordAsync(
+                    new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
+
+                /* The statement check cannot read the case's line (the route's test seam for it), so the whole export is refused after
+                   the work file is written: the check's own 500, never a download, and the file goes with the answer. */
+                gate.StatementCheck = _ => new DarlingWebStatementSweep.Swept(SensitiveStatements.JsonRefusal, true);
+                var refused = await Send("GET", withServer, null, null);
+                Assert.True(sent.TryDequeue(out var refusedAnswer), "the harness did not hand over the request it sent");
+                Assert.Equal(500, refused.Status);
+                Assert.Contains(SensitiveStatements.JsonRefusal, Encoding.UTF8.GetString(refused.Raw), StringComparison.Ordinal);
+                Assert.DoesNotContain(request.ToString(), Encoding.UTF8.GetString(refused.Raw), StringComparison.Ordinal);
+                var carried = DownloadHeaders(refusedAnswer!);
+                Assert.True(
+                    carried.Length == 0,
+                    "A refused export carries the download headers a browser saves it by: " + string.Join(", ", carried));
+                Assert.StartsWith("application/json", refusedAnswer!.Response.ContentType, StringComparison.Ordinal);
+                await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+                Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
+
+                /* The refused export gave the gate back, so the next export is served. */
+                gate.StatementCheck = null;
+                var served = await Send("GET", withServer, null, null);
+                Assert.Equal(200, served.Status);
+                Assert.Contains(request.ToString(), Encoding.UTF8.GetString(served.Raw), StringComparison.Ordinal);
+                await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+                Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
             }, exportGate: gate, onRequest: http => sent.Enqueue(http));
         }
         finally

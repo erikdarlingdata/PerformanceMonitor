@@ -30,6 +30,13 @@ public sealed class InvestigationExportGate(string folder)
     /// <summary>A test seam: awaited after the cases are written and the read-admission slot is released, before the first byte is sent.</summary>
     internal Func<Task>? BeforeSend { get; set; }
 
+    /// <summary>A test seam: called with the work file right after the route creates it, so a test can see that it is closed once the export is over.</summary>
+    internal Action<FileStream>? ScratchOpened { get; set; }
+
+    /// <summary>A test seam: judges each case line in place of the statement check. A refusal it returns refuses the whole export, as a
+    /// line the check cannot read does.</summary>
+    internal Func<string, DarlingWebStatementSweep.Swept>? StatementCheck { get; set; }
+
     /// <summary>Takes the one export slot; false when an export is already running.</summary>
     internal bool TryEnter() => Interlocked.CompareExchange(ref _running, 1, 0) == 0;
 

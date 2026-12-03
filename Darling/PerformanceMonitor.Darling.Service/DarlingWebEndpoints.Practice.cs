@@ -674,8 +674,9 @@ public static partial class DarlingWebEndpoints
                     var key = await PseudonymKeySources.KeyForAsync(pseudonymKeys, dataDetail, context.RequestAborted);
                     /* One handle for the whole life of the file: written, rewound and sent through the same handle, never reopened by name. */
                     await using var file = InvestigationExportFile.CreateScratch(exportGate.Folder);
+                    exportGate.ScratchOpened?.Invoke(file);
                     var outcome = await InvestigationFeedbackExport.WriteAsync(
-                        requestStore, since, until, serverId, verdict, dataDetail, key, file, context.RequestAborted);
+                        requestStore, since, until, serverId, verdict, dataDetail, key, file, exportGate.StatementCheck, context.RequestAborted);
                     await file.FlushAsync(context.RequestAborted);
                     file.Position = 0;
 
@@ -725,6 +726,15 @@ public static partial class DarlingWebEndpoints
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     DarlingWebFailureLog.Report(logger, "/api/investigation-export", stopwatch.ElapsedMilliseconds, ex, context.RequestAborted);
+                    if (context.Response.HasStarted)
+                    {
+                        /* Bytes of the download are already on the wire, so no status can follow them: the connection ends and the client sees the cut. */
+                        context.Abort();
+                        return Results.Empty;
+                    }
+
+                    /* The copy failed before its first byte: the answer is a plain 500, not a download. */
+                    ClearExportDownloadHeaders(context.Response);
                     return Results.Json(DarlingWebFailureLog.Body(ex), statusCode: DarlingWebFailureLog.StatusCode(ex));
                 }
             }
@@ -733,6 +743,21 @@ public static partial class DarlingWebEndpoints
                 exportGate.Exit();
             }
         });
+    }
+
+    /// <summary>Takes the headers a browser saves the export by (the attachment name, the export's own details and the length of the file)
+    /// off a response that is about to carry a JSON error instead.</summary>
+    private static void ClearExportDownloadHeaders(HttpResponse response)
+    {
+        response.ContentLength = null;
+        response.Headers.Remove("Content-Disposition");
+        foreach (var name in new List<string>(response.Headers.Keys))
+        {
+            if (name.StartsWith("X-Export-", StringComparison.OrdinalIgnoreCase))
+            {
+                response.Headers.Remove(name);
+            }
+        }
     }
 
     /// <summary>One date query parameter of the export (#6236): null when absent, with <paramref name="bad"/> set when it is not a date.</summary>
