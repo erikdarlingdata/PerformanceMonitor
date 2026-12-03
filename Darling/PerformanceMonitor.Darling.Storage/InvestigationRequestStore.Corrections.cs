@@ -137,6 +137,28 @@ VALUES ($1, $2, $3, $4)";
         return InvestigationCorrectionOutcome.Corrected;
     }
 
+    /// <summary>
+    /// <see cref="ReadCorrectionsAsync"/> for the readers that list a report beside its feedback or detail (the Viewer and the feedback list, #10245).
+    /// A store that has not run V332 has no table, so it answers no corrections: a Viewer updated before its service reads such a store, and its
+    /// detail pane and Feedback tab must keep showing the report as they did. Writes nothing.
+    /// </summary>
+    public async Task<Dictionary<Guid, List<InvestigationReportCorrection>>> ReadCorrectionsOrNoneAsync(
+        NpgsqlConnection connection, Guid[] requestIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(requestIds);
+        if (requestIds.Length == 0)
+            return [];
+        try
+        {
+            return await ReadCorrectionsAsync(connection, requestIds, cancellationToken);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            return [];
+        }
+    }
+
     /// <summary>The corrections of the reports of the requests in <paramref name="ids"/>, by request id, oldest first (#10245). A request with none
     /// is absent. Writes nothing.</summary>
     internal async Task<Dictionary<Guid, List<InvestigationReportCorrection>>> ReadCorrectionsAsync(

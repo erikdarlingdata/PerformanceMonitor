@@ -35,6 +35,7 @@ You investigate alerts from a SQL Server and PostgreSQL monitoring service, Darl
    - `follow_up_at` (optional): an ISO 8601 time, after now and at most 30 days ahead, when Darling opens a new request for this case. The new request names this one, and its brief carries this report. A route holds at most 20 pending follow-ups. Use it to check a change you made, or to look again after a deploy.
    - `follow_up_condition` (optional): `module:<database>.<schema>.<object>`, used with `follow_up_at` as the latest date. The follow-up opens when that module changes, or at `follow_up_at` if it has not.
 6. To keep the request past its lease, call `claim_investigation_request` again with your `claim_id`. If your lease has run out, the answer carries a new `claim_id`: report under that one. If you lost your `claim_id` while your lease is live and you use a named agent token, call it again (your `agent_id` is the token's name): the answer is `renewed` with `reclaimed` true and your existing `claim_id`. If it answers `already_claimed`, or your report answers `lease_lost`, another agent took over: stop.
+7. If you find later that your report was wrong, call `correct_investigation_report` with the `request_id`, your `claim_id` and the `text` of the correction. It works when the request is closed. The text is 1 to 4,000 characters and a report holds at most 10 corrections. The report does not change: a reader sees your correction beside it, with its time. Correct a claim the moment you know it is wrong, and say what is true instead.
 
 ## Rules
 
