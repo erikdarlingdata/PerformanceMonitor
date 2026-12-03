@@ -747,9 +747,9 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     /// <summary>
     /// The heal above F stops below the days the raw table can still rebuild. On a frozen store with a day above F where the two chains
     /// differ (day 100: one interval seen twice), the interval hourly and the aggregates built on it are dropped and rebuilt empty by the
-    /// ensure sweep while the raw table keeps its rows, and the copy runs before the source refills: it heals below F only, and once the
-    /// source refills from the raw table the corrected
-    /// daily's refresh rebuilds every day from F on with corrected values, never the legacy daily's.
+    /// ensure sweep while the raw table keeps its rows, and the copy runs before the source refills: it heals below F only. No pass of the
+    /// service refills a rebuilt source below its refresh policy's window; once the source and then the corrected daily are refreshed from
+    /// the raw table, as --backfill-rollups does, every day from F on carries corrected values, never the legacy daily's.
     /// </summary>
     [Fact]
     public Task OnAFrozenStore_AnEmptySource_LeavesTheDaysRawHoldsToTheHoleRepair()
@@ -788,7 +788,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             Assert.Empty(await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(13), D0.AddDays(129), ct));
 
-            /* The source refills from the raw table, and the corrected daily's refresh rebuilds the days from F on. */
+            /* The refreshes --backfill-rollups runs, by hand: the source from the raw table, then the corrected daily from F on. */
             await RefreshAsync(connection, IntervalHourly, D0.AddDays(-70), D0.AddDays(130), ct);
             await RefreshAsync(connection, CorrectedHourly, D0.AddDays(-70), D0.AddDays(130), ct);
             await RefreshAsync(connection, CorrectedDaily, D0.AddDays(13), D0.AddDays(129), ct);

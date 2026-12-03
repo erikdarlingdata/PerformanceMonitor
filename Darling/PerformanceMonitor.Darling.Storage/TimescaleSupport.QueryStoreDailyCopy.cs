@@ -544,9 +544,11 @@ LIMIT $3";
         /* The heal's upper edge. Below F always. On a frozen store with a whole copy also the days in [F, min(the freeze day,
            ceilDay(min(source floor, raw floor)))): the legacy daily holds them and neither the corrected daily's source nor the raw
            table does, so a corrected daily that lost them (dropped and rebuilt) has nothing else to rebuild them from. A day the source
-           or the raw table still holds is left to the hole walk, which rebuilds it with corrected values. The freeze day (partial: the
-           legacy hourly stopped during it) stays out. With the source empty and raw rows left the source is about to refill, so the
-           heal above F waits. */
+           or the raw table still holds is not healed from the legacy daily. The service rebuilds such a day with corrected values only
+           near the clock: the corrected daily's refresh policy covers its window, and the start-path hole walk covers the source's scan
+           span (MaterializationHoleScanSpanFor) once the corrected daily holds a later day. An older one stays empty until
+           --backfill-rollups refills the source and the corrected daily from the raw table. The freeze day (partial: the legacy hourly
+           stopped during it) stays out. With the source empty and raw rows left, the heal above F waits for the source to refill. */
         var healUpper = marker.Floor;
         if (marker.IsDone
             && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false
