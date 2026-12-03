@@ -585,14 +585,127 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// The longest hold of the store's read lock one batch of databases aims for in a compare's two-window read (#9994). Longer than
     /// <see cref="PlanRegressionHoldTarget"/>, because each batch is a statement of its own and the compare's first call waits for all of
-    /// them. 1.3 s, so that the largest first hold the read takes whole, <see cref="PlanRegressionOneHoldTolerance"/> times the target
-    /// priced at 1.95 s, ends inside the 4 s a budgeted writer's park tail can follow even when its rows cost twice their price. The tail
+    /// them. 1.3 s, so that a first hold priced at its one-hold limit, <see cref="PlanRegressionOneHoldTolerance"/> times the target
+    /// (1.95 s), ends inside the 4 s a budgeted writer's park tail can follow even when its rows cost twice their price. The tail
     /// is 1.25 times the longest recent read hold, and a hold counts toward it only up to 0.8 of the writer's budget (#9196), 4 s of the
-    /// 5 s the housekeeping writers wait; a hold past that is outwaited only by a writer that arrives while it runs. Twice the price is
-    /// the slowest lab regime (one DuckDB thread, the lab process sharing its core with a busy loop) with every derived file removed
-    /// and the failures read beside the statement.
+    /// 5 s the housekeeping writers wait (<see cref="PlanRegressionOneHoldCeiling"/>); a hold past that is outwaited only by a writer that
+    /// arrives while it runs. Twice the price is the slowest lab regime (one DuckDB thread, the lab process sharing its core with a busy
+    /// loop) with every derived file removed and the failures read beside the statement. A read priced past the limit splits, its first
+    /// hold sized for this target, and what is left after a hold goes in one final hold only while that hold, at the rate the hold before
+    /// it measured on this host (#10330, <see cref="RemainderCeilingEstimate"/>), is estimated inside the writers' configured park tail
+    /// (<see cref="RemainderCeiling"/>), so no hold it takes whole is estimated past the time a writer that is still polling has left.
     /// </summary>
     internal static readonly TimeSpan PlanRegressionComparePairHoldTarget = TimeSpan.FromMilliseconds(1300);
+
+    /// <summary>
+    /// The most a hold of a compare's split read is ever let be estimated to take when it reads every database left (#10330): the point
+    /// past which a budgeted writer's park tail stops following a read hold (#9196), <see cref="DuckDbInitializer.MaxAdaptiveTailShare"/>
+    /// of the housekeeping writers' <see cref="LocalDataService.DefaultWriteLockBudget"/>, 4 s of 5 s. It is the cap only: the ceiling a
+    /// final hold is set against is the configured tail, 1 s in the product (<see cref="RemainderCeiling"/>).
+    /// </summary>
+    internal static TimeSpan PlanRegressionOneHoldCeiling => LocalDataService.DefaultWriteLockBudget * DuckDbInitializer.MaxAdaptiveTailShare;
+
+    /// <summary>
+    /// The longest one final hold of a compare's split read is let be estimated to take (#10330): the configured park tail of a
+    /// housekeeping writer (<see cref="LocalDataService.DefaultWriteLockBudget"/>, <see cref="DuckDbInitializer.ConfiguredWriteLockParkTail"/>),
+    /// 1 s in the product, never past <see cref="PlanRegressionOneHoldCeiling"/>. A writer that is still polling when a hold ends woke last
+    /// no later than its park point, so it has at least the tail it read then left, and that tail is never less than the configured one,
+    /// which no read hold moves. A final hold estimated inside the configured tail therefore ends inside the budget of every writer that
+    /// arrived before it. The adaptive tail is not the bound: it rises with the hold just taken and with other readers' holds, while a
+    /// writer that arrived before that rise has only what is left of its budget.
+    /// </summary>
+    internal static TimeSpan RemainderCeiling(DuckDbInitializer duckDb)
+    {
+        var tail = duckDb.ConfiguredWriteLockParkTail(LocalDataService.DefaultWriteLockBudget);
+        return tail < PlanRegressionOneHoldCeiling ? tail : PlanRegressionOneHoldCeiling;
+    }
+
+    /// <summary>
+    /// How many times the rate a hold measured the rows left after it are priced at when they are set against
+    /// <see cref="RemainderCeiling"/> (#10330): 1.5, the share past its target a hold that nearly fits is let run
+    /// (<see cref="PlanRegressionOneHoldTolerance"/>), so a final hold whose rows cost half as much again as the hold before it still
+    /// ends inside the park tail.
+    /// </summary>
+    internal const double PlanRegressionRemainderRateMargin = 1.5;
+
+    /// <summary>
+    /// The least share of a hold's whole time per row that its statement's time per row is taken at (#10330): a quarter. The fixed cost
+    /// of a hold is a constant, measured on one host and rounded, so a hold that took little more than it says almost nothing of a row's
+    /// time: on a host whose fixed cost is lower, the hold less the constant leaves a rate near zero, which would size the next hold, and
+    /// estimate the rest, as if rows cost nothing. The floor makes the rate err high there. It binds only when the fixed cost is more than
+    /// three quarters of the hold, so a hold at the target, whose rows take 1,050 of its 1,300 ms on the derived path and 350 on the raw
+    /// archive's, is priced at its statement's own rate, and the raw archive's later holds keep their size rather than shrink hold by hold.
+    /// </summary>
+    internal const double PlanRegressionStatementRateFloorShare = 0.25;
+
+    /// <summary>
+    /// A hold's time per row past <paramref name="holdFixedCost"/> (#10330), in microseconds: its time less the fixed cost over its
+    /// <paramref name="rowsRead"/> rows, never below <see cref="PlanRegressionStatementRateFloorShare"/> of the whole hold's time per row.
+    /// A hold that took no longer than its fixed cost says nothing of a row's time, so its whole time is the rate's.
+    /// </summary>
+    internal static double StatementMicrosPerRow(long rowsRead, TimeSpan held, TimeSpan holdFixedCost)
+    {
+        var whole = Math.Max(0, held.TotalMicroseconds) / rowsRead;
+        var statement = (held.TotalMicroseconds - Math.Max(0, holdFixedCost.TotalMicroseconds)) / rowsRead;
+        return statement > 0 ? Math.Max(statement, whole * PlanRegressionStatementRateFloorShare) : whole;
+    }
+
+    /// <summary>
+    /// How long one final hold over the <paramref name="remainderRows"/> rows a compare's split read has left is estimated to take
+    /// (#10330), from the hold before it, which read <paramref name="rowsRead"/> rows in <paramref name="held"/>: the path's fixed cost a
+    /// hold and every row left at that hold's own time per row (<see cref="StatementMicrosPerRow"/>) times
+    /// <see cref="PlanRegressionRemainderRateMargin"/>. A source whose fixed cost is known only to lie between
+    /// <paramref name="lowestHoldFixedCost"/> and <paramref name="holdFixedCost"/> takes the longer of the two ends' estimates. A hold that
+    /// read no row says nothing at all: its estimate is past any ceiling.
+    /// </summary>
+    internal static TimeSpan RemainderCeilingEstimate(long remainderRows, long rowsRead, TimeSpan held, TimeSpan holdFixedCost, TimeSpan lowestHoldFixedCost) =>
+        RemainderEstimate(remainderRows, rowsRead, held, holdFixedCost, lowestHoldFixedCost).Estimate;
+
+    /// <summary>
+    /// <see cref="RemainderCeilingEstimate"/> with the figures it was made from: the fixed cost of the end whose estimate it is, and
+    /// that end's time per row before the margin, so the log line reproduces the estimate.
+    /// </summary>
+    internal static (TimeSpan Estimate, TimeSpan FixedCost, double MicrosPerRow) RemainderEstimate(
+        long remainderRows, long rowsRead, TimeSpan held, TimeSpan holdFixedCost, TimeSpan lowestHoldFixedCost)
+    {
+        if (rowsRead <= 0) return (TimeSpan.MaxValue / 2, holdFixedCost, 0);
+
+        static (double Micros, double MicrosPerRow) At(long remainderRows, long rowsRead, TimeSpan held, TimeSpan fixedCost)
+        {
+            var microsPerRow = StatementMicrosPerRow(rowsRead, held, fixedCost);
+            return (Math.Max(0, fixedCost.TotalMicroseconds) + Math.Max(0, remainderRows) * microsPerRow * PlanRegressionRemainderRateMargin, microsPerRow);
+        }
+
+        var high = At(remainderRows, rowsRead, held, holdFixedCost);
+        var low = At(remainderRows, rowsRead, held, lowestHoldFixedCost);
+        var (micros, rate, cost) = high.Micros >= low.Micros ? (high.Micros, high.MicrosPerRow, holdFixedCost) : (low.Micros, low.MicrosPerRow, lowestHoldFixedCost);
+        var estimate = micros >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(micros);
+        return (estimate, cost, rate);
+    }
+
+    /// <summary>
+    /// Whether the rows a compare's split read has left go in one final hold (#10330): that hold's <paramref name="estimate"/>
+    /// (<see cref="RemainderCeilingEstimate"/>) is at most <paramref name="ceiling"/>, the writers' configured park tail
+    /// (<see cref="RemainderCeiling"/>). A hold estimated at the tail itself is one a parked writer can outwait.
+    /// </summary>
+    internal static bool RemainderTakesOneHold(TimeSpan estimate, TimeSpan ceiling) => estimate <= ceiling;
+
+    /// <summary>
+    /// The log line for the rows a compare's split read has left after a hold (#10330): whether they take one final hold, split, or are one
+    /// database, which no hold splits, decided by the rate the hold measured, with the figures that reproduce the estimate: the hold's
+    /// rows and time, the fixed cost and time per row the estimate used (<see cref="RemainderEstimate"/>), the margin, the rows and
+    /// databases left, the estimate and the writers' configured park tail (<see cref="RemainderCeiling"/>).
+    /// </summary>
+    internal static string DescribeRemainder(
+        string serverName, int serverId, int hold, long rowsRead, TimeSpan held, TimeSpan fixedCost, double microsPerRow,
+        long remainderRows, int databasesLeft, TimeSpan estimate, TimeSpan ceiling)
+    {
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        var folds = RemainderTakesOneHold(estimate, ceiling);
+        var verdict = folds ? "reads the rest in one hold" : databasesLeft == 1 ? "reads the one database left alone, as no hold splits a database," : "splits the rest";
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"Plan regression cost read for {serverName} (server {serverId}) {verdict} after hold {hold}, decided by the measured rate: {microsPerRow:0.000} us a row over {rowsRead} rows in {Ms(held)} ms at {Ms(fixedCost)} ms a hold, times the margin of {PlanRegressionRemainderRateMargin:0.0#}, {remainderRows} rows left in {databasesLeft} {(databasesLeft == 1 ? "database" : "databases")} estimated {Ms(estimate)} ms, {(folds ? "inside" : "past")} the writers' configured park tail of {Ms(ceiling)} ms");
+    }
 
     /// <summary>
     /// How many rows the next batch may read: the rows the last batch read, scaled by how far its hold was from <paramref name="target"/>.
@@ -606,6 +719,65 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var rows = rowsRead * (target.TotalSeconds / held.TotalSeconds);
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
     }
+
+    /// <summary>
+    /// How many rows the next hold of a compare's split read may read (#10330), from the statement's own time per row: the last hold's
+    /// time less the per-hold fixed cost of the path in use (<paramref name="holdFixedCost"/>, <see cref="HoldFixedCost"/>) over the rows
+    /// it read, never below <see cref="PlanRegressionStatementRateFloorShare"/> of the whole hold's (<see cref="StatementMicrosPerRow"/>),
+    /// into what <paramref name="target"/> leaves after that fixed cost. Never below <paramref name="floorRows"/>, the next
+    /// database's rows, so a hold is never sized below one database. A last hold that took no longer than its fixed cost says nothing of
+    /// a row's time, so the next is sized from the whole hold (<see cref="NextBatchRows(long, TimeSpan, TimeSpan)"/>), with the same floor.
+    /// </summary>
+    internal static long NextBatchRows(long rowsRead, TimeSpan held, TimeSpan target, TimeSpan holdFixedCost, long floorRows)
+    {
+        var floor = Math.Max(0, floorRows);
+        var statement = held - holdFixedCost;
+        if (statement <= TimeSpan.Zero || rowsRead <= 0) return Math.Max(NextBatchRows(rowsRead, held, target), floor);
+        var microsPerRow = StatementMicrosPerRow(rowsRead, held, holdFixedCost);
+        var rows = Math.Max(0, (target - holdFixedCost).TotalMicroseconds) / microsPerRow;
+        if (rows >= long.MaxValue) return long.MaxValue;
+        return Math.Max((long)rows, floor);
+    }
+
+    /// <summary>
+    /// The same sizing when the hold's fixed cost is known only to lie between <paramref name="lowestHoldFixedCost"/> and
+    /// <paramref name="holdFixedCost"/> (#10330): a source that reads some archive files whole and others through their derived files.
+    /// The rows a fixed cost sizes rise with it when the last hold ended inside the target and fall with it when the hold ran past, so
+    /// the fewer of the two ends' rows is never more than the hold's true fixed cost would size.
+    /// </summary>
+    internal static long NextBatchRows(long rowsRead, TimeSpan held, TimeSpan target, TimeSpan holdFixedCost, TimeSpan lowestHoldFixedCost, long floorRows) =>
+        Math.Min(
+            NextBatchRows(rowsRead, held, target, holdFixedCost, floorRows),
+            NextBatchRows(rowsRead, held, target, lowestHoldFixedCost, floorRows));
+
+    /// <summary>
+    /// The fixed cost of one hold of a compare's split read on the derived path (#10330): the source build, the database list, the
+    /// `texts` step and the plan, whatever rows the hold reads. The #10330 probe on Windows build box 2 (2026-12-03, dev cf05ffeac,
+    /// 6,062,585 listed rows over 40 databases, n 5) measured about 247 ms a hold plus 0.28 microseconds a row on the derived shape. 250 ms,
+    /// the statement's own fixed cost (<see cref="PlanRegressionStatementFixedCost"/>), errs long, as the statement's row price does.
+    /// </summary>
+    internal static readonly TimeSpan PlanRegressionDerivedHoldFixedCost = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// The fixed cost of one hold of a compare's split read whose source reads archive files whole, with no derived file in their place
+    /// (<see cref="QueryStoreReducedSource.ReadsRawArchiveFiles"/>, #10330): every hold decodes those files again. The #10330 probe on
+    /// Windows build box 2 (2026-12-03, dev cf05ffeac, 6,062,585 listed rows over 40 databases, n 5) measured about 927 ms a hold plus
+    /// 0.08 microseconds a row with every derived file removed. 950 ms errs long, as the statement's row price does.
+    /// </summary>
+    internal static readonly TimeSpan PlanRegressionRawArchiveHoldFixedCost = TimeSpan.FromMilliseconds(950);
+
+    /// <summary>The per-hold fixed cost of the path a source reads (#10330): the raw archive's, or the derived path's for any other.</summary>
+    internal static TimeSpan HoldFixedCost(QueryStoreReducedSource? source) =>
+        s_holdFixedCost.Value ?? (source is { ReadsRawArchiveFiles: true } ? PlanRegressionRawArchiveHoldFixedCost : PlanRegressionDerivedHoldFixedCost);
+
+    /// <summary>
+    /// The least per-hold fixed cost a hold over <paramref name="source"/> carries (#10330): the raw archive's for a source that reads
+    /// every archive file whole (<see cref="QueryStoreReducedSource.ReadsOnlyRawArchiveFiles"/>), else the derived path's. A source that
+    /// reads some archive files whole and others through their derived files is priced at the raw archive's (<see cref="HoldFixedCost"/>),
+    /// so the fixed cost of its holds lies between the two.
+    /// </summary>
+    internal static TimeSpan LowestHoldFixedCost(QueryStoreReducedSource? source) =>
+        s_holdFixedCost.Value ?? (source is { ReadsOnlyRawArchiveFiles: true } ? PlanRegressionRawArchiveHoldFixedCost : PlanRegressionDerivedHoldFixedCost);
 
     /// <summary>
     /// The fixed cost of one cost statement's hold: the source build and the decode of the columns every statement reads whichever
@@ -690,9 +862,13 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// every database whose rows still fit the budget and skips each one that does not, so a database larger than the budget is left
     /// for the holds after it. When none fits (<see cref="NoDatabaseFits"/>), the batch is the smallest database alone: a database is
     /// never split, so it is the least the hold can read, where the largest would hold the lock for as long as its rows take.
+    /// <paramref name="foldBudget"/>, when set, is what the remainder is set against in place of <paramref name="budget"/>: a compare's
+    /// later hold is never sized below the next database (#10330), and that floor raises the batch's budget, never the remainder's. A
+    /// compare's remainder estimated inside the writers' configured park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>)
+    /// has a fold budget of every row, so it is one final hold, and any other a fold budget of none, so it is never folded in past the tail.
     /// </summary>
     internal static (List<string> Databases, long Rows) TakeBatch(
-        List<PlanRegressionDatabase> pending, long budget, bool foldRemainder, bool onlyWhatFits = false)
+        List<PlanRegressionDatabase> pending, long budget, bool foldRemainder, bool onlyWhatFits = false, long? foldBudget = null)
     {
         if (onlyWhatFits)
         {
@@ -724,7 +900,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
         var batch = new List<string>();
         long batchRows = 0;
-        var everything = foldRemainder && RemainderFitsOneHold(pending.Sum(d => d.Rows), budget);
+        var everything = foldRemainder && RemainderFitsOneHold(pending.Sum(d => d.Rows), foldBudget ?? budget);
         do
         {
             batch.Add(pending[0].Name);
@@ -789,6 +965,34 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal static void SetHoldActualForTests(TimeSpan? actual) => s_holdActual.Value = actual;
 
+    private static readonly AsyncLocal<TimeSpan?> s_holdFixedCost = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the per-hold fixed cost a compare's read sizes its later holds from and sets its remainder against
+    /// the park tail with (<see cref="HoldFixedCost"/>, <see cref="LowestHoldFixedCost"/>), in place of the path's, so a test can say what
+    /// a hold costs without timing anything. Null for the path's, as in production.
+    /// </summary>
+    internal static void SetHoldFixedCostForTests(TimeSpan? holdFixedCost) => s_holdFixedCost.Value = holdFixedCost;
+
+    private static readonly AsyncLocal<Func<long, long, TimeSpan>?> s_holdTime = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time each hold of a compare read counts as having run, from the rows it read and the rows the
+    /// list returned, in place of the time it ran and of <see cref="SetHoldActualForTests"/>, when it is reported to the store's price
+    /// and to the overrun log and when the next hold and the remainder are sized from it. A test says what a row costs a host without
+    /// timing anything. Null for the time the hold ran, as in production.
+    /// </summary>
+    internal static void SetHoldTimeForTests(Func<long, long, TimeSpan>? holdTime) => s_holdTime.Value = holdTime;
+
+    private static readonly AsyncLocal<TimeSpan?> s_remainderCeiling = new();
+
+    /// <summary>
+    /// A test seam, per async flow: what a compare's split read sets the one final hold over its remainder against, in place of
+    /// <see cref="RemainderCeiling"/>. Zero, so no remainder is estimated inside it, and the read splits a hold a database
+    /// at a zero target, as a test of the batches needs. Null for the park tail, as in production.
+    /// </summary>
+    internal static void SetRemainderCeilingForTests(TimeSpan? ceiling) => s_remainderCeiling.Value = ceiling;
+
     internal static IOrderedEnumerable<T> InRankOrder<T>(IEnumerable<T> rows, Func<T, PlanRegressionRankKey> key) =>
         rows.OrderByDescending(r => key(r).LostCpu)
             .ThenByDescending(r => key(r).Factor)
@@ -834,12 +1038,16 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <paramref name="window"/>, so the list names its database. The first hold is priced from the rows the list returns and a cost
     /// for each row (<see cref="EstimatedStatement"/>), not from the list's time: every database goes into it, as one statement with no
     /// database predicate, when the read is expected to end within <see cref="PlanRegressionOneHoldTolerance"/> times the target
-    /// (<see cref="FitsOneHold"/>). A read that does not fit takes, largest first, every database whose rows still fit
-    /// <see cref="FirstBatchRows"/> and skips each one that does not, or the smallest database alone when none fits. What is
-    /// left goes in one final hold when its rows are within that
-    /// tolerance of what the first hold's rate says one target reads (<see cref="RemainderFitsOneHold"/>), and otherwise in batches,
-    /// each under a hold of its own with a source of its own, sized by <see cref="NextBatchRows"/> from the whole hold before it. A
-    /// hold that runs past the target logs its estimate and its actual time (<see cref="DescribeHoldPastTarget"/>).
+    /// (<see cref="FitsOneHold"/>). A read that does not fit splits: its first hold takes, largest first, every database whose rows
+    /// still fit <see cref="FirstBatchRows"/> and skips each one that does not, or the smallest database alone when none fits. What is
+    /// left after a hold goes in one final hold when that hold, at the time per row the hold before it measured on this host, is
+    /// estimated inside the writers' configured park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>,
+    /// #10330): each hold carries the fixed cost of the path in use (<see cref="HoldFixedCost"/>). Otherwise it goes in batches, each
+    /// under a hold of its own with a source of its own, sized from the statement's own time per row in the hold before it, the hold's
+    /// time less its fixed cost (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long)"/>), and never below the
+    /// next database. The first hold's remainder, and any later one that goes in one final hold, logs the rule that decided with its
+    /// figures (<see cref="DescribeRemainder"/>). A hold that runs past the target logs its estimate and its actual time
+    /// (<see cref="DescribeHoldPastTarget"/>).
     /// </para>
     /// </summary>
     internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
@@ -864,6 +1072,42 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var holds = 0;
         var holdPrice = firstBatchInListHold ? PlanRegressionHoldPrice.For(duckDb) : null;
         var overrunLines = new List<string>();
+        var holdFixedCost = TimeSpan.Zero;
+        var lowestHoldFixedCost = TimeSpan.Zero;
+        var foldBudget = 0L;
+
+        /* #10330: a compare's later holds are sized from the statement's own time per row, the hold's time less the per-hold fixed cost,
+           taken at whichever end of the source's fixed cost sizes fewer rows, and never below the next database. What is left goes in one
+           final hold only when that hold, at the same rate times the margin, is estimated inside the writers' configured park tail: its
+           fold budget is then every row. Otherwise its fold budget is none, so no batch folds the rest in
+           past the tail the rule refused. The first hold's remainder logs which, with its figures, and so does a later one that goes in
+           one final hold. Any other read sizes them from the whole hold and folds against that size. */
+        void SizeNextHold(long rowsRead, TimeSpan held)
+        {
+            if (!firstBatchInListHold)
+            {
+                budget = NextBatchRows(rowsRead, held, target);
+                foldBudget = budget;
+                return;
+            }
+
+            held = s_holdTime.Value?.Invoke(rowsRead, listedRows) ?? held;
+            var lowest = lowestHoldFixedCost < holdFixedCost ? lowestHoldFixedCost : holdFixedCost;
+            budget = NextBatchRows(rowsRead, held, target, holdFixedCost, lowest, pending.Count > 0 ? pending[0].Rows : 0);
+            foldBudget = 0;
+            if (pending.Count == 0) return;
+
+            var remainder = pending.Sum(d => d.Rows);
+            var ceiling = s_remainderCeiling.Value ?? RemainderCeiling(duckDb);
+            var (estimate, estimateFixedCost, estimateRate) = RemainderEstimate(remainder, rowsRead, held, holdFixedCost, lowest);
+            var folds = RemainderTakesOneHold(estimate, ceiling);
+            if (folds) foldBudget = long.MaxValue;
+            if (folds || holds == 1)
+            {
+                overrunLines.Add(DescribeRemainder(
+                    context.ServerName, context.ServerId, holds, rowsRead, held, estimateFixedCost, estimateRate, remainder, pending.Count, estimate, ceiling));
+            }
+        }
 
         void Listed(List<PlanRegressionDatabase> databases)
         {
@@ -881,7 +1125,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             if (!readBatches) return (null, 0);
             /* #9994: what is left of a compare's read goes in one final hold when it nearly fits the budget, and the compare's priced
                first batch takes only the databases that fit, or the smallest alone when none does. */
-            return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first, onlyWhatFits: firstBatchInListHold && first);
+            return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first, onlyWhatFits: firstBatchInListHold && first,
+                foldBudget: firstBatchInListHold && !first ? foldBudget : null);
         }
 
         /* #9994: a hold of a compare's read that ran past its target says so, with the time it was estimated to take, in a line that
@@ -897,7 +1142,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         {
             holds++;
             if (!firstBatchInListHold) return;
-            actual = s_holdActual.Value ?? actual;
+            actual = s_holdTime.Value?.Invoke(rows, listedRows) ?? s_holdActual.Value ?? actual;
             var pastTarget = actual > target;
             /* A hold whose read faults or is cancelled throws before it is reported: it carries no time, so it neither raises the factor
                nor ends the run of overruns. */
@@ -956,6 +1201,10 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                         firstPriceFactor = holdPrice!.Factor;
                         firstHeldBefore = heldBefore;
                         budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
+                        /* #10330: the fixed cost of a hold on the path in use, and the least it can be, which the holds after this one
+                           are sized from and the rest is set against the writers' configured park tail with (SizeNextHold). */
+                        holdFixedCost = HoldFixedCost(source);
+                        lowestHoldFixedCost = LowestHoldFixedCost(source);
                         firstNoRoom = readBatches && NoDatabaseFits(pending, budget);
                         var (batch, batchRows) = NextBatch();
                         firstBatchRows = batchRows;
@@ -976,7 +1225,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
                 ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom);
             }
-            if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
+            if (!first) SizeNextHold(firstBatchRows, time.Held);
         }
 
         WriteHoldLines();
@@ -1017,7 +1266,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 if (held > time.Held) time.Held = held;
                 ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
-                budget = NextBatchRows(batchRows, held, target);
+                SizeNextHold(batchRows, held);
             }
 
             WriteHoldLines();

@@ -291,7 +291,9 @@ FROM range({LargeDb1Rows}) t(i)";
             var read = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
 
             Assert.True(read.Statements > 1);
-            Assert.Equal(read.Statements, lines.Count);
+            /* Each hold's line, and the remainder's line after the first hold. */
+            Assert.Equal(read.Statements, lines.Count(l => l.Contains(" ran past its target ", StringComparison.Ordinal)));
+            Assert.Equal(read.Statements + 1, lines.Count);
             Assert.Equal(lines.Count, underReadLock.Count);
             Assert.All(underReadLock, held => Assert.False(held, "a hold's line was written while the writing thread held the store's read lock"));
             /* The factor is 3 when the two overruns are noted, and the clock the price reads has not moved by the first hold. */
