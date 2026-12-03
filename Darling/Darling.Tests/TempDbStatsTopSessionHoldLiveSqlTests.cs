@@ -488,8 +488,9 @@ SELECT @@SPID;", reader))
                 readerSpid = Convert.ToInt32(rdr.GetValue(0));
             }
 
-            var (readerHasRow, readerBeginLsnIsNull, readerLogBytes) = await ReadTempDbTranStateAsync(collector, readerSpid, ct);
+            var (readerHasRow, readerBeginTimeIsNull, readerBeginLsnIsNull, readerLogBytes) = await ReadTempDbTranStateAsync(collector, readerSpid, ct);
             Assert.True(readerHasRow, $"expected reader session {readerSpid} to have a tempdb row in sys.dm_tran_database_transactions");
+            Assert.True(readerBeginTimeIsNull, $"expected read-only state-3 reader session {readerSpid} to have database_transaction_begin_time IS NULL");
             Assert.True(readerBeginLsnIsNull, $"expected reader session {readerSpid} to have database_transaction_begin_lsn IS NULL");
             Assert.Equal(0L, readerLogBytes);
 
@@ -507,12 +508,14 @@ SELECT @@SPID;", writer))
                 writerSpid = Convert.ToInt32(await wcmd.ExecuteScalarAsync(ct));
             }
 
-            var (writerHasRow, writerBeginLsnIsNull, writerLogBytes) = await ReadTempDbTranStateAsync(collector, writerSpid, ct);
+            var (writerHasRow, writerBeginTimeIsNull, writerBeginLsnIsNull, writerLogBytes) = await ReadTempDbTranStateAsync(collector, writerSpid, ct);
             Assert.True(writerHasRow, $"expected writer session {writerSpid} to have a tempdb row in sys.dm_tran_database_transactions");
+            Assert.False(writerBeginTimeIsNull, $"expected writer session {writerSpid} to have a non-NULL database_transaction_begin_time");
             Assert.False(writerBeginLsnIsNull, $"expected writer session {writerSpid} to have a non-NULL database_transaction_begin_lsn");
             Assert.True(writerLogBytes > 0L, $"expected writer session {writerSpid} to have database_transaction_log_bytes_used > 0, got {writerLogBytes}");
 
-            /* Run TempDbStatsCollector's own query with the log-used-percent gate lowered to 0 so the
+            /* Runs on a dedicated live-SQL CI instance where no other session holds an older active tempdb log transaction.
+               Run TempDbStatsCollector's own query with the log-used-percent gate lowered to 0 so the
                log-holder branch executes even when tempdb's log file is mostly empty on the test server. */
             var row = await RunCollectorWithZeroLogHolderThresholdAsync(collector, ct);
             Assert.Equal(writerSpid, row.HolderSessionId);
@@ -525,6 +528,112 @@ SELECT @@SPID;", writer))
             await TryRollbackTransactionAsync(writer, ct);
             await TryRollbackTransactionAsync(reader, ct);
         }
+    }
+
+    /// <summary>
+    /// #10349: live SQL Server negative-control proof for the log-holder predicate. On SQL Server 2025, a normal
+    /// user session in state 3 leaves both <c>database_transaction_begin_time</c> and
+    /// <c>database_transaction_begin_lsn</c> NULL, so the pre-fix <c>begin_time IS NOT NULL</c> predicate also
+    /// skips a state-3 reader. Pointing <see cref="TempDbStatsCollector"/>'s exact log-holder query at temp-table
+    /// mirrors of <c>sys.dm_tran_database_transactions</c> proves two cases where the pre-fix predicate picks the
+    /// wrong session while the collector's query picks the real log-truncation blocker:
+    /// (1) an older 0-byte transaction with non-NULL <c>begin_time</c> and NULL <c>begin_lsn</c>, and
+    /// (2) two log writers whose <c>begin_time</c> order differs from their <c>begin_lsn</c> order.
+    /// </summary>
+    [Fact]
+    public async Task LogHolder_CollectorPredicate_RejectsNullLsnAndOrdersByBeginLsn_WhereOldBeginTimeQueryPicksWrongSession()
+    {
+        Assert.SkipWhen(ConnectionString("probe") is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live tempdb log-holder negative-control test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var conn = new SqlConnection(ConnectionString("pm-10349-log-mirror"));
+        await conn.OpenAsync(ct);
+
+        await using (var createCmd = new SqlCommand(@"
+CREATE TABLE #dm_tran_database_transactions
+(
+    transaction_id bigint NOT NULL,
+    database_id int NOT NULL,
+    database_transaction_begin_time datetime NULL,
+    database_transaction_begin_lsn numeric(25,0) NULL,
+    database_transaction_log_bytes_used bigint NOT NULL,
+    database_transaction_log_bytes_reserved bigint NOT NULL
+);
+CREATE TABLE #dm_tran_session_transactions
+(
+    transaction_id bigint NOT NULL,
+    session_id int NOT NULL
+);
+CREATE TABLE #dm_exec_sessions
+(
+    session_id int NOT NULL,
+    login_name nvarchar(128) NULL,
+    program_name nvarchar(128) NULL
+);", conn))
+        {
+            await createCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        const string oldLogHolderQuery = @"
+SELECT TOP (1) st.session_id
+FROM #dm_tran_database_transactions AS dt
+LEFT JOIN #dm_tran_session_transactions AS st
+  ON st.transaction_id = dt.transaction_id
+WHERE dt.database_id = 2
+AND   dt.database_transaction_begin_time IS NOT NULL
+ORDER BY dt.database_transaction_begin_time ASC;";
+
+        /* Case 1: older 0-byte row with non-NULL begin_time and NULL begin_lsn (session 101) vs newer real log writer (session 102). */
+        await using (var seed1 = new SqlCommand(@"
+TRUNCATE TABLE #dm_tran_database_transactions;
+TRUNCATE TABLE #dm_tran_session_transactions;
+TRUNCATE TABLE #dm_exec_sessions;
+
+INSERT INTO #dm_tran_database_transactions VALUES
+    (1, 2, '2026-01-01T00:00:00.000', NULL, 0, 0),
+    (2, 2, '2026-01-01T00:00:05.000', 100000000010000001, 4096, 8192);
+INSERT INTO #dm_tran_session_transactions VALUES (1, 101), (2, 102);
+INSERT INTO #dm_exec_sessions VALUES (101, N'decoy', N'app'), (102, N'writer', N'app');", conn))
+        {
+            await seed1.ExecuteNonQueryAsync(ct);
+        }
+
+        int oldCase1SessionId;
+        await using (var oldCmd1 = new SqlCommand(oldLogHolderQuery, conn))
+        {
+            oldCase1SessionId = Convert.ToInt32(await oldCmd1.ExecuteScalarAsync(ct));
+        }
+
+        var newCase1Row = await RunCollectorAgainstMirroredTranTablesAsync(conn, ct);
+        Assert.Equal(101, oldCase1SessionId);
+        Assert.Equal(102, newCase1Row.HolderSessionId);
+        Assert.Equal(4096L, newCase1Row.HolderLogBytesUsed);
+
+        /* Case 2: two log writers where begin_time order (201 earlier) differs from begin_lsn order (202 lower LSN). */
+        await using (var seed2 = new SqlCommand(@"
+TRUNCATE TABLE #dm_tran_database_transactions;
+TRUNCATE TABLE #dm_tran_session_transactions;
+TRUNCATE TABLE #dm_exec_sessions;
+
+INSERT INTO #dm_tran_database_transactions VALUES
+    (11, 2, '2026-01-01T00:00:00.000', 200000000020000001, 2048, 4096),
+    (12, 2, '2026-01-01T00:00:00.003', 200000000010000001, 8192, 16384);
+INSERT INTO #dm_tran_session_transactions VALUES (11, 201), (12, 202);
+INSERT INTO #dm_exec_sessions VALUES (201, N'later_lsn', N'app'), (202, N'earlier_lsn', N'app');", conn))
+        {
+            await seed2.ExecuteNonQueryAsync(ct);
+        }
+
+        int oldCase2SessionId;
+        await using (var oldCmd2 = new SqlCommand(oldLogHolderQuery, conn))
+        {
+            oldCase2SessionId = Convert.ToInt32(await oldCmd2.ExecuteScalarAsync(ct));
+        }
+
+        var newCase2Row = await RunCollectorAgainstMirroredTranTablesAsync(conn, ct);
+        Assert.Equal(201, oldCase2SessionId);
+        Assert.Equal(202, newCase2Row.HolderSessionId);
+        Assert.Equal(8192L, newCase2Row.HolderLogBytesUsed);
     }
 
     private static async Task<List<QuerySnapshotsCollector.Row>> RunQuerySnapshotsCollectorAsync(SqlConnection connection, CancellationToken ct)
@@ -597,6 +706,28 @@ SELECT @@SPID;", writer))
         return Assert.Single(await TempDbStatsCollector.Instance.ReadAsync(reader, context, ct));
     }
 
+    private static async Task<TempDbStatsCollector.Row> RunCollectorAgainstMirroredTranTablesAsync(SqlConnection connection, CancellationToken ct)
+    {
+        var context = MakeContext();
+        var original = TempDbStatsCollector.Instance.BuildQuery(context);
+        var gate = $"IF @log_used_percent >= {PerformanceMonitor.Common.TempDbLogHolderLine.MinLogUsedPercent.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        Assert.Contains(gate, original.Text, StringComparison.Ordinal);
+        Assert.Contains("FROM sys.dm_tran_database_transactions AS dt", original.Text, StringComparison.Ordinal);
+        Assert.Contains("LEFT JOIN sys.dm_tran_session_transactions AS st", original.Text, StringComparison.Ordinal);
+        Assert.Contains("LEFT JOIN sys.dm_exec_sessions AS es", original.Text, StringComparison.Ordinal);
+
+        var rewritten = original.Text
+            .Replace(gate, "IF @log_used_percent >= 0", StringComparison.Ordinal)
+            .Replace("FROM sys.dm_tran_database_transactions AS dt", "FROM #dm_tran_database_transactions AS dt", StringComparison.Ordinal)
+            .Replace("LEFT JOIN sys.dm_tran_session_transactions AS st", "LEFT JOIN #dm_tran_session_transactions AS st", StringComparison.Ordinal)
+            .Replace("LEFT JOIN sys.dm_exec_sessions AS es", "LEFT JOIN #dm_exec_sessions AS es", StringComparison.Ordinal);
+
+        var overridden = new CollectorQuery(rewritten, original.Parameters);
+        await using var command = SqlServerTargetProvider.Instance.CreateCommand(overridden, connection, 60);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return Assert.Single(await TempDbStatsCollector.Instance.ReadAsync(reader, context, ct));
+    }
+
     private static async Task<(long DeferredDeallocPages, long DeallocPages)> ReadSessionUserDeallocPagesAsync(
         SqlConnection connection,
         int sessionId,
@@ -619,13 +750,14 @@ SELECT @@SPID;", writer))
         return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
     }
 
-    private static async Task<(bool HasRow, bool BeginLsnIsNull, long LogBytesUsed)> ReadTempDbTranStateAsync(
+    private static async Task<(bool HasRow, bool BeginTimeIsNull, bool BeginLsnIsNull, long LogBytesUsed)> ReadTempDbTranStateAsync(
         SqlConnection connection,
         int sessionId,
         CancellationToken ct)
     {
         await using var cmd = new SqlCommand(@"
 SELECT
+    dt.database_transaction_begin_time,
     dt.database_transaction_begin_lsn,
     dt.database_transaction_log_bytes_used
 FROM sys.dm_tran_database_transactions AS dt
@@ -637,10 +769,10 @@ AND   st.session_id = @spid;", connection);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
         {
-            return (false, true, 0L);
+            return (false, true, true, 0L);
         }
 
-        return (true, reader.IsDBNull(0), reader.IsDBNull(1) ? 0L : reader.GetInt64(1));
+        return (true, reader.IsDBNull(0), reader.IsDBNull(1), reader.IsDBNull(2) ? 0L : reader.GetInt64(2));
     }
 
     private static async Task TryRollbackTransactionAsync(SqlConnection connection, CancellationToken ct)

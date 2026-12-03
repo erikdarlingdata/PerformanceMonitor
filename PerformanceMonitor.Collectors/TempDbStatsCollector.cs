@@ -142,7 +142,7 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
-    private static readonly string TopSessionQueryTemplate = @"WITH held AS
+    private const string TopSessionQueryTemplate = @"WITH held AS
           (
               SELECT
                   x.session_id,
@@ -234,6 +234,7 @@ BEGIN CATCH
     END;
     ELSE
     BEGIN
+        /* Deliberately drop the whole sample on non-207 errors rather than silently falling back to the unadjusted query. */
         THROW;
     END;
 END CATCH;
