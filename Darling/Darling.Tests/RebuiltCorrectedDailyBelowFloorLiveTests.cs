@@ -123,10 +123,10 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             await FreezeAsync(connection, floor, now, legacyDailyEmpty: false);
 
             Dictionary<DateTime, long> copied = new();
+            DateTime? clamp = null;
             var slices = await RebuildTheCorrectedDailyAsync(connection, async () =>
             {
-                /* The clamp for a refresh that starts at the source's oldest row: the first midnight the source and raw both hold whole. */
-                Assert.Equal(firstWhole, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default));
+                clamp = await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default);
 
                 /* What the copy leaves: every day below F from the legacy daily. */
                 Assert.NotEqual(QueryStoreDailyCopyOutcome.Refused, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, DateTime.UtcNow, default));
@@ -146,6 +146,9 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             var notRebuilt = wholeDays.Where(d => !after.TryGetValue(d, out var v) || v != source[d]).Select(d => $"{d:yyyy-MM-dd} source {source[d]} corrected {(after.TryGetValue(d, out var v) ? v : -1)}").ToList();
             Assert.True(notRebuilt.Count == 0, "the whole days below F must hold the source's corrected values: " + string.Join("; ", notRebuilt));
             Assert.All(wholeDays, d => Assert.NotEqual(copied[d], after[d]));
+
+            /* The clamp for a refresh that starts at the source's oldest row: the first midnight the source and raw both hold whole. */
+            Assert.Equal(firstWhole, clamp);
         });
     }
 
