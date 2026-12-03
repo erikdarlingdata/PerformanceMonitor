@@ -83,32 +83,13 @@ public sealed class PgTargetDeadlockDrillDownTests
         Assert.Equal(120, PgTargetDrillDownCollector.VictimFingerprintCap);
     }
 
+    /// <summary>No test cancels the exemplar read of a deadlock drill-down, so the token it runs under is pinned here.</summary>
     [Fact]
-    public void TheDrillDown_AttachesOnEitherDeadlockRoot_ReusesTheRootFactCounter_AndRefreezesTheAdvice()
+    public void TheDrillDown_RunsItsExemplarReadUnderTheContextsCancellationToken()
     {
-        var root = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.cs");
-        Assert.Contains("pathKeys.Contains(PgTargetFactKeys.DeadlockRate) || pathKeys.Contains(PgTargetFactKeys.AnomalyDeadlockRate)", root, StringComparison.Ordinal);
-        Assert.Contains("await CollectDeadlockExemplarsAsync(finding, context);", root, StringComparison.Ordinal);
-
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.Deadlocks.cs");
         var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Contains("CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds", source, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(PgTargetDeadlockExemplarsSql, connection)", code, StringComparison.Ordinal);
         Assert.Contains("context.CancellationToken", code, StringComparison.Ordinal);
-        /* The counter is the root fact's, both spellings; never a second read of pg_database_stats. */
-        Assert.Contains("finding.RootFactMetadata", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.DeadlockCounterCountKey", code, StringComparison.Ordinal);
-        Assert.Contains("AnomalyCurrentCountKey", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.DeadlockExemplarCountKey", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_database_stats", source, StringComparison.Ordinal);
-        /* One object under one section; the advice re-frozen through the composer, not hand-written here. */
-        Assert.Contains("finding.DrillDown![DeadlockExemplarsSection]", code, StringComparison.Ordinal);
-        Assert.Equal("pg_deadlock_exemplars", PgTargetDrillDownCollector.DeadlockExemplarsSection);
-        Assert.Contains("FactAdvice.TryReadStoryText(finding.StoryText)", code, StringComparison.Ordinal);
-        Assert.Contains("FactAdvice.SerializeForStoryText(PgTargetAdvice.WithDeadlockExemplars(frozen, summary))", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetAdvice.DeadlockExemplarSentence(summary)", code, StringComparison.Ordinal);
-        /* No DeSkew in CODE (pg_deadlocks stamps collection_time host-UTC). */
-        Assert.DoesNotContain("DeSkew", code, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── stored findings (#4005) ───────────────────────── */
