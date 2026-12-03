@@ -55,9 +55,11 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
 
     /// <summary>The reaching setup: raw holds <see cref="RawDays"/> days, F is <see cref="FloorDaysBack"/> days back, so raw holds
     /// the days below F. The corrected daily is rebuilt and refilled, and the copy's heal runs as the Periodic pass runs it. Every
-    /// day raw holds (before today's open day) is read back from the corrected daily with its raw execution count.</summary>
+    /// whole day raw holds (before today's open day) is read back from the corrected daily with its raw execution count. Raw's
+    /// oldest row falls mid-day, so that day is held in part by raw and the source: the legacy daily is empty, so nothing holds it
+    /// whole and it stays out of the corrected daily (a rebuild from a partial day would write a partial sum).</summary>
     [Fact]
-    public async Task ARebuiltCorrectedDaily_OnAFrozenStore_HoldsTheDaysBelowF_ThatRawStillHolds()
+    public async Task ARebuiltCorrectedDaily_OnAFrozenStore_HoldsTheWholeDaysBelowF_ThatRawStillHolds()
     {
         await RunAsync(async connection =>
         {
@@ -68,18 +70,82 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             var slices = await RebuildTheCorrectedDailyAsync(connection);
 
             Assert.True(slices.Count > 0, "the refill must run slices over the rebuilt corrected daily");
-            var rawDays = await DayCountsAsync(connection, $"collect.{Raw}", "collection_time", "execution_count", now.Date);
+            var oldestRaw = (DateTime)(await ScalarAsync(connection, $"SELECT min(collection_time) FROM collect.{Raw}"))!;
+            Assert.True(oldestRaw > oldestRaw.Date, $"the seed's oldest raw row must fall mid-day; it is {oldestRaw:O}");
+            var partialDay = oldestRaw.Date;
+            var rawDays = (await DayCountsAsync(connection, $"collect.{Raw}", "collection_time", "execution_count", now.Date))
+                .Where(d => d.Key > partialDay).ToDictionary(d => d.Key, d => d.Value);
             var held = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", now.Date);
             var belowF = rawDays.Keys.Count(d => d < floor);
             Assert.True(belowF >= 10, $"raw must hold at least ten whole days below F; it holds {belowF}");
 
             var missing = rawDays.Keys.Where(d => !held.ContainsKey(d)).OrderBy(d => d).ToList();
             Assert.True(missing.Count == 0,
-                $"the rebuilt corrected daily must hold every day raw holds; it misses {missing.Count} of {rawDays.Count}, {belowF} of them below F {floor:yyyy-MM-dd}: "
+                $"the rebuilt corrected daily must hold every whole day raw holds; it misses {missing.Count} of {rawDays.Count}, {belowF} of them below F {floor:yyyy-MM-dd}: "
                 + string.Join(", ", missing.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))));
 
             var wrong = rawDays.Where(d => held[d.Key] != d.Value).Select(d => $"{d.Key:yyyy-MM-dd} raw {d.Value} corrected {held[d.Key]}").ToList();
             Assert.True(wrong.Count == 0, "the rebuilt corrected daily's execution counts must equal raw's: " + string.Join("; ", wrong));
+            Assert.False(held.ContainsKey(partialDay), $"the partial first day {partialDay:yyyy-MM-dd} has no legacy row to keep, so the refresh must not write a partial sum for it");
+        });
+    }
+
+    /// <summary>
+    /// The review fix on #10343: a frozen store whose legacy daily is intact (the legacy hourly was never rebuilt). The copy put every
+    /// day below F in the corrected daily from the legacy daily, and the corrected daily is then rebuilt, so a refresh starts below F.
+    /// Raw's oldest row falls mid-day, so raw and the source hold that day only in part: it keeps the copied legacy row, and a refresh
+    /// from that day's midnight would replace it with a partial sum. The whole days from the next midnight to F are rebuilt from the
+    /// source, replacing the copied legacy rows with corrected values (the heal's rule: a whole day gets corrected values, a partial
+    /// day keeps the legacy copy). The legacy daily's values differ from the source's here (raw's execution counts were doubled
+    /// before the legacy rollups were refreshed), so each row says which of the two it came from.
+    /// </summary>
+    [Fact]
+    public async Task ARebuiltCorrectedDaily_OnAFrozenStoreWithAnIntactLegacyDaily_KeepsThePartialFirstDay_AndRebuildsTheWholeDaysBelowF()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            var oldestRaw = (DateTime)(await ScalarAsync(connection, $"SELECT min(collection_time) FROM collect.{Raw}"))!;
+            Assert.True(oldestRaw > oldestRaw.Date, $"the seed's oldest raw row must fall mid-day; it is {oldestRaw:O}");
+            var partialDay = oldestRaw.Date;
+            var firstWhole = partialDay.AddDays(1);
+
+            /* The legacy rollups are refreshed from raw after its counts double, so the legacy daily holds 2x the source's values. */
+            await ExecuteAsync(connection, $"UPDATE collect.{Raw} SET execution_count = execution_count * 2");
+            foreach (var legacy in new[] { LegacyHourly, TimescaleSupport.QueryStoreStatsDailyView })
+            {
+                await ExecuteAsync(connection, $"CALL refresh_continuous_aggregate('collect.{legacy}', '{partialDay.AddDays(-1):yyyy-MM-dd HH:mm:ss}'::timestamp, '{now.Date.AddDays(2):yyyy-MM-dd HH:mm:ss}'::timestamp)");
+            }
+
+            var legacyDays = await DayCountsAsync(connection, $"collect.{TimescaleSupport.QueryStoreStatsDailyView}", "bucket", "execution_count_sum", now.Date);
+            Assert.True(legacyDays.ContainsKey(partialDay) && legacyDays.Count >= RawDays - 1, "the legacy daily must be intact, from the partial first day up");
+            await FreezeAsync(connection, floor, now, legacyDailyEmpty: false);
+
+            Dictionary<DateTime, long> copied = new();
+            var slices = await RebuildTheCorrectedDailyAsync(connection, async () =>
+            {
+                /* The clamp for a refresh that starts at the source's oldest row: the first midnight the source and raw both hold whole. */
+                Assert.Equal(firstWhole, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default));
+
+                /* What the copy leaves: every day below F from the legacy daily. */
+                Assert.NotEqual(QueryStoreDailyCopyOutcome.Refused, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, DateTime.UtcNow, default));
+                copied = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", floor);
+            });
+
+            Assert.True(slices.Count > 0, "the refill must run slices over the rebuilt corrected daily");
+            var wholeDays = legacyDays.Keys.Where(d => d >= firstWhole && d < floor).OrderBy(d => d).ToList();
+            Assert.True(wholeDays.Count >= 10, $"the store must hold at least ten whole days from the next midnight to F; it holds {wholeDays.Count}");
+            Assert.True(copied.ContainsKey(partialDay) && wholeDays.All(copied.ContainsKey), "the copy must have put every day below F in the corrected daily");
+            Assert.All(copied, c => Assert.Equal(legacyDays[c.Key], c.Value));
+
+            var after = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", floor);
+            var source = await DayCountsAsync(connection, $"collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}", "bucket", "execution_count", floor);
+            Assert.Equal(copied[partialDay], after[partialDay]);
+
+            var notRebuilt = wholeDays.Where(d => !after.TryGetValue(d, out var v) || v != source[d]).Select(d => $"{d:yyyy-MM-dd} source {source[d]} corrected {(after.TryGetValue(d, out var v) ? v : -1)}").ToList();
+            Assert.True(notRebuilt.Count == 0, "the whole days below F must hold the source's corrected values: " + string.Join("; ", notRebuilt));
+            Assert.All(wholeDays, d => Assert.NotEqual(copied[d], after[d]));
         });
     }
 
@@ -133,18 +199,24 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             Assert.Equal(floor, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
 
             await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
-            Assert.Equal(below, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
+            /* Raw's oldest row falls mid-day on `below`, so the clamp drops to the next midnight, the first day raw and the source hold whole. */
+            Assert.Equal(below.AddDays(1), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
             Assert.Equal(floor, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, floor.AddDays(1), default));
         });
     }
 
     /// <summary>The ensure sweep's rebuild of the corrected daily over a frozen store, then the refill passes and the copy's heal
     /// passes the service runs. Returns the slices the refill ran on the corrected daily.</summary>
-    private static async Task<List<(DateTime From, DateTime To)>> RebuildTheCorrectedDailyAsync(NpgsqlConnection connection)
+    private static async Task<List<(DateTime From, DateTime To)>> RebuildTheCorrectedDailyAsync(
+        NpgsqlConnection connection, Func<Task>? beforeRefill = null)
     {
         await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{CorrectedDaily} CASCADE");
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
         Assert.Contains(CorrectedDaily, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        if (beforeRefill is not null)
+        {
+            await beforeRefill();
+        }
 
         var slices = new List<(DateTime From, DateTime To)>();
         for (var pass = 1; pass <= MaxPasses; pass++)
@@ -250,13 +322,14 @@ FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSe
 
     /// <summary>The freeze as #10227 leaves a store with a whole copy at <paramref name="floor"/>: the legacy hourly's refresh policy
     /// detached and the copy's marker done.</summary>
-    private static async Task FreezeAsync(NpgsqlConnection connection, DateTime floor, DateTime now)
+    private static async Task FreezeAsync(NpgsqlConnection connection, DateTime floor, DateTime now, bool legacyDailyEmpty = true)
     {
         await ExecuteAsync(connection, TimescaleSupport.RemoveFrozenRollupRefreshPolicySql(LegacyHourly));
         await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
 
         Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
-        Assert.Null(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsDailyView}"));
+        var legacyFirst = await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsDailyView}");
+        Assert.True(legacyDailyEmpty ? legacyFirst is null : legacyFirst is not null, "the legacy daily must be " + (legacyDailyEmpty ? "empty" : "intact"));
     }
 
     /// <summary>Writes the copy's marker over any marker the store holds.</summary>
