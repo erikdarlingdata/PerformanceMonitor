@@ -12,10 +12,12 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -765,12 +767,15 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
     });
 
     /// <summary>
-    /// A raw chunk dropped after a step's plan, on a hypertable (the retention pass drops expired chunks and marks no hour there). The chunk holds one built hour's raw rows
-    /// and the step has read none of them yet, so the drop takes its lock at once and the step's whole-text lookup finds no row of that hour. Each cell keeps its count and
-    /// hash, as the hourly cell table holds them, and its text is the whole text or the empty text of a cell no row answers, never the cut start judged as if it were whole.
+    /// A built hour answers from its cells when its raw chunk is dropped after a step's plan, on a hypertable (the retention pass drops expired chunks and marks no hour
+    /// there). A drop is a catalog change that the step's snapshot does not hide, so this test pins what a built hour is answered from, and no snapshot: the chunk holds
+    /// one built hour's raw rows and the step has read none of them yet, so the drop takes its lock at once and the step's whole-text lookup finds no row of that hour.
+    /// Each cell keeps its count, hash and bin, as the hourly cell table holds them, and its text is the whole text or the empty text of a cell no row answers, never the
+    /// cut start judged as if it were whole. An unbuilt hour in a chunk the step has not read yet is gone when the drop lands mid-step, the same as for a read made after
+    /// the drop.
     /// </summary>
     [Fact]
-    public Task AStep_ReadsOneSnapshot_ADroppedRawChunkAfterItsPlan_KeepsEveryCountAndHash_AndATextIsWholeOrEmpty_OnAHypertable() => RunHypertableAsync(async (connection, pg, a, ct) =>
+    public Task ABuiltHourAnswersFromItsCells_WhenItsRawChunkIsDroppedAfterTheStepsPlan_KeepingEveryCountAndHash_AndATextIsWholeOrEmpty_OnAHypertable() => RunHypertableAsync(async (connection, pg, a, ct) =>
     {
         const int PreviewLength = 200;
         var end = a.AddMinutes(40);
@@ -816,6 +821,94 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         }
 
         Assert.True(emptied > 0, "no cell of the dropped hour had its text read from the dropped chunk");
+    });
+
+    /// <summary>
+    /// A raw chunk the step has read holds its lock to the end of the step, on a hypertable. The last hour of the window is an edge the step reads raw, so its
+    /// statement reads the rows of that hour's chunk, and a drop of that chunk made before the step's whole-text lookup waits on the step's lock and trips the session's
+    /// lock timeout. The chunk is still there for the lookup, and the reply is the whole-window reply taken before the drop. The step holds the lock for as long as the
+    /// hook runs, so the drop trips whatever the length of the timeout, and nothing in the test depends on how long it takes.
+    /// </summary>
+    [Fact]
+    public Task ARawChunkTheStepHasRead_IsNotDroppedBeforeItsLookup_TheDropTripsTheLockTimeout_OnAHypertable() => RunHypertableAsync(async (connection, pg, a, ct) =>
+    {
+        const int PreviewLength = 200;
+        var end = a.AddMinutes(40);
+        var start = end.AddHours(-6);
+        var readHour = a;
+        await SeedGridAsync(connection, a.AddHours(-6), a.AddMinutes(55), hashes: 24, ct);
+        await LedgerAndBuildAsync(connection, a.AddHours(-6), a.AddHours(1), Hours(a.AddHours(-6), 7), ct);
+        var before = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, PreviewLength, bound: false, ct);
+
+        var attempts = 0;
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(BeforeLookup: async () =>
+        {
+            attempts++;
+            await DarlingMcpTestData.ExecAsync(connection, ct, "SET lock_timeout = '1s'");
+            await using var drop = new NpgsqlCommand(
+                "SELECT count(*) FROM drop_chunks('collect.query_stats', older_than => $1::timestamp, newer_than => $2::timestamp)", connection);
+            drop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(readHour.AddHours(1).AddMinutes(1)) });
+            drop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(readHour.AddMinutes(-1)) });
+            var timedOut = await Assert.ThrowsAsync<PostgresException>(() => drop.ExecuteScalarAsync(ct));
+            Assert.Equal(PostgresErrorCodes.LockNotAvailable, timedOut.SqlState);
+        });
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, PreviewLength, boundTheRead: true, hooks, ct);
+        Assert.Equal(1, attempts);
+        Assert.Equal(1, read.Statements);
+        Assert.Equal(1, read.Lookups);
+        Assert.Equal(5, read.BuiltHours);
+        Assert.Equal(before.Rows, read.Rows);
+
+        await using var chunks = new NpgsqlCommand(
+            "SELECT count(*) FROM show_chunks('collect.query_stats', older_than => $1::timestamp, newer_than => $2::timestamp)", connection);
+        chunks.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(readHour.AddHours(1).AddMinutes(1)) });
+        chunks.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(readHour.AddMinutes(-1)) });
+        Assert.Equal(1L, (long)(await chunks.ExecuteScalarAsync(ct))!);
+    });
+
+    /// <summary>A fingerprint of every row of <paramref name="table"/> (a table named by a test, never by a caller): equal before and after means no row changed.</summary>
+    private static async Task<string?> FingerprintAsync(NpgsqlConnection connection, string table, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand($"SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t::text), '')) FROM {table} AS t", connection);
+        return (string?)await command.ExecuteScalarAsync(ct);
+    }
+
+    private static async Task<long> RowsAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>
+    /// The retention pass on a store whose raw <c>query_stats</c> is a hypertable. The gated raw purge owns those chunks (#4299), so the pass deletes none of the raw rows, marks no
+    /// built hour not whole and prunes none of the hourly cells: a built hour answers from its cells, over a raw chunk that is dropped later. The built rows, the cells and the raw
+    /// rows of the hours older than the pass's cutoff are exactly what they were after the pass. On a plain table the same pass marks and prunes
+    /// (<see cref="AStep_ReadsOneSnapshot_ARetentionPassCommittedAfterItsPlanIsNotSeen_OnAPlainTable"/> calls the two statements the pass runs there).
+    /// </summary>
+    [Fact]
+    public Task ThePurgePass_OnAHypertableStore_MarksNoBuiltHour_AndPrunesNoCell_SoBuiltRowsAndCellsAreUnchanged() => RunHypertableAsync(async (connection, pg, a, ct) =>
+    {
+        const int PurgeDays = 10;
+        var oldest = a.AddDays(-12);
+        await SeedGridAsync(connection, oldest, oldest.AddHours(2).AddMinutes(55), hashes: 24, ct);
+        await LedgerAndBuildAsync(connection, oldest, oldest.AddHours(3), Hours(oldest, 3), ct);
+
+        Assert.True((await DarlingRetention.ProbeGatedRawRelationsAsync(pg, NullLogger.Instance, ct)).Contains("query_stats"), "raw query_stats is not a hypertable the gated purge owns");
+        var builtBefore = await FingerprintAsync(connection, "collect.query_heatmap_hourly_built", ct);
+        var cellsBefore = await FingerprintAsync(connection, "collect.query_heatmap_hourly", ct);
+        var rawBefore = await RowsAsync(connection, "SELECT count(*) FROM collect.query_stats", ct);
+        Assert.True(await RowsAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly_built WHERE bucket < now() - interval '10 days'", ct) >= 3);
+        Assert.True(await RowsAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct) > 0);
+        Assert.True(rawBefore > 0);
+
+        await DarlingRetention.PurgeAsync(pg, timescaleAvailable: true, NullLogger.Instance, ct, retentionDaysFor: _ => PurgeDays);
+
+        Assert.Equal(0L, await RowsAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly_built WHERE raw_rows = -1", ct));
+        Assert.Equal(builtBefore, await FingerprintAsync(connection, "collect.query_heatmap_hourly_built", ct));
+        Assert.Equal(cellsBefore, await FingerprintAsync(connection, "collect.query_heatmap_hourly", ct));
+        Assert.Equal(rawBefore, await RowsAsync(connection, "SELECT count(*) FROM collect.query_stats", ct));
     });
 
     /// <summary>

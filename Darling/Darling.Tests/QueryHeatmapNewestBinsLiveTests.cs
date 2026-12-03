@@ -569,25 +569,22 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         await AssertNoOpenTransactionAsync(store.Connection, ct);
     }, TestContext.Current.CancellationToken);
 
-    /// <summary>Waits until a session of the store waits on a lock held by the backend <paramref name="blockerPid"/>; false when none does within the deadline.</summary>
-    private static async Task<bool> WaitForSessionBlockedByAsync(NpgsqlConnection connection, int blockerPid, CancellationToken ct)
-    {
-        var until = DateTime.UtcNow.AddSeconds(30);
-        while (DateTime.UtcNow < until)
+    /// <summary>
+    /// Waits until a session of the store waits on a lock held by the backend <paramref name="blockerPid"/>. The wait ends when the condition holds or when the test's
+    /// token is cancelled; <see cref="TestWait.UntilAsync(Func{Task{bool}}, string, TimeSpan, CancellationToken)"/> names the wait and sets the ceiling a session that never
+    /// waits fails at.
+    /// </summary>
+    private static Task WaitForSessionBlockedByAsync(NpgsqlConnection connection, int blockerPid, CancellationToken ct) => TestWait.UntilAsync(
+        async () =>
         {
             await using var blocked = new NpgsqlCommand(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND $1 = ANY (pg_blocking_pids(pid))", connection);
             blocked.Parameters.Add(new NpgsqlParameter<int> { TypedValue = blockerPid });
-            if ((long)(await blocked.ExecuteScalarAsync(ct))! > 0)
-            {
-                return true;
-            }
-
-            await Task.Delay(50, ct);
-        }
-
-        return false;
-    }
+            return (long)(await blocked.ExecuteScalarAsync(ct))! > 0;
+        },
+        "a session of the store waiting on a lock the second connection holds",
+        TimeSpan.FromSeconds(30),
+        ct);
 
     /// <summary>
     /// A cancel while the server works on a statement stops the read: a second connection holds an exclusive lock on the raw table, the step's statement waits on it
@@ -615,7 +612,7 @@ public sealed class QueryHeatmapNewestBinsLiveTests
             pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, DatabaseFilter.One(null), Bin, 41, 80, cancel.Token);
         try
         {
-            Assert.True(await WaitForSessionBlockedByAsync(store.Connection, holder.ProcessID, ct), "the read's statement waits on the lock the second connection holds");
+            await WaitForSessionBlockedByAsync(store.Connection, holder.ProcessID, ct);
             cancel.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
         }
@@ -811,6 +808,42 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         Assert.Equal(8, read.Statements);
         Assert.Equal(start, read.ReadFromUtc);
         Assert.Equal(59, read.Rows.Count);
+
+        var oracle = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, boundTheRead: false, ct);
+        Assert.Equal(1, oracle.Statements);
+        Assert.Equal(oracle.Rows, read.Rows);
+    }, TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// Two slices in a row that add no cell end the slicing. 56 cells sit in the newest 14 bins of a 168-hour window at 5-minute bins and a single cell sits 450 minutes
+    /// back, which the first three slices (15, 30 and 60 bins) at a cap of 101 do not reach: they answer 56, 56 and 56 cells, so the third follows one that added none, and the
+    /// window is read whole as the 4th statement and answers the older cell too. A count of three slices in a row would read the 120-bin slice that finds the older cell
+    /// and go on to the 8th statement, and a count of one would stop after the 2nd slice. The reply is the whole-window reply.
+    /// </summary>
+    [Fact]
+    public Task AWindowTheSlicesCannotFill_IsReadWhole_AfterTwoSlicesInARowThatAddNoCell() => RunAsync(async (store, end, ct) =>
+    {
+        await SeedAsync(store.Connection, end.AddMinutes(-70), end, Bin, hashes: 8, "Alpha", ct);
+        await SeedAsync(store.Connection, end.AddMinutes(-450), end.AddMinutes(-450 + Bin), Bin, hashes: 1, "Alpha", ct);
+
+        var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
+        await using var _ = pg;
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var start = end.AddHours(-168);
+
+        var slices = new List<int>();
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(AfterShortSlice: statements =>
+        {
+            slices.Add(statements);
+            return Task.CompletedTask;
+        });
+        var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, boundTheRead: true, hooks, ct);
+        Assert.Equal(new[] { 1, 2, 3 }, slices);
+        Assert.Equal(4, read.Statements);
+        Assert.Equal(start, read.ReadFromUtc);
+        Assert.Equal(57, read.Rows.Count);
 
         var oracle = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
             pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, boundTheRead: false, ct);

@@ -710,10 +710,13 @@ internal static class DarlingQueryHeatmapReader
 
     /// <summary>
     /// Test seams of a read, null in production. <c>AfterShortSlice</c> is called with the slices read so far after each slice that answered too few cells, before the
-    /// next one is read. <c>AfterPlan</c> is called inside a raw step, after the plan of built hours was read and before any raw statement of that step runs, on the step's
-    /// own transaction: a test commits a change from it. <c>BeforeLookup</c> is called inside a raw step before its whole-text lookup statement runs.
-    /// <c>AfterRollupStep</c> is called after each rollup step's statement was read, with the cells it answered and how many of them came back with a text: the
-    /// statement's text probes run only when its winners reach the cap, so a text on a cell is a probe that ran and found one.
+    /// next one is read. <c>AfterPlan</c> is called inside a raw step, before any raw statement of that step runs: after the plan of built hours was read when the step
+    /// reads one, and with no plan read when the step reads raw alone (built hours not used, a filter of two or more databases, a bin other than 5 minutes, a window
+    /// with no whole hour).
+    /// <c>BeforeLookup</c> is called inside a raw step before its whole-text lookup statement runs. <c>AfterRollupStep</c> is called after each rollup step's statement was
+    /// read, with the cells it answered and how many of them came back with a text: a slice's statement probes text only when its winners reach the cap, so on a slice a
+    /// text on a cell is a probe that ran and found one, and the whole read probes every cell. A hook runs inside the step, with the step's transaction open (raw step)
+    /// or its reader still open (rollup step): it must not use the step's connection, and a test commits a change from a connection of its own.
     /// </summary>
     internal sealed record HeatmapReadHooks(
         Func<int, Task>? AfterShortSlice = null, Func<Task>? AfterPlan = null, Func<Task>? BeforeLookup = null, Func<int, int, Task>? AfterRollupStep = null);
@@ -852,7 +855,10 @@ internal static class DarlingQueryHeatmapReader
     /// and never from raw, and cells of different hours never share a bin, so the sources' cells are concatenated, never summed. A filter of two or more
     /// databases has no set in the table and reads raw. The plan, the table read, each raw range and the text lookup run on one repeatable-read
     /// transaction, so a build or a late row between them cannot change what the plan answered: one snapshot per step. Each slice of a call is its own step with
-    /// its own transaction, and a rollup slice is one bare statement with its own snapshot, so the slices of one call do not share a snapshot. Each source
+    /// its own transaction, and a rollup slice is one bare statement with its own snapshot, so the slices of one call do not share a snapshot. The snapshot is of
+    /// rows: a raw chunk that retention drops from a hypertable is a catalog change the snapshot does not hide, so an unbuilt hour in a chunk the step has not read yet
+    /// is gone when the drop lands mid-step, the same as for a read made after the drop. A chunk the step has read holds its lock to the end of the step, so a drop
+    /// of it waits for the step, and a built hour answers from its cells, with its text whole or empty. Each source
     /// answers its newest <paramref name="limit"/> cells, which holds the newest <paramref name="limit"/> of their union, and the cap is applied to the union
     /// before any whole text is read.
     /// <paramref name="useBuiltHours"/> false reads raw alone. <paramref name="fullStepsOnly"/> true is a slice that the caller reads again over a wider
