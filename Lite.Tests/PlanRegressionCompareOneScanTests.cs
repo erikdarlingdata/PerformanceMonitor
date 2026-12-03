@@ -346,6 +346,56 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     }
 
     [Fact]
+    public async Task ABudgetedWriterThatArrivesAtTheStartOfAPairReadPastTheParkTail_GetsTheLockBetweenItsHolds_AtTheProductionFixedCost()
+    {
+        /* #10330: the production target and each path's own fixed cost a hold, where a read past its one-hold limit is projected to take
+           longer split than in one hold. The first hold counts the writers' park tail as already spent when its statement starts, so the
+           one hold is estimated past the tail and the read splits: the smallest database under the hold that listed them, then the rest.
+           The writer arrives inside that first hold with the 5 s budget of the housekeeping writers and parks at once, so it gets the
+           lock where the first hold ends and the next hold waits for it. */
+        Seed(Regresses.InBoth, queries: 20, databases: 3);
+        DuckDbFactCollector.SetHoldFixedCostForTests(null);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionOneHoldCeiling);
+        var budget = TimeSpan.FromSeconds(5);
+        _duckDb.WriteLockParkTail = budget;
+        var holds = 0;
+        var holdsWhenTheWriterGotIn = -1;
+        Task? writer = null;
+        var paired = new DuckDbFactCollector(_duckDb)
+        {
+            CostKeep = new PlanRegressionCostKeep(),
+            InPlanRegressionComparePairHoldForTests = () =>
+            {
+                if (Interlocked.Increment(ref holds) != 1) return;
+                writer = Task.Run(() =>
+                {
+                    using var held = _duckDb.AcquireWriteLock(budget);
+                    holdsWhenTheWriterGotIn = Volatile.Read(ref holds);
+                });
+                /* Parked and queued on the lock, as above. Up to 30 s, a hang guard only. */
+                TestWait.WaitUntil(
+                    () => _duckDb.ParkedWriterCountForTests > 0 && DuckDbInitializer.WaitingWriteCountForTests > 0,
+                    TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), "the writer parked behind the pair read");
+            },
+        };
+
+        try
+        {
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+        }
+
+        Assert.NotNull(writer);
+        /* Throws when the writer's budget ran out. */
+        await writer.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.Equal(1, holdsWhenTheWriterGotIn);
+        Assert.True(holds > holdsWhenTheWriterGotIn, $"the writer got the lock only after the pair read's last hold ({holds} holds)");
+    }
+
+    [Fact]
     public async Task EachWindow_KeepsItsOwnFirstRowsUpToTheStatementsLimit()
     {
         /* More candidates than the statement's limit in each window, in one database, so the limit is what cuts them. */

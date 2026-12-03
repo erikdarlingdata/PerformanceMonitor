@@ -527,7 +527,7 @@ public partial class DuckDbInitializer : IDisposable
     private const double ReadHoldTailFactor = 1.25;
 
     /// <summary>The most of a writer's budget the longest-read tail may take, so the writer always polls for the first part of it.</summary>
-    private const double MaxAdaptiveTailShare = 0.8;
+    internal const double MaxAdaptiveTailShare = 0.8;
 
     /// <summary>How long a read hold is remembered. A test sets it on its own initializer.</summary>
     internal TimeSpan ReadHoldMemory { get; set; } = TimeSpan.FromMinutes(5);
