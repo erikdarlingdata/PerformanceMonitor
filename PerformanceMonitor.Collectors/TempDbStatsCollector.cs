@@ -151,7 +151,7 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
        - Linux (2019, 2022, 2025 images): user_objects_dealloc_page_count is credited a timing-dependent share of the
          deferred pages as well (97% of them in a fast loop of 50 drops in one batch, 3% when each drop has its own
          batch), and the deferred count has them too, so the net subtracts them twice and goes below zero (about
-         about -538 MB after 50 drops of 16 MB). No formula over these three counters tells the credited share apart from
+         -538 MB after 50 drops of 16 MB). No formula over these three counters tells the credited share apart from
          the immediate frees. The bounds that do hold are max(0, alloc - dealloc - deferred) <= pages kept <=
          alloc - dealloc, so the net is clamped at zero: a negative hold is never true. The figure is a lower bound of
          the pages the session keeps, never above them: low by up to the pages the session churned through deferred
