@@ -189,8 +189,8 @@ WITH built AS
         $1::integer, $2::date, d.database_name, d.query_id, d.plan_id, d.replica_role, d.query_plan_hash,
         SUM(d.execs), SUM(d.cpu_us_sum), SUM(d.dur_us_sum), MAX(d.last_exec), bool_or(d.is_forced_plan), MAX(d.force_failure_count),
         CASE WHEN COUNT(*) = COUNT(d.rowcount_sum) THEN SUM(d.rowcount_sum) END,
-        -- #10262: the statement hash of the key, as the daily builder writes it (PlanRegressionDailyQueryHash).
-        MAX(d.query_hash)
+        -- #10262: the statement hash of the key when every day holds the same one, NULL otherwise, as the daily builder picks it (PlanRegressionDailyQueryHash).
+        CASE WHEN COUNT(d.query_hash) = COUNT(*) AND MIN(d.query_hash) = MAX(d.query_hash) THEN MIN(d.query_hash) END
     FROM collect.plan_regression_daily AS d
     WHERE d.server_id = $1::integer
     AND   d.day >= $2::date

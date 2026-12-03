@@ -24,7 +24,8 @@ namespace Darling.Tests;
 /// V330 (#10262) hands the built days of the window whose source is whole back to the builder (<see cref="PlanRegressionDailyQueryHash.InvalidateSql"/>),
 /// so the builder's next tick builds them again with the statement hash. Each fact builds the days with the builder's own tick, takes the store back to
 /// V329 (the column dropped, the rung's version row deleted), migrates again and runs the tick again. The seeds sit relative to the real clock, because
-/// the rung bounds its days by the store's clock. Live facts run when <c>DARLING_TEST_PG</c> is set, each on its own scratch store.
+/// the rung bounds its days by the store's clock. One more fact pins the builder's statement hash pick for a key that holds two statements on a day.
+/// Live facts run when <c>DARLING_TEST_PG</c> is set, each on its own scratch store.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]: the test creates and drops its own database through ScratchPostgres. */
 public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
@@ -112,6 +113,77 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
 
         Assert.Equal(built.Select(r => r.Replace("|0xQD|", "|<null>|", StringComparison.Ordinal)), await DailyRowsAsync(connection, edge, ct, through: edge.AddDays(1)));
         Assert.Equal(stamp, await StampAsync(connection, edge, ct));
+    }
+
+    /// <summary>
+    /// The unique key of a day's row holds no statement hash. Query 500's plan 5001 (plan hash 0xE1) runs under statement 0xQE and then under 0xQF on one
+    /// day, so the day holds one row of that key: its sums are both statements', and its statement is unknown (NULL), never one of the two. Query 600 runs
+    /// twice under one statement and keeps it. "whole" builds the day at once, "slice" builds the first run of each and tops the day up with the second.
+    /// </summary>
+    [Theory]
+    [InlineData("whole")]
+    [InlineData("slice")]
+    public async Task OneKeyUnderTwoStatementHashesOnADay_IsOneRow_WithTheStatementUnknown(string build)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var day = new DateTime(2026, 9, 5, 0, 0, 0, DateTimeKind.Unspecified);
+
+        await SeedAsync(connection, day.AddHours(10), 500, "0xQE", 5001, "0xE1", ct);
+        await SeedAsync(connection, day.AddHours(11), 500, "0xQF", 5001, "0xE1", ct);
+        await SeedAsync(connection, day.AddHours(10), 600, "0xQG", 6001, "0xF1", ct);
+        await SeedAsync(connection, day.AddHours(11), 600, "0xQG", 6001, "0xF1", ct);
+
+        if (build == "whole")
+        {
+            await BuildAsync(connection, PlanRegressionDaily.BuildDaySql, day, day.AddDays(1), null, ct);
+        }
+        else
+        {
+            var first = day.AddHours(10).AddMinutes(30);
+            await BuildAsync(connection, PlanRegressionDaily.BuildDaySql, day, first, null, ct);
+            Assert.Equal(["500|5001|0xE1|0xQE|600", "600|6001|0xF1|0xQG|600"], await KeyRowsAsync(connection, ct));
+            await BuildAsync(connection, PlanRegressionDaily.BuildSliceSql, day, day.AddHours(23), first, ct);
+        }
+
+        Assert.Equal(["500|5001|0xE1|<null>|1200", "600|6001|0xF1|0xQG|1200"], await KeyRowsAsync(connection, ct));
+    }
+
+    /// <summary>Runs <paramref name="sql"/> (<see cref="PlanRegressionDaily.BuildDaySql"/> or <see cref="PlanRegressionDaily.BuildSliceSql"/>) for the day,
+    /// with its watermark and, for the slice, the stored watermark it tops up from.</summary>
+    private static async Task BuildAsync(NpgsqlConnection connection, string sql, DateTime day, DateTime watermark, DateTime? storedThrough, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Date, DateOnly.FromDateTime(day));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, day.AddDays(1));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, day.AddDays(-1));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, watermark);
+        if (storedThrough is { } through)
+        {
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, through);
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>The server's daily rows as query, plan, plan hash, statement hash and executions.</summary>
+    private static async Task<List<string>> KeyRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT query_id || '|' || plan_id || '|' || query_plan_hash || '|' || COALESCE(query_hash, '<null>') || '|' || execs "
+            + "FROM collect.plan_regression_daily WHERE server_id = @s ORDER BY query_id, plan_id", connection);
+        command.Parameters.AddWithValue("s", ServerId);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
     }
 
     private static async Task<NpgsqlConnection> MigratedAsync(ScratchPostgres scratch, CancellationToken ct)

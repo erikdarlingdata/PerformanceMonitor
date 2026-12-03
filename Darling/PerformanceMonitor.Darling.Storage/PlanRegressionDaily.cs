@@ -125,8 +125,9 @@ SELECT count(*)::bigint FROM built;";
         MAX(l.force_failure_count),
         -- #5631: NULL when any interval of the day has no avg_rowcount, so a missing count never reads as a small one. COALESCE: a day whose execution counts are all NULL is 0, not NULL, so the daily read's COUNT(rowcount_sum) guard does not blank the whole plan.
         CASE WHEN COUNT(*) = COUNT(l.avg_rowcount) THEN COALESCE(SUM(l.avg_rowcount::numeric * l.execution_count), 0) END,
-        -- #10262: the statement hash of the row's (query_id, plan_id, plan hash), the daily read's compare key (PlanRegressionDailyQueryHash).
-        MAX(l.query_hash)
+        -- #10262: the statement hash of the row's (query_id, plan_id, plan hash), the daily read's compare key (PlanRegressionDailyQueryHash). The unique
+        -- key holds no statement hash, so a key that holds two (or a NULL beside one) is one row whose statement is unknown: NULL, never one of the two.
+        CASE WHEN COUNT(l.query_hash) = COUNT(*) AND MIN(l.query_hash) = MAX(l.query_hash) THEN MIN(l.query_hash) END
     FROM collect.query_store_interval_latest AS l
     WHERE l.server_id = $1::integer
     AND   l.first_execution_time >= $4::timestamp
@@ -183,8 +184,8 @@ WITH merged AS
                               ELSE false END,
         force_failure_count = GREATEST(t.force_failure_count, EXCLUDED.force_failure_count),
         rowcount_sum = t.rowcount_sum + EXCLUDED.rowcount_sum,
-        -- #10262: GREATEST ignores NULL, as MAX does, so a day built before V330 takes the hash its new rows carry.
-        query_hash = GREATEST(t.query_hash, EXCLUDED.query_hash)
+        -- #10262: the statement hash only when both sides hold the same one, as the whole build's pick over the union of their rows.
+        query_hash = CASE WHEN t.query_hash = EXCLUDED.query_hash THEN t.query_hash END
     RETURNING (t.xmax = 0) AS inserted
 )
 SELECT count(*)::bigint, (count(*) FILTER (WHERE inserted))::bigint FROM merged;";

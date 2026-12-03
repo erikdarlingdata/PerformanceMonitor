@@ -29,7 +29,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// whose hash is known, until the day leaves the window.</para>
 ///
 /// <para><b>The unique keys do not change.</b> The hash is the statement of the row's (query_id, plan_id, plan hash). When one day holds that
-/// key under two statement hashes, the build writes one row with the largest.</para>
+/// key under two statement hashes, or a NULL one beside a hash, the build writes one row with a NULL <c>query_hash</c>, the statement unknown,
+/// never the sums of two statements under one of them. The slice that tops up a partial day and the block keep that rule.</para>
 /// </summary>
 public static class PlanRegressionDailyQueryHash
 {
