@@ -79,7 +79,9 @@ public sealed class PlanRegressionDailyReadShapeLiveTests
 
         var plan = await ExplainAsync(connection, today, floor, builtDays, ct);
         var live = ScansOf(plan, "query_store_interval_latest").ToList();
-        var daily = ScansOf(plan, "plan_regression_daily").ToList();
+        /* The day half's rows are plan_regression_daily's alone: the read also probes plan_regression_daily_built for a day
+           marked for its statement-hash rebuild (#10262), a different relation whose name contains this one. */
+        var daily = ScansOf(plan, "plan_regression_daily").Where(s => s.Relation == "plan_regression_daily").ToList();
         Assert.NotEmpty(live);
         Assert.NotEmpty(daily);
 
@@ -108,7 +110,8 @@ public sealed class PlanRegressionDailyReadShapeLiveTests
            serves the branch, so that on a store with many servers the read touches this server's built days only. With
            sequential scans off the plan has to use an index led by (server_id, day), the unique index or
            ix_plan_regression_daily_server_day, and read no more than one server's share. */
-        var indexed = ScansOf(await ExplainAsync(connection, today, floor, builtDays, ct, noSeqScan: true), "plan_regression_daily").ToList();
+        var indexed = ScansOf(await ExplainAsync(connection, today, floor, builtDays, ct, noSeqScan: true), "plan_regression_daily")
+            .Where(s => s.Relation == "plan_regression_daily").ToList();
         Assert.NotEmpty(indexed);
         Assert.DoesNotContain(indexed, s => s.NodeType == "Seq Scan");
         Assert.All(indexed, s => Assert.Contains(s.IndexName, new[] { "ux_plan_regression_daily", "ix_plan_regression_daily_server_day" }));

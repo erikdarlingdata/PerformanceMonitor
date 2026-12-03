@@ -258,8 +258,10 @@ public sealed class DarlingAnalysisPipelineTests
            reading v_query_stats, whose join resolves it for every row in the window. query_plan_dim is the
            third (#8570): the plan advisory reads plan content for its ten winners by digest, and tests the
            dimension row for presence, rather than reading v_query_stats, whose join carried every row's
-           plan into the rank's sort. query_store_plan_map is a side table too (#10260): the regressed-queries plan pick reads each plan_id's stored hash from it. */
-        var sideTables = new[] { QueryStoreTextStore.TableName, PayloadDimensions.QueryTextDimTable, PayloadDimensions.QueryPlanDimTable, QueryStoreIntervalLatest.TableName, PlanRegressionDaily.TableName, QueryStorePlanMap.TableName }
+           plan into the rank's sort. query_store_plan_map is a side table too (#10260): the regressed-queries plan pick reads each plan_id's stored hash from it.
+           plan_regression_daily_built is one as well (#10262): the daily regressed-queries read checks its built days' rehash_due marks, so it keys by
+           statement exactly when the fact's daily read does. */
+        var sideTables = new[] { QueryStoreTextStore.TableName, PayloadDimensions.QueryTextDimTable, PayloadDimensions.QueryPlanDimTable, QueryStoreIntervalLatest.TableName, PlanRegressionDaily.TableName, PlanRegressionDaily.BuiltTableName, QueryStorePlanMap.TableName }
             .Select(t => t.Contains('.', StringComparison.Ordinal) ? t.Split('.')[^1] : t)
             .ToHashSet(StringComparer.Ordinal);
 

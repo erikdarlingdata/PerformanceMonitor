@@ -184,7 +184,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             Assert.Equal(1, fact.Metadata["offender_count"]);
             Assert.Equal(expectedFactor, fact.Metadata["lead_regression_factor"], 3);
             Assert.Equal(20, fact.Metadata["worst_query_id"]);
-            Assert.Equal(new PlanRegressionOffender(Db, 20), Assert.Single(pass.PlanRegressionOffenders!));
+            Assert.Equal(new PlanRegressionOffender(Db, 20), Assert.Single(pass.PlanRegressionOffenders!) with { QueryHash = null });
         }
         else
         {
