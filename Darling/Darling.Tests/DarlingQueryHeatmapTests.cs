@@ -162,20 +162,20 @@ public sealed class DarlingQueryHeatmapSurfaceAndSqlTests
         Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("v_query_stats", sql, StringComparison.Ordinal);
 
-        /* The text is resolved for the rn = 1 row of each cell only - inline text when the row predates #1767, the
-           dimension row when it does not - and comes back WHOLE (#5320): the statement filter judges the whole
-           text and the preview is cut after it in C#, so no SQL cut can end inside a value whose naming text lies
-           past it. */
+        /* The text is resolved for the top row of each KEPT cell only - inline text when the row predates #1767, the
+           dimension row when it does not - as the viewer's 120-character preview (#10243). The whole statement of a cell whose preview
+           is full is read apart (BuildWholeTextSql), so the statement filter judges the whole text and the preview is cut after it in C#
+           (#5320). */
         Assert.Contains(
-            "COALESCE(query_text, (SELECT d.query_text FROM query_text_dim d WHERE d.digest = ranked.query_text_digest)) AS top_query_text",
+            "LEFT(COALESCE(convert_from(top_row[3], 'UTF8'), (SELECT d.query_text FROM query_text_dim d WHERE d.digest = kept.top_row[4])), 120) AS top_query_text",
             sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LEFT(", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LEFT(query_text, 120)", sql, StringComparison.Ordinal);
 
-        /* DuckDB's ARG_MAX has no Postgres equivalent; the viewer's replacement is a top-1 window over the
-           cell. */
-        Assert.Contains("ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY delta_execution_count DESC)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE rn = 1", sql, StringComparison.Ordinal);
+        /* DuckDB's ARG_MAX has no Postgres equivalent; the viewer's replacement is its one-aggregate shape: each hash's most-executed row
+           of a cell is the largest array of (count bytes, hash, preview, digest), so a tie on the count is decided by the hash and then the
+           text, and the cell keeps the largest of its hashes' arrays. */
+        Assert.Contains("MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest])", sql, StringComparison.Ordinal);
+        Assert.Contains("GROUP BY time_bin, bucket_index, query_hash COLLATE \"C\"", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.Ordinal);
     }
 
     /// <summary>

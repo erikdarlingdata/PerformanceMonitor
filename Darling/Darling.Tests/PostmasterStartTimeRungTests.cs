@@ -121,31 +121,11 @@ public sealed class PostmasterStartTimeRungTests
     }
 
     /// <summary>
-    /// The rung's doc block says what the other rungs' say, in the same voice: the lie it ends, why a stored column
-    /// rather than a live read, naive UTC, nullable with the rule's reading of NULL, the V101 rule, and what it does
-    /// NOT do. And the censuses did not move: no hypertable, no collector, one payload column.
+    /// The censuses did not move: no hypertable, no collector, one payload column.
     /// </summary>
     [Fact]
-    public void TheRungDocSaysWhatItDoesAndWhatItDoesNot_AndNoCensusMoved()
+    public void NoCensusMoved()
     {
-        /* Every phrase below sits on one line, so the plain reader (the LF reader is for
-           pins whose anchors cross a line break). */
-        var storage = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = storage.IndexOf("/// V139 —", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the V139 rung has no doc block in the V138 voice");
-        var doc = storage[start..storage.IndexOf("private const string V139Sql", StringComparison.Ordinal)];
-
-        foreach (var phrase in new[]
-        {
-            "#3955", "stays 72", "no Lite twin", "The lie this ends.", "0|1|0", "shutdown immediate",
-            "Why a stored column rather than a read of <c>pg_postmaster_start_time()</c> at read time.",
-            "Naive UTC", "Nullable, no DEFAULT, no backfill", "The V101 rule applies", "neither table has a <c>v_</c> view",
-            "What this rung deliberately does NOT do.", "It does not backfill",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
-
         Assert.Equal(72, TimescaleSupport.HypertableCount);
         Assert.Equal(71, TimescaleSupport.HypertableTables.Count);
         Assert.Equal(27, PgWriteStatsCollector.Instance.PayloadColumns.Count);

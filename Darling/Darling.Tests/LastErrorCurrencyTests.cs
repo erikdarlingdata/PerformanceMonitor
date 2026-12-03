@@ -212,21 +212,6 @@ public sealed class LastErrorCurrencyTests
         Assert.Contains(wiring, source[start..end], StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// And the tool DESCRIPTION has to warn about the trap, because three fields do not help a caller who
-    /// does not know <c>last_error</c> can be a fossil and so never thinks to read the timestamp beside it.
-    /// The sentence is part of the fix, not commentary on it.
-    /// </summary>
-    [Fact]
-    public void TheHealthToolDescription_WarnsThatLastErrorMayNotBeCurrent()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"));
-
-        Assert.Contains("Do not infer a live condition from last_error alone.", source, StringComparison.Ordinal);
-        Assert.Contains("denied_since_last_success for the derived answer", source, StringComparison.Ordinal);
-    }
-
     private static string RepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

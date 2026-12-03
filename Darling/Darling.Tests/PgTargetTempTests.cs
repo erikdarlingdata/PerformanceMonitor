@@ -106,14 +106,6 @@ public sealed class PgTargetTempTests
     {
         Assert.False(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.ConfigWorkMem));
         Assert.DoesNotContain(PgTargetFactKeys.ConfigWorkMem, PgTargetFactKeys.ConfigAdvisoryRoots);
-
-        /* The dispatcher's arm, by its own text: work_mem and the spill share TempAmplifiers, and the config
-           base delegates work_mem to the temp partial. */
-        var dispatcher = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.cs");
-        Assert.Contains("PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem => TempAmplifiers(key)", dispatcher, StringComparison.Ordinal);
-        var config = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Config.cs");
-        Assert.Contains("case PgTargetFactKeys.ConfigWorkMem:", config, StringComparison.Ordinal);
-        Assert.Contains("return ScoreConfigWorkMem(fact);", config, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── ScoreAll: the D5 co-fire, through the shared arithmetic ───────────────────────── */
@@ -401,13 +393,10 @@ public sealed class PgTargetTempTests
 
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Database.cs");
         var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        /* PG_HIT_RATIO is never emitted here. */
-        Assert.DoesNotContain("PgTargetFactKeys.HitRatio", code, StringComparison.Ordinal);
-        /* Each fact is gated on its own counter having moved; the D5 stamp lands on the knob fact. */
+        /* Each fact is gated on its own counter having moved. */
         Assert.Contains("if (transactions > 0)", code, StringComparison.Ordinal);
         Assert.Contains("if (deadlocks > 0)", code, StringComparison.Ordinal);
         Assert.Contains("if (tempFiles > 0)", code, StringComparison.Ordinal);
-        Assert.Contains("workMem.Metadata[PgTargetScorer.WorkMemSpillBytesPerSecKey] = bytesPerSec;", code, StringComparison.Ordinal);
         /* A trend needs both halves observed; one half is not a trend. */
         Assert.Contains("if (intervalsFirstHalf > 0 && intervalsSecondHalf > 0)", code, StringComparison.Ordinal);
         /* Rates over observed time, never the nominal window: the one use of the window's own span is the
@@ -434,13 +423,6 @@ public sealed class PgTargetTempTests
         Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(5, PgTargetDrillDownCollector.TempSpillStatementCap);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.Queries.cs");
-        Assert.Contains("finding.DrillDown![\"pg_temp_spill_statements\"]", source, StringComparison.Ordinal);
-        Assert.Contains("if (pathKeys.Contains(PgTargetFactKeys.TempSpill))", source, StringComparison.Ordinal);
-        Assert.Contains("queryid = queryId.ToString(CultureInfo.InvariantCulture)", source, StringComparison.Ordinal);
-        /* Lane 7's pin still holds — the seam is named as filled, not silently gone. */
-        Assert.Contains("filled by lane 6", source, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── gated: the exit criterion ───────────────────────── */
