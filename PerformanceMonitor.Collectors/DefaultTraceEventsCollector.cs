@@ -19,7 +19,8 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Always-on server events read from the built-in Default Trace via <c>sys.traces</c> +
-/// <c>sys.fn_trace_gettable</c> — the events no DMV captures: data/log file auto-grow/shrink stalls,
+/// <c>sys.fn_trace_gettable</c> — the events no DMV captures: data/log file auto-grow/shrink stalls
+/// (plus sub-second <c>tempdb</c> auto-grows, capped per cycle to prevent storms from flooding the store),
 /// severe ErrorLog writes, schema DDL (Object:Created/Altered/Deleted), security audits (audit-change /
 /// DBCC / alter-trace), and Server Memory Change. Ported from the full Dashboard's
 /// <c>install/29_collect_default_trace.sql</c> curated event set into the shared collector library, so
@@ -201,6 +202,28 @@ public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<Defaul
        const string declared in this file); it must equal PerformanceMonitor.Common.DefaultTraceOffNote.Label, which the readers parse,
        and the off-setting behaviour test runs this label through DefaultTraceOffNote.TryParse so a drift fails. */
     private const string DefaultTraceOffMeasurementLabel = "default_trace_off";
+
+    /// <summary>
+    /// #10351: maximum number of sub-1-second <c>tempdb</c> (<c>DatabaseID = 2</c>) Data/Log File Auto Grow
+    /// rows kept per collection cycle. Bounded at 50/cycle so a normal tempdb auto-grow storm (for example,
+    /// 8 data files growing several times in one cycle) is captured without loss, while a runaway 1 MB
+    /// autogrowth storm cannot flood <c>default_trace_events</c> (excess rows are counted in
+    /// <see cref="SubSecondTempDbAutoGrowsDroppedMeasurement"/>).
+    /// </summary>
+    public const int MaxSubSecondTempDbAutoGrowRowsPerCycle = 50;
+
+    /// <summary>
+    /// #10351: duration ceiling (microseconds) for the sub-1-second <c>tempdb</c> auto-grow burst cap — the
+    /// exact complement of the SQL stall predicate (<c>ISNULL(ft.Duration, 0) &gt; 1000000</c>), so stalls over
+    /// one second are never subject to the cap.
+    /// </summary>
+    public const long SubSecondDurationThresholdUs = 1_000_000;
+
+    /// <summary>
+    /// #10351: measurement label recorded in <c>collection_log</c> when a cycle caps excess sub-1-second
+    /// <c>tempdb</c> auto-grow rows. Written only when at least one row was dropped.
+    /// </summary>
+    public const string SubSecondTempDbAutoGrowsDroppedMeasurement = "tempdb_autogrows_dropped";
 
     public sealed class Row
     {
@@ -454,7 +477,7 @@ AND
             /*Server Memory Change events*/
             (te.name LIKE N'%Server Memory Change%')
             OR
-            /*Data/Log file auto grow/shrink STALLS (duration over one second only)*/
+            /*Data/Log file auto grow/shrink STALLS (duration over one second only for user databases and shrinks)*/
             (
                 ISNULL(ft.Duration, 0) > 1000000
                 AND
@@ -463,6 +486,17 @@ AND
                     OR te.name LIKE N'%Log File Auto Grow%'
                     OR te.name LIKE N'%Data File Auto Shrink%'
                     OR te.name LIKE N'%Log File Auto Shrink%'
+                )
+            )
+            OR
+            /*#10351: tempdb (DatabaseID = 2) Data/Log file auto-grows at ANY duration (including sub-1-second);
+              capped per cycle in ReadAsync so a 1 MB autogrowth storm cannot flood default_trace_events.*/
+            (
+                ft.DatabaseID = 2
+                AND
+                (
+                    te.name LIKE N'%Data File Auto Grow%'
+                    OR te.name LIKE N'%Log File Auto Grow%'
                 )
             )
             OR
@@ -724,7 +758,87 @@ SELECT /* PerformanceMonitorLite */
         rows = rows.OrderByDescending(static row => row.EventTime).ToList();
 
         RecordTraceSequence(rows, traceStart, context);
-        return DropStoredWatermarkTickRows(rows, context);
+        rows = DropStoredWatermarkTickRows(rows, context);
+        return CapSubSecondTempDbAutoGrows(rows, context);
+    }
+
+    /// <summary>
+    /// #10351: identifies a sub-1-second <c>tempdb</c> (<c>DatabaseID = 2</c>) Data/Log File Auto Grow row — the
+    /// exact complement of the SQL stall predicate (<c>ISNULL(ft.Duration, 0) &gt; 1000000</c>), so rows with
+    /// duration &gt; 1,000,000 us are never subject to the sub-second burst cap.
+    /// </summary>
+    internal static bool IsSubSecondTempDbAutoGrow(Row row)
+    {
+        if (row.DatabaseId != 2)
+        {
+            return false;
+        }
+
+        if ((row.DurationUs ?? 0) > SubSecondDurationThresholdUs)
+        {
+            return false;
+        }
+
+        if (row.EventClass is 92 or 93)
+        {
+            return true;
+        }
+
+        return row.EventName is not null
+            && (row.EventName.Contains("Data File Auto Grow", StringComparison.OrdinalIgnoreCase)
+                || row.EventName.Contains("Log File Auto Grow", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// #10351: caps sub-1-second <c>tempdb</c> auto-grow rows per cycle (keeping the newest
+    /// <see cref="MaxSubSecondTempDbAutoGrowRowsPerCycle"/> rows and dropping the oldest excess) so an
+    /// autogrowth storm cannot flood <c>default_trace_events</c>. Runs AFTER <see cref="RecordTraceSequence"/>
+    /// and <see cref="DropStoredWatermarkTickRows"/> on the newest-first list, so keeping the first
+    /// <see cref="MaxSubSecondTempDbAutoGrowRowsPerCycle"/> sub-1s <c>tempdb</c> auto-grows guarantees:
+    /// (1) <see cref="TraceSequenceStateKey"/> already advanced past all dropped rows,
+    /// (2) <see cref="WatermarkTickSequencesStateKey"/> already recorded all sequences at the newest tick, and
+    /// (3) the stored <c>MAX(event_time)</c> watermark equals the newest read <c>EventTime</c>, so dropped
+    /// rows are never re-read on the next cycle. Non-autogrow events, user-DB events, and &gt; 1 s <c>tempdb</c>
+    /// stalls are never dropped.
+    /// </summary>
+    private static List<Row> CapSubSecondTempDbAutoGrows(List<Row> rows, CollectorContext context)
+    {
+        int subSecondTempDbKept = 0;
+        int dropped = 0;
+        List<Row>? kept = null;
+
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (IsSubSecondTempDbAutoGrow(row))
+            {
+                if (subSecondTempDbKept >= MaxSubSecondTempDbAutoGrowRowsPerCycle)
+                {
+                    if (kept is null)
+                    {
+                        kept = new List<Row>(rows.Count);
+                        for (int j = 0; j < i; j++)
+                        {
+                            kept.Add(rows[j]);
+                        }
+                    }
+
+                    dropped++;
+                    continue;
+                }
+
+                subSecondTempDbKept++;
+            }
+
+            kept?.Add(row);
+        }
+
+        if (dropped > 0)
+        {
+            context.Measure(SubSecondTempDbAutoGrowsDroppedMeasurement, dropped);
+        }
+
+        return kept ?? rows;
     }
 
     /// <summary>

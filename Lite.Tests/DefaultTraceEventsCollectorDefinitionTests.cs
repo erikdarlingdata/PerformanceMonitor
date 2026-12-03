@@ -710,4 +710,310 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
             @"S:\MSSQL\Log\log_767.trc",
             context.PendingState[DefaultTraceEventsCollector.LastTraceFilePathStateKey]);
     }
+
+    [Fact]
+    public void BuildQuery_AllowsSubSecondTempDbAutoGrows_WhileKeepingOneSecondGateForUserDatabases()
+    {
+        /* #10351: tempdb (DatabaseID = 2) Data/Log File Auto Grow events are collected at any duration
+           (including 0 / sub-1-second), while user databases and Auto Shrink events remain gated at > 1 s. */
+        var text = Lf(DefaultTraceEventsCollector.Instance.BuildQuery(MakeContext()).Text);
+
+        const string tempDbArm =
+            "            (\n"
+            + "                ft.DatabaseID = 2\n"
+            + "                AND\n"
+            + "                (\n"
+            + "                    te.name LIKE N'%Data File Auto Grow%'\n"
+            + "                    OR te.name LIKE N'%Log File Auto Grow%'\n"
+            + "                )\n"
+            + "            )";
+
+        Assert.Contains("ISNULL(ft.Duration, 0) > 1000000", text, StringComparison.Ordinal);
+        Assert.Contains(tempDbArm, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Auto Shrink", tempDbArm, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReadAsync_SubSecondTempDbAutoGrows_UnderCap_PassThroughUncut_WithNoMeasurement()
+    {
+        var context = MakeContext();
+        var baseTime = new DateTime(2026, 7, 31, 15, 0, 0, DateTimeKind.Unspecified);
+
+        object[] TempDbGrow(int i, string eventName, int eventClass, object durationUs) => new object[]
+        {
+            baseTime.AddMilliseconds(i * 10), eventName, eventClass, 55, "tempdb", 2,
+            "app_login", "APPHOST", "SqlClient", DBNull.Value, "tempdev", 128L, 0L,
+            DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, 1000L + i, durationUs, DBNull.Value,
+        };
+
+        using var reader = FakeCollectorDataReader.WithResultSets(
+            new[]
+            {
+                TempDbGrow(0, "Data File Auto Grow", 92, 0L),
+                TempDbGrow(1, "Data File Auto Grow", 92, 50_000L),
+                TempDbGrow(2, "Log File Auto Grow", 93, 999_999L),
+                TempDbGrow(3, "Data File Auto Grow", 92, DefaultTraceEventsCollector.SubSecondDurationThresholdUs),
+                TempDbGrow(4, "Log File Auto Grow", 93, DBNull.Value),
+            },
+            new[] { new object[] { @"S:\MSSQL\Log\log_768.trc", baseTime.AddHours(-1), 1 } });
+
+        var rows = await DefaultTraceEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        Assert.Equal(5, rows.Count);
+        Assert.DoesNotContain(
+            context.Measurements,
+            m => m.Label == DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement);
+    }
+
+    [Fact]
+    public async Task ReadAsync_SubSecondTempDbAutoGrowBurst_CapsExcess_PreservesOtherEvents_AndAdvancesSequence()
+    {
+        const int excess = 15;
+        int totalSubSecondTempDb = DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + excess;
+        var context = MakeContext();
+        var baseTime = new DateTime(2026, 7, 31, 15, 0, 0, DateTimeKind.Unspecified);
+        var traceStart = baseTime.AddHours(-1);
+
+        var payload = new List<object[]>();
+        long seq = 5000;
+
+        /* Sub-1-second tempdb auto-grows, oldest to newest (file order). */
+        for (int i = 0; i < totalSubSecondTempDb; i++)
+        {
+            bool isLog = (i % 2) == 1;
+            payload.Add(new object[]
+            {
+                baseTime.AddMilliseconds(i * 10), isLog ? "Log File Auto Grow" : "Data File Auto Grow", isLog ? 93 : 92,
+                55, "tempdb", 2, "app_login", "APPHOST", "SqlClient", DBNull.Value, isLog ? "templog" : "tempdev",
+                128L, 0L, DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, seq++, 25_000L, DBNull.Value,
+            });
+        }
+
+        /* Non-capped siblings that must ALL survive the burst cap:
+           (1) > 1 s tempdb Data File Auto Grow,
+           (2) user-DB Data File Auto Grow,
+           (3) ErrorLog event,
+           (4) tempdb Auto Shrink. */
+        payload.Add(new object[]
+        {
+            baseTime.AddSeconds(-5), "Data File Auto Grow", 92, 55, "tempdb", 2,
+            "app_login", "APPHOST", "SqlClient", DBNull.Value, "tempdev", 1024L, 0L,
+            DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, seq++, 1_500_000L, DBNull.Value,
+        });
+        payload.Add(new object[]
+        {
+            baseTime.AddSeconds(-4), "Data File Auto Grow", 92, 55, "SalesDB", 7,
+            "app_login", "APPHOST", "SqlClient", DBNull.Value, "SalesDB_data", 1024L, 0L,
+            DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, seq++, 2_000_000L, DBNull.Value,
+        });
+        payload.Add(new object[]
+        {
+            baseTime.AddSeconds(-3), "ErrorLog", 22, 55, "SalesDB", 7,
+            "app_login", "APPHOST", "SqlClient", DBNull.Value, DBNull.Value, 0L, 0L,
+            "severe error", "app_login", 823, 24, 2, seq++, 0L, DBNull.Value,
+        });
+        long highestSeq = seq;
+        payload.Add(new object[]
+        {
+            baseTime.AddSeconds(-2), "Data File Auto Shrink", 94, 55, "tempdb", 2,
+            "app_login", "APPHOST", "SqlClient", DBNull.Value, "tempdev", 128L, 0L,
+            DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, seq++, 2_000_000L, DBNull.Value,
+        });
+
+        using var reader = FakeCollectorDataReader.WithResultSets(
+            payload.ToArray(),
+            new[] { new object[] { @"S:\MSSQL\Log\log_769.trc", traceStart, 1 } });
+
+        var rows = await DefaultTraceEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + 4, rows.Count);
+        var keptSubSecondTempDb = rows.Where(DefaultTraceEventsCollector.IsSubSecondTempDbAutoGrow).ToList();
+        Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle, keptSubSecondTempDb.Count);
+        /* Cap keeps the newest 50 sub-second tempdb auto-grows (highest EventSequence values) and drops the oldest excess. */
+        Assert.Equal(5000L + excess, keptSubSecondTempDb.Min(r => r.EventSequence));
+        Assert.Equal(5000L + totalSubSecondTempDb - 1, keptSubSecondTempDb.Max(r => r.EventSequence));
+        Assert.Contains(rows, r => r.DatabaseId == 2 && r.DurationUs == 1_500_000L);
+        Assert.Contains(rows, r => r.DatabaseId == 7 && r.EventClass == 92);
+        Assert.Contains(rows, r => r.EventName == "ErrorLog");
+        Assert.Contains(rows, r => r.EventName == "Data File Auto Shrink");
+
+        /* Dropped count recorded via the collector measurement seam. */
+        var measurement = Assert.Single(
+            context.Measurements,
+            m => m.Label == DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement);
+        Assert.Equal(excess, measurement.Value);
+
+        /* EventSequence state advanced past ALL read rows (including dropped ones). */
+        Assert.Equal(
+            traceStart.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + highestSeq.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            context.PendingState[DefaultTraceEventsCollector.TraceSequenceStateKey]);
+    }
+
+    [Fact]
+    public async Task ReadAsync_SubSecondTempDbAutoGrow_CapBoundary_50Uncapped_51CapsExactlyOne()
+    {
+        var baseTime = new DateTime(2026, 7, 31, 15, 0, 0, DateTimeKind.Unspecified);
+        var traceStart = baseTime.AddHours(-1);
+
+        object[][] BuildRows(int count) => Enumerable.Range(0, count)
+            .Select(i => new object[]
+            {
+                baseTime.AddMilliseconds(i * 10), "Data File Auto Grow", 92, 55, "tempdb", 2,
+                "app_login", "APPHOST", "SqlClient", DBNull.Value, "tempdev", 128L, 0L,
+                DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, 2000L + i, 50_000L, DBNull.Value,
+            })
+            .ToArray();
+
+        /* Exactly at the cap (50): all 50 stored, no tempdb_autogrows_dropped measurement. */
+        var atCapContext = MakeContext();
+        using (var atCapReader = FakeCollectorDataReader.WithResultSets(
+            BuildRows(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle),
+            new[] { new object[] { @"S:\MSSQL\Log\log_770.trc", traceStart, 1 } }))
+        {
+            var atCapRows = await DefaultTraceEventsCollector.Instance.ReadAsync(atCapReader, atCapContext, CancellationToken.None);
+            Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle, atCapRows.Count);
+            Assert.DoesNotContain(
+                atCapContext.Measurements,
+                m => m.Label == DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement);
+        }
+
+        /* One over the cap (51): 50 stored, tempdb_autogrows_dropped == 1. */
+        var overCapContext = MakeContext();
+        using (var overCapReader = FakeCollectorDataReader.WithResultSets(
+            BuildRows(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + 1),
+            new[] { new object[] { @"S:\MSSQL\Log\log_770.trc", traceStart, 1 } }))
+        {
+            var overCapRows = await DefaultTraceEventsCollector.Instance.ReadAsync(overCapReader, overCapContext, CancellationToken.None);
+            Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle, overCapRows.Count);
+            var measurement = Assert.Single(
+                overCapContext.Measurements,
+                m => m.Label == DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement);
+            Assert.Equal(1, measurement.Value);
+        }
+    }
+
+    [Fact]
+    public async Task ReadAsync_FreshContextAfterCappedBurst_UnderCap_AdvancesCleanly_AndPreservesUnrelatedEvents()
+    {
+        var baseTime = new DateTime(2026, 7, 31, 15, 0, 0, DateTimeKind.Unspecified);
+        var traceStart = baseTime.AddHours(-1);
+
+        /* Cycle 1: capped burst of 60 sub-second tempdb auto-grows. */
+        var cycle1Payload = Enumerable.Range(0, DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + 10)
+            .Select(i => new object[]
+            {
+                baseTime.AddMilliseconds(i * 10), "Data File Auto Grow", 92, 55, "tempdb", 2,
+                "app_login", "APPHOST", "SqlClient", DBNull.Value, "tempdev", 128L, 0L,
+                DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, 6000L + i, 20_000L, DBNull.Value,
+            })
+            .ToArray();
+
+        var cycle1Context = MakeContext();
+        using (var reader1 = FakeCollectorDataReader.WithResultSets(
+            cycle1Payload,
+            new[] { new object[] { @"S:\MSSQL\Log\log_771.trc", traceStart, 1 } }))
+        {
+            var cycle1Rows = await DefaultTraceEventsCollector.Instance.ReadAsync(reader1, cycle1Context, CancellationToken.None);
+            Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle, cycle1Rows.Count);
+            var capped = Assert.Single(
+                cycle1Context.Measurements,
+                m => m.Label == DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement);
+            Assert.Equal(10, capped.Value);
+        }
+
+        /* Cycle 2: fresh context under cap, containing both a sub-second tempdb auto-grow and unrelated
+           user-DB / ErrorLog events. */
+        var restartContext = MakeContext();
+        const long nextSeq = 6200L;
+        var restartPayload = new[]
+        {
+            new object[]
+            {
+                baseTime.AddSeconds(30), "Data File Auto Grow", 92, 55, "tempdb", 2,
+                "app_login", "APPHOST", "SqlClient", DBNull.Value, "tempdev", 128L, 0L,
+                DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, nextSeq - 2, 15_000L, DBNull.Value,
+            },
+            new object[]
+            {
+                baseTime.AddSeconds(31), "Data File Auto Grow", 92, 55, "SalesDB", 7,
+                "app_login", "APPHOST", "SqlClient", DBNull.Value, "SalesDB_data", 1024L, 0L,
+                DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, nextSeq - 1, 2_000_000L, DBNull.Value,
+            },
+            new object[]
+            {
+                baseTime.AddSeconds(32), "ErrorLog", 22, 55, "SalesDB", 7,
+                "app_login", "APPHOST", "SqlClient", DBNull.Value, DBNull.Value, 0L, 0L,
+                "post-restart error", "app_login", 823, 24, 2, nextSeq, 0L, DBNull.Value,
+            },
+        };
+
+        using var reader2 = FakeCollectorDataReader.WithResultSets(
+            restartPayload,
+            new[] { new object[] { @"S:\MSSQL\Log\log_771.trc", traceStart, 1 } });
+
+        var restartRows = await DefaultTraceEventsCollector.Instance.ReadAsync(reader2, restartContext, CancellationToken.None);
+
+        Assert.Equal(3, restartRows.Count);
+        Assert.Contains(restartRows, r => r.DatabaseId == 7 && r.EventClass == 92);
+        Assert.Contains(restartRows, r => r.EventName == "ErrorLog");
+        Assert.DoesNotContain(
+            restartContext.Measurements,
+            m => m.Label == DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement);
+        Assert.Equal(
+            traceStart.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + nextSeq.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            restartContext.PendingState[DefaultTraceEventsCollector.TraceSequenceStateKey]);
+    }
+
+    [Fact]
+    public async Task NullDatabaseId_AutoGrow_IsNotMisclassifiedAsTempDb_AndRespectsOneSecondFilter()
+    {
+        /* Classifier: null DatabaseId is never treated as tempdb, even if DatabaseName says "tempdb". */
+        Assert.False(DefaultTraceEventsCollector.IsSubSecondTempDbAutoGrow(new DefaultTraceEventsCollector.Row
+        {
+            DatabaseId = null,
+            DatabaseName = "tempdb",
+            EventClass = 92,
+            EventName = "Data File Auto Grow",
+            DurationUs = 50_000L,
+        }));
+        Assert.False(DefaultTraceEventsCollector.IsSubSecondTempDbAutoGrow(new DefaultTraceEventsCollector.Row
+        {
+            DatabaseId = null,
+            DatabaseName = null,
+            EventClass = 93,
+            EventName = "Log File Auto Grow",
+            DurationUs = 50_000L,
+        }));
+
+        /* ReadAsync: auto-grow rows with DBNull DatabaseID are never subject to the tempdb burst cap. */
+        var baseTime = new DateTime(2026, 7, 31, 15, 0, 0, DateTimeKind.Unspecified);
+        var traceStart = baseTime.AddHours(-1);
+        int count = DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + 5;
+        var payload = Enumerable.Range(0, count)
+            .Select(i => new object[]
+            {
+                baseTime.AddMilliseconds(i * 10), "Data File Auto Grow", 92, 55, DBNull.Value, DBNull.Value,
+                "app_login", "APPHOST", "SqlClient", DBNull.Value, "unknown_file", 128L, 0L,
+                DBNull.Value, "app_login", DBNull.Value, DBNull.Value, DBNull.Value, 7000L + i, 50_000L, DBNull.Value,
+            })
+            .ToArray();
+
+        var context = MakeContext();
+        using var reader = FakeCollectorDataReader.WithResultSets(
+            payload,
+            new[] { new object[] { @"S:\MSSQL\Log\log_772.trc", traceStart, 1 } });
+
+        var rows = await DefaultTraceEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        Assert.Equal(count, rows.Count);
+        Assert.DoesNotContain(
+            context.Measurements,
+            m => m.Label == DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement);
+
+        /* SQL predicate: the sub-second arm requires ft.DatabaseID = 2, so DatabaseID IS NULL fails it
+           and still requires ISNULL(ft.Duration, 0) > 1000000. */
+        var text = Lf(DefaultTraceEventsCollector.Instance.BuildQuery(MakeContext()).Text);
+        Assert.Contains("ft.DatabaseID = 2", text, StringComparison.Ordinal);
+        Assert.Contains("ISNULL(ft.Duration, 0) > 1000000", text, StringComparison.Ordinal);
+    }
 }
