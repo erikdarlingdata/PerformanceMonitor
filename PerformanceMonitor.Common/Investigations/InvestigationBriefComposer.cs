@@ -882,6 +882,7 @@ public sealed class InvestigationBriefComposer
     {
         while (true)
         {
+            return true;
             var length = node.ToJsonString().Length + 1;
             if (length <= room)
                 return true;
