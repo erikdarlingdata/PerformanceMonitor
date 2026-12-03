@@ -1658,8 +1658,8 @@ jobs:
   # read. The flag comes off when one run of this job on a GitHub-hosted runner (a workflow_dispatch) is green, meaning every class passes,
   # the only skips are the ones allowed_skips names, and the artifact holds no password. It comes off in the same change that adds the job
   # to publish's needs: a job-level continue-on-error reports success to a needs consumer, so a need added while the flag is still set
-  # gates nothing. The run script names the one-test skips it accepts (allowed_skips, by class and test name) and fails the leg on any
-  # other skip, on a class that fails, on a class that runs no test, on a class that exceeds its time limit, and on a labelled test file
+  # gates nothing. The run script names the one-test skips it accepts (allowed_skips, by class and test name, with the start of the skip
+  # reason) and fails the leg on any other skip or reason, on a server baseline it cannot set before a class, on a class that fails, on a class that runs no test, on a class that exceeds its time limit, and on a labelled test file
   # the Linux build left out. Its step summary grows as each class ends.
   #
   # What a green leg proves: the SQL the collectors send is correct on a real SQL Server 2022, and, for the classes that connect as the
@@ -1683,9 +1683,11 @@ jobs:
       SQL_IMAGE: mcr.microsoft.com/mssql/server:2022-latest@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f
 
     steps:
+      # The tests need no git access, so the checkout leaves no token in .git/config while they run.
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+          persist-credentials: false
 
       # The exact SDK version from global.json, not its feature band, as the other jobs here read it.
       - name: Read the SDK version from global.json
@@ -1740,8 +1742,8 @@ jobs:
       # the scrub of the results) name them in their own env:. Neither is written to GITHUB_ENV, which would hand it to every later step.
       # darling_live_sql_seed is the user database QueryStatsInlinePlanRankLiveSqlTests runs its statements in: it skips on a server with none.
       # 'blocked process threshold (s)' is 0 on a new server, and the blocked-process batch then reads no gate counter, so
-      # XeTargetByAddressLiveSqlTests has no gate verdict to read. The threshold is set to 5. The one XeShredGateLiveSqlTests test that runs only
-      # at 0 skips (allowed_skips in the run script).
+      # XeTargetByAddressLiveSqlTests has no gate verdict to read. The threshold is set to 5 here, and the run script sets it to 5 again before
+      # each class. XeShredGateLiveSqlTests' threshold-off test sets it to 0 itself with the admin pair and restores it.
       - name: Start SQL Server 2022 (a container, with a password generated for this run)
         id: sqlserver
         timeout-minutes: 6
@@ -1827,8 +1829,9 @@ jobs:
 
       # Test output can quote a connection string and a container log can quote what a server was given. The password is masked in the job log
       # and not in an artifact, so the container logs are saved into the results first and the password is removed from every file of the
-      # results second: the upload below ships only files that have been through the scrub.
+      # results second. The upload below runs only when this step succeeded, so a scrub that stops part way ships nothing.
       - name: Save the container logs and remove the password from the results
+        id: scrub
         if: always()
         shell: bash
         env:
@@ -1845,7 +1848,7 @@ jobs:
           done
 
       - name: Upload the results
-        if: always()
+        if: always() && steps.scrub.outcome == 'success'
         uses: actions/upload-artifact@v6
         with:
           name: darling-live-sql

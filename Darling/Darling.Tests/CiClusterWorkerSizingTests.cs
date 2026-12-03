@@ -125,10 +125,22 @@ public sealed class CiClusterWorkerSizingTests
         @"(?<![\w-])-c\s+(?<setting>timescaledb\.max_background_workers|max_worker_processes)=(?<value>\d+)(?!\d)",
         RegexOptions.Compiled);
 
+    /// <summary>The live SQL leg's job in nightly.yml, from its key to the next job key at the same two-space indent.</summary>
+    private static readonly Regex LiveSqlJob = new(
+        @"^  darling-live-sql:[^\n]*\n(?<body>(?:(?!  [A-Za-z0-9_-]+:)[^\n]*\n?)*)",
+        RegexOptions.Compiled | RegexOptions.Multiline);
+
+    private static string LiveSqlJobText(string workflowText)
+    {
+        var match = LiveSqlJob.Match(workflowText.Replace("\r\n", "\n", StringComparison.Ordinal));
+        Assert.True(match.Success, "nightly.yml has no darling-live-sql job (the live SQL leg, #10276) to read the store container's settings from.");
+        return match.Groups["body"].Value;
+    }
+
     [Fact]
     public void TheLiveSqlLegStoreContainer_SizesWorkersFromTheProductsFormula()
     {
-        var settings = ParseDockerSettings(ReadWorkflow("nightly.yml"));
+        var settings = ParseDockerSettings(LiveSqlJobText(ReadWorkflow("nightly.yml")));
 
         Assert.True(settings.ContainsKey("timescaledb.max_background_workers"),
             "nightly.yml's live SQL leg no longer starts its store container with -c timescaledb.max_background_workers. "
@@ -150,7 +162,7 @@ public sealed class CiClusterWorkerSizingTests
     [Fact]
     public void ParsedDockerSettings_Comparison_FailsOnAnInjectedDrift()
     {
-        var real = ReadWorkflow("nightly.yml");
+        var real = LiveSqlJobText(ReadWorkflow("nightly.yml"));
         var parsed = ParseDockerSettings(real);
         Assert.NotEmpty(parsed);
         Assert.Equal(ExpectedWorkerProcesses.ToString(CultureInfo.InvariantCulture), parsed["max_worker_processes"]);
@@ -162,6 +174,20 @@ public sealed class CiClusterWorkerSizingTests
         Assert.NotEqual(real, mutated);
 
         Assert.Equal("8", ParseDockerSettings(mutated)["max_worker_processes"]);
+    }
+
+    /// <summary>A <c>-c</c> flag in another job of nightly.yml is not the leg's: the read takes the leg's job only.</summary>
+    [Fact]
+    public void TheDockerSettingsRead_TakesTheLiveSqlJobOnly()
+    {
+        var real = ReadWorkflow("nightly.yml").Replace("\r\n", "\n", StringComparison.Ordinal);
+        var withAnotherJob = real
+            + "  another-store-job:\n    steps:\n      - run: docker run -d store postgres -c max_worker_processes=8\n";
+
+        Assert.Equal("8", ParseDockerSettings(withAnotherJob)["max_worker_processes"]);
+        Assert.Equal(
+            ExpectedWorkerProcesses.ToString(CultureInfo.InvariantCulture),
+            ParseDockerSettings(LiveSqlJobText(withAnotherJob))["max_worker_processes"]);
     }
 
     private static Dictionary<string, string> ParseDockerSettings(string workflowText)

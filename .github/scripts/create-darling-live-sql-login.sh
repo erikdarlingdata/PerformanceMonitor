@@ -29,6 +29,13 @@ script="${script//${placeholder}/${LIVE_SQL_MONITOR_PASSWORD}}"
 sqlcmd=(docker exec -i -e SQLCMDPASSWORD "${container}" /opt/mssql-tools18/bin/sqlcmd -C -No -S localhost)
 printf '%s\n' "${script}" | SQLCMDPASSWORD="${LIVE_SQL_ADMIN_PASSWORD}" "${sqlcmd[@]}" -U sa -b
 
-# The login connects, and it is not a sysadmin: a sysadmin would hold every permission whatever the script gave.
-SQLCMDPASSWORD="${LIVE_SQL_MONITOR_PASSWORD}" "${sqlcmd[@]}" -U "${login}" -b -h -1 -W \
-  -Q "SET NOCOUNT ON; SELECT 'monitoring login: ' + SUSER_SNAME() + ', sysadmin: ' + CAST(IS_SRVROLEMEMBER('sysadmin') AS varchar(2));"
+# The login connects, and it is not a sysadmin: a sysadmin would hold every permission whatever the script gave, and every collector would
+# pass. The step fails unless the login reads back as itself with IS_SRVROLEMEMBER('sysadmin') = 0 (NULL, an unknown role, fails too).
+check="$(SQLCMDPASSWORD="${LIVE_SQL_MONITOR_PASSWORD}" "${sqlcmd[@]}" -U "${login}" -b -h -1 -W \
+  -Q "SET NOCOUNT ON; SELECT 'monitoring login: ' + SUSER_SNAME() + ', sysadmin: ' + ISNULL(CAST(IS_SRVROLEMEMBER('sysadmin') AS varchar(2)), 'unknown');")"
+check="$(printf '%s\n' "${check}" | tr -d '\r' | tail -n 1)"
+echo "${check}"
+if [ "${check}" != "monitoring login: ${login}, sysadmin: 0" ]; then
+  echo "::error::The monitoring login made by the grant script is not a plain login (\"${check}\"), so the leg would not test the script's permissions."
+  exit 1
+fi

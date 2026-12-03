@@ -122,18 +122,62 @@ public sealed class LiveSqlLegCensusTests
         Assert.False(IsLabel(InLeg[..^1]));
     }
 
-    [Fact]
-    public void EveryClassThatReadsTheHost_IsInTheLegOrNamesWhyItCannotRun()
-    {
-        var readers = LiveSqlReaderScan.TopLevelTypesLoadingString(s_testAssembly, s_hostVariable);
+    /// <summary>True when the type declares a test method ([Fact], or [Theory], which derives from it).</summary>
+    private static bool DeclaresTests(Type type) =>
+        type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Any(method => method.GetCustomAttributes(inherit: true).Any(attribute => attribute is FactAttribute));
 
+    private static bool Implements(Type type, Type openInterface, Type argument) =>
+        type.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == openInterface && i.GenericTypeArguments[0] == argument);
+
+    /// <summary>
+    /// The test classes that get a fixture: those that take it as a class fixture, and those in a collection whose definition takes it as a
+    /// collection fixture (named by string or by the definition's type). The attributes are read as data, so no xUnit property name matters.
+    /// </summary>
+    private static List<Type> FixtureUsers(Type fixture, IReadOnlyList<Type> types)
+    {
+        var definitions = types.Where(type => Implements(type, typeof(ICollectionFixture<>), fixture)).ToList();
+        var definitionNames = definitions
+            .SelectMany(type => type.GetCustomAttributesData())
+            .Where(data => data.AttributeType == typeof(CollectionDefinitionAttribute) && data.ConstructorArguments.Count > 0)
+            .Select(data => data.ConstructorArguments[0].Value as string)
+            .Where(value => value is not null)
+            .ToHashSet(StringComparer.Ordinal);
+        return types
+            .Where(type => Implements(type, typeof(IClassFixture<>), fixture)
+                || type.GetCustomAttributesData()
+                    .Where(data => data.AttributeType == typeof(CollectionAttribute) && data.ConstructorArguments.Count > 0)
+                    .Select(data => data.ConstructorArguments[0].Value)
+                    .Any(value => (value is string text && definitionNames.Contains(text)) || (value is Type definition && definitions.Contains(definition))))
+            .ToList();
+    }
+
+    /// <summary>
+    /// The census's rule over a set of readers. A reader that declares tests carries the label itself. A reader that declares none (a class
+    /// or collection fixture) runs nothing in the leg on its own, so it carries no leg label, and each test class that gets it carries a label
+    /// instead: labelling the fixture alone would leave the census green while its tests never run. A reader that declares no tests and that no
+    /// test class gets is reported like any unlabelled reader.
+    /// </summary>
+    internal static (List<string> Unlabelled, List<string> Malformed) CheckLabels(IEnumerable<Type> readers, IReadOnlyList<Type> types)
+    {
         var unlabelled = new List<string>();
         var malformed = new List<string>();
-        foreach (var name in readers)
+        foreach (var type in readers)
         {
-            var type = s_testAssembly.GetType(name, throwOnError: true)!;
+            var name = type.FullName!;
             var label = LabelOf(type);
-            if (label.Length == 0)
+            var users = DeclaresTests(type) ? new List<Type>() : FixtureUsers(type, types);
+            if (users.Count > 0)
+            {
+                if (label.Length > 0)
+                {
+                    malformed.Add($"{name} carries \"{label}\" and declares no test (it is a fixture of {string.Join(", ", users.Select(user => user.FullName))}); label those classes and not the fixture");
+                }
+
+                unlabelled.AddRange(users.Where(user => LabelOf(user).Length == 0).Select(user => $"{user.FullName} (it gets {name}, which reads the host)"));
+                malformed.AddRange(users.Where(user => LabelOf(user).Length > 0 && !IsLabel(LabelOf(user))).Select(user => $"{user.FullName} carries \"{LabelOf(user)}\""));
+            }
+            else if (label.Length == 0)
             {
                 unlabelled.Add(name);
             }
@@ -142,6 +186,18 @@ public sealed class LiveSqlLegCensusTests
                 malformed.Add($"{name} carries \"{label}\"");
             }
         }
+
+        return (unlabelled.Distinct(StringComparer.Ordinal).ToList(), malformed.Distinct(StringComparer.Ordinal).ToList());
+    }
+
+    private static IReadOnlyList<Type> TopLevelTypes() => s_testAssembly.GetTypes().Where(type => !type.IsNested).ToList();
+
+    [Fact]
+    public void EveryClassThatReadsTheHost_IsInTheLegOrNamesWhyItCannotRun()
+    {
+        var readers = LiveSqlReaderScan.TopLevelTypesLoadingString(s_testAssembly, s_hostVariable);
+
+        var (unlabelled, malformed) = CheckLabels(readers.Select(name => s_testAssembly.GetType(name, throwOnError: true)!), TopLevelTypes());
 
         Assert.True(
             unlabelled.Count == 0,
@@ -153,13 +209,64 @@ public sealed class LiveSqlLegCensusTests
             $"The {TraitName} trait takes \"{InLeg}\" or \"{CannotRunPrefix}\" and a reason of ten characters or more: {string.Join("; ", malformed)}.");
     }
 
+    // Stand-ins for the fixture rule below. CheckLabels takes the readers as given, so none of these reads the host, and none declares a test.
+    private sealed class CaseFixture { }
+
+    private sealed class CaseUnlabelledUser : IClassFixture<CaseFixture> { }
+
+    [Trait("LiveSql", "leg")]
+    private sealed class CaseLabelledUser : IClassFixture<CaseFixture> { }
+
+    [Trait("LiveSql", "leg")]
+    private sealed class CaseLabelledFixture { }
+
+    [Trait("LiveSql", "leg")]
+    private sealed class CaseLabelledFixtureUser : IClassFixture<CaseLabelledFixture> { }
+
+    private sealed class CaseLoneReader { }
+
+    [Fact]
+    public void AFixtureThatReadsTheHost_IsCoveredByTheLabelsOfTheClassesThatGetIt()
+    {
+        Assert.Equal("LiveSql", TraitName);
+        Assert.Equal("leg", InLeg);
+        var types = new[]
+        {
+            typeof(CaseFixture), typeof(CaseUnlabelledUser), typeof(CaseLabelledUser),
+            typeof(CaseLabelledFixture), typeof(CaseLabelledFixtureUser), typeof(CaseLoneReader),
+        };
+
+        // A fixture reads the host: the test class that gets it and carries no label is named, the labelled one is not.
+        var (unlabelled, malformed) = CheckLabels(new[] { typeof(CaseFixture) }, types);
+        Assert.Equal(new[] { $"{typeof(CaseUnlabelledUser).FullName} (it gets {typeof(CaseFixture).FullName}, which reads the host)" }, unlabelled);
+        Assert.Empty(malformed);
+
+        // A label on the fixture puts no test in the leg, so it is refused even when every class that gets it is labelled.
+        (unlabelled, malformed) = CheckLabels(new[] { typeof(CaseLabelledFixture) }, types);
+        Assert.Empty(unlabelled);
+        Assert.StartsWith($"{typeof(CaseLabelledFixture).FullName} carries \"leg\" and declares no test", Assert.Single(malformed), StringComparison.Ordinal);
+
+        // A reader no test class gets is an unlabelled reader, as before.
+        (unlabelled, malformed) = CheckLabels(new[] { typeof(CaseLoneReader) }, types);
+        Assert.Equal(new[] { typeof(CaseLoneReader).FullName! }, unlabelled);
+        Assert.Empty(malformed);
+    }
+
     [Fact]
     public void EveryLabelledClass_ReadsTheHostInItsOwnCode()
     {
         var readers = LiveSqlReaderScan.TopLevelTypesLoadingString(s_testAssembly, s_hostVariable);
+        var types = TopLevelTypes();
+        // A test class that gets a fixture which reads the host reads it through that fixture.
+        var fixtureUsers = readers
+            .Select(name => s_testAssembly.GetType(name, throwOnError: true)!)
+            .Where(type => !DeclaresTests(type))
+            .SelectMany(type => FixtureUsers(type, types))
+            .Select(type => type.FullName!)
+            .ToHashSet(StringComparer.Ordinal);
 
-        var staleLabels = s_testAssembly.GetTypes()
-            .Where(type => !type.IsNested && LabelOf(type).Length > 0 && !readers.Contains(type.FullName!))
+        var staleLabels = types
+            .Where(type => LabelOf(type).Length > 0 && !readers.Contains(type.FullName!) && !fixtureUsers.Contains(type.FullName!))
             .Select(type => type.FullName!)
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToList();

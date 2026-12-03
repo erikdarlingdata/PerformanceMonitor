@@ -19,7 +19,8 @@
 #
 # LIVE_SQL_CLASS_TIMEOUT (seconds, default 900) is the limit of one class. LIVE_SQL_CLASS_FILTER (an extended regular expression
 # over the class names, default every class) runs part of the leg by hand. LIVE_SQL_PREFLIGHT_ONLY=1 stops after the checks that come
-# before the first class.
+# before the first class. LIVE_SQL_CONTAINER (default darling-live-sql) is the SQL Server container the server baseline is set in, through
+# docker exec, before each class.
 set -uo pipefail
 
 results="${1:?results directory}"
@@ -35,12 +36,23 @@ fi
 class_timeout="${LIVE_SQL_CLASS_TIMEOUT:-900}"
 class_filter="${LIVE_SQL_CLASS_FILTER:-.}"
 
-# The tests that skip on one SQL Server in a plain container, by class and test name, and why. Every other test must run, so a test
-# that starts to skip (a missing variable, a server without a feature), in these classes too, turns the leg red.
+# The tests that skip on one SQL Server in a plain container, by class and test name, each with the start of the skip reason it gives
+# there. Every other test must run, and an allowed test must skip with that reason: a test that starts to skip for another cause (a missing
+# variable, a missing grant, a server without a feature), in these classes too, turns the leg red. The reason is checked on every skipped
+# row of a test, so a theory's rows each give it.
 declare -A allowed_skips=(
-  [AttentionCollectorLiveSqlTests.ExistingInstallSession_ReadOnlyBatchRunsGreen]="reads the per-install attention session of a server that holds real monitoring data, and runs only in read-only mode"
-  [ColumnStatsEndToEndLiveTests.MemoryOptimizedTempdbMetadata_NoError41317]="needs a server restarted with MEMORY_OPTIMIZED TEMPDB_METADATA on"
+  # It reads the per-install attention session of a server that holds real monitoring data, and runs only in read-only mode.
+  [AttentionCollectorLiveSqlTests.ExistingInstallSession_ReadOnlyBatchRunsGreen]="Runs with DARLING_TEST_SQL_READONLY=1 only:"
+  # It needs a server restarted with MEMORY_OPTIMIZED TEMPDB_METADATA on.
+  [ColumnStatsEndToEndLiveTests.MemoryOptimizedTempdbMetadata_NoError41317]="Set DARLING_TEST_SQL_MEMOPT_TEMPDB to a server with MEMORY_OPTIMIZED TEMPDB_METADATA = ON"
 )
+
+# The server state every class starts from. The classes run one after another on one server, and a class that changes a server setting
+# restores it in a finally block, which a class stopped at its time limit never reaches. So the run sets these again, as sa, before each
+# class: 'blocked process threshold (s)' at 5 (XeTargetByAddressLiveSqlTests reads the gate verdict the blocked-process batch gives only
+# above 0, and XeShredGateLiveSqlTests sets it to 0 for its threshold-off test) and 'show advanced options' on, which that setting needs.
+container="${LIVE_SQL_CONTAINER:-darling-live-sql}"
+baseline_sql="SET NOCOUNT ON; EXEC sp_configure 'show advanced options', 1; RECONFIGURE; EXEC sp_configure 'blocked process threshold (s)', 5; RECONFIGURE;"
 
 # The classes that still run entirely as sa, and why. Every other class runs as the monitoring login, which the product's own grant script
 # made (create-darling-live-sql-login.sh): DARLING_TEST_SQL_USER and DARLING_TEST_SQL_PASSWORD. These classes build their scaffolding (databases,
@@ -107,14 +119,27 @@ if [ "${dropped}" -ne 0 ]; then
   exit 1
 fi
 
-# The listing: one JSON array line among the host's other output.
+# The listing: a JSON array of class names among the host's other output. The parser reads the output from each "[" until one parses as
+# an array of strings, so an array the host spreads over several lines reads the same as one on a single line.
 listing="$(dotnet "${runner}" -noColor -trait "${leg_trait}" -trait- "Platform=Windows" -list classes/json 2>"${results}/list.err")" || {
   echo "::error::The class listing failed."
   tail -n 20 "${results}/list.err"
   exit 1
 }
-printf '%s\n' "${listing}" | grep -E '^\s*\[' | python3 -c 'import json,sys
-for c in sorted(json.loads(sys.stdin.read())): print(c)' > "${results}/all-classes.txt" || {
+printf '%s\n' "${listing}" | python3 -c 'import json,sys
+text = sys.stdin.read()
+decoder = json.JSONDecoder()
+at = text.find("[")
+while at >= 0:
+    try:
+        value, _ = decoder.raw_decode(text, at)
+    except ValueError:
+        value = None
+    if isinstance(value, list) and all(isinstance(c, str) for c in value):
+        for c in sorted(value): print(c)
+        sys.exit(0)
+    at = text.find("[", at + 1)
+sys.exit(1)' > "${results}/all-classes.txt" || {
   echo "::error::The class listing held no JSON array."
   exit 1
 }
@@ -132,6 +157,8 @@ echo "${count} classes in the live SQL leg"
 if [ "${LIVE_SQL_PREFLIGHT_ONLY:-0}" = 1 ]; then
   exit 0
 fi
+# sa sets the baseline before every class and scaffolds the classes in runs_as_sa.
+: "${DARLING_TEST_SQL_ADMIN_USER:?DARLING_TEST_SQL_ADMIN_USER}" "${DARLING_TEST_SQL_ADMIN_PASSWORD:?DARLING_TEST_SQL_ADMIN_PASSWORD}"
 
 # The step summary grows as each class ends, so a class that hangs or a step that times out leaves the classes before it on the page.
 summary "### Darling live SQL leg: ${count} classes (#10276)" '' '| class | runs as | total | failed | errors | skipped | time | result |' '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |'
@@ -146,16 +173,24 @@ while IFS= read -r class; do
   if [ -n "${runs_as_sa[${name}]:-}" ]; then
     as_who="sa (${runs_as_sa[${name}]})"
     as_sa=1
-    : "${DARLING_TEST_SQL_ADMIN_USER:?DARLING_TEST_SQL_ADMIN_USER}" "${DARLING_TEST_SQL_ADMIN_PASSWORD:?DARLING_TEST_SQL_ADMIN_PASSWORD}"
   fi
   SECONDS=0
-  # The pair is swapped inside a subshell, so the password is never on a command line.
-  (
-    if [ "${as_sa}" = 1 ]; then
-      export DARLING_TEST_SQL_USER="${DARLING_TEST_SQL_ADMIN_USER}" DARLING_TEST_SQL_PASSWORD="${DARLING_TEST_SQL_ADMIN_PASSWORD}"
-    fi
-    exec timeout --kill-after=30 "${class_timeout}" dotnet "${runner}" -noColor -longRunning 120 -trait- "Platform=Windows" -class "${class}" -xml "${results}/${name}.xml"
-  ) > "${results}/${name}.log" 2>&1 || code=$?
+  # The baseline, as sa; the password reaches sqlcmd through the environment, never a command line.
+  baseline_code=0
+  SQLCMDPASSWORD="${DARLING_TEST_SQL_ADMIN_PASSWORD}" docker exec -e SQLCMDPASSWORD "${container}" /opt/mssql-tools18/bin/sqlcmd -C -No -S localhost \
+    -U "${DARLING_TEST_SQL_ADMIN_USER}" -b -Q "${baseline_sql}" > "${results}/${name}.baseline.log" 2>&1 || baseline_code=$?
+  if [ "${baseline_code}" -ne 0 ]; then
+    code="${baseline_code}"
+    : > "${results}/${name}.log"
+  else
+    # The pair is swapped inside a subshell, so the password is never on a command line.
+    (
+      if [ "${as_sa}" = 1 ]; then
+        export DARLING_TEST_SQL_USER="${DARLING_TEST_SQL_ADMIN_USER}" DARLING_TEST_SQL_PASSWORD="${DARLING_TEST_SQL_ADMIN_PASSWORD}"
+      fi
+      exec timeout --kill-after=30 "${class_timeout}" dotnet "${runner}" -noColor -longRunning 120 -trait- "Platform=Windows" -class "${class}" -xml "${results}/${name}.xml"
+    ) > "${results}/${name}.log" 2>&1 || code=$?
+  fi
   seconds="${SECONDS}"
   summary_line="$(grep -E 'Total: [0-9]+' "${results}/${name}.log" | tail -n 1 || true)"
   total="$(sed -n 's/.*Total: \([0-9]*\),.*/\1/p' <<< "${summary_line}")"
@@ -165,36 +200,51 @@ while IFS= read -r class; do
   total="${total:-0}"; errors="${errors:-0}"; failed="${failed:-0}"; skipped="${skipped:-0}"
 
   verdict="ok"
-  if [ "${code}" -eq 124 ] || [ "${code}" -eq 137 ]; then
+  if [ "${baseline_code}" -ne 0 ]; then
+    verdict="FAILED (the server baseline could not be set, exit ${baseline_code}, so the class did not run: $(tr '\r\n' '  ' < "${results}/${name}.baseline.log" | cut -c1-200))"
+  elif [ "${code}" -eq 124 ] || [ "${code}" -eq 137 ]; then
     verdict="FAILED (no result after ${class_timeout}s, the class was stopped)"
   elif [ "${code}" -ne 0 ] || [ "${failed}" -ne 0 ] || [ "${errors}" -ne 0 ]; then
     verdict="FAILED (exit ${code})"
   elif [ "${total}" -eq 0 ]; then
     verdict="FAILED (no test ran)"
   elif [ "${skipped}" -ne 0 ]; then
-    # The skipped tests, by name, out of the host's xml; each must be one allowed_skips names.
-    skipped_names="$(python3 -c 'import sys
+    # Every skipped row out of the host's xml, its method and its reason on one line (tab between them); each must be a test allowed_skips
+    # names, skipped with the reason allowed_skips gives for it.
+    skipped_rows="$(python3 -c 'import sys
 import xml.etree.ElementTree as ET
 try:
     tests = list(ET.parse(sys.argv[1]).iter("test"))
 except (OSError, ET.ParseError):
     tests = []
-for name in sorted({t.get("method") or "" for t in tests if t.get("result") == "Skip"}):
-    print(name)' "${results}/${name}.xml")"
+for t in tests:
+    if t.get("result") == "Skip":
+        reason = " ".join((t.findtext("reason") or "").split())
+        print((t.get("method") or "") + "\t" + reason)' "${results}/${name}.xml")"
     unlisted=""
+    wrong_reason=""
     reasons=""
-    while IFS= read -r method; do
+    rows=0
+    while IFS=$'\t' read -r method reason; do
       [ -n "${method}" ] || continue
-      if [ -n "${allowed_skips[${name}.${method}]:-}" ]; then
-        reasons="${reasons}${reasons:+; }${method}: ${allowed_skips[${name}.${method}]}"
-      else
+      rows=$((rows + 1))
+      expected="${allowed_skips[${name}.${method}]:-}"
+      if [ -z "${expected}" ]; then
         unlisted="${unlisted}${unlisted:+, }${method}"
+      elif [[ "${reason}" != "${expected}"* ]]; then
+        wrong_reason="${wrong_reason}${wrong_reason:+; }${method} skipped with \"${reason}\", not \"${expected}...\""
+      else
+        reasons="${reasons}${reasons:+; }${method}: ${expected}"
       fi
-    done <<< "${skipped_names}"
-    if [ -z "${skipped_names}" ]; then
+    done <<< "${skipped_rows}"
+    if [ "${rows}" -eq 0 ]; then
       verdict="FAILED (${skipped} skipped, and the xml names none of them)"
+    elif [ "${rows}" -ne "${skipped}" ]; then
+      verdict="FAILED (${skipped} skipped, and the xml names ${rows})"
     elif [ -n "${unlisted}" ]; then
       verdict="FAILED (skipped, and not allowed: ${unlisted})"
+    elif [ -n "${wrong_reason}" ]; then
+      verdict="FAILED (skipped for another reason: ${wrong_reason})"
     else
       verdict="ok (${skipped} skipped, allowed: ${reasons})"
     fi
