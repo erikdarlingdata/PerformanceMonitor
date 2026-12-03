@@ -24,31 +24,20 @@ namespace Darling.Tests;
 /// <c>PlanViewerControl.Minimap.cs</c> for the ordering/deferral the fix depends on (fails on the old
 /// code, the same technique <see cref="PlanViewerCapabilityPinTests"/> uses for paste-path ordering),
 /// plus a pure-math reproduction of the issue's own measured pixel numbers against
-/// <see cref="MinimapLayout.GetNodeCenterOffset"/>, which needs no WPF at all. Also pins two follow-on
-/// fixes from #4643: a latent re-queue loop in the #4622 zero-size-canvas retry (<c>CloseMinimapPanel</c>
-/// clearing the retry flag out from under a still-pending retry), and #4641, the same
-/// select-then-stale-viewport shape mirrored onto <c>PlanViewerControl.Interaction.cs</c>'s
-/// warning-header "jump to operator" link.
+/// <see cref="MinimapLayout.GetNodeCenterOffset"/>, which needs no WPF at all. Also pins a follow-on
+/// fix from #4643: a latent re-queue loop in the #4622 zero-size-canvas retry (<c>CloseMinimapPanel</c>
+/// clearing the retry flag out from under a still-pending retry). The #4641 warning-header jump link is run by
+/// PlanViewerNavigationCentersOperatorTests.
 /// </summary>
 public class Viewer4622Tests
 {
     private static string MinimapCs([CallerFilePath] string thisFile = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", "PerformanceMonitor.Ui", "PlanViewerControl.Minimap.cs"));
 
-    private static string InteractionCs([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", "PerformanceMonitor.Ui", "PlanViewerControl.Interaction.cs"));
-
     private static string Source()
     {
         var path = MinimapCs();
         Assert.True(File.Exists(path), $"PlanViewerControl.Minimap.cs not found at {path} -- the scan is broken, fix the path.");
-        return File.ReadAllText(path);
-    }
-
-    private static string InteractionSource()
-    {
-        var path = InteractionCs();
-        Assert.True(File.Exists(path), $"PlanViewerControl.Interaction.cs not found at {path} -- the scan is broken, fix the path.");
         return File.ReadAllText(path);
     }
 
@@ -74,17 +63,6 @@ public class Viewer4622Tests
             "until the user drags the resize grip or closes/reopens the panel.");
         Assert.True(block.Contains("RenderMinimap()", StringComparison.Ordinal),
             "the deferred callback should call RenderMinimap() again once layout has run, not just swallow the miss.");
-    }
-
-    [Fact]
-    public void RenderMinimap_CapsTheZeroSizeRetryAtOnce()
-    {
-        // Without a one-shot guard, a canvas that is STILL unsized when the Loaded-priority retry runs
-        // (e.g. the minimap was opened in a hidden tab) would re-post itself forever, starving input.
-        var source = Source();
-        Assert.True(source.Contains("_minimapRenderDeferred", StringComparison.Ordinal),
-            "the one-shot retry guard '_minimapRenderDeferred' is gone (#4622) -- a still-unsized canvas after the " +
-            "first retry would re-queue itself forever instead of giving up.");
     }
 
     // ---- Item 2: double-click zoom off-center ----
@@ -226,35 +204,5 @@ public class Viewer4622Tests
 
         var clearIdx = source.IndexOf("_minimapRenderDeferred = false;", StringComparison.Ordinal);
         Assert.InRange(clearIdx, blockStart, blockEnd);
-    }
-
-    // ---- #4641: the same select-then-stale-viewport shape, mirrored onto the warning-header jump link ----
-
-    [Fact]
-    public void TryNavigateToNode_DefersTheScrollAfterSelectingTheNode()
-    {
-        var source = InteractionSource();
-        const string methodStart = "private bool TryNavigateToNode(int nodeId)";
-        var methodIdx = source.IndexOf(methodStart, StringComparison.Ordinal);
-        Assert.True(methodIdx >= 0, "TryNavigateToNode's signature changed or is gone -- the scan is broken.");
-
-        var nextMethodIdx = source.IndexOf("private void ScrollNodeIntoView(PlanNode node)", methodIdx, StringComparison.Ordinal);
-        Assert.True(nextMethodIdx > methodIdx, "couldn't find the end of TryNavigateToNode -- the scan is broken.");
-        var body = source.Substring(methodIdx, nextMethodIdx - methodIdx);
-
-        // Anchored on "Dispatcher.BeginInvoke(" rather than "DispatcherPriority.Loaded", same reasoning as
-        // ZoomToMinimapNode_SelectsBeforeDeferringTheCenterOffset above: an explanatory comment ahead of the
-        // real call could otherwise satisfy a "DispatcherPriority.Loaded" token check on its own.
-        var selectIdx = body.IndexOf("SelectNode(border, node)", StringComparison.Ordinal);
-        var deferIdx = body.IndexOf("Dispatcher.BeginInvoke(", StringComparison.Ordinal);
-
-        Assert.True(selectIdx >= 0 && deferIdx >= 0 && body.Contains("DispatcherPriority.Loaded", StringComparison.Ordinal),
-            "TryNavigateToNode should call SelectNode, then defer the scroll via Dispatcher.BeginInvoke at " +
-            "DispatcherPriority.Loaded -- one of those is missing.");
-        Assert.True(selectIdx < deferIdx,
-            "SelectNode must run BEFORE the scroll is queued: SelectNode opens the properties panel (when it " +
-            "wasn't already open) and narrows PlanScrollViewer by roughly 400px, the same #4622 shape mirrored " +
-            "onto the warning-header jump link (#4641) -- scrolling synchronously right after SelectNode centers " +
-            "against the pre-panel viewport width instead of the one the user actually ends up looking at.");
     }
 }
