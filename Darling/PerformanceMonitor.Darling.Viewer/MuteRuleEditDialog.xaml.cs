@@ -241,7 +241,7 @@ public partial class MuteRuleEditDialog : Window
     {
         var index = IndexOfMetric(metricName);
         if (index < 0)
-            index = MetricCombo.Items.Add(new ComboBoxItem { Content = metricName });
+            index = InsertMetricSorted(new ComboBoxItem { Content = metricName }); /* #10326: at its sorted place */
         MetricCombo.SelectedIndex = index;
     }
 
@@ -252,11 +252,45 @@ public partial class MuteRuleEditDialog : Window
     /// </summary>
     private void AppendCensusMetrics()
     {
+        SortMetricItems();
         foreach (var metric in MuteRuleMetricList.Names)
         {
             if (IndexOfMetric(metric) < 0)
-                MetricCombo.Items.Add(new ComboBoxItem { Content = metric });
+                InsertMetricSorted(new ComboBoxItem { Content = metric });
         }
+    }
+
+    /// <summary>
+    /// #10326: the Metric list reads alphabetically after "(any)", so a name is found by scanning instead of by its place in the
+    /// markup. Inserts <paramref name="item"/> before the first entry (after index 0) that sorts after it, ignoring case, and
+    /// returns where it landed.
+    /// </summary>
+    private int InsertMetricSorted(ComboBoxItem item)
+    {
+        var name = item.Content?.ToString() ?? "";
+        var at = MetricCombo.Items.Count;
+        for (int i = 1; i < MetricCombo.Items.Count; i++)
+        {
+            var other = (MetricCombo.Items[i] as ComboBoxItem)?.Content?.ToString() ?? "";
+            if (StringComparer.OrdinalIgnoreCase.Compare(other, name) > 0)
+            {
+                at = i;
+                break;
+            }
+        }
+
+        MetricCombo.Items.Insert(at, item);
+        return at;
+    }
+
+    /// <summary>#10326: puts the entries the markup lists in order, leaving "(any)" first.</summary>
+    private void SortMetricItems()
+    {
+        var listed = MetricCombo.Items.Cast<ComboBoxItem>().Skip(1).ToList();
+        for (int i = MetricCombo.Items.Count - 1; i >= 1; i--)
+            MetricCombo.Items.RemoveAt(i);
+        foreach (var item in listed)
+            InsertMetricSorted(item);
     }
 
     private int IndexOfMetric(string metricName)
