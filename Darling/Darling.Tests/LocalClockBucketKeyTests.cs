@@ -324,12 +324,11 @@ public sealed class LocalClockBucketKeyTests
     }
 
     /// <summary>
-    /// The provider text still ends the way the pre-Q6 pins say it does: the same scaffold appended to every
-    /// arm, the same bindings — the change is INSIDE the scaffold, which is what lets every derived arm inherit
-    /// it. Pinned so a future "simplification" that moves the key back into the arms shows up here.
+    /// The server clock read takes the newest <c>server_properties</c> row: the statement is ordered by
+    /// <c>collection_time</c> descending and limited to one row.
     /// </summary>
     [Fact]
-    public void TheClockRead_IsTheStoresIdiom_AndLiteCarriesTheSameTextOverItsView()
+    public void TheClockRead_TakesTheNewestPropertiesRow()
     {
         var pg = PgBaselineProvider.ServerClockSql;
         /* The newest row wins: the live test seeds one row only, so only the ordering and the limit are pinned here. */

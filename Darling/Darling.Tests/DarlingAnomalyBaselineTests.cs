@@ -428,7 +428,7 @@ public sealed class DarlingAnomalyBaselineTests
     /// the end-to-end detector tests (PostgreSQL) and Lite.Tests AnomalyDetectorTests.
     /// </summary>
     [Fact]
-    public void IoWindow_ReadsThePeakAndMeanPair_ForReadsAndWrites_LiteVerbatim()
+    public void EveryZScoreGate_TakesThePeakAndMeanPair_OnBothProducts()
     {
         var lite = RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs");
 
@@ -528,7 +528,7 @@ public sealed class DarlingAnomalyBaselineTests
     /// AnomalyDetectorTests.
     /// </summary>
     [Fact]
-    public void WaitRateWindow_ReadsThePeakAndMeanPair_AndTheRobustArmIsTheSharedPairGate_LiteVerbatim()
+    public void TheWaitTotal_IsSummedOffTheTileReader_InOnePass_OnBothProducts()
     {
         var pg = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgAnomalyDetector.cs"));
         var liteCode = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs"));

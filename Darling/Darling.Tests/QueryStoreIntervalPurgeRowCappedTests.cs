@@ -63,6 +63,43 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
     /* ---- source pins ---------------------------------------------------------------------------------- */
 
     /// <summary>
+    /// The legacy interval table goes through <c>PurgeOneAsync</c> with the adaptive row cap on
+    /// <c>first_execution_time</c> and never the one-day slice. Their pending-replay tables keep the slice on
+    /// <c>recorded_at</c> (small, and not the table that timed out). Which table takes which shape is a speed
+    /// choice: the purge result tests pass with either shape, so this check is what holds it.
+    /// </summary>
+    [Fact]
+    public void TheLegacyIntervalTable_TakesTheAdaptiveRowCap_AndThePendingTablesKeepTheTimeSlice_ASpeedChoice()
+    {
+        var source = ReadRetentionSource();
+
+        var at = source.IndexOf("var legacyDeleted = await PurgeOneAsync(", StringComparison.Ordinal);
+        Assert.True(at >= 0, "the legacy purge call moved");
+        var end = source.IndexOf("pacer: pacer);", at, StringComparison.Ordinal);
+        Assert.True(end > at, "the legacy purge call has no pacer argument");
+        var call = source[at..end];
+
+        Assert.Contains("adaptiveRowCapTimeColumn: \"first_execution_time\"", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("TimeSlicedDeleteSql(", call, StringComparison.Ordinal);
+
+        foreach (var (anchor, table) in new[]
+                 {
+                     ("var intervalPendingDeleted = await PurgeOneAsync(", "QueryStoreIntervalLatest"),
+                     ("var intervalWidePendingDeleted = await PurgeOneAsync(", "QueryStoreIntervalWide"),
+                 })
+        {
+            var pendingAt = source.IndexOf(anchor, StringComparison.Ordinal);
+            Assert.True(pendingAt >= 0, $"the {table} pending purge call moved");
+            var pendingEnd = source.IndexOf("pacer: walPacer);", pendingAt, StringComparison.Ordinal);
+            var pendingCall = source[pendingAt..pendingEnd];
+
+            Assert.Contains("TimeSlicedDeleteSql(", pendingCall, StringComparison.Ordinal);
+            Assert.Contains("\"recorded_at\"", pendingCall, StringComparison.Ordinal);
+            Assert.DoesNotContain("adaptiveRowCapTimeColumn", pendingCall, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// The statement the sweep runs for each interval table: ordered by the indexed column, capped, bound by the
     /// same strict <c>&lt; $1</c> predicate the time slice used (no cast, no truncation, so the horizon keeps its
     /// microseconds), and RETURNING the time value. The first batch of a pass has no lower bound; every later
