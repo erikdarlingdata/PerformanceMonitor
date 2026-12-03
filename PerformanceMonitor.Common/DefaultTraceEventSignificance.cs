@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Common;
 /// <summary>The System-Events category a collected Default Trace event maps to.</summary>
 public enum DefaultTraceEventCategory
 {
-    /// <summary>Data/Log file auto-grow or auto-shrink (the collector already gated these to &gt; 1 s — a stall).</summary>
+    /// <summary>Data/Log file auto-grow or auto-shrink (user-DB auto-grow/shrink gated to &gt; 1 s; tempdb auto-grows collected at any duration).</summary>
     AutoGrowShrink,
 
     /// <summary>An error-log write (the one category with a severity floor in the significant set).</summary>

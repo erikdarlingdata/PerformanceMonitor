@@ -1522,6 +1522,12 @@ internal static class ToolRecommendations
             new("get_tempdb_trend", "Track TempDB usage over time"),
             new("get_top_queries_by_cpu", "Find queries that may be spilling to TempDB")
         ],
+        ["TEMPDB_LOG_USAGE"] =
+        [
+            new("get_tempdb_trend", "Track TempDB log usage and log reuse wait over time"),
+            new("get_active_queries", "Find active sessions holding open TempDB transactions"),
+            new("get_database_sizes", "Check TempDB log file size and growth settings")
+        ],
         ["MEMORY_GRANT_PENDING"] =
         [
             new("get_memory_grants", "Check active/pending memory grants"),

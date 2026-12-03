@@ -59,6 +59,9 @@ public sealed class LiteInvestigationEvidenceCapture
 
     /// <summary>Characters of a top statement's sample text kept in <c>client_timeouts</c>.</summary>
     public const int ClientTimeoutStatementMaxChars = 1000;
+
+    /// <summary>Characters of an active tempdb-using query's text kept in <c>tempdb</c> (#10352).</summary>
+    public const int TempDbQueryMaxChars = 500;
     public static readonly TimeSpan BreachLeadIn = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan BreachTail = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan PendingGrace = TimeSpan.FromMinutes(20);
@@ -84,6 +87,14 @@ public sealed class LiteInvestigationEvidenceCapture
 
     public static readonly IReadOnlyList<string> BlockingMetrics = new[] { AlertEngine.BlockingWatermarkMetric, AlertEngine.BlockingWaitPersistenceMetric };
 
+    /// <summary>The three tempdb alerts' metrics (#10352): data-file space, log space, and growth fit.</summary>
+    public static readonly IReadOnlyList<string> TempDbMetrics = new[]
+    {
+        AlertEngine.TempDbSpacePersistenceMetric,
+        AlertEngine.TempDbLogSpacePersistenceMetric,
+        AlertEngine.TempDbGrowthFitPersistenceMetric,
+    };
+
     /// <summary>The sections each scope key brings: a linked metric, or <c>family:&lt;name&gt;</c>.</summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SectionsByKey = BuildSectionsByKey();
 
@@ -99,6 +110,9 @@ public sealed class LiteInvestigationEvidenceCapture
         };
         foreach (var metric in BlockingMetrics)
             map[metric] = blocking;
+        var tempdb = new[] { "tempdb" };
+        foreach (var metric in TempDbMetrics)
+            map[metric] = tempdb;
         return map;
     }
 
@@ -115,6 +129,7 @@ public sealed class LiteInvestigationEvidenceCapture
         ["head_blocker"] = "blocked_process_report",
         ["regression_targets"] = "query_store",
         ["client_timeouts"] = AttentionWindowSql.CollectorName,
+        ["tempdb"] = "tempdb_stats",
     };
 
     internal const string CollectorRunsSql = @"
@@ -590,6 +605,7 @@ ORDER BY collection_time DESC";
             "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             _ => new SectionRead(new List<JsonObject>()),
         };
 
@@ -1312,6 +1328,191 @@ ORDER BY collection_time DESC";
                 },
             };
         }, [new ArchiveWindow("attention_events", "collection_time", from)], cancellationToken);
+
+    /// <summary>
+    /// <c>tempdb</c> (#10352), the DuckDB twin of Darling's section: freezes the tempdb capacity/log timeline from
+    /// <c>tempdb_stats</c>, distinct historical log holders in the window (gated by #9247), and active tempdb-using
+    /// queries from <c>query_snapshots</c>. One summary row; an empty list when none of the three reads found any rows.
+    /// </summary>
+    private Task<List<JsonObject>> ReadTempDbAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
+        WithConnectionAsync(async (connection, plan) =>
+        {
+            var tempdb = plan.SourceFor("tempdb_stats");
+            var snapshots = plan.SourceFor("query_snapshots");
+
+            async Task<List<JsonObject>> QueryRows(string sql, Func<DuckDBDataReader, JsonObject> map)
+            {
+                using var command = Command(connection, sql, serverId, from, to);
+                var rows = new List<JsonObject>();
+                using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    rows.Add(map((DuckDBDataReader)reader));
+                return rows;
+            }
+
+            var timelineSql = $@"
+SELECT collection_time, user_object_reserved_mb, internal_object_reserved_mb,
+       version_store_reserved_mb, total_reserved_mb, unallocated_mb, max_size_mb,
+       log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc,
+       log_truncation_holdup_reason
+FROM {tempdb}
+WHERE server_id = $1
+  AND collection_time > $2
+  AND collection_time <= $3
+ORDER BY collection_time DESC
+LIMIT 20";
+
+            var holdersSql = $@"
+SELECT holder_session_id, holder_login_name, holder_program_name, holder_begin_time,
+       MIN(collection_time) AS first_seen,
+       MAX(collection_time) AS last_seen,
+       CAST(COUNT(*) AS BIGINT) AS samples,
+       MAX(holder_log_bytes_used) AS max_log_bytes_used,
+       MAX(holder_log_bytes_reserved) AS max_log_bytes_reserved,
+       MAX(log_used_percent) AS peak_log_used_percent
+FROM {tempdb}
+WHERE server_id = $1
+  AND collection_time > $2
+  AND collection_time <= $3
+  AND (
+      holder_session_id IS NOT NULL
+      OR holder_begin_time IS NOT NULL
+      OR holder_log_bytes_used IS NOT NULL
+  )
+GROUP BY holder_session_id, holder_login_name, holder_program_name, holder_begin_time
+ORDER BY MAX(holder_log_bytes_used) DESC NULLS LAST,
+         MAX(log_used_percent) DESC NULLS LAST,
+         MAX(collection_time) DESC
+LIMIT 10";
+
+            /* Filtered and ranked on tempdb columns only: tran_log_used_mb sums across all databases,
+               so it is returned as informational context and never used to qualify or rank tempdb consumers. */
+            var activeQueriesSql = $@"
+SELECT collection_time, session_id, database_name, login_name, host_name, program_name,
+       status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
+       tran_log_used_mb, tran_start_time, open_transaction_count, query_text
+FROM (
+    SELECT DISTINCT ON (session_id, COALESCE(request_id, 0), login_name)
+           collection_time, session_id, database_name, login_name, host_name, program_name,
+           status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
+           tran_log_used_mb, tran_start_time, open_transaction_count, query_text
+    FROM {snapshots}
+    WHERE server_id = $1
+      AND collection_time > $2
+      AND collection_time <= $3
+      AND {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
+      AND (
+          COALESCE(tempdb_current_mb, 0) > 0
+          OR COALESCE(tempdb_allocations_mb, 0) > 0
+      )
+    ORDER BY session_id, COALESCE(request_id, 0), login_name,
+             COALESCE(tempdb_current_mb, 0) DESC,
+             COALESCE(tempdb_allocations_mb, 0) DESC,
+             collection_time DESC
+) AS q
+ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
+         COALESCE(tempdb_allocations_mb, 0) DESC,
+         collection_time DESC,
+         session_id
+LIMIT 10";
+
+            var timeline = await QueryRows(timelineSql, r => new JsonObject
+            {
+                ["collection_time"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+                ["user_object_reserved_mb"] = Value(r.IsDBNull(1) ? null : r.GetValue(1)),
+                ["internal_object_reserved_mb"] = Value(r.IsDBNull(2) ? null : r.GetValue(2)),
+                ["version_store_reserved_mb"] = Value(r.IsDBNull(3) ? null : r.GetValue(3)),
+                ["total_reserved_mb"] = Value(r.IsDBNull(4) ? null : r.GetValue(4)),
+                ["unallocated_mb"] = Value(r.IsDBNull(5) ? null : r.GetValue(5)),
+                ["max_size_mb"] = Value(r.IsDBNull(6) ? null : r.GetValue(6)),
+                ["log_total_mb"] = Value(r.IsDBNull(7) ? null : r.GetValue(7)),
+                ["log_used_mb"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+                ["log_used_percent"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+                ["log_reuse_wait_desc"] = r.IsDBNull(10) ? null : r.GetString(10),
+                ["log_truncation_holdup_reason"] = r.IsDBNull(11) ? null : r.GetString(11),
+            }).ConfigureAwait(false);
+
+            var holders = await QueryRows(holdersSql, r => new JsonObject
+            {
+                ["session_id"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+                ["login_name"] = r.IsDBNull(1) ? null : r.GetString(1),
+                ["program_name"] = r.IsDBNull(2) ? null : r.GetString(2),
+                ["begin_time"] = Value(r.IsDBNull(3) ? null : r.GetValue(3)),
+                ["first_seen"] = Value(r.IsDBNull(4) ? null : r.GetValue(4)),
+                ["last_seen"] = Value(r.IsDBNull(5) ? null : r.GetValue(5)),
+                ["samples"] = Value(r.IsDBNull(6) ? null : r.GetValue(6)),
+                ["max_log_bytes_used"] = Value(r.IsDBNull(7) ? null : r.GetValue(7)),
+                ["max_log_bytes_reserved"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+                ["peak_log_used_percent"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+            }).ConfigureAwait(false);
+
+            var queries = await QueryRows(activeQueriesSql, r => new JsonObject
+            {
+                ["collection_time"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+                ["session_id"] = Value(r.IsDBNull(1) ? null : r.GetValue(1)),
+                ["database_name"] = r.IsDBNull(2) ? null : r.GetString(2),
+                ["login_name"] = r.IsDBNull(3) ? null : r.GetString(3),
+                ["host_name"] = r.IsDBNull(4) ? null : r.GetString(4),
+                ["program_name"] = r.IsDBNull(5) ? null : r.GetString(5),
+                ["status"] = r.IsDBNull(6) ? null : r.GetString(6),
+                ["wait_type"] = r.IsDBNull(7) ? null : r.GetString(7),
+                ["elapsed_ms"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+                ["tempdb_current_mb"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+                ["tempdb_allocations_mb"] = Value(r.IsDBNull(10) ? null : r.GetValue(10)),
+                ["tran_log_used_mb"] = Value(r.IsDBNull(11) ? null : r.GetValue(11)),
+                ["tran_start_time_server_local"] = FormatServerLocal(r.IsDBNull(12) ? null : r.GetValue(12)),
+                ["open_transaction_count"] = Value(r.IsDBNull(13) ? null : r.GetValue(13)),
+                ["sql_text"] = Cut(r.IsDBNull(14) ? null : r.GetString(14), TempDbQueryMaxChars),
+            }).ConfigureAwait(false);
+
+            if (timeline.Count == 0 && holders.Count == 0 && queries.Count == 0)
+                return new List<JsonObject>();
+
+            /* Scrub before fitting so placeholder expansion cannot push a near-cap row over MaxSectionBytes. */
+            timeline = ScrubRows(timeline, cancellationToken);
+            holders = ScrubRows(holders, cancellationToken);
+            queries = ScrubRows(queries, cancellationToken);
+
+            return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries) };
+        }, [new ArchiveWindow("tempdb_stats", "collection_time", from), new ArchiveWindow("query_snapshots", "collection_time", from)], cancellationToken);
+
+    /// <summary>Formats a server-local wall-clock timestamp (e.g. <c>query_snapshots.tran_start_time</c>) as naive ISO
+    /// without a trailing <c>Z</c> so non-UTC servers are never mislabelled as UTC.</summary>
+    private static JsonValue? FormatServerLocal(object? value) => value switch
+    {
+        null or DBNull => null,
+        DateTime dt => JsonValue.Create(dt.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)),
+        DateTimeOffset dto => JsonValue.Create(dto.DateTime.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)),
+        _ => JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture)),
+    };
+
+    internal static JsonObject FitTempDbRow(
+        DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries)
+    {
+        var row = new JsonObject
+        {
+            ["timeline"] = new JsonArray(timeline.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["log_holders"] = new JsonArray(holders.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+        };
+
+        bool Fits() => StoredBytes(new JsonObject
+        {
+            ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["rows"] = new JsonArray(row.DeepClone()),
+        }.ToJsonString()) <= MaxSectionBytes;
+
+        var activeArray = (JsonArray)row["active_queries"]!;
+        while (activeArray.Count > 0 && !Fits())
+            activeArray.RemoveAt(activeArray.Count - 1);
+
+        var timelineArray = (JsonArray)row["timeline"]!;
+        while (timelineArray.Count > 1 && !Fits())
+            timelineArray.RemoveAt(timelineArray.Count - 1);
+
+        return row;
+    }
 
     /* #6579: cut at a text-element boundary, like ClientTimeoutsRead, so a surrogate pair or combining sequence is never split. */
     private static string? Cut(string? text, int max) =>

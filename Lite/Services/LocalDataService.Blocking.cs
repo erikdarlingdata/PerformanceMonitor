@@ -584,7 +584,10 @@ WITH window_rows AS (
         open_transaction_count,
         percent_complete,
         query_hash,
-        request_id
+        request_id,
+        tempdb_current_mb,
+        tran_log_used_mb,
+        tran_start_time
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
@@ -648,7 +651,10 @@ SELECT
         AND   q.session_id = p.blocking_session_id
     ) AS blocker_in_population,
     COUNT(*) OVER () AS population_count,
-    p.request_id
+    p.request_id,
+    p.tempdb_current_mb,
+    p.tran_log_used_mb,
+    p.tran_start_time
 FROM population p
 ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
 LIMIT $4";
@@ -706,6 +712,9 @@ LIMIT $4";
                 BlockerInCapture = !reader.IsDBNull(26) && reader.GetBoolean(26),
                 BlockerInPopulation = !reader.IsDBNull(27) && reader.GetBoolean(27),
                 RequestId = reader.IsDBNull(29) ? 0 : reader.GetInt32(29),
+                TempdbCurrentMb = reader.IsDBNull(30) ? 0 : ToDouble(reader.GetValue(30)),
+                TranLogUsedMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
+                TranStartTime = reader.IsDBNull(32) ? null : reader.GetDateTime(32),
             });
             populationCount = Convert.ToInt64(reader.GetValue(28));
         }

@@ -301,6 +301,7 @@ public static class FactAdvice
             "PARAMETER_SENSITIVITY" => ComposeParameterSensitivity(factsByKey),
             "PLAN_REGRESSION" => ComposePlanRegression(factsByKey),
             "TEMPDB_USAGE" => ComposeTempdbUsage(factsByKey),
+            "TEMPDB_LOG_USAGE" => ComposeTempdbLogUsage(factsByKey),
             "MEMORY_PRESSURE_EVENTS" => ComposeMemoryPressureEvents(factsByKey),
             // I/O latency + general lock contention.
             "IO_READ_LATENCY_MS" => ComposeIoLatency(factsByKey, "IO_READ_LATENCY_MS"),
@@ -2171,6 +2172,44 @@ public static class FactAdvice
     }
 
     /// <summary>
+    /// #10352: TEMPDB_LOG_USAGE composed: states peak log usage percent, used/total MB, and whether a
+    /// transaction holder was captured. Falls back to the static block when metadata is absent.
+    /// </summary>
+    private static AdviceBlock ComposeTempdbLogUsage(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fallback = _byKey["TEMPDB_LOG_USAGE"];
+        var peakPct = FactMeta(facts, "TEMPDB_LOG_USAGE", "max_log_used_percent");
+        if (peakPct is null)
+            return fallback;
+
+        var usedMb = FactMeta(facts, "TEMPDB_LOG_USAGE", "max_log_used_mb");
+        var totalMb = FactMeta(facts, "TEMPDB_LOG_USAGE", "max_log_total_mb");
+        var holderSamples = FactMeta(facts, "TEMPDB_LOG_USAGE", "holder_samples") ?? 0;
+        var knownHeldSamples = FactMeta(facts, "TEMPDB_LOG_USAGE", "known_held_samples");
+
+        var sizeClause = usedMb is > 0 && totalMb is > 0
+            ? $" ({usedMb.Value:N0} MB of {totalMb.Value:N0} MB)"
+            : string.Empty;
+        var holderClause = holderSamples > 0
+            ? $" An active tempdb log holder was captured in {(int)holderSamples} sample{((int)holderSamples == 1 ? "" : "s")}."
+            : string.Empty;
+
+        string investigationLead;
+        if (knownHeldSamples is 0 && holderSamples <= 0)
+            investigationLead = $"TempDB log reached {peakPct.Value:N1}% used{sizeClause} with no log_reuse_wait_desc recorded.";
+        else if (knownHeldSamples is 0)
+            investigationLead = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while an open tempdb transaction was captured.{holderClause}";
+        else
+            investigationLead = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while log reuse was held up or an open tempdb transaction was captured.{holderClause}";
+
+        return fallback with
+        {
+            Headline = $"TempDB transaction log reached {peakPct.Value:N1}% used{sizeClause}",
+            Investigation = $"{investigationLead} {fallback.Investigation}"
+        };
+    }
+
+    /// <summary>
     /// TEMPDB_USAGE composed: states peak reserved MB and PERMUTES on the dominant consumer — version
     /// store (long transactions), internal objects (spills), or user objects (#temp) — since each has
     /// a different fix. Falls back to the static block when the metadata is absent.
@@ -3628,6 +3667,14 @@ public static class FactAdvice
                 "The per-snapshot breakdown of user objects, internal objects, version store, and unallocated space is attached, ranked by total usage, that immediately tells you which of the three drivers is the problem. User objects = explicit `#temp` tables and table variables from application code. Internal objects = spills from hash joins, sorts, and hash aggregates running with too-small grants. Version store = RCSI/SI row versions held by a long-running reader transaction. Open the TempDB tab in-app to see the same series graphed. QUERY_SPILLS co-elevation confirms the spill shape and names the offending queries.",
             Remediation:
                 "Match the fix to the driver. Spill-driven: update statistics on the offending tables (the cardinality estimate fed the too-small grant), add the missing index the plan analysis surfaces, or use `OPTION (MIN_GRANT_PERCENT = X)` as a per-query stopgap. User-object-driven: look at the worst-offender procedures and ask whether every `#temp` is needed; chains of `SELECT INTO #x FROM #y` are often a single CTE in disguise. Version-store growth: this reports a window that has passed, so the version-holding transaction is long gone, the durable fix is the code path that holds a transaction open across the version-store read (no transaction over 5 minutes is normal for OLTP); shorten it or commit sooner. Tempdb: one data file per core up to 8, sized identically, with autogrowth left ON at an equal fixed-MB increment, pre-size the files so growth is rare rather than disabling it (a hard stop on growth turns a busy window into query failures).");
+
+        t["TEMPDB_LOG_USAGE"] = new AdviceBlock(
+            Headline:
+                "TempDB transaction log usage is high while log reuse is held up or an open tempdb transaction was captured",
+            Investigation:
+                "The attached tempdb breakdown shows peak log usage, log reuse wait, truncation holdup reason, and any captured transaction holder. A full tempdb log stops every session writing to tempdb (error 9002). Check active queries and open transactions that create or modify large `#temp` tables, table variables, or worktables without committing.",
+            Remediation:
+                "Find and shorten the transaction holding the tempdb log open: break large temp-table DML batches into smaller committed chunks, avoid leaving explicit transactions open around `#temp` table operations, and ensure the tempdb log file is pre-sized with a reasonable fixed-MB autogrowth increment and headroom on its volume.");
 
         // ─────────────────────────────────────────────────────────────────
         // Query-level
