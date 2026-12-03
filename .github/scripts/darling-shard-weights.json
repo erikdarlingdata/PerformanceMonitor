@@ -3217,7 +3217,7 @@
     "Darling.Tests.StatementPlanFetchLiveSqlTests": 0,
     "Darling.Tests.StatementPreviewCutLiveTests": 0.3,
     "Darling.Tests.StatementPreviewCutPinTests": 0.11,
-    "Darling.Tests.StatementScrubBlockingTimingTests": 9.08,
+    "Darling.Tests.StatementScrubBlockingTimingTests": 13.2,
     "Darling.Tests.StatementScrubDeadlockLiveTests": 2.09,
     "Darling.Tests.StatementScrubDerivedStoreLiveTests": 0.14,
     "Darling.Tests.StatementScrubDerivedStoreTests": 0.04,
