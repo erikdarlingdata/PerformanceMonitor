@@ -422,7 +422,9 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = await MigratedAsync(scratch, ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        /* One clock value throughout: the seed, the plan, the trigger's refused day and the final read all count days from this instant. */
         var now = await StoreNowAsync(connection, ct);
+        var today = now.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         await CoverAsync(connection, now.Date.AddDays(-6), ct);
         await ExecAsync(connection,
@@ -432,7 +434,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
             ct, ("t", now));
         await DdlAsync(connection,
             "CREATE FUNCTION public.t10262_refuse_yesterday() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
-            + "IF NEW.day = (now() AT TIME ZONE 'UTC')::date - 1 THEN "
+            + $"IF NEW.day = DATE '{today}' - 1 THEN "
             + "RAISE EXCEPTION 'the build of server % day % fails', NEW.server_id, NEW.day; END IF; RETURN NEW; END $$", ct);
         await DdlAsync(connection,
             "CREATE TRIGGER t10262_refuse_yesterday BEFORE INSERT OR UPDATE ON collect.plan_regression_daily_built FOR EACH ROW EXECUTE FUNCTION public.t10262_refuse_yesterday()", ct);
@@ -440,7 +442,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         var result = await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, () => TimeSpan.Zero, ct);
 
         Assert.Equal("", await TextAsync(connection,
-            "SELECT COALESCE(string_agg(((now() AT TIME ZONE 'UTC')::date - day)::text, ','), '') FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due", ct));
+            $"SELECT COALESCE(string_agg((DATE '{today}' - day)::text, ','), '') FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due", ct));
         Assert.Equal(1, result.Failed);
         Assert.Equal(1, result.Built);
     }

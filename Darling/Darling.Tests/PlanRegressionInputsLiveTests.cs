@@ -673,7 +673,23 @@ public sealed class PlanRegressionInputsLiveTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown_AgainstDevPostgres(bool intervalTable, bool daily)
+    public Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown_AgainstDevPostgres(bool intervalTable, bool daily) =>
+        TheCutCaseAsync(intervalTable, daily, nullPairAtTheCut: false);
+
+    /// <summary>
+    /// #10262: the same query 397 with 97 recompiling queries and one real regression above it, so its hashed statement is the 99th
+    /// candidate and its NULL-hash pair the 100th, inside the fact's cut. The input check judges the NULL-hash pair, finds a change of input,
+    /// and leaves 397 out whole, on the raw, the interval table and the daily route. A route that loses the NULL-hash rows never forms the
+    /// pair and reports 397 by its hashed statement, which the case below the cut cannot tell from a cut.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task ANullHashStatementInsideTheCut_OfAQueryWhoseHashedStatementIsARealRegression_LeavesTheWholeQueryOut_AgainstDevPostgres(bool intervalTable, bool daily) =>
+        TheCutCaseAsync(intervalTable, daily, nullPairAtTheCut: true);
+
+    private static async Task TheCutCaseAsync(bool intervalTable, bool daily, bool nullPairAtTheCut)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -699,14 +715,26 @@ public sealed class PlanRegressionInputsLiveTests
             var periodStart = periodEnd.AddHours(-4);
             const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
             const long Cut = 397;
+            const long Control = 300;
+            var fillers = nullPairAtTheCut ? 97 : 99;
 
             await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
             {
-                for (long q = 600; q < 699; q++)
+                for (long q = 600; q < 600 + fillers; q++)
                 {
                     await InsertStatsAsync(connection, ReplicaServerId, q, 1000 + q * 10, "0xBEST" + q, 1_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
                     await InsertStatsAsync(connection, ReplicaServerId, q, 1001 + q * 10, "0xLATE" + q, 20_000_000 + q, periodEnd, periodStart, periodEnd, intervalTable, ct);
                     await InsertTextAsync(connection, ReplicaServerId, q, "SELECT 1 OPTION (RECOMPILE)", periodEnd, ct);
+                }
+
+                if (nullPairAtTheCut)
+                {
+                    /* A real regression that outranks the fillers, so the fact still has an offender once 397 is left out. */
+                    await InsertPlanAsync(connection, 5035, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                    await InsertPlanAsync(connection, 5036, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                    await InsertStatsAsync(connection, ReplicaServerId, Control, 5035, "0xC1", 1_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
+                    await InsertStatsAsync(connection, ReplicaServerId, Control, 5036, "0xC2", 30_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct);
+                    await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
                 }
 
                 await InsertPlanAsync(connection, 5031, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
@@ -744,8 +772,12 @@ public sealed class PlanRegressionInputsLiveTests
             Assert.Equal(intervalTable, pass.PlanRegressionReadsIntervalTable);
             Assert.Equal(daily, pass.PlanRegressionWindowStart is not null);
 
-            Assert.Equal(99, fact.Metadata["cross_input_excluded_count"]);
-            Assert.Equal([$"{Cut}|0xQHMIX"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+            /* Inside the cut the fillers and the whole of 397 are left out, and the control is the one offender. Below it 397 is named by
+               its hashed statement only. */
+            Assert.Equal(nullPairAtTheCut ? fillers + 1 : fillers, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(
+                nullPairAtTheCut ? new[] { $"{Control}|0xQH{Control}" } : new[] { $"{Cut}|0xQHMIX" },
+                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
 
             var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
             await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
@@ -754,7 +786,7 @@ public sealed class PlanRegressionInputsLiveTests
                 .Where(r => r.GetProperty("query_id").GetInt64() == Cut)
                 .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
                 .ToList();
-            Assert.Equal(["0xR1|0xR2"], cutRows);
+            Assert.Equal(nullPairAtTheCut ? Array.Empty<string>() : new[] { "0xR1|0xR2" }, cutRows);
 
             bodySucceeded = true;
         }
