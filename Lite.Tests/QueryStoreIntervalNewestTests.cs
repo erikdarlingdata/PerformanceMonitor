@@ -336,6 +336,36 @@ SELECT (SELECT count(*) FROM (SELECT {s_columns} FROM qs_interval_newest EXCEPT 
     }
 
     /// <summary>
+    /// #10262: a store at v89 holds newest rows built before the tables carried the statement hash. The climb to v90 marks the tables not
+    /// ready, so a reader uses the raw rows until the next refresh rebuilds them, and the rebuilt table is exact and carries the hash.
+    /// </summary>
+    [Fact]
+    public async Task AV89Store_ClimbsToV90_NotReady_UntilTheNextRefreshRebuildsTheTables()
+    {
+        var path = Path.Combine(_tempDir, "v89.duckdb");
+        using (var fresh = new DuckDbInitializer(path))
+        {
+            await fresh.InitializeAsync();
+            Publish(fresh, new Row(1, T, 5, QueryId: 1), new Row(2, T.AddMinutes(1), 5, QueryId: 1), new Row(3, T, 5, QueryId: 2));
+            await RefreshAsync(fresh);
+            Assert.Equal(1L, Scalar(fresh, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+        }
+
+        StampVersion(path, 89);
+
+        using var upgraded = new DuckDbInitializer(path);
+        await upgraded.InitializeAsync();
+
+        Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, Scalar(upgraded, "SELECT max(version) FROM schema_version"));
+        Assert.Equal(0L, Scalar(upgraded, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+
+        await RefreshAsync(upgraded);
+        Assert.Equal(1L, Scalar(upgraded, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+        Assert.Equal(2L, Scalar(upgraded, "SELECT count(*) FROM qs_interval_newest WHERE query_hash = '0xH'"));
+        Assert.Equal(0L, Differences(upgraded));
+    }
+
+    /// <summary>
     /// A rebuild that fails during the climb leaves the stamp at v88 and the store not ready, so the next start retries and a reader meanwhile
     /// uses the raw rows. The next start climbs and builds. A refresh of a store that is not ready rebuilds it.
     /// </summary>
@@ -613,6 +643,19 @@ SELECT (SELECT count(*) FROM (SELECT {s_columns} FROM qs_interval_newest EXCEPT 
     }
 
     /// <summary>The shape of a v88 store: no newest-row tables, the stamp at 88.</summary>
+    /// <summary>Stamps the file at <paramref name="version"/>, its tables as they are, so the next start climbs from there.</summary>
+    private static void StampVersion(string path, int version)
+    {
+        using var connection = new DuckDBConnection($"Data Source={path}");
+        connection.Open();
+        foreach (var sql in new[] { "DELETE FROM schema_version", $"INSERT INTO schema_version (version) VALUES ({version})" })
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     private static void DowngradeToV88(string path)
     {
         using var connection = new DuckDBConnection($"Data Source={path}");
