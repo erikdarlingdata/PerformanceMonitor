@@ -19866,6 +19866,10 @@ public sealed class RollupCoverage
     /// restart-row partial index (#8651). A TimescaleDB store whose probe failed reads the same as none, and takes that shape too,
     /// which is correct and only costs a decompression the simple shape would not.</summary>
     public bool HasAnyRollup => _availability != RollupAvailability.None;
+
+    /// <summary>#10226: whether this coverage's store holds <paramref name="caggView"/> (<see cref="RollupAvailability.Has"/> of the availability it was
+    /// measured with), so a reader of the coverage decides from the same store state the floors and ceilings came from.</summary>
+    public bool Has(string caggView) => _availability.Has(caggView);
     private readonly IReadOnlyDictionary<string, DateTime> _ceilingsByView;
 
     public RollupCoverage(
@@ -20820,11 +20824,12 @@ public sealed class RollupCoverage
             }
 
             /* Equal daily floors alone do not make the io daily the successor: an io hourly that starts later leaves the io daily's first day partial, so
-               the io daily reads from DailyStitchBoundary's day, the one it holds whole. */
+               the io daily reads from DailyStitchBoundary's day, the one it holds whole. A day at or below the legacy boundary means the io daily holds every
+               day from the legacy boundary whole, so it reads from there. */
             if (ioHourlyFloor > intervalHourlyFloor)
             {
                 var ioDay = DailyStitchBoundary(ioFloor, ioHourlyFloor, LastBucketOf(successor));
-                return ioDay > legacyBoundary ? (io, ioDay) : null;
+                return (io, ioDay > legacyBoundary ? ioDay : legacyBoundary);
             }
 
             /* The daily cut is the day that holds the hourly cut: the interval daily holds that day at most up to the frozen hour, and the io daily holds

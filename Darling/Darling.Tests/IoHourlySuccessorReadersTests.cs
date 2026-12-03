@@ -576,6 +576,90 @@ public sealed class IoHourlySuccessorReadersTests
     }
 
     [Fact]
+    public void ADailyWindowBelowTheIntervalDailyFloor_WithEqualDailyFloors_AndBothHourlyFloorsInsideTheFirstDay_ReadsTheIoDailyPastTheFreeze_AsTheHourlyTierReadsTheIoHourly()
+    {
+        /* Both dailies start on day D, the interval hourly at D 03:00 and the io hourly at D 05:00. The legacy daily holds day D, so the legacy boundary
+           is D + 1, and the io daily holds every day from it whole: the daily tier reads the io daily from D + 1, past the freeze, as the hourly tier
+           reads the io hourly past it. */
+        var day = DaysAgo(30).Date;
+        var coverage = DailyChainCoverage(day.AddHours(3), day.AddHours(5), day, Now.AddDays(-3), Now.Date.AddDays(-3));
+        var start = DaysAgo(40).Date;
+        var daily = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", start, RollupCoverage.StitchTier.Daily);
+
+        Assert.Equal(day.AddDays(1), coverage.StitchFloor(TimescaleSupport.QueryStatsDailyView, RollupCoverage.StitchTier.Daily, start));
+        Assert.Equal<(string, DateTime)?>((TimescaleSupport.QueryStatsIoDailyView, day.AddDays(1)), coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, start));
+        Assert.Contains(
+            string.Create(CultureInfo.InvariantCulture, $" FROM collect.{TimescaleSupport.QueryStatsIoDailyView} WHERE bucket >= TIMESTAMP '{day.AddDays(1):yyyy-MM-dd HH:mm:ss.ffffff}')"),
+            daily, StringComparison.Ordinal);
+        Assert.DoesNotContain($" FROM collect.{TimescaleSupport.QueryStatsIntervalDailyView} ", daily, StringComparison.Ordinal);
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoDailyView}", DailySummarySql.RangeSqlFor(RetentionTier.Daily, coverage, start), StringComparison.Ordinal);
+
+        /* The hourly tier of the same store reads the io hourly from its floor up. */
+        var hourly = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", start, RollupCoverage.StitchTier.Hourly);
+        Assert.NotNull(coverage.HourlyStitchIoLegOf(TimescaleSupport.QueryStatsHourlyView, start));
+        Assert.Contains($" FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE bucket >= ", hourly, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADailyWindowBelowTheIntervalDailyFloor_WhereTheIoRollupsReachAsFarBack_AndTheIntervalDailyEndsADayBeforeTheHourlyCut_ReadsTheIoDailyFromTheIntervalDailysCeiling()
+    {
+        /* The interval hourly's ceiling is three days back, and the interval daily's ceiling a day before that day: the interval daily holds the days below
+           its ceiling, and the io daily reads from it. */
+        var day = DaysAgo(30).Date;
+        var cutDay = Now.Date.AddDays(-3);
+        var dailyCeiling = cutDay.AddDays(-1);
+        var coverage = DailyChainCoverage(day, day, day, cutDay.AddHours(5), dailyCeiling);
+        var start = DaysAgo(40).Date;
+        var from = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", start, RollupCoverage.StitchTier.Daily);
+
+        Assert.Equal<(string, DateTime)?>((TimescaleSupport.QueryStatsIoDailyView, dailyCeiling), coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, start));
+        Assert.Contains(
+            string.Create(CultureInfo.InvariantCulture,
+                $" FROM collect.{TimescaleSupport.QueryStatsIntervalDailyView} WHERE bucket >= TIMESTAMP '{day:yyyy-MM-dd HH:mm:ss.ffffff}' AND bucket < TIMESTAMP '{dailyCeiling:yyyy-MM-dd HH:mm:ss.ffffff}'"),
+            from, StringComparison.Ordinal);
+        Assert.Contains(
+            string.Create(CultureInfo.InvariantCulture, $" FROM collect.{TimescaleSupport.QueryStatsIoDailyView} WHERE bucket >= TIMESTAMP '{dailyCeiling:yyyy-MM-dd HH:mm:ss.ffffff}')"),
+            from, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADailyWindowBelowTheIntervalDailyFloor_WhereTheIoRollupsReachAsFarBack_AndTheIntervalHourlyCeilingIsNotMeasured_ReadsTheIoDailyFromTheLegacyBoundary()
+    {
+        /* With no measured interval hourly ceiling there is no hourly cut to follow: both tiers read the legacy rollup below the legacy boundary and the io
+           rollup from it. */
+        var day = DaysAgo(30).Date;
+        var coverage = DailyChainCoverage(day, day, day, null, Now.Date.AddDays(-2));
+        var start = DaysAgo(40).Date;
+        var daily = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", start, RollupCoverage.StitchTier.Daily);
+        var hourly = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", start, RollupCoverage.StitchTier.Hourly);
+
+        Assert.Equal<(string, DateTime)?>((TimescaleSupport.QueryStatsIoDailyView, day), coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, start));
+        Assert.Contains(
+            string.Create(CultureInfo.InvariantCulture, $" FROM collect.{TimescaleSupport.QueryStatsIoDailyView} WHERE bucket >= TIMESTAMP '{day:yyyy-MM-dd HH:mm:ss.ffffff}')"),
+            daily, StringComparison.Ordinal);
+        Assert.DoesNotContain($" FROM collect.{TimescaleSupport.QueryStatsIntervalDailyView} ", daily, StringComparison.Ordinal);
+        Assert.DoesNotContain($" FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView} ", hourly, StringComparison.Ordinal);
+        Assert.Contains($" FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE bucket >= ", hourly, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADailyWindowBelowTheIntervalDailyFloor_WhereTheHourlyCutFallsOnTheLegacyDailysLastDay_ReadsTheIoDailyFromTheLegacyBoundary()
+    {
+        /* The interval hourly starts at D 03:00 (the io hourly at D 00:00) and froze at D 10:00, so the hourly cut's day is D, and the legacy daily holds
+           day D: the legacy boundary is D + 1, above the cut day, and the io daily reads from the legacy boundary. */
+        var day = DaysAgo(30).Date;
+        var coverage = DailyChainCoverage(day.AddHours(3), day, day, day.AddHours(10), day.AddDays(1));
+        var start = DaysAgo(40).Date;
+        var from = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", start, RollupCoverage.StitchTier.Daily);
+
+        Assert.Equal(day.AddDays(1), coverage.StitchFloor(TimescaleSupport.QueryStatsDailyView, RollupCoverage.StitchTier.Daily, start));
+        Assert.Equal<(string, DateTime)?>((TimescaleSupport.QueryStatsIoDailyView, day.AddDays(1)), coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, start));
+        Assert.Contains(
+            string.Create(CultureInfo.InvariantCulture, $" FROM collect.{TimescaleSupport.QueryStatsIoDailyView} WHERE bucket >= TIMESTAMP '{day.AddDays(1):yyyy-MM-dd HH:mm:ss.ffffff}')"),
+            from, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DailySummary_KeepsTheIntervalHourly_WhereTheIoCeilingIsNotMeasured_AndTheIntervalCeilingIs_AsTheGridDoes()
     {
         /* The grid refuses an io hourly with no measured ceiling where the interval hourly's is measured (the stitch stays on the interval hourly and ends
@@ -691,13 +775,29 @@ public sealed class IoHourlySuccessorReadersTests
             {
                 Coverage = stitched.Coverage,
                 HourlyFromClause = without.HourlyFromClauseOrDefault.Replace($"collect.{interval} ", $"collect.{io} ", StringComparison.Ordinal),
+                ProbeIoHourlyView = io,
             },
             stitched);
 
         /* The probe names the frozen interval hourly, and a server first seen after the freeze holds rows in the io hourly only, so the "has any sample"
-           fallback reads the io hourly too. */
+           fallback reads the io hourly too. A store without the io hourly has none to read. */
         Assert.Equal(interval, stitched.ProbeHourlyViewOrDefault);
         Assert.Equal(io, stitched.ProbeIoHourlyView);
+        Assert.Null(without.ProbeIoHourlyView);
+    }
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void Trend_Route_ProbesTheIoHourly_WhereTheIntervalHourlyNeverFilled(string legacy, string interval, string io)
+    {
+        /* The interval hourly holds no rows, so the probe names the legacy hourly, and a server first seen after the legacy hourly's freeze holds rows in the
+           io hourly only: the "has any sample" fallback reads the io hourly, from the coverage's own availability. */
+        var route = TrendRoute(legacy, DaysAgo(40), Now, Coverage(legacy, interval, io, 80, null, 30));
+        var without = TrendRoute(legacy, DaysAgo(40), Now, Coverage(legacy, interval, io, 80, null, 30, NoIo));
+
+        Assert.NotEqual(io, route.ProbeHourlyViewOrDefault);
+        Assert.Equal(io, route.ProbeIoHourlyView);
+        Assert.Null(without.ProbeIoHourlyView);
     }
 
     /* ─────────────────────────── the fleet summary plans ─────────────────────────── */

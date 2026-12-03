@@ -790,8 +790,11 @@ public static class DailySummarySql
     /// the io daily built from it where <see cref="RollupCoverage.IoDailyFor"/> names that daily for the window, with the stitched daily (the frozen interval
     /// daily below the io daily's boundary, <see cref="RollupCoverage.StitchFloor"/> of the io daily, and the io daily from it) where the io daily starts after
     /// the window start, and with the interval daily otherwise (the two families hold the same pairs). The interval hourly pairs with the interval daily.
+    /// <paramref name="ioDailyCut"/> is the day an hourly read that keeps the interval hourly below its cut hour pairs with: where the io daily is named,
+    /// the interval daily holds the days below it and the io daily the days from it, the split the daily tier makes (<see cref="RollupCoverage.DailyStitchIoLegOf"/>),
+    /// so a day the grid reads from the interval hourly counts its pairs from the interval daily.
     /// </summary>
-    private static string HeldDailyFor(RollupCoverage coverage, string hourly, DateTime windowStartUtc)
+    private static string HeldDailyFor(RollupCoverage coverage, string hourly, DateTime windowStartUtc, DateTime? ioDailyCut = null)
     {
         const string interval = TimescaleSupport.QueryStatsIntervalDailyView;
         if (!string.Equals(hourly, TimescaleSupport.QueryStatsIoHourlyView, StringComparison.Ordinal))
@@ -800,10 +803,24 @@ public static class DailySummarySql
         }
 
         var served = coverage.IoDailyFor(interval, windowStartUtc);
-        if (!string.Equals(served, interval, StringComparison.Ordinal) || TimescaleSupport.IoDailyOf(interval) is not string io
-            || coverage.StitchFloor(io, RollupCoverage.StitchTier.Daily, windowStartUtc) is not DateTime boundary)
+        if (TimescaleSupport.IoDailyOf(interval) is not string io)
         {
             return $"collect.{served}";
+        }
+
+        DateTime boundary;
+        if (string.Equals(served, io, StringComparison.Ordinal) && ioDailyCut is DateTime cut)
+        {
+            boundary = cut;
+        }
+        else if (!string.Equals(served, interval, StringComparison.Ordinal)
+            || coverage.StitchFloor(io, RollupCoverage.StitchTier.Daily, windowStartUtc) is not DateTime ioBoundary)
+        {
+            return $"collect.{served}";
+        }
+        else
+        {
+            boundary = ioBoundary;
         }
 
         /* #8604: invariant culture, so a host whose time separator is not a colon cannot spoil the literal. */
@@ -1267,8 +1284,12 @@ public static class DailySummarySql
             hourlyIoLeg = null;
         }
 
+        /* An hourly read that keeps the interval hourly below its cut hour counts its closed days from the interval daily below the day the daily tier
+           cuts at and from the io daily from it, so a day the grid reads from the interval hourly is counted from the daily built from it. */
         var successorDaily = tier == RetentionTier.Hourly && coverage.HasQueryStatsIntervalDaily
-            ? HeldDailyFor(coverage, hourlyIoLeg is { } held ? held.IoHourly : successor, windowStartUtc)
+            ? hourlyIoLeg is { } held
+                ? HeldDailyFor(coverage, held.IoHourly, windowStartUtc, coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, windowStartUtc)?.Boundary)
+                : HeldDailyFor(coverage, successor, windowStartUtc)
             : null;
 
         /* #10226: a daily window below the frozen interval daily's floor reads the io daily above it, the three relations StitchedRelationSql splits. */

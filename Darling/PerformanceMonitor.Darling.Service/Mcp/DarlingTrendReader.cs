@@ -1091,9 +1091,11 @@ internal static class DarlingTrendReader
             : null;
 
         /* #10226: the interval hourly is frozen behind the io hourly, so a server first seen after the freeze holds rows in the io hourly only. Where the
-           probe names the interval hourly and the store has its io hourly with rows, the "has any sample" fallback reads the io hourly too. */
-        var probeIoHourlyView = probeHourlyView is not null && TimescaleSupport.IoSuccessorOf(probeHourlyView) is string probeIo
-            && rollups.Has(probeIo) && coverage.FloorOf(probeIo) is not null
+           coverage has the interval hourly's io hourly, with a floor at or before the window's end, and the probe does not name it already, the "has any
+           sample" fallback reads the io hourly too. That holds when the interval hourly never filled (the probe then names the legacy hourly). */
+        var probeIoHourlyView = windowEndUtc is DateTime ioEnd && successor is not null && TimescaleSupport.IoSuccessorOf(successor) is string probeIo
+            && coverage.Has(probeIo) && coverage.FloorOf(probeIo) is DateTime ioFloor && ioFloor <= ioEnd
+            && !string.Equals(probeHourlyView, probeIo, StringComparison.Ordinal)
             ? probeIo
             : null;
 
