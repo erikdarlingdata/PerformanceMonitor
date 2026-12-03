@@ -107,7 +107,7 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     }
 
     /// <summary>True when a rollup in <paramref name="target"/>'s source chain still has a marker, so its refill waits.</summary>
-    private static bool SourceChainMarked(RollupBackfillTarget target, IReadOnlySet<string> marked)
+    private static bool SourceChainMarked(RollupBackfillTarget target, HashSet<string> marked)
     {
         var source = target.Source;
         for (var hop = 0; hop < RollupViews.Length; hop++)
