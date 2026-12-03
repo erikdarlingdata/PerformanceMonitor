@@ -508,7 +508,9 @@ public sealed class InvestigationFeedbackExportLiveTests
     [Fact]
     public async Task TheWebDownload_ServesTheCases_ToASignedInAdmin_WithAnAdminStoreLogin_AndRefusesBadFilters()
     {
-        /* One export runs at a time, so each download below that reaches the gate is sent once the one before it has given the gate back. */
+        /* One export runs at a time. Each download below that reaches the gate follows a bounded wait for the one before it to have
+           given the gate back in its finally: the wait fails naming the gate if it did not, where a send into a held gate would fail
+           as a bare 429. */
         var folder = Path.Combine(Path.GetTempPath(), "darling-export-test-" + Guid.NewGuid().ToString("N"));
         var gate = new InvestigationExportGate(folder);
         await InvestigationFeedbackLiveTests.WithRawWebRoutesAsync("admin", AdminSeat, McpDataDetail.Full, null, async (owner, request, Send, ct) =>
@@ -536,7 +538,8 @@ public sealed class InvestigationFeedbackExportLiveTests
             Assert.Equal(200, exact.Status);
             Assert.Contains(request.ToString(), Encoding.UTF8.GetString(exact.Raw), StringComparison.Ordinal);
 
-            /* The route gives the gate back after it deletes the work file, so the folder is deleted below only once the gate is free. */
+            /* The route deletes the work file before its finally gives the gate back, so a free gate means no work file is left in the
+               folder. The folder is deleted below after the same bounded wait. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
         }, gate);
 

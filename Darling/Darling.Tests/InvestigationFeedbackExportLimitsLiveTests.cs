@@ -85,7 +85,10 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
                 new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
 
             var first = Send("GET", "/api/investigation-export", null, null);
-            await reached.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            await TestWait.UntilAsync(
+                () => reached.Task.IsCompleted,
+                "the first export to reach its send seam (BeforeSend), where it is held until the test releases it",
+                TimeSpan.FromSeconds(30), ct);
 
             /* The slot covered the store read only: the first export is now sending, and holds none. */
             Assert.Equal(0, runningAtSend);
@@ -107,13 +110,14 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             Assert.Equal(200, served.Status);
             Assert.Contains(request.ToString(), Encoding.UTF8.GetString(served.Raw), StringComparison.Ordinal);
 
-            /* The gate is free again once the first is done. */
+            /* The gate is free again once the first is done: the route's finally gives it back. The wait is a bounded check of that, and
+               it fails naming the gate if the finally never runs, where a send into a held gate would fail as a bare 429. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             gate.BeforeSend = null;
             Assert.Equal(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
 
-            /* The route gives the gate back after it deletes the work file, so a free gate means no file is left, for the folder check
-               here and the folder delete below. */
+            /* The route deletes the work file before its finally gives the gate back, so a free gate means no file is left. The wait is
+               the same bounded check, ahead of the folder check here and the folder delete below. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
         }, gate, admission);
@@ -135,8 +139,9 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             var feedback = new InvestigationFeedbackStore(owner, 30);
             await feedback.RecordAsync(new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
 
-            /* A send. The route gives the gate back after it deletes the work file, so each folder check below waits for a free gate
-               first, and the next send finds the gate free. */
+            /* A send. The route deletes the work file, and then its finally gives the gate back. Each wait below is a bounded check of
+               the gate ahead of the folder check, and it fails naming the gate if the finally never runs. A free gate also means the
+               next send is not told busy. */
             Assert.Equal(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
@@ -153,6 +158,9 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             var failed = await Send("GET", "/api/investigation-export", null, null);
             Assert.Equal(500, failed.Status);
             Assert.True(beforeSendRan);
+
+            /* The failed route has deleted its work file and given the gate back in its finally: the same bounded check, ahead of the
+               folder check and of the abort leg's send. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
@@ -180,25 +188,30 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
 
             Assert.Empty(Left(folder));
 
-            /* The route gives the gate back after it deletes the file, and the aborted client has already gone: the next export is sent
-               only once that finally has run. */
+            /* This is the one wait the abort needs. The aborted client's call returned before the route unwound, and the route gives the
+               gate back only in its finally, so the next export is sent once that finally has run, or it is told 429. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
 
-            /* A case with a credential statement: the check withholds the statement, the download is served (a 200), and no work file
-               remains. A busy 429 (the gate still held) or a 403 (a seat or a login the export refuses) fails the leg. */
+            /* A case with a credential statement: the check withholds the statement and the download is served (a 200) with the case in
+               it, the statement replaced by the placeholder, and no work file remains. A busy 429 (the gate still held), a 403 (a seat or
+               a login the export refuses) or a 500 (the statement check refusing the whole export) fails the leg at its status. */
             gate.BeforeSend = null;
             var risky = await InvestigationFeedbackExportLiveTests.CaseAsync(
                 owner, store, InvestigationFeedbackLiveTests.ServerId, InvestigationFeedbackLiveTests.ServerName, "resources", 2, ct,
                 credential: $"CREATE LOGIN exporter WITH PASSWORD = '{Credential}'", dedup: "risky");
-            await feedback.RecordAsync(new InvestigationFeedbackSubmission(risky, "wrong", null, null, "note", "dana"), ct);
+            Assert.Equal(
+                InvestigationFeedbackOutcome.Recorded,
+                (await feedback.RecordAsync(new InvestigationFeedbackSubmission(risky, "wrong", null, null, "note", "dana"), ct)).Outcome);
             var download = await Send("GET", "/api/investigation-export", null, null);
-            Assert.DoesNotContain(Credential, Encoding.UTF8.GetString(download.Raw), StringComparison.Ordinal);
+            Assert.True(
+                download.Status == 200,
+                $"The withheld-statement leg: the download answered {download.Status}, not 200 (429 is a held gate, 403 a refused seat or login, 500 the statement check's refusal).");
+            var body = Encoding.UTF8.GetString(download.Raw);
+            Assert.Contains(risky.ToString(), body, StringComparison.Ordinal);
+            Assert.DoesNotContain(Credential, body, StringComparison.Ordinal);
+            Assert.Contains(SensitiveStatements.PlaceholderText, body, StringComparison.Ordinal);
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
-
-            /* The statement is withheld, not refused, so the download is served: a 200. The wait before the send shows the gate was
-               free, so the status is not a busy 429, and it is not the 403 of a seat or a login the export refuses. */
-            Assert.Equal(200, download.Status);
         }, gate, null, http => lifetime = http.Features.Get<IHttpRequestLifetimeFeature>());
 
         if (Directory.Exists(folder))
@@ -237,12 +250,7 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
 
             /* The token the verb is given is never cancelled: only the key press stops it. */
             var export = DarlingCliCommands.ExportInvestigationsAsync(owner, args!, McpDataDetail.Full, output, error, ct);
-            var deadline = DateTime.UtcNow.AddSeconds(30);
-            while (Partials().Length == 0)
-            {
-                Assert.True(DateTime.UtcNow < deadline, "The export never created its partial file.");
-                await Task.Delay(50, ct);
-            }
+            await TestWait.UntilAsync(() => Partials().Length > 0, "the export to create its partial file", TimeSpan.FromSeconds(30), ct);
 
             InvestigationExportCancelKey.Press();
             Assert.Equal(DarlingCliCommands.InvestigationExportCancelledExitCode, await export);
