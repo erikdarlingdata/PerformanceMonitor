@@ -50,10 +50,14 @@ public enum QueryStoreDailyCopyOutcome
 /// reads as <see cref="TimescaleSupport.QueryStoreDailyCopyBatchDays"/>. <paramref name="HealedMaterialization"/>,
 /// <paramref name="HealedFloor"/> and <paramref name="HealedDay"/> are what the last heal check of a done copy compared: the corrected
 /// daily's materialization, its oldest bucket after the check, and the UTC day of the check. <paramref name="AnalyzeFrom"/> is the low
-/// edge of the copied chunks still to be analyzed once the copy is whole (the chunks of [AnalyzeFrom, F)), null when none is left.</summary>
+/// edge of the copied chunks still to be analyzed once the copy is whole (the chunks of [AnalyzeFrom, F)), null when none is left.
+/// <paramref name="AnalyzeCut"/> is the start of the chunk whose own ANALYZE the last pass that worked on that range was cut inside, in
+/// the materialization <paramref name="AnalyzeCutMaterialization"/>, null when that pass was not cut inside a chunk. A marker without
+/// them, or with another materialization (a rebuilt corrected daily), has no cut recorded.</summary>
 public sealed record QueryStoreDailyCopyMarker(
     DateTime Floor, DateTime LegacyFirst, DateTime Low, string State, int BatchDays = TimescaleSupport.QueryStoreDailyCopyBatchDays,
-    string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null)
+    string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null,
+    DateTime? AnalyzeCut = null, string? AnalyzeCutMaterialization = null)
 {
     /// <summary>The marker is written and the creation-time invalidation below F is not cut yet.</summary>
     public const string CutPending = "cut";
@@ -81,6 +85,11 @@ public sealed record QueryStoreDailyCopyMarker(
         if (AnalyzeFrom is DateTime from)
         {
             value += string.Create(CultureInfo.InvariantCulture, $";analyze_from={from:yyyy-MM-dd HH:mm:ss}");
+        }
+
+        if (AnalyzeCut is DateTime cut && AnalyzeCutMaterialization is not null)
+        {
+            value += string.Create(CultureInfo.InvariantCulture, $";analyze_cut={cut:yyyy-MM-dd HH:mm:ss};analyze_cut_mat={AnalyzeCutMaterialization}");
         }
 
         return value;
@@ -126,7 +135,17 @@ public sealed record QueryStoreDailyCopyMarker(
             && DateTime.TryParseExact(hd, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var hdv) ? hdv : null;
         DateTime? analyzeFrom = parts.TryGetValue("analyze_from", out var af)
             && DateTime.TryParseExact(af, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var afv) ? afv : null;
-        return new QueryStoreDailyCopyMarker(f, l, w, state, batch, string.IsNullOrEmpty(healedMat) ? null : healedMat, healedFloor, healedDay, analyzeFrom);
+        DateTime? analyzeCut = parts.TryGetValue("analyze_cut", out var ac)
+            && DateTime.TryParseExact(ac, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var acv) ? acv : null;
+        parts.TryGetValue("analyze_cut_mat", out var cutMat);
+        if (analyzeCut is null || string.IsNullOrEmpty(cutMat))
+        {
+            analyzeCut = null;
+            cutMat = null;
+        }
+
+        return new QueryStoreDailyCopyMarker(
+            f, l, w, state, batch, string.IsNullOrEmpty(healedMat) ? null : healedMat, healedFloor, healedDay, analyzeFrom, analyzeCut, cutMat);
     }
 }
 
@@ -188,10 +207,14 @@ public static partial class TimescaleSupport
 
     /// <summary>The budget of the work after the copy's batches (the ANALYZE, the heal stamp and the pass record), linked to the pass's.
     /// When it runs out the ANALYZE stops at the chunk under way and the copy step returns, so the steps after it still run. The chunks
-    /// of the whole copy's [AnalyzeFrom, F) not analyzed yet stay pending in the marker for a later pass (until one chunk is cut on two
-    /// passes in a row, then autovacuum has them). The chunks a pass wrote outside that range (days a heal wrote back) that the budget
-    /// cuts are left to autovacuum.</summary>
+    /// of the whole copy's [AnalyzeFrom, F) not analyzed yet stay pending in the marker for a later pass. A chunk whose own ANALYZE is cut
+    /// on two passes in a row is skipped (autovacuum has its statistics) and the chunks after it stay pending. The chunks a pass wrote
+    /// outside that range (days a heal wrote back) that the budget cuts are left to autovacuum.</summary>
     public static readonly TimeSpan QueryStoreDailyCopyFinishBudget = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long each write after a spent finish budget may take (the marker, the heal stamp, the pass record): the budget is
+    /// gone, so each runs on a short timeout of its own, linked to the pass's.</summary>
+    private static readonly TimeSpan QueryStoreDailyCopyAfterCutTimeout = TimeSpan.FromSeconds(10);
 
     /* The day an empty corrected daily last logged its wait, per store (host, port and database), so the line is written once a day
        for each store. */
@@ -429,7 +452,7 @@ LIMIT $3";
                and a min(bucket) with no bound is planned over every chunk, which the session's first plan of it opens one by one. */
             if (marker is { IsDone: true, AnalyzeFrom: null } && marker.HealedDay == utcNow.Date
                 && await ReadCorrectedDailyMaterializationFromCatalogAsync(connection, cancellationToken) is { } current
-                && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current), marker.HealedFloor, utcNow)
+                && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current))
                 && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken))
             {
                 logger?.LogDebug(
@@ -497,17 +520,24 @@ LIMIT $3";
     private static string MaterializationIdentity((string Schema, string Name) mat) => $"{mat.Schema}.{mat.Name}";
 
     /// <summary>The pass record on the finish budget: a record the budget cut is skipped (the next pass records its own outcome), and a
-    /// cancel of the pass propagates. A pass that moved the copy on (a batch, or the pending ANALYZE advanced or dropped) records on the
-    /// pass's token once the finish budget is spent, so its outcome still clears the failure count. A Refused or NotDue outcome returned
-    /// before the batches never starts the finish budget, so its record runs on the pass's token too.</summary>
+    /// cancel of the pass propagates. A pass that moved the copy on (a batch, or the pending ANALYZE advanced or skipped a chunk) records
+    /// on a short timeout of its own (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) once the finish budget is spent, so its outcome
+    /// still clears the failure count. A Refused or NotDue outcome returned
+    /// before the batches never starts the finish budget, so its record runs on the pass's token.</summary>
     private static async Task RecordFinishedPassAsync(
         NpgsqlConnection connection, ILogger? logger, QueryStoreDailyCopyOutcome outcome, string? cause, bool progressed,
         CancellationTokenSource finish, CancellationToken pass)
     {
         try
         {
-            var recordOn = progressed && finish.IsCancellationRequested ? pass : finish.Token;
-            await RecordQueryStoreDailyCopyPassAsync(connection, logger, outcome, cause, recordOn);
+            if (progressed && finish.IsCancellationRequested)
+            {
+                using var shortWait = AfterCutTimeout(pass);
+                await RecordQueryStoreDailyCopyPassAsync(connection, logger, outcome, cause, shortWait.Token);
+                return;
+            }
+
+            await RecordQueryStoreDailyCopyPassAsync(connection, logger, outcome, cause, finish.Token);
         }
         catch (OperationCanceledException) when (finish.IsCancellationRequested && !pass.IsCancellationRequested)
         {
@@ -590,12 +620,10 @@ LIMIT 1";
             ? await ScalarAsync(connection, MaterializationOldestBucketIsSql(mat, at), cancellationToken) is true
             : await ReadMaterializationOldestBucketAsync(connection, mat, cancellationToken) is null;
 
-    /// <summary>Is the done copy's last heal check still current: the same materialization, the same oldest bucket, the same UTC day?</summary>
-    internal static bool QueryStoreDailyCopyHealIsCurrent(QueryStoreDailyCopyMarker marker, string materialization, DateTime? floor, DateTime utcNow)
-        => marker.IsDone
-            && string.Equals(marker.HealedMaterialization, materialization, StringComparison.Ordinal)
-            && marker.HealedFloor == floor
-            && marker.HealedDay == utcNow.Date;
+    /// <summary>Did the done copy's last heal check compare the materialization <paramref name="materialization"/>? The done gate checks
+    /// the marker's state and day before it and the stamped oldest bucket after it.</summary>
+    internal static bool QueryStoreDailyCopyHealIsCurrent(QueryStoreDailyCopyMarker marker, string materialization)
+        => string.Equals(marker.HealedMaterialization, materialization, StringComparison.Ordinal);
 
     private static DateTime CeilDay(DateTime at) => at == at.Date ? at : at.Date.AddDays(1);
 
@@ -604,8 +632,6 @@ LIMIT 1";
         Func<bool>? capSpent, Action<int>? afterBatch, CancellationTokenSource finish, TimeSpan finishSpan, CancellationToken cancellationToken,
         CancellationToken pass)
     {
-        /* Where the pass before left the pending ANALYZE (null when none was pending as this pass began). */
-        var pendingAtStart = marker?.AnalyzeFrom;
         if (await ResolveMaterializationAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is not { } mat)
         {
             return (QueryStoreDailyCopyOutcome.Refused, "the corrected daily has no materialization hypertable", false);
@@ -747,7 +773,13 @@ LIMIT 1";
                 {
                     /* Zero batches (legacy daily empty, or wholly at or above F) and the last batch both end here: the copy is whole. The
                        chunks of [Low, F) are analyzed after the batches and stay pending in the marker until that ANALYZE has finished. */
-                    marker = marker with { State = QueryStoreDailyCopyMarker.Done, AnalyzeFrom = marker.Low < marker.Floor ? marker.Low : null };
+                    marker = marker with
+                    {
+                        State = QueryStoreDailyCopyMarker.Done,
+                        AnalyzeFrom = marker.Low < marker.Floor ? marker.Low : null,
+                        AnalyzeCut = null,
+                        AnalyzeCutMaterialization = null,
+                    };
                     await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
                     logger?.LogInformation(
                         "Query Store corrected daily copy (#10227) is whole below {Floor:yyyy-MM-dd}: the corrected daily now reaches as far back as the legacy daily.",
@@ -805,33 +837,71 @@ LIMIT 1";
             return (healed ? QueryStoreDailyCopyOutcome.Healed : marker.IsDone ? QueryStoreDailyCopyOutcome.Done : QueryStoreDailyCopyOutcome.Copying, null, progressed);
         }
 
-        var stalled = false;
+        var skippedLast = false;
         if (marker.IsDone && marker.AnalyzeFrom is DateTime pendingFrom)
         {
-            var (left, cutIn) = await AnalyzeQueryStoreDailyCopyRangeAsync(connection, mat, pendingFrom, marker.Floor, finish.Token, pass);
+            var range = await AnalyzeQueryStoreDailyCopyRangeAsync(connection, mat, pendingFrom, marker.Floor, finish.Token, pass);
+            var left = range.Left;
             progressed |= left != pendingFrom;
+            var identity = MaterializationIdentity(mat);
+            var cutStart = range.CutIn is null ? null : range.CutStart;
 
-            /* A pass that starts where the pass before it stopped and is cut inside that same chunk again moves nothing: that chunk's
-               ANALYZE does not fit the finish budget, and keeping it pending would cost every later pass the lock, the whole heal check
-               and the finish budget, with no end. So the pending ANALYZE is dropped (autovacuum keeps the chunk's statistics) and this
-               pass stamps the heal check on the pass's token, so the next pass may take the done shortcut. */
-            stalled = left == pendingFrom && pendingAtStart == pendingFrom && cutIn is not null;
-            if (stalled)
+            /* A chunk whose own ANALYZE was cut on the pass before (the marker's AnalyzeCut, in this materialization) and is cut again on
+               this one does not fit the finish budget, and keeping it pending would cost every later pass the lock, the whole heal check
+               and the finish budget, with no end. So that chunk is skipped (autovacuum keeps its statistics) and the pending range moves
+               to its upper edge: the chunks after it are analyzed on later passes. */
+            var skipped = cutStart is DateTime again && marker.AnalyzeCut == again
+                && string.Equals(marker.AnalyzeCutMaterialization, identity, StringComparison.Ordinal)
+                && range.CutEnd is not null;
+            if (skipped)
             {
-                logger?.LogWarning(
-                    "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it stops trying: autovacuum covers that chunk's statistics, and the copied chunks after it from {From:yyyy-MM-dd} to {Floor:yyyy-MM-dd} are left to it too.",
-                    cutIn, pendingFrom, marker.Floor);
-                left = null;
+                var next = range.CutEnd!.Value;
+                left = next < marker.Floor ? next : null;
+                skippedLast = left is null;
+                cutStart = null;
                 progressed = true;
+                if (left is DateTime rest)
+                {
+                    logger?.LogWarning(
+                        "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it skips that chunk: autovacuum covers its statistics. The copied chunks from {From:yyyy-MM-dd} to {Floor:yyyy-MM-dd} are analyzed on later passes.",
+                        range.CutIn, rest, marker.Floor);
+                }
+                else
+                {
+                    logger?.LogWarning(
+                        "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it skips that chunk: autovacuum covers its statistics. It was the last copied chunk left to analyze.",
+                        range.CutIn);
+                }
             }
 
-            marker = marker with { AnalyzeFrom = left };
-            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), pass);
+            marker = marker with
+            {
+                AnalyzeFrom = left,
+                AnalyzeCut = left is null ? null : cutStart,
+                AnalyzeCutMaterialization = left is null || cutStart is null ? null : identity,
+            };
+
+            using (var shortWait = AfterCutTimeout(pass))
+            {
+                var current = marker;
+                if (!await RunOnFinishBudgetAsync(
+                    () => WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, current.Serialize(), shortWait.Token), shortWait, pass))
+                {
+                    logger?.LogInformation("The Query Store corrected daily copy (#10227) could not write where its ANALYZE of the copied chunks stopped within {Seconds:F0} s: the next pass starts where this one did.",
+                        QueryStoreDailyCopyAfterCutTimeout.TotalSeconds);
+                    return (healed ? QueryStoreDailyCopyOutcome.Healed : QueryStoreDailyCopyOutcome.Done, null, progressed);
+                }
+            }
+
             if (left is not null)
             {
-                logger?.LogInformation(
-                    "The Query Store corrected daily copy (#10227) ran out of its finish budget (or a lock wait) while it analyzed the copied chunks: the chunks from {From:yyyy-MM-dd} to {Floor:yyyy-MM-dd} are analyzed on a later pass.",
-                    left, marker.Floor);
+                if (!skipped)
+                {
+                    logger?.LogInformation(
+                        "The Query Store corrected daily copy (#10227) ran out of its finish budget (or a lock wait) while it analyzed the copied chunks: the chunks from {From:yyyy-MM-dd} to {Floor:yyyy-MM-dd} are analyzed on a later pass.",
+                        left, marker.Floor);
+                }
+
                 return (healed ? QueryStoreDailyCopyOutcome.Healed : QueryStoreDailyCopyOutcome.Done, null, progressed);
             }
         }
@@ -849,11 +919,12 @@ LIMIT 1";
 
         /* What this heal check compared, so the passes after it skip the check until the corrected daily changes or the day turns.
            Only a check that reached the end of its range stamps: a pass stopped by maxBatches or the cap leaves the stamp as it was, so
-           the next pass checks again. The stamp runs on the finish budget, or on the pass's token after a dropped ANALYZE (the budget is
-           spent by then, and that pass's whole point is that the next one skips the check). */
-        if (marker.IsDone && complete && stalled)
+           the next pass checks again. The stamp runs on the finish budget, or on a short timeout of its own after the last pending chunk
+           was skipped (the budget is spent by then, and that pass's point is that the next one skips the check). */
+        if (marker.IsDone && complete && skippedLast)
         {
-            await StampAsync(pass);
+            using var shortWait = AfterCutTimeout(pass);
+            await RunOnFinishBudgetAsync(() => StampAsync(shortWait.Token), shortWait, pass);
         }
         else if (marker.IsDone && complete && !finish.IsCancellationRequested)
         {
@@ -940,7 +1011,16 @@ LIMIT 1";
         }
     }
 
-    /// <summary>Runs <paramref name="work"/> on the finish budget: true when it finished, false when the budget cut it (the work is left
+    /// <summary>A short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) for one write after the finish budget is spent, linked
+    /// to the pass's token, so a shutdown still stops it.</summary>
+    private static CancellationTokenSource AfterCutTimeout(CancellationToken pass)
+    {
+        var shortWait = CancellationTokenSource.CreateLinkedTokenSource(pass);
+        shortWait.CancelAfter(QueryStoreDailyCopyAfterCutTimeout);
+        return shortWait;
+    }
+
+    /// <summary>Runs <paramref name="work"/> on the finish budget (or a short timeout): true when it finished, false when the budget cut it (the work is left
     /// for a later pass). A cancel of the pass propagates.</summary>
     private static async Task<bool> RunOnFinishBudgetAsync(Func<Task> work, CancellationTokenSource finish, CancellationToken pass)
     {
@@ -958,15 +1038,16 @@ LIMIT 1";
     /// <summary>ANALYZE of the materialization's chunks that overlap [<paramref name="from"/>, <paramref name="to"/>), oldest first, on
     /// <paramref name="finish"/>. Left is null when every one is analyzed, or the low edge of the first chunk the budget left (the range
     /// a later pass analyzes). CutIn names the chunk whose own ANALYZE the budget cut or whose lock wait ran out (55P03, a compression
-    /// job holding it), null when the budget ran out between statements. A cancel of <paramref name="pass"/> propagates.</summary>
-    internal static async Task<(DateTime? Left, string? CutIn)> AnalyzeQueryStoreDailyCopyRangeAsync(
+    /// job holding it), null when the budget ran out between statements, and CutStart and CutEnd are that chunk's range. A cancel of
+    /// <paramref name="pass"/> propagates.</summary>
+    internal static async Task<(DateTime? Left, string? CutIn, DateTime? CutStart, DateTime? CutEnd)> AnalyzeQueryStoreDailyCopyRangeAsync(
         NpgsqlConnection connection, (string Schema, string Name) mat, DateTime from, DateTime to, CancellationToken finish, CancellationToken pass)
     {
-        var chunks = new List<(string Name, DateTime Start)>();
+        var chunks = new List<(string Name, DateTime Start, DateTime End)>();
         try
         {
             using (var list = new NpgsqlCommand(
-                "SELECT format('%I.%I', c.chunk_schema, c.chunk_name), c.range_start FROM timescaledb_information.chunks AS c "
+                "SELECT format('%I.%I', c.chunk_schema, c.chunk_name), c.range_start, c.range_end FROM timescaledb_information.chunks AS c "
                 + "WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2 AND c.range_end > $3::timestamp AND c.range_start < $4::timestamp "
                 + "ORDER BY c.range_start",
                 connection) { CommandTimeout = SetupTimeoutSeconds })
@@ -978,15 +1059,15 @@ LIMIT 1";
                 await using var reader = await list.ExecuteReaderAsync(finish);
                 while (await reader.ReadAsync(finish))
                 {
-                    chunks.Add((reader.GetString(0), reader.GetDateTime(1)));
+                    chunks.Add((reader.GetString(0), reader.GetDateTime(1), reader.GetDateTime(2)));
                 }
             }
 
-            foreach (var (name, start) in chunks)
+            foreach (var (name, start, end) in chunks)
             {
                 if (finish.IsCancellationRequested)
                 {
-                    return (start > from ? start : from, null);
+                    return (start > from ? start : from, null, null, null);
                 }
 
                 using var analyze = new NpgsqlCommand($"ANALYZE {name}", connection) { CommandTimeout = SetupTimeoutSeconds };
@@ -996,22 +1077,24 @@ LIMIT 1";
                 }
                 catch (OperationCanceledException) when (!pass.IsCancellationRequested)
                 {
-                    return (start > from ? start : from, name);
+                    return (start > from ? start : from, name, start, end);
                 }
                 catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable && !pass.IsCancellationRequested)
                 {
-                    /* The ANALYZE waited out the copy's lock timeout behind a lock another job holds: the chunks before it are kept as
-                       analyzed, as a budget cut keeps them. */
-                    return (start > from ? start : from, name);
+                    /* The ANALYZE waited out its lock timeout behind a lock another job holds: the chunks before it are kept as analyzed,
+                       as a budget cut keeps them. With the copy's own settings the finish budget normally fires first (it starts before
+                       the chunk list, and the copy's lock timeout is no shorter than it and starts at the ANALYZE), so this is for a
+                       lock_timeout shorter than the finish budget. */
+                    return (start > from ? start : from, name, start, end);
                 }
             }
 
-            return (null, null);
+            return (null, null, null, null);
         }
         catch (OperationCanceledException) when (!pass.IsCancellationRequested)
         {
             /* The chunk list itself was cut: the whole range stays pending. */
-            return (from, null);
+            return (from, null, null, null);
         }
     }
 
