@@ -277,7 +277,7 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
 
             state = new PlanForceState(database, queryId, planId,
                 requested is null ? null : new RequestedPlanState(requested.PlanId, requested.IsForced, requested.FailureCount, requested.FailureReason, requested.QueryPlanHash),
-                forced is null ? null : new ForcedPlanState(forced.PlanId, forced.ForcingType, forced.FailureCount, forced.FailureReason),
+                forced is null ? null : new ForcedPlanState(forced.PlanId, forced.ForcingType, forced.FailureCount, forced.FailureReason, forced.QueryPlanHash),
                 queryHash);
             return RemediationResult.Done(name, true, wrote: false, "Read the Query Store state of the query. Nothing was written.");
         }, ct);
@@ -811,12 +811,16 @@ public sealed record RequestedPlanState(
     [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason,
     [property: JsonPropertyName("query_plan_hash")] string? QueryPlanHash = null);
 
-/// <summary>The plan of the query that is forced now. <c>forcing_type</c> is MANUAL or AUTO on SQL Server 2022 and later, else "unknown".</summary>
+/// <summary>
+/// The plan of the query that is forced now. <c>forcing_type</c> is MANUAL or AUTO on SQL Server 2022 and later, else "unknown". <see cref="QueryPlanHash"/> is
+/// that plan's <c>query_plan_hash</c> as <c>0x</c> text, so the undo of a force that replaced it can tell whether the plan_id still names the same plan.
+/// </summary>
 public sealed record ForcedPlanState(
     [property: JsonPropertyName("plan_id")] long PlanId,
     [property: JsonPropertyName("forcing_type")] string ForcingType,
     [property: JsonPropertyName("force_failure_count")] long? ForceFailureCount,
-    [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason);
+    [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason,
+    [property: JsonPropertyName("query_plan_hash")] string? QueryPlanHash = null);
 
 /// <summary>
 /// The server's own Query Store state for one query (#5632, step 7), the before and after image a force or an unforce journals. A null

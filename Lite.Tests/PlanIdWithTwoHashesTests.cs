@@ -163,6 +163,45 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
         Assert.Equal(20d, candidate.RegressionFactor, 3);
     }
 
+    /// <summary>
+    /// Two hash groups that tie break on the hash, as both evidence reads and Darling's fact read do: query 3's two cheapest groups both cost 20,000 us a call, and the lower hash
+    /// (0xC31) is the best; query 4's two newest groups share one last execution, and the higher hash (0xR42) is the latest.
+    /// </summary>
+    [Fact]
+    public async Task ThePlanRegressionCostRead_BreaksATieBetweenTwoHashGroupsOnTheHash()
+    {
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            connection.Open();
+            foreach (var sql in new[]
+            {
+                Row(plan: 32, hash: "0xC32", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 100, cpu: 20_000, query: 3),
+                Row(plan: 31, hash: "0xC31", interval: 2, collected: Old.AddHours(2).AddMinutes(1), lastExec: Old.AddHours(2), executions: 100, cpu: 20_000, query: 3),
+                Row(plan: 33, hash: "0xL3", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 100, cpu: 400_000, query: 3),
+                Row(plan: 43, hash: "0xB4", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 100, cpu: 20_000, query: 4),
+                Row(plan: 41, hash: "0xR41", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 100, cpu: 380_000, query: 4),
+                Row(plan: 42, hash: "0xR42", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 100, cpu: 400_000, query: 4),
+            })
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        var candidates = await ReadCostAsync(Context(), TestContext.Current.CancellationToken);
+
+        var tiedBest = Assert.Single(candidates, c => c.QueryId == 3L);
+        Assert.Equal("0xC31", tiedBest.BestHash);
+        Assert.Equal(31L, tiedBest.BestPlanId!.Value);
+        Assert.Equal("0xL3", tiedBest.LatestHash);
+        var tiedLatest = Assert.Single(candidates, c => c.QueryId == 4L);
+        Assert.Equal("0xR42", tiedLatest.LatestHash);
+        Assert.Equal(42L, tiedLatest.LatestPlanId!.Value);
+        Assert.Equal("0xB4", tiedLatest.BestHash);
+    }
+
     private async Task<List<DuckDbFactCollector.PlanRegressionCandidate>> ReadCostAsync(AnalysisContext context, System.Threading.CancellationToken token)
     {
         var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), token);

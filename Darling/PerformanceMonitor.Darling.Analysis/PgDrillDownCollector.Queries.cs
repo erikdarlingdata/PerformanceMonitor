@@ -945,10 +945,10 @@ plan_dedup AS
     -- Per REPLICA as well as per query: a regression means this replica's current plan is worse than the
     -- best plan this replica has run, never a cross-replica comparison of two different workloads.
     -- DISTINCT ON groups NULL replica_role rows together (it is a grouping, not an equality test), so
-    -- non-AG servers behave exactly as before.
+    -- non-AG servers behave exactly as before. A plan with no time is the oldest (NULLS LAST), as in the fact read.
     SELECT DISTINCT ON (database_name, query_id, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, replica_role, last_exec DESC
+    ORDER BY database_name, query_id, replica_role, last_exec DESC NULLS LAST
 ),
 cheapest AS
 (
@@ -1264,10 +1264,10 @@ plan_dedup AS
     /// text looked up for the five output rows, since the totals carry neither.</summary>
     private const string RegressedQueriesDailyTail = @"latest AS
 (
-    -- As in the shared tail: the most recently executed plan per query and replica.
+    -- As in the shared tail: the most recently executed plan per query and replica, a plan with no time the oldest.
     SELECT DISTINCT ON (database_name, query_id, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, replica_role, last_exec DESC
+    ORDER BY database_name, query_id, replica_role, last_exec DESC NULLS LAST
 ),
 cheapest AS
 (

@@ -960,11 +960,12 @@ WITH plan_agg AS
 ranked AS
 (
     -- Rank WITHIN a replica: a regression means this replica's current plan is worse than the best plan
-    -- this replica has run, never a cross-replica comparison of two different workloads.
+    -- this replica has run, never a cross-replica comparison of two different workloads. A tie breaks on the
+    -- hash, as the evidence read's does, so both apps pick the same plan from the same rows.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC NULLS LAST) AS recency,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC NULLS LAST, query_plan_hash DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY cpu_per_exec ASC, query_plan_hash) AS cheapness
     FROM plan_dedup
 ),
 compared AS

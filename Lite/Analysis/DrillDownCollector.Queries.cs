@@ -845,8 +845,9 @@ SELECT
     t.latest_cpu,
     t.latest_dur,
     t.best_plan_hash,
-    -- #10260: the best hash's own plan_id from plan_pick, 0 when every id of the hash is held by another hash (best_plan_forceable says so).
-    CASE WHEN COALESCE(pk.hash_groups, 0) > 0 THEN COALESCE(pk.plan_id, 0) ELSE t.dedup_best_plan_id END AS best_plan_id,
+    -- #10260: the best hash's own plan_id from plan_pick, 0 when every id of the hash is held by another hash or plan_pick has no group for
+    -- the hash (best_plan_forceable and best_plan_withheld_reason say which), so a plan_id this read did not confirm is never offered.
+    COALESCE(pk.plan_id, 0) AS best_plan_id,
     t.best_cpu,
     t.best_dur,
     t.regression_factor,
@@ -859,8 +860,8 @@ SELECT
     -- #9353: appended, the ranking key, so a read that took the databases one at a time can put their rows in this statement's order.
     t.lost_cpu_us,
     -- #10260: appended, whether the best plan has a force target, why not, and whether its plan_id was chosen from among ids another hash also holds.
-    (COALESCE(pk.hash_groups, 0) = 0 OR pk.plan_id IS NOT NULL) AS best_plan_forceable,
-    CASE WHEN pk.hash_groups > 0 AND pk.plan_id IS NULL THEN 'plan_id_reused' END AS best_plan_withheld_reason,
+    (pk.plan_id IS NOT NULL) AS best_plan_forceable,
+    CASE WHEN pk.plan_id IS NULL THEN CASE WHEN pk.hash_groups > 0 THEN 'plan_id_reused' ELSE 'plan_id_unconfirmed' END END AS best_plan_withheld_reason,
     COALESCE(pk.reused, FALSE) AS best_plan_id_shared
 FROM top_rows AS t
 LEFT JOIN plan_pick AS pk
@@ -932,8 +933,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 best_plan_last_seen = reader.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(reader.GetValue(13)),
                 /* #10260, as Darling's drill-down: whether the best plan has a force target, and when it has none why, appended so the ordinals
                    above are untouched. best_plan_id is 0 when there is none. best_plan_id_shared is true when another plan_id of the best hash
-                   is also the id of a different plan, so the card can say the id it names was picked from among them. */
-                best_plan_forceable = reader.IsDBNull(17) || reader.GetBoolean(17),
+                   is also the id of a different plan, so the card can say the id it names was picked from among them. A NULL is not a force target. */
+                best_plan_forceable = !reader.IsDBNull(17) && reader.GetBoolean(17),
                 best_plan_withheld_reason = reader.IsDBNull(18) ? "" : reader.GetString(18),
                 best_plan_id_shared = !reader.IsDBNull(19) && reader.GetBoolean(19)
             },

@@ -50,4 +50,31 @@ public sealed class ActionProposalPressPlanHashTests
     {
         Assert.Null(ActionProposalPress.NamedPlanHash(Stored(Hash), force: false));
     }
+
+    /// <summary>
+    /// A force call that named no hash stores the live hash when the collected rows carry it, so a press after the plan_id moved to another plan is refused as
+    /// plan_hash_not_expected even when the proposal's own rows have aged out of the store.
+    /// </summary>
+    [Fact]
+    public void ACallThatNamedNoHash_StoresTheLiveHash_WhenTheCollectedRowsCarryIt_AndThePressRefusesAMovedPlan()
+    {
+        const string Moved = "0x1111111111111111";
+        var stored = DarlingMcpPlanForceTools.ProposalPlanHashFor(null, Hash, [Hash.ToLowerInvariant(), null]);
+
+        Assert.Equal(Hash, stored);
+        Assert.Equal(Hash, ActionProposalPress.NamedPlanHash(Stored(stored), force: true));
+        var press = DarlingMcpPlanForceTools.PlanHashRefusal("srv", "db1", 5, 7, [Moved], Moved, stored);
+        Assert.NotNull(press);
+        Assert.Equal(DarlingMcpPlanForceTools.PlanHashNotExpected, press.Value.Reason);
+    }
+
+    /// <summary>The hash the call named is stored as it was. A live hash the collected rows do not carry, or no live hash, stores none, so the press runs as the call did.</summary>
+    [Fact]
+    public void TheNamedHashWins_AndALiveHashTheStoreDoesNotCarryIsNotStored()
+    {
+        Assert.Equal(Hash, DarlingMcpPlanForceTools.ProposalPlanHashFor(Hash, Hash, [Hash]));
+        Assert.Null(DarlingMcpPlanForceTools.ProposalPlanHashFor(null, Hash, [null]));
+        Assert.Null(DarlingMcpPlanForceTools.ProposalPlanHashFor(null, Hash, []));
+        Assert.Null(DarlingMcpPlanForceTools.ProposalPlanHashFor(null, null, [Hash]));
+    }
 }

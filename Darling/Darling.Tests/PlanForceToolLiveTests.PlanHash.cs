@@ -157,4 +157,31 @@ public sealed partial class PlanForceToolLiveTests
             Assert.Equal(planA, await c.Sql.ForcedPlanAsync(query, c.Ct));
         }, approval: "required");
     }
+
+    /// <summary>
+    /// A proposal of a force that names no hash, for a plan_id the store collected under the server's hash, stores that live hash as its expected_plan_hash, so the press checks
+    /// the plan the proposal was for and not only the rows the store still holds then. The binding does not carry it.
+    /// </summary>
+    [Fact]
+    public async Task AProposalOfAForceNamingNoPlan_StoresTheLiveHash_OutsideTheBinding()
+    {
+        await RunAsync(Without.Nothing, async c =>
+        {
+            await SinglePersonAsync(c);
+            var (query, planA, _) = await c.Sql.TwoPlansAsync("pfp6", c.Ct);
+            var live = await c.Sql.PlanHashAsync(planA, c.Ct);
+            Assert.NotNull(live);
+            await SeedCollectedPlanAsync(c, c.Sql.Database, query, planA, queryPlanHash: live);
+
+            var proposalId = ProposalIdOf(await CallForceAsync(c, force: true, query, planA, dryRun: false));
+            var id = proposalId.ToString();
+            Assert.Equal(live, await PgScalarAsync(c.Connection, $"SELECT target->>'expected_plan_hash' FROM config.agent_action_proposals WHERE proposal_id = '{id}'::uuid", c.Ct),
+                StringComparer.OrdinalIgnoreCase);
+            Assert.Equal("false", await PgScalarAsync(c.Connection, $"SELECT (binding ? 'expected_plan_hash')::text FROM config.agent_action_proposals WHERE proposal_id = '{id}'::uuid", c.Ct));
+
+            var confirmed = await ApproveAsync(c, proposalId);
+            Assert.True("run" == confirmed.Status, confirmed.Code + " " + confirmed.Message);
+            Assert.Equal(planA, await c.Sql.ForcedPlanAsync(query, c.Ct));
+        }, approval: "required");
+    }
 }

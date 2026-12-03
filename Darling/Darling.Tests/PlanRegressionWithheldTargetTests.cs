@@ -231,6 +231,7 @@ public sealed class PlanRegressionWithheldTargetTests
     [Theory]
     [InlineData(FactRemediation.PlanIdReused, "also the plan_id of a different plan of this query")]
     [InlineData(FactRemediation.PlanHashMoved, "the plan map holds another plan hash")]
+    [InlineData(FactRemediation.PlanIdUnconfirmed, "found none of the best plan's own rows")]
     public void AWithheldRow_SaysItsReasonInPlainWords_WithBothHashesAndNoStatement(string reason, string words)
     {
         var finding = PlanRegressionFinding(Row(5, 0, null, reason));

@@ -224,6 +224,44 @@ public sealed class PlanIdWithTwoHashesLiveTests
         Assert.Equal(raw, daily);
     }
 
+    /// <summary>
+    /// Two hash groups that tie break on the hash in all three reads, as both evidence reads and Lite's cost read do: query 800's two cheapest groups both cost 100 us a call,
+    /// and the lower hash (0xC81) is the best; query 810's two newest groups share one last execution, and the higher hash (0xR82) is the latest.
+    /// </summary>
+    [Fact]
+    public async Task TheThreePlanRegressionReads_BreakATieBetweenTwoHashGroupsOnTheHash()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        await SeedDaysAsync(runner,
+        [
+            (1, 800, 8002, "0xC82", 600, 100), (2, 800, 8001, "0xC81", 600, 100), (8, 800, 8003, "0xL8", 40000, 1000),
+            (1, 810, 8103, "0xB81", 600, 100), (8, 810, 8101, "0xR81", 40000, 900), (8, 810, 8102, "0xR82", 40000, 1000),
+        ], ct);
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
+            ct, ("a", WindowStart.AddDays(-2)));
+        foreach (var day in Enumerable.Range(0, 12).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))
+        {
+            await BuildDayAsync(connection, day, ct);
+        }
+
+        var expected = string.Join("\n",
+            "800|1000|100|8003|8001|0xL8|0xC81",
+            "810|1000|100|8102|8103|0xR82|0xB81");
+        Assert.Equal(expected, Summarize(await RawRowsAsync(connection, ct)));
+        Assert.Equal(expected, Summarize(await TableRowsAsync(connection, ct)));
+        Assert.Equal(expected, Summarize(await DailyRowsAsync(connection, ct)));
+    }
+
     /// <summary>One line per row of a fact read: the query, both costs, both plan_ids and both hashes, ordered by query.</summary>
     private static string Summarize(IEnumerable<string> rows) =>
         string.Join("\n", rows.Select(r => r.Split('|'))
@@ -316,6 +354,61 @@ public sealed class PlanIdWithTwoHashesLiveTests
                 "17|1701|True||False|0xB17",
                 "18|1801|True||False|0xB18"),
             third);
+    }
+
+    /// <summary>
+    /// The daily route reads built days from the totals, whose last_exec can be NULL, with no time filter on them (the raw and table routes filter last_execution_time,
+    /// so a NULL never reaches them). A hash group whose only time is NULL is the oldest, as in the fact read: query 21's newest plan is 0xM21 (day 5), not 0xN21 (day 8,
+    /// its daily row's last_exec NULL).
+    /// </summary>
+    [Fact]
+    public async Task TheDailyDrillDown_TakesAHashGroupWithNoTime_AsTheOldest()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        await SeedDaysAsync(runner,
+        [
+            (1, 21, 2101, "0xB21", 600, 100), (5, 21, 2102, "0xM21", 600, 800), (8, 21, 2103, "0xN21", 600, 400),
+        ], ct);
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
+            ct, ("a", WindowStart.AddDays(-2)));
+        foreach (var day in Enumerable.Range(0, 12).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))
+        {
+            await BuildDayAsync(connection, day, ct);
+        }
+
+        Assert.NotEmpty(await BuiltDaysAsync(connection, ct));
+        await ExecAsync(connection, "UPDATE collect.plan_regression_daily SET last_exec = NULL WHERE server_id = @s AND plan_id = 2103 AND query_plan_hash = '0xN21'", ct);
+
+        var context = new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsil-10200-host",
+            TimeRangeStart = TimeRangeStart,
+            TimeRangeEnd = TimeRangeStart.AddHours(4),
+            ServerUtcOffset = TimeSpan.Zero,
+            PlanRegressionOffenders = [new PlanRegressionOffender("qsA", 21)],
+            PlanRegressionReadsIntervalTable = true,
+            PlanRegressionWindowStart = PgFactCollector.PlanRegressionWindowFloor(WindowStart),
+        };
+        var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+
+        await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], context);
+
+        Assert.NotNull(finding.DrillDown);
+        Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var raw), "the drill-down returned no regressed_queries");
+        var row = Assert.Single(JsonSerializer.SerializeToElement(raw).EnumerateArray());
+        Assert.Equal("0xM21", row.GetProperty("latest_plan_hash").GetString());
+        Assert.Equal("0xB21", row.GetProperty("best_plan_hash").GetString());
     }
 
     /// <summary>The drill-down for <paramref name="queries"/> of database qsA on one route, a line per row: the query, best_plan_id, forceable, the reason and shared.</summary>
