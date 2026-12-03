@@ -54,7 +54,7 @@ public sealed class McpInstructionsInvestigationGateTests
     public void ReferenceText_CountsTheToolsTheSettingServesFromTheSet()
     {
         Assert.Contains(
-            $"`{McpInvestigationPolicy.InvestigationsSetting}` the {McpInvestigationPolicy.InvestigationTools.Count} claim and report tools",
+            $"`{McpInvestigationPolicy.InvestigationsSetting}` the {McpInvestigationPolicy.InvestigationTools.Count} claim, report and correction tools",
             McpInstructions.Text, StringComparison.Ordinal);
     }
 }

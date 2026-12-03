@@ -420,11 +420,12 @@ public sealed class McpInvestigationTools
 
     [McpServerTool(Name = "correct_investigation_report"), Description(
         "Adds a dated correction to the report you submitted, after its request has closed. Writes only investigation state. " +
-        "status corrected, invalid, not_found, not_reported, not_yours or corrections_capped. <<GUIDE>> " +
+        "status corrected, invalid, not_found, not_reported, not_yours, claim_not_token or corrections_capped. <<GUIDE>> " +
         "Use it when you find your report was wrong: get_investigation_reports and the next brief show the correction beside the report, " +
         "with its time. Corrections only append: the report itself never changes, and a correction cannot be edited or removed. " +
         "claim_id must be the one you submitted the report under; another agent's report, or a claim_id that is not the report's, answers " +
-        "not_yours. not_reported means the request has no report yet, so submit_investigation_report is the call. text is 1 to 4,000 characters. A report takes at most " +
+        "not_yours. not_reported means the request has no report yet, so submit_investigation_report is the call. Lite has no named agent " +
+        "tokens, so claim_not_token is never answered here. text is 1 to 4,000 characters. A report takes at most " +
         "10 corrections (then corrections_capped).")]
     public static Task<string> CorrectInvestigationReport(
         IInvestigationRequestStore store,
