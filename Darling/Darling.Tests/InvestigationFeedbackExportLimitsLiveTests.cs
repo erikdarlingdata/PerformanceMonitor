@@ -32,7 +32,7 @@ namespace Darling.Tests;
 /// <summary>
 /// The limits of the investigation export (#6236) on a live store: one web export runs at a time and a second answers busy; the
 /// read-admission slot is held for the store read and released before the file is sent; the route is heavy from its first call; no
-/// work file remains after a send, a refusal, a failure or a client that goes away; Ctrl+C on the command line deletes its partial
+/// work file remains after a send, a withheld statement, a failure or a client that goes away; Ctrl+C on the command line deletes its partial
 /// file; and a case a live practice replays is in neither the export nor another case's stored brief while the practice is live.
 /// </summary>
 public sealed class InvestigationFeedbackExportLimitsLiveTests
@@ -123,7 +123,7 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
     }
 
     [Fact]
-    public async Task NoWorkFileRemains_AfterASend_AFailureAClientDisconnect_AndARefusal()
+    public async Task NoWorkFileRemains_AfterASend_AFailureAClientDisconnect_AndAWithheldStatement()
     {
         var folder = NewFolder();
         var gate = new InvestigationExportGate(folder);
@@ -184,21 +184,21 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
                only once that finally has run. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
 
-            /* A case with a credential statement: the check withholds the statement, the download is still served, and no work file
-               remains. */
+            /* A case with a credential statement: the check withholds the statement, the download is served (a 200), and no work file
+               remains. A busy 429 (the gate still held) or a 403 (a seat or a login the export refuses) fails the leg. */
             gate.BeforeSend = null;
             var risky = await InvestigationFeedbackExportLiveTests.CaseAsync(
                 owner, store, InvestigationFeedbackLiveTests.ServerId, InvestigationFeedbackLiveTests.ServerName, "resources", 2, ct,
                 credential: $"CREATE LOGIN exporter WITH PASSWORD = '{Credential}'", dedup: "risky");
             await feedback.RecordAsync(new InvestigationFeedbackSubmission(risky, "wrong", null, null, "note", "dana"), ct);
-            var refused = await Send("GET", "/api/investigation-export", null, null);
-            Assert.DoesNotContain(Credential, Encoding.UTF8.GetString(refused.Raw), StringComparison.Ordinal);
+            var download = await Send("GET", "/api/investigation-export", null, null);
+            Assert.DoesNotContain(Credential, Encoding.UTF8.GetString(download.Raw), StringComparison.Ordinal);
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
-            /* The statement is withheld and the download is served: a 200, not the 429 of a gate still held (the wait before the send shows
-               it was free) and not the 403 of a seat or a login the export refuses. */
-            Assert.Equal(200, refused.Status);
+            /* The statement is withheld, not refused, so the download is served: a 200. The wait before the send shows the gate was
+               free, so the status is not a busy 429, and it is not the 403 of a seat or a login the export refuses. */
+            Assert.Equal(200, download.Status);
         }, gate, null, http => lifetime = http.Features.Get<IHttpRequestLifetimeFeature>());
 
         if (Directory.Exists(folder))
