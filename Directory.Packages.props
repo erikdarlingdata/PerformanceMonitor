@@ -32,7 +32,7 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
     <!-- #8784: parses Query Store statement text for the view usage read (PerformanceMonitor.Analysis). MIT. -->
     <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
-    <!-- #5943: test projects only (see BannedSymbols.txt beside each test csproj). -->
+    <!-- #5943: the test projects (see BannedSymbols.txt beside each test csproj). #10270: the product projects that open PostgreSQL (Darling/BannedSymbols.txt). -->
     <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" />
     <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />

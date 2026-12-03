@@ -18,6 +18,7 @@ using Npgsql;
 using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -334,7 +335,7 @@ SELECT
     /// </summary>
     internal static NpgsqlDataSource OpenWithoutTypeLoading(string connectionString)
     {
-        var builder = new NpgsqlDataSourceBuilder(connectionString);
+        var builder = PostgresTlsChainPolicy.CreateDataSourceBuilder(connectionString);
         builder.ConnectionStringBuilder.Pooling = false;
         builder.ConfigureTypeLoading(typeLoading => typeLoading.EnableTypeLoading(false));
         return builder.Build();

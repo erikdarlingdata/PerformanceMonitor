@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Exporter;
 
@@ -40,7 +41,7 @@ public static class StoreCheck
         builder.Timeout = Math.Min(builder.Timeout, ConnectTimeoutSeconds);
         try
         {
-            await using var connection = new NpgsqlConnection(builder.ConnectionString);
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
             await connection.OpenAsync(ct).ConfigureAwait(false);
             await QueryStoreWindow.AssertCCollationAsync(connection, ct).ConfigureAwait(false);
             return null;

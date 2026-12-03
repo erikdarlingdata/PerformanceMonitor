@@ -1191,7 +1191,7 @@ public static partial class DarlingCliCommands
             return config.Servers;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -1358,7 +1358,7 @@ public static partial class DarlingCliCommands
                 connectionString = DarlingStoreConnection.EnsureStoreSearchPath(connectionString);
             }
 
-            using var proof = new NpgsqlConnection(
+            using var proof = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             return true;
@@ -1517,7 +1517,7 @@ public static partial class DarlingCliCommands
                 NpgsqlDataSource? opened = null;
                 try
                 {
-                    opened = NpgsqlDataSource.Create(
+                    opened = PostgresTlsChainPolicy.CreateDataSource(
                         DarlingStoreConnection.PinSessionTimeZoneUtc(
                             DarlingStoreConnection.WithApplicationName(attemptString, DarlingManagedPostgres.CliApplicationName)));
                     using var probeBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1695,7 +1695,7 @@ public static partial class DarlingCliCommands
             return CheckSettingsExitCode.StoreUnreachable;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -4541,7 +4541,7 @@ public static partial class DarlingCliCommands
         object? returnedPort;
         try
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(cancellationToken);
@@ -6296,7 +6296,7 @@ public static partial class DarlingCliCommands
 
         try
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(budget.Token);
@@ -6450,7 +6450,7 @@ public static partial class DarlingCliCommands
             return 1;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -6974,7 +6974,7 @@ public static partial class DarlingCliCommands
             return 1;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -7963,7 +7963,7 @@ public static partial class DarlingCliCommands
         string? sealNotice = null;
         try
         {
-            await using var dataSource = NpgsqlDataSource.Create(
+            await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             /* #5366: a literal password is sealed with the key the service keeps (DarlingCliSealKey: the key file read
@@ -9065,7 +9065,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             return null;
         }
 
-        return NpgsqlDataSource.Create(
+        return PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
     }
@@ -9996,7 +9996,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
 
         try
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(cancellationToken);
@@ -10149,7 +10149,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
             return 1;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try

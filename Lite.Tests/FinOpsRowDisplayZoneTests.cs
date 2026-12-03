@@ -117,8 +117,8 @@ public sealed class FinOpsRowDisplayZoneTests : IDisposable
     }
 
     /// <summary>
-    /// The tab stamps the selected server's clock the way the PVS trend picks it, before the rows reach the grid, and the row
-    /// words its text through the instant renderer on its own zone and not through the active tab's shared setting.
+    /// The tab stamps the selected server's clock the way the PVS trend picks it, before the rows reach the grid. How the row
+    /// words its text on that clock is run by the row tests above.
     /// </summary>
     [Fact]
     public void TheTab_StampsTheSelectedServersClock_AndTheRowWordsItOnItsOwnZone()
@@ -129,14 +129,6 @@ public sealed class FinOpsRowDisplayZoneTests : IDisposable
         Assert.Contains("dataService.GetServerClockAsync(serverId)", load);
         Assert.Contains("ServerTimeHelper.ClockForServer(collected, openTab)", load);
         Assert.Contains("foreach (var row in data) row.Clock = clock;", load);
-
-        var data = Code(LiteSource("Services", "LocalDataService.FinOps.cs"));
-        var rowSource = data.Substring(data.IndexOf("class ApplicationConnectionRow", StringComparison.Ordinal));
-        rowSource = rowSource.Substring(0, rowSource.IndexOf("class DatabaseSizeRow", StringComparison.Ordinal));
-        Assert.DoesNotContain("FormatServerTime(", rowSource);
-        Assert.Contains("ServerTimeHelper.FormatInstant(FirstSeen, DisplayZoneNow,", rowSource);
-        Assert.Contains("ServerTimeHelper.FormatInstant(LastSeen, DisplayZoneNow,", rowSource);
-        Assert.Contains("Clock ?? ServerTimeHelper.ActiveServerClock", rowSource);
     }
 
     /// <summary>The declaration and body of the method called <paramref name="name"/>, to its matching close brace.</summary>

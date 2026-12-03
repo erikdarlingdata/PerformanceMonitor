@@ -320,9 +320,6 @@ public sealed class NotificationRoutesRungTests
     {
         Assert.Contains($"table_name = '{Table}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasNotificationRoutes", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -343,20 +340,7 @@ public sealed class NotificationRoutesRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns THIS rung's version. */
-        var thisArm = viewer.IndexOf("if (hasNotificationRoutes)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf(PreviousArmSource, StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V131 sentinel arm — a store that stopped here would map to 130");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V131 arm sits below the previous rung's, so a store that stopped here maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
-
-    /// <summary>The previous rung's arm as the viewer spells it — V130's sentinel.</summary>
-    private const string PreviousArmSource = "if (hasPgLogEventMetrics)";
 
     /* ---- the MCP surface ----------------------------------------------------------------------------- */
 

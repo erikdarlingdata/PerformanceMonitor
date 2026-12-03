@@ -139,7 +139,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         public async Task SetSslAsync(bool on, CancellationToken ct)
         {
             var prefer = new NpgsqlConnectionStringBuilder(SuperuserConnectionString) { SslMode = SslMode.Prefer }.ConnectionString;
-            await using (var admin = new NpgsqlConnection(prefer))
+            await using (var admin = PostgresTlsChainPolicy.CreateConnection(prefer))
             {
                 await admin.OpenAsync(ct);
                 await ExecAsync(admin, on ? "ALTER SYSTEM RESET ssl" : "ALTER SYSTEM SET ssl = off", ct);
@@ -148,7 +148,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
 
             for (var i = 0; i < 100; i++)
             {
-                await using var connection = new NpgsqlConnection(prefer);
+                await using var connection = PostgresTlsChainPolicy.CreateConnection(prefer);
                 await connection.OpenAsync(ct);
                 await using var command = new NpgsqlCommand("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", connection);
                 if ((bool)(await command.ExecuteScalarAsync(ct))! == on)
@@ -200,7 +200,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 return;
             }
 
-            await using var fresh = new NpgsqlConnection(target.SuperuserConnectionString);
+            await using var fresh = PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
             await fresh.OpenAsync(CancellationToken.None);
             await cleanup(fresh);
         });
@@ -227,7 +227,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         public async Task<(NpgsqlConnection Connection, int Pid, string BackendId)> OpenVictimAsync(string? role = null, string? password = null, string? application = null)
         {
             var builder = new NpgsqlConnectionStringBuilder(Target.ConnectionString(role ?? Roles.Victim, password ?? VictimPassword)) { ApplicationName = application ?? "pm5632-victim" };
-            var connection = new NpgsqlConnection(builder.ConnectionString);
+            var connection = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
             await connection.OpenAsync(Ct);
             var pid = Convert.ToInt32(await Scalar(connection, "SELECT pg_backend_pid()"), CultureInfo.InvariantCulture);
             await using var read = new NpgsqlCommand(CollectorBackendIdSql, Admin);
@@ -284,7 +284,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         var roles = new Roles();
         await using var scratch = await ScratchPostgres.CreateAsync(Cluster!, ct, emptyStore: true);
         var bodySucceeded = false;
-        await using var admin = new NpgsqlConnection(target.SuperuserConnectionString);
+        await using var admin = PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
         await admin.OpenAsync(ct);
         try
         {
@@ -296,7 +296,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await ExecAsync(admin, $"GRANT pg_read_all_stats TO \"{roles.Remediation}\"", ct);
             Environment.SetEnvironmentVariable(roles.EnvName, roles.Secret);
 
-            await using var store = new NpgsqlConnection(scratch.ConnectionString);
+            await using var store = PostgresTlsChainPolicy.CreateConnection(scratch.ConnectionString);
             await store.OpenAsync(ct);
             await PgMigrations.MigrateAsync(store, ct);
             await ExecAsync(store,
@@ -310,7 +310,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await ExecAsync(store, "INSERT INTO config.config_server_actions (server_id, action, enabled, set_by) VALUES (7, 'kill_session', true, 'test')", ct);
 
             var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
-            await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+            await using var source = PostgresTlsChainPolicy.CreateDataSource(builder.ConnectionString);
             var requests = new InvestigationRequestStore(source, 30);
             var alert = new InvestigationAlert(1, 7, "pg-7", "blocking", "Blocking", DateTime.UtcNow, Array.Empty<string>(), null, 20, 100,
                 LeaseMinutes: 15, ExpiryMinutes: 240) { AutonomyLevel = 3 };
@@ -1041,7 +1041,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             try
             {
                 string collected;
-                await using (var seen = new NpgsqlConnection(c.Target.ConnectionString(monitor, VictimPassword)))
+                await using (var seen = PostgresTlsChainPolicy.CreateConnection(c.Target.ConnectionString(monitor, VictimPassword)))
                 {
                     await seen.OpenAsync(c.Ct);
                     await using var read = new NpgsqlCommand(CollectorBackendIdSql, seen);
@@ -1143,7 +1143,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             try
             {
                 /* A database owner who is not a superuser can do all of this. */
-                await using (var asOwner = new NpgsqlConnection(c.Target.ConnectionString(owner, VictimPassword)))
+                await using (var asOwner = PostgresTlsChainPolicy.CreateConnection(c.Target.ConnectionString(owner, VictimPassword)))
                 {
                     await asOwner.OpenAsync(c.Ct);
                     await ExecAsync(asOwner, PlantSql, c.Ct);
@@ -1151,7 +1151,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 }
 
                 /* The plant works: a session that takes the database's setting runs it, and its pid filter matches every row. */
-                await using (var plain = new NpgsqlConnection(c.Target.ConnectionString(c.Roles.Victim, VictimPassword)))
+                await using (var plain = PostgresTlsChainPolicy.CreateConnection(c.Target.ConnectionString(c.Roles.Victim, VictimPassword)))
                 {
                     await plain.OpenAsync(c.Ct);
                     await using var probe = new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE pid = 0", plain);
@@ -1218,7 +1218,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         var bodySucceeded = false;
         try
         {
-            await using (var asOwner = new NpgsqlConnection(c.Target.ConnectionString(owner, VictimPassword)))
+            await using (var asOwner = PostgresTlsChainPolicy.CreateConnection(c.Target.ConnectionString(owner, VictimPassword)))
             {
                 await asOwner.OpenAsync(c.Ct);
                 await ExecAsync(asOwner, PlantSql, c.Ct);
@@ -1261,7 +1261,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 /* The type read compares oids many times, and each comparison records a row, so it runs far past the 30-second budget. */
                 var control = new NpgsqlConnectionStringBuilder(built.ConnectionString) { CommandTimeout = 600, Timeout = 120 };
                 control.Remove("Server Compatibility Mode");
-                await using (var withTypes = new NpgsqlConnection(control.ConnectionString))
+                await using (var withTypes = PostgresTlsChainPolicy.CreateConnection(control.ConnectionString))
                 {
                     await withTypes.OpenAsync(c.Ct);
                 }
@@ -1269,7 +1269,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 Assert.True(await CallsAsync(c) > 0, "the control connection did not run the planted operator, so this test would not notice type loading");
                 await ExecAsync(c.Admin, "TRUNCATE planted.calls", c.Ct);
 
-                await using (var connection = new NpgsqlConnection(built.ConnectionString))
+                await using (var connection = PostgresTlsChainPolicy.CreateConnection(built.ConnectionString))
                 {
                     await connection.OpenAsync(c.Ct);
                     await using var show = new NpgsqlCommand("SHOW search_path", connection);

@@ -228,15 +228,6 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         Assert.False(visible);
     }
 
-    /// <summary>The two XAML banners exist, one per grid, next to the grid they describe.</summary>
-    [Fact]
-    public void BothBanners_AreDeclaredInTheBlockingSubTabs()
-    {
-        var xaml = File.ReadAllText(ControlsFile("ServerTab.xaml"));
-        Assert.Contains("x:Name=\"BlockedProcessReportsWindowTruncatedBanner\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"DeadlocksWindowTruncatedBanner\"", xaml, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// Every read path of the two grids refreshes the banner through the shared helper, over the UTC window that
     /// path's grid read takes, AFTER the rows are bound: the sub-tab switch

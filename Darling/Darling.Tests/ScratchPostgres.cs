@@ -157,7 +157,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             {
                 /* CREATE EXTENSION is what tells TimescaleDB's launcher to start a database's scheduler, and a clone never
                    runs it: its scheduler would otherwise not start, so its jobs would never run. */
-                await using var connection = new NpgsqlConnection(Unpooled(clone.ConnectionString));
+                await using var connection = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(Unpooled(clone.ConnectionString));
                 await connection.OpenAsync(cancellationToken);
                 await using var start = new NpgsqlCommand("SELECT _timescaledb_functions.start_background_workers()", connection);
                 /* The call waits on TimescaleDB's launcher, which starts schedulers one at a time. With a parallel suite
@@ -380,7 +380,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         var template = await CreateEmptyAsync(baseConnectionString, plainPostgres: false, TemplateCreator, CancellationToken.None);
         try
         {
-            await using (var connection = new NpgsqlConnection(Unpooled(template.ConnectionString)))
+            await using (var connection = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(Unpooled(template.ConnectionString)))
             {
                 await connection.OpenAsync();
                 await PerformanceMonitor.Darling.Storage.PgMigrations.MigrateAsync(connection);
@@ -519,7 +519,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             };
             var adminBuilder = new NpgsqlConnectionStringBuilder(adminConnectionString) { Pooling = false, Timeout = 5 };
 
-            await using (var scratch = new NpgsqlConnection(scratchBuilder.ConnectionString))
+            await using (var scratch = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(scratchBuilder.ConnectionString))
             {
                 await scratch.OpenAsync(cap.Token);
                 await using var probe = new NpgsqlCommand("SELECT to_regclass('_timescaledb_config.bgw_job') IS NOT NULL", scratch);
@@ -533,7 +533,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                 await unschedule.ExecuteNonQueryAsync(cap.Token);
             }
 
-            await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
+            await using var admin = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(adminBuilder.ConnectionString);
             await admin.OpenAsync(cap.Token);
             /* Two empty polls in a row: a worker the scheduler registered just before the unschedule can still be
                starting up and not yet show in pg_stat_activity on the first look. */
@@ -693,7 +693,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             await reused.DisposeAsync();
         }
 
-        var connection = new NpgsqlConnection(unpooledAdminConnectionString);
+        var connection = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(unpooledAdminConnectionString);
         try
         {
             await connection.OpenAsync(cancellationToken);
@@ -853,7 +853,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         {
             Interlocked.Increment(ref drain.ConnectAttempts);
             var connectionString = ExitDrainConnectionString(db.AdminConnectionString);
-            await using var admin = new NpgsqlConnection(connectionString);
+            await using var admin = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(connectionString);
             try
             {
                 await admin.OpenAsync(stop);

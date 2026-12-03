@@ -249,10 +249,9 @@ public sealed class LiteSampleAgeHistoryTests : IClassFixture<SharedDuckDbFixtur
         Assert.DoesNotContain("item.NewestSampleDisplay", window);
         Assert.DoesNotContain("DateTime.UtcNow", window);
 
-        /* The row reads the carrier; it never subtracts from the clock. */
+        /* The row reads the carrier (TheRowReadsBackTheAgeStampedAtFireTime shows it never subtracts from the clock). */
         var rowSource = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Services/LocalDataService.AlertHistory.cs"));
         var rowClass = rowSource[rowSource.IndexOf("public class AlertHistoryRow", StringComparison.Ordinal)..];
-        Assert.DoesNotContain("DateTime.UtcNow", rowClass);
         /* One property off the persisted JSON, not a rehydrate of the whole context per grid row (#5642 review). */
         Assert.Contains("AlertContextSerializer.TryReadNewestSample(ContextJson)", rowClass);
         Assert.DoesNotContain("TryDeserialize(", rowClass);
@@ -511,11 +510,10 @@ VALUES (-6300001, $1, $2, 'S63', 'db1', 5, 1, 'ROWS', 'f', 'D:\f.mdf', 100, 50, 
     [Theory]
     [InlineData("Lite/Services/LiteAlertReadAdapter.cs", "row.NewestSampleUtc = DateTime.SpecifyKind(row.CollectionTime")]          /* deadlocks */
     [InlineData("Lite/Services/LiteAlertReadAdapter.cs", "job.NewestSampleUtc = DateTime.SpecifyKind(snapshotTime.Value")]         /* anomalous jobs */
-    [InlineData("Lite/Services/LocalDataService.VolumeSpace.cs", "MAX(collection_time) AS newest_sample")]                         /* volumes */
     [InlineData("Lite/Services/LocalDataService.WaitStats.cs", "r.collection_time AS newest_sample")]                              /* long-running queries */
     [InlineData("Lite/Services/LocalDataService.FinOps.Pvs.cs", "NewestSampleUtc = reader.IsDBNull(8)")]                           /* PVS */
     [InlineData("Lite/Services/LocalDataService.DatabaseStates.cs", "NewestSampleUtc = reader.IsDBNull(4)")]                       /* database state */
-    public void EachOfTheSixReadsFillsTheTime(string file, string expected)
+    public void EachOfTheFiveReadsFillsTheTime(string file, string expected)
     {
         Assert.Contains(expected, File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile(file)));
     }

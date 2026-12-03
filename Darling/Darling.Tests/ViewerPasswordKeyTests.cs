@@ -233,22 +233,6 @@ public sealed class ViewerPasswordKeyTests : IDisposable
         Assert.NotEqual(first, second);
     }
 
-    [Theory]
-    [InlineData("AddServerDialog.xaml.cs")]
-    [InlineData("AddMultipleServersDialog.xaml.cs")]
-    [InlineData("ViewerServerMigration.cs")]
-    [InlineData("ViewerDataService.MonitoredServers.cs")]
-    [InlineData("ViewerPasswordKey.cs")]
-    public void TheViewersServerPaths_WriteNoDpapiBlob_AndNoLongerUseTheOldConnectionRule(string file)
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-        Assert.DoesNotContain("ViewerServerSecret.", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("ProtectedData.Protect(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("ConnectionSettingsDiffer", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("ServerConnectionSettings", source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void NoViewerFileUsesTheOldConnectionRule()
     {
