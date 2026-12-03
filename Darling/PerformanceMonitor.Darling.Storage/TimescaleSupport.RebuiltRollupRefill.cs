@@ -238,42 +238,57 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     public static bool RebuiltRollupRefillCutBlamesWidth(TimeSpan ran, TimeSpan budget) => ran >= budget / 4;
 
     /// <summary>Passes in a row a rollup may be deferred on a lock its work could not take (55P03) before the refill warns (#10320),
-    /// once per UTC day: at the hourly pass, six hours. Only a pass that runs one of the rollup's slices ends the run.</summary>
+    /// once per UTC day: at the hourly pass, six hours. Only a pass that runs one of the rollup's slices or deletes its marker ends the
+    /// run.</summary>
     public const int RebuiltRollupRefillLockDeferralsBeforeWarning = 6;
 
     /// <summary>How far back from the rollup's newest bucket the refill's probe samples its calibration (#10320): a fixed window, so the
     /// rows it reads do not grow with what the refill has filled.</summary>
     public static readonly TimeSpan RebuiltRollupRefillSampleWindow = TimeSpan.FromDays(7);
 
-    /// <summary>The refill's probe of one rollup (#10320), planned at the session's own settings: the source's oldest row, the rollup's
-    /// oldest and newest bucket, and the rollup's materialized bytes and approximate row count from the chunk statistics. The newest
-    /// bucket is the end <see cref="RebuiltRollupRefillSampleSql"/> measures its window back from. On a view that reads its
-    /// materialization only, the rollup's min and max are each one ordered read of its bucket index. On a real-time view
-    /// (<c>materialized_only = false</c>) each also aggregates the source above the rollup's watermark, which is the whole source while
-    /// the rebuilt rollup is still empty.</summary>
-    public static string RebuiltRollupRefillProbeSql(string view, string source, string sourceTimeColumn) => $@"
-WITH mat AS (
-    SELECT format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass AS ht
-    FROM timescaledb_information.continuous_aggregates AS c
-    WHERE c.view_schema = 'collect' AND c.view_name = '{view}')
+    /// <summary>The materialization hypertable of the rollup <c>$1</c> names, as a quoted <c>schema.table</c>, or no row when the
+    /// rollup is not a continuous aggregate on this store.</summary>
+    private const string RebuiltRollupRefillMaterializationSql = @"
+SELECT format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)
+FROM timescaledb_information.continuous_aggregates AS c
+WHERE c.view_schema = 'collect' AND c.view_name = $1";
+
+    /// <summary>The refill's probe of one rollup (#10320), planned at the session's own settings: the source's oldest row, the oldest
+    /// and newest bucket the rollup has materialized, and its materialized bytes and approximate row count from the chunk statistics.
+    /// <paramref name="materialization"/> is the rollup's materialization hypertable, and <c>$1</c> names it as text. The min and max
+    /// read that hypertable, never the view: a real-time view (<c>materialized_only = false</c>) answers them from its source above the
+    /// watermark too, so an empty rebuilt rollup would read as holding its whole source. Each is one ordered read of the bucket index.
+    /// The newest bucket is the end <see cref="RebuiltRollupRefillSampleSql"/> measures its window back from.</summary>
+    public static string RebuiltRollupRefillProbeSql(string materialization, string source, string sourceTimeColumn) => $@"
 SELECT
     (SELECT min({sourceTimeColumn}) FROM collect.{source}) AS source_oldest,
-    (SELECT min(bucket) FROM collect.{view}) AS coverage_oldest,
-    (SELECT max(bucket) FROM collect.{view}) AS coverage_newest,
-    (SELECT approximate_row_count(ht) FROM mat) AS materialized_rows,
-    (SELECT hypertable_size(ht) FROM mat) AS materialized_bytes";
+    (SELECT min(bucket) FROM {materialization}) AS coverage_oldest,
+    (SELECT max(bucket) FROM {materialization}) AS coverage_newest,
+    approximate_row_count($1::text::regclass) AS materialized_rows,
+    hypertable_size($1::text::regclass) AS materialized_bytes";
 
-    /// <summary>The probe's calibration sample (#10320): the distinct buckets and the rows of the rollup over
-    /// <see cref="RebuiltRollupRefillSampleWindow"/> back from its newest bucket. The verb's <see cref="RollupBackfill.ProbeSql"/> counts
-    /// every distinct bucket, a scan that grows with every slice the refill adds. The sample reads a fixed window, and
-    /// <see cref="RebuiltRollupRefillCalibrate"/> turns it into bytes per real bucket, so a rollup with holes is not calibrated over the
-    /// buckets it does not hold. <c>$1</c> is the window's start, from the newest bucket <see cref="RebuiltRollupRefillProbeSql"/> read,
-    /// bound as a value, so the planner excludes every chunk below it when it plans. A start computed inside the statement excludes none,
-    /// and a chunk wider than the window is then read whole.</summary>
-    public static string RebuiltRollupRefillSampleSql(string view) => $@"
+    /// <summary>The probe's calibration sample (#10320): the distinct buckets and the rows the rollup's materialization hypertable
+    /// (<paramref name="materialization"/>) holds over <see cref="RebuiltRollupRefillSampleWindow"/> back from its newest bucket. The
+    /// verb's <see cref="RollupBackfill.ProbeSql"/> counts every distinct bucket, a scan that grows with every slice the refill adds. The
+    /// sample reads a fixed window, and <see cref="RebuiltRollupRefillCalibrate"/> turns it into bytes per real bucket, so a rollup with
+    /// holes is not calibrated over the buckets it does not hold. <c>$1</c> is the window's start, from the newest bucket
+    /// <see cref="RebuiltRollupRefillProbeSql"/> read, bound as a value, so the planner excludes every chunk below it when it plans. A
+    /// start computed inside the statement excludes none, and a chunk wider than the window is then read whole.</summary>
+    public static string RebuiltRollupRefillSampleSql(string materialization) => $@"
 SELECT count(DISTINCT bucket) AS sample_buckets, count(*) AS sample_rows
-FROM collect.{view}
+FROM {materialization}
 WHERE bucket > $1";
+
+    /// <summary>True when a compressed chunk of the materialization hypertable <c>$1</c> (as text) reaches above <c>$2</c>, the sample
+    /// window's start: every chunk not wholly below the start (<c>show_chunks</c> with <c>older_than</c>, in the dimension's own type)
+    /// that is compressed.</summary>
+    private const string RebuiltRollupRefillWindowCompressedSql = @"
+SELECT EXISTS (
+    SELECT 1
+    FROM timescaledb_information.chunks AS i
+    WHERE format('%I.%I', i.hypertable_schema, i.hypertable_name) = $1
+      AND i.is_compressed
+      AND format('%I.%I', i.chunk_schema, i.chunk_name)::regclass NOT IN (SELECT show_chunks($1::text::regclass, older_than => $2::timestamp)))";
 
     /// <summary>The calibration the refill hands <see cref="RollupBackfill.Plan"/> (#10320): bytes per bucket the rollup really holds.
     /// The sample's distinct buckets are the divisor, never the span between the oldest and newest bucket, which counts the holes too
@@ -306,12 +321,17 @@ WHERE bucket > $1";
         return new RollupBackfillProbe(sourceOldestUtc, coverageOldestUtc, sampleBuckets, bytes);
     }
 
-    /// <summary>Runs the refill's probe of <paramref name="target"/> (#10320) in one short transaction:
+    /// <summary>Runs the refill's probe of <paramref name="target"/> (#10320) in one short transaction: the rollup's materialization
+    /// hypertable from the catalog (a rollup that is not a continuous aggregate throws, a failure of that rollup's pass),
     /// <see cref="RebuiltRollupRefillProbeSql"/> at the session's own planner settings, then <see cref="RebuiltRollupRefillSampleSql"/>
-    /// with the window's start bound, alone under <c>SET LOCAL enable_seqscan = off</c>, which the commit ends. A rollup chunk wider than
-    /// the window that the start cannot exclude is so read by its bucket index from the start, never whole, at any planner's costing,
-    /// and nothing else in the probe is planned under the setting. An empty rollup binds no start, and the sample counts nothing.
-    /// <paramref name="beforeRead"/> is called with each of the two read statements just before it runs, inside the transaction.</summary>
+    /// with the window's start bound. When no chunk the window reaches is compressed, the sample runs alone under
+    /// <c>SET LOCAL enable_seqscan = off</c>, which the commit ends: a plain rollup chunk wider than the window that the start cannot
+    /// exclude is so read by its bucket index from the start, never whole, at any planner's costing. When a compressed chunk is in the
+    /// window, the sample runs at the session's own setting: the setting would push the compressed chunk's own table to an index scan
+    /// that reads more than its sequential scan, and the compression policy compresses by age, so the plain chunks in such a window
+    /// lie above the compressed one, wholly inside the window, where a sequential scan reads no row the sample does not count. Nothing else in the probe is planned under the setting. An empty rollup
+    /// binds no start, and the sample counts nothing. <paramref name="beforeRead"/> is called with each of the two read statements
+    /// just before it runs, inside the transaction.</summary>
     public static async Task<RollupBackfillProbe> RebuiltRollupRefillProbeAsync(
         NpgsqlConnection connection, RollupBackfillTarget target, CancellationToken cancellationToken,
         Func<NpgsqlCommand, CancellationToken, Task>? beforeRead = null)
@@ -320,13 +340,22 @@ WHERE bucket > $1";
         ArgumentNullException.ThrowIfNull(target);
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        string materialization;
+        using (var resolve = new NpgsqlCommand(RebuiltRollupRefillMaterializationSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds })
+        {
+            resolve.Parameters.AddWithValue(target.View);
+            materialization = await resolve.ExecuteScalarAsync(cancellationToken) as string
+                ?? throw new InvalidOperationException($"collect.{target.View} is not a continuous aggregate on this store.");
+        }
+
         DateTime? sourceOldest, coverageOldest, newest;
         long materializedRows, materializedBytes;
-        using (var probe = new NpgsqlCommand(RebuiltRollupRefillProbeSql(target.View, target.Source, target.SourceTimeColumn), connection, transaction)
+        using (var probe = new NpgsqlCommand(RebuiltRollupRefillProbeSql(materialization, target.Source, target.SourceTimeColumn), connection, transaction)
         {
             CommandTimeout = SetupTimeoutSeconds,
         })
         {
+            probe.Parameters.AddWithValue(materialization);
             if (beforeRead is not null)
             {
                 await beforeRead(probe, cancellationToken);
@@ -339,19 +368,26 @@ WHERE bucket > $1";
             (sourceOldest, coverageOldest, newest, materializedRows, materializedBytes) = (At(0), At(1), At(2), Count(3), Count(4));
         }
 
-        using (var plan = new NpgsqlCommand("SET LOCAL enable_seqscan = off", connection, transaction) { CommandTimeout = SetupTimeoutSeconds })
+        object start = newest is DateTime n ? DateTime.SpecifyKind(n - RebuiltRollupRefillSampleWindow, DateTimeKind.Unspecified) : DBNull.Value;
+        var windowCompressed = false;
+        if (newest is not null)
         {
+            using var compressed = new NpgsqlCommand(RebuiltRollupRefillWindowCompressedSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+            compressed.Parameters.AddWithValue(materialization);
+            compressed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = start });
+            windowCompressed = await compressed.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        if (!windowCompressed)
+        {
+            using var plan = new NpgsqlCommand("SET LOCAL enable_seqscan = off", connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
             await plan.ExecuteNonQueryAsync(cancellationToken);
         }
 
         long sampleBuckets, sampleRows;
-        using (var sample = new NpgsqlCommand(RebuiltRollupRefillSampleSql(target.View), connection, transaction) { CommandTimeout = SetupTimeoutSeconds })
+        using (var sample = new NpgsqlCommand(RebuiltRollupRefillSampleSql(materialization), connection, transaction) { CommandTimeout = SetupTimeoutSeconds })
         {
-            sample.Parameters.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp,
-                Value = newest is DateTime n ? DateTime.SpecifyKind(n - RebuiltRollupRefillSampleWindow, DateTimeKind.Unspecified) : DBNull.Value,
-            });
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = start });
             if (beforeRead is not null)
             {
                 await beforeRead(sample, cancellationToken);
@@ -461,6 +497,7 @@ WHERE bucket > $1";
         foreach (var stale in marked.Where(v => RebuiltRollupRefillTargetFor(v) is null).ToArray())
         {
             await DeleteRebuiltRollupMarkerAsync(connection, stale, cancellationToken);
+            warnings?.LockDeferralsEnded(stale);
             marked.Remove(stale);
         }
 
@@ -606,7 +643,7 @@ WHERE bucket > $1";
                         }
 
                         slicesRun++;
-                        /* A slice ran: the rollup's run of lock deferrals ends. No other path ends it. */
+                        /* A slice ran: the rollup's run of lock deferrals ends. Only a slice and a deleted marker end it. */
                         warnings?.LockDeferralsEnded(target.View);
                         afterSlice?.Invoke(target.View, start, end);
                         width = RebuiltRollupRefillWidthAfterSlice(width, elapsed() - sliceStart, budget, maxWidth);
@@ -637,6 +674,8 @@ WHERE bucket > $1";
                 }
 
                 await DeleteRebuiltRollupMarkerAsync(connection, target.View, cancellationToken);
+                /* The marker is gone, and its run of lock deferrals with it: a later rebuild of the view counts from zero. */
+                warnings?.LockDeferralsEnded(target.View);
                 marked.Remove(target.View);
                 completed++;
                 logger?.LogInformation("Rebuilt rollup refill: {View} holds its source's history again.", target.View);
@@ -644,7 +683,8 @@ WHERE bucket > $1";
             catch (PostgresException ex) when (ex.SqlState == RollupBackfill.ConcurrentRefreshSqlState)
             {
                 /* A lock the rollup's work needs (its probe's reads, or a slice's refresh that its own policy may be running) was not
-                   taken in the time the pass had left: not now, next pass, at the width this pass learned. */
+                   taken before the wait for it ended (the session's lock_timeout, or the slice runner's retries running out of the
+                   pass's budget): not now, next pass, at the width this pass learned. */
                 deferred++;
                 if (width > 0 && width != startWidth)
                 {
@@ -656,7 +696,7 @@ WHERE bucket > $1";
                 {
                     logger?.Log(
                         Daily(target.View, "lock"),
-                        "Rebuilt rollup refill: {View} has been deferred {Passes} passes in a row, each time because the refill could not take a lock it needs in the time the pass had left. The marker stays, and --backfill-rollups refills it without the pass's budget.",
+                        "Rebuilt rollup refill: {View} has been deferred {Passes} passes in a row, each time because the refill could not take a lock it needs before its wait for that lock ended. The marker stays, and --backfill-rollups refills it without the pass's budget.",
                         target.View, inARow);
                 }
                 else
@@ -795,8 +835,9 @@ public sealed class RebuiltRollupRefillWarnings
         }
     }
 
-    /// <summary>A pass ran a slice of <paramref name="view"/>: its run of lock deferrals starts again. A cancel, a disk refusal, unknown
-    /// free space, a refused plan or a failure leaves the run as it is.</summary>
+    /// <summary>A pass ran a slice of <paramref name="view"/> or deleted its marker: its run of lock deferrals starts again, so a later
+    /// rebuild of the view counts from zero. A cancel, a disk refusal, unknown free space, a refused plan or a failure leaves the run
+    /// as it is.</summary>
     public void LockDeferralsEnded(string view)
     {
         lock (_lockDeferrals)
