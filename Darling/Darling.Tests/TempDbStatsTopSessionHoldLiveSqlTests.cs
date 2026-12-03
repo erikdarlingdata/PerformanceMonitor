@@ -68,17 +68,35 @@ BEGIN
 END;
 SELECT @@SPID;";
 
-    /* The user-object net is the product's own expression (TempDbStatsCollector.UserObjectsNetWithDeferred, with its
-       clamp at zero, #10370), so these figures follow the collector rather than a copy of it. */
+    /* The user-object and internal-object nets are the product's own expressions (TempDbStatsCollector.UserObjectsNetWithDeferred
+       and InternalObjectsNet, each clamped at zero, #10370), and the held total is clamped at zero over user + internal + task
+       as QuerySnapshotsCollector does, so these figures follow the collectors rather than a copy of them. */
     private const string SessionFiguresSql = $@"
 SELECT
-    held_mb = CONVERT(decimal(18,2),
-        (
-            {TempDbStatsCollector.UserObjectsNetWithDeferred}
-            + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
-            + ISNULL((SELECT SUM((tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count) + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)) FROM sys.dm_db_task_space_usage AS tsu WHERE tsu.session_id = ssu.session_id), 0)
-        ) * 8 / 1024.0),
+    held_mb = CONVERT(decimal(18,2), CASE WHEN p.pages < 0 THEN 0 ELSE p.pages END * 8 / 1024.0),
     lifetime_mb = CONVERT(decimal(18,2), (ssu.user_objects_alloc_page_count + ssu.internal_objects_alloc_page_count) * 8 / 1024.0)
+FROM sys.dm_db_session_space_usage AS ssu
+CROSS APPLY
+(
+    SELECT
+        task_pages = ISNULL((SELECT SUM((tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count) + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)) FROM sys.dm_db_task_space_usage AS tsu WHERE tsu.session_id = ssu.session_id), 0)
+) AS t
+CROSS APPLY
+(
+    SELECT
+        pages =
+            {TempDbStatsCollector.UserObjectsNetWithDeferred}
+            + {TempDbStatsCollector.InternalObjectsNet}
+            + t.task_pages
+) AS p
+WHERE ssu.session_id = @session_id;";
+
+    /* The pieces of the held figure the failure message names, so a later failure shows which counter moved. */
+    private const string SessionInternalAndTaskPagesSql = @"
+SELECT
+    ssu.internal_objects_alloc_page_count,
+    ssu.internal_objects_dealloc_page_count,
+    task_pages = ISNULL((SELECT SUM((tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count) + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)) FROM sys.dm_db_task_space_usage AS tsu WHERE tsu.session_id = ssu.session_id), 0)
 FROM sys.dm_db_session_space_usage AS ssu
 WHERE ssu.session_id = @session_id;";
 
@@ -93,7 +111,7 @@ FROM
             ssu.session_id,
             page_count =
                 {TempDbStatsCollector.UserObjectsNetWithDeferred}
-                + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
+                + {TempDbStatsCollector.InternalObjectsNet}
         FROM sys.dm_db_session_space_usage AS ssu
 
         UNION ALL
@@ -377,13 +395,14 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", dropper) 
     /// negative amount. Measured: on Windows the deferred count carries one IAM page per tempdb data file the table
     /// spans, so the net alloc - dealloc - deferred reads a few pages low per drop. On Linux the dealloc count is also
     /// credited a timing-dependent share of the deferred pages, which the deferred count has too, so the unclamped net
-    /// goes far below zero (-538 MB on this test's first nightly run). No formula over these counters tells the
-    /// credited share from the immediate frees, so no figure is exact there and the rule that holds everywhere is a
+    /// goes far below zero (about -538 MB after 50 drops of 16 MB, SQL Server 2022 on Linux). The session's internal-object
+    /// dealloc also runs past its alloc there (about 2 pages per drop), so that net is clamped at zero too. No formula over
+    /// these counters tells the credited share from the immediate frees, so no figure is exact there and the rule that holds everywhere is a
     /// bound: the pages kept are at least max(0, alloc - dealloc - deferred) and at most alloc - dealloc. One session
     /// drops a 16 MB temp table fifty times, waits for the deferred drops to finish, then keeps a 4 MB temp table. The
-    /// session-counter figure (the collector's own user-object expression), <see cref="TempDbStatsCollector"/> and
+    /// session-counter figure (the collectors' own clamped net expressions), <see cref="TempDbStatsCollector"/> and
     /// <see cref="QuerySnapshotsCollector"/> must each read at least 0 and at most the kept 4 MB plus 0.25 MB. The
-    /// pre-#10349 alloc - dealloc reads about 263 MB here on the nightly leg, and the unclamped net reads below zero.
+    /// pre-#10349 alloc - dealloc reads about 263 MB here on SQL Server 2022 on Linux, and the unclamped net reads below zero.
     /// </summary>
     [Fact]
     public async Task RepeatedDeferredDrops_DoNotBuildUpAnOffset_InTheHeldFigure_OfTempDbStatsOrQuerySnapshots()
@@ -447,22 +466,17 @@ CROSS JOIN sys.all_objects AS b;", session) { CommandTimeout = 120 })
             ct);
 
         var (deferredPages, deallocPages) = await ReadSessionUserDeallocPagesAsync(collector, sessionSpid, ct);
+        var (internalAllocPages, internalDeallocPages, taskPages) = await ReadSessionInternalAndTaskPagesAsync(collector, sessionSpid, ct);
         var (heldMb, lifetimeMb) = await ReadSessionFiguresAsync(collector, sessionSpid, ct);
         Assert.True(
             lifetimeMb >= dropCount * HoldPages * 8m / 1024m * 0.9m,
             $"session {sessionSpid} allocated {lifetimeMb} MB over its life; the {dropCount} fills did not land");
         var upperBoundMb = expectedMb + 0.25m;
-        Assert.True(
-            heldMb >= 0m && heldMb <= upperBoundMb,
-            $"session {sessionSpid} keeps {expectedMb} MB after {dropCount} deferred drops of 16 MB, and its session counters read {heldMb} MB, outside 0 to {upperBoundMb} MB (deferred_dealloc={deferredPages} pages, dealloc={deallocPages} pages)");
 
         /* A session whose clamped hold is 0 is not a consumer (the collector keeps only sessions above zero), so the
            collector may then name no session (session 0, 0.00 MB) or another one. Nothing else in this class uses
            tempdb, so whichever session it names, its figure is bounded the same way: 0 to the kept MB plus 0.25. */
         var tempDbRow = await RunCollectorAsync(collector, ct);
-        Assert.True(
-            tempDbRow.TopSessionMb >= 0m && tempDbRow.TopSessionMb <= upperBoundMb,
-            $"TempDbStatsCollector names session {tempDbRow.TopSessionId} at {tempDbRow.TopSessionMb} MB; session {sessionSpid} keeps {expectedMb} MB after {dropCount} deferred drops of 16 MB, so the figure must be 0 to {upperBoundMb} MB");
 
         /* Hold an applock so the session sits in an active request for QuerySnapshotsCollector without any fixed sleep. */
         await AcquireSessionAppLockAsync(locker, lockResource, ct);
@@ -487,9 +501,17 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", session) 
             var snapshotRows = await RunQuerySnapshotsCollectorAsync(collector, ct);
             var snapshot = Assert.Single(snapshotRows, r => r.SessionId == sessionSpid);
             var snapshotMb = snapshot.TempdbCurrentMb ?? 0d;
+
+            /* All three figures are read before any assert, so one failure reports every reading. */
+            var heldInRange = heldMb >= 0m && heldMb <= upperBoundMb;
+            var tempDbInRange = tempDbRow.TopSessionMb >= 0m && tempDbRow.TopSessionMb <= upperBoundMb;
+            var snapshotInRange = snapshotMb >= 0d && snapshotMb <= (double)upperBoundMb;
             Assert.True(
-                snapshotMb >= 0d && snapshotMb <= (double)upperBoundMb,
-                $"QuerySnapshotsCollector reported tempdb_current_mb={snapshot.TempdbCurrentMb} MB for session {sessionSpid}, which keeps {expectedMb} MB after {dropCount} deferred drops of 16 MB, outside 0 to {upperBoundMb} MB");
+                heldInRange && tempDbInRange && snapshotInRange,
+                $"session {sessionSpid} keeps {expectedMb} MB after {dropCount} deferred drops of 16 MB, so each figure must read 0 to {upperBoundMb} MB. "
+                + $"Session counters read {heldMb} MB (user deferred_dealloc={deferredPages} pages, user dealloc={deallocPages} pages, internal alloc={internalAllocPages} pages, internal dealloc={internalDeallocPages} pages, task net={taskPages} pages). "
+                + $"TempDbStatsCollector names session {tempDbRow.TopSessionId} at {tempDbRow.TopSessionMb} MB. "
+                + $"QuerySnapshotsCollector reported tempdb_current_mb={snapshot.TempdbCurrentMb} MB for the session.");
 
             await ReleaseSessionAppLockAsync(locker, lockResource, ct);
             await blockedRequest;
@@ -938,6 +960,15 @@ AND   st.session_id = @spid;", connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct), $"session {sessionId} has no row in sys.dm_db_session_space_usage");
         return (reader.GetDecimal(0), reader.GetDecimal(1));
+    }
+
+    private static async Task<(long InternalAllocPages, long InternalDeallocPages, long TaskPages)> ReadSessionInternalAndTaskPagesAsync(SqlConnection connection, int sessionId, CancellationToken ct)
+    {
+        await using var command = new SqlCommand(SessionInternalAndTaskPagesSql, connection);
+        command.Parameters.AddWithValue("@session_id", (short)sessionId);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct), $"session {sessionId} has no row in sys.dm_db_session_space_usage");
+        return (reader.GetInt64(0), reader.GetInt64(1), Convert.ToInt64(reader.GetValue(2)));
     }
 
     private static async Task<long> ReadSessionsHoldingPagesAsync(SqlConnection connection, CancellationToken ct)

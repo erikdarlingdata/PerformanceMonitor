@@ -151,17 +151,25 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
        - Linux (2019, 2022, 2025 images): user_objects_dealloc_page_count is credited a timing-dependent share of the
          deferred pages as well (97% of them in a fast loop of 50 drops in one batch, 3% when each drop has its own
          batch), and the deferred count has them too, so the net subtracts them twice and goes below zero (about
-         -538 MB on the nightly leg after 50 drops of 16 MB, -760 to -775 MB in a local run of its image). No formula over these three counters tells the credited share apart from
+         about -538 MB after 50 drops of 16 MB). No formula over these three counters tells the credited share apart from
          the immediate frees. The bounds that do hold are max(0, alloc - dealloc - deferred) <= pages kept <=
          alloc - dealloc, so the net is clamped at zero: a negative hold is never true. The figure is a lower bound of
          the pages the session keeps, never above them: low by up to the pages the session churned through deferred
-         drops on Linux, and by (data files the table spans x big drops) on Windows. The clamp is on the user-object
-         net alone, so the internal-object and task terms keep their sign. The fallback without the deferred column
-         is the plain alloc - dealloc and is not clamped. */
+         drops on Linux, and by (data files the table spans x big drops) on Windows. Measured on SQL Server 2022 on
+         Linux, the session's internal-object dealloc also runs past its alloc after deferred drops (about 2 pages per
+         16 MB drop), so that net is clamped at zero too (InternalObjectsNet). The task row keeps its sign. The fallback
+         without the deferred column clamps the internal-object net but not the user-object net, which stays the plain
+         alloc - dealloc. */
     internal const string UserObjectsNetWithDeferred = @"CASE
                               WHEN ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count < 0
                               THEN 0
                               ELSE ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count
+                          END";
+
+    internal const string InternalObjectsNet = @"CASE
+                              WHEN ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count < 0
+                              THEN 0
+                              ELSE ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count
                           END";
 
     private const string UserObjectsNetWithoutDeferred = "(ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count)";
@@ -177,7 +185,7 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
                       ssu.session_id,
                       page_count =
                           __USER_OBJECTS_NET__
-                          + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
+                          + __INTERNAL_OBJECTS_NET__
                   FROM sys.dm_db_session_space_usage AS ssu
 
                   UNION ALL
@@ -242,7 +250,9 @@ OPTION(RECOMPILE);
    spans, so the user-object net reads up to that many pages low per big drop. On Linux user_objects_dealloc_page_count
    is credited a timing-dependent share of the deferred pages too, so the net can go below zero. The user-object net
    is therefore clamped at zero (see UserObjectsNetWithDeferred) and reads as a lower bound of what the session keeps,
-   never above it; no formula over these counters is exact on Linux.
+   never above it; no formula over these counters is exact on Linux. The session's internal-object net is clamped at
+   zero too (see InternalObjectsNet): measured on SQL Server 2022 on Linux, internal_objects_dealloc_page_count also
+   runs past internal_objects_alloc_page_count after deferred drops (about 2 pages per 16 MB drop).
    SQL Server DMV limitation: sys.dm_db_task_space_usage has no deferred-dealloc column, so deferred drops inside an
    in-flight batch (including a loop that repeatedly creates and drops > 8 MB temp tables within one task) remain
    counted in task space until the task completes and rolls into sys.dm_db_session_space_usage, even after the
@@ -371,11 +381,11 @@ SELECT /* PerformanceMonitorLite */
     holder_log_bytes_reserved = @holder_log_bytes_reserved;
 ".Replace(
         "__TOP_SESSION_WITH_DEFERRED__",
-        TopSessionQueryTemplate.Replace("__USER_OBJECTS_NET__", UserObjectsNetWithDeferred, StringComparison.Ordinal),
+        TopSessionQueryTemplate.Replace("__USER_OBJECTS_NET__", UserObjectsNetWithDeferred, StringComparison.Ordinal).Replace("__INTERNAL_OBJECTS_NET__", InternalObjectsNet, StringComparison.Ordinal),
         StringComparison.Ordinal)
      .Replace(
         "__TOP_SESSION_WITHOUT_DEFERRED__",
-        TopSessionQueryTemplate.Replace("__USER_OBJECTS_NET__", UserObjectsNetWithoutDeferred, StringComparison.Ordinal),
+        TopSessionQueryTemplate.Replace("__USER_OBJECTS_NET__", UserObjectsNetWithoutDeferred, StringComparison.Ordinal).Replace("__INTERNAL_OBJECTS_NET__", InternalObjectsNet, StringComparison.Ordinal),
         StringComparison.Ordinal)
      .Replace(
         "__LOG_HOLDER_MIN_USED_PERCENT__",
