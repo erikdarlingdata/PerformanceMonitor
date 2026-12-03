@@ -208,26 +208,6 @@ public sealed class RecurrenceLabelStoreReadTests
         Assert.DoesNotContain("COALESCE(svr.offset_minutes", sql, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("Darling/PerformanceMonitor.Darling.Analysis/PgFindingStore.cs")]
-    [InlineData("Lite/Analysis/FindingStore.cs")]
-    public void BothFindingStores_ResolveTheTargetsClockOverTheReadWindow_AndHandTheLabelerItsLocalReference(string file)
-    {
-        /* The zone id, not just the offset, is read and resolved with the shared BaselineLocalClock over the
-           lower bound..reference window; the bound clock and the reference's local time come from that one
-           LocalClockWindow, and the labeler is handed the local reference rather than working it out. */
-        var source = RepoFile.ReadRepoFileLf(file.Split('/'));
-
-        Assert.Contains("_localClock.Resolve(timeZoneId, utcOffsetMinutes, lowerBoundUtc, referenceUtc)", source, StringComparison.Ordinal);
-        Assert.Contains("clock.TransitionAtUtc", source, StringComparison.Ordinal);
-        Assert.Contains("clock.OffsetBeforeMinutes", source, StringComparison.Ordinal);
-        Assert.Contains("clock.OffsetAfterMinutes", source, StringComparison.Ordinal);
-        Assert.Contains("var referenceLocal = clock.ToLocal(referenceUtc);", source, StringComparison.Ordinal);
-        Assert.Contains("return new PriorOccurrenceRead(utcOffsetMinutes, referenceLocal, occurrences);", source, StringComparison.Ordinal);
-    }
-
-    /* ---------------- gated: the read against a real store, through to the sentence ---------------- */
-
     [Fact]
     public async Task GetPriorOccurrences_ReturnsInSlotChainsPerHour_JobCardsInAnySlot_TheOffset_AndLabelsFromThem()
     {

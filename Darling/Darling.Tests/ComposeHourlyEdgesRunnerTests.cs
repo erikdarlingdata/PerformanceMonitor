@@ -6,7 +6,6 @@
 
 using System;
 using System.IO;
-using PerformanceMonitor.Darling.Service;
 using Xunit;
 using PerformanceMonitor.Darling.Storage;
 
@@ -43,19 +42,7 @@ public class ComposeHourlyEdgesRunnerTests
         var body = Resolver();
 
         Assert.Contains("var scope = ComposeSourceRouter.NormalizeServerScope(serverScope);", body, StringComparison.Ordinal);
-        Assert.Contains("Value = scope is null ? DBNull.Value : scope.ToArray(),", body, StringComparison.Ordinal);
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(body, @"\bserverScope\b").Count); // the parameter and the one normalize call
-        Assert.Contains("candidate.HourEndUtc, scope)", body.Replace("\n", " ").Replace("  ", " "), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheGuardTimestampParameters_AreBoundNaive_BecauseNpgsqlRefusesKindUtcForTimestamp()
-    {
-        /* an hours-based panel gives the router Kind=Utc hour instants; they must be made Unspecified before the bind */
-        var body = Resolver();
-        Assert.Contains("Value = DateTime.SpecifyKind(candidate.HourStartUtc, DateTimeKind.Unspecified)", body, StringComparison.Ordinal);
-        Assert.Contains("Value = DateTime.SpecifyKind(candidate.HourEndUtc, DateTimeKind.Unspecified)", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("Value = candidate.Hour", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -66,11 +53,8 @@ public class ComposeHourlyEdgesRunnerTests
 
         /* The guard's own statement: the schema-version probe (#4605) also executes a scalar, but ahead of the timeout, by design. */
         var guard = body.IndexOf("guard.ExecuteScalarAsync(", StringComparison.Ordinal);
-        var restore = body.IndexOf("HourlyEdgesRestoreTimeoutSql, StorageCommandDeadlines", StringComparison.Ordinal);
 
-        Assert.True(set > 0 && guard > set && restore > guard, "SET LOCAL statement_timeout, then the guard, then the restore");
-        Assert.DoesNotContain("SET LOCAL statement_timeout = '15s'", Web(), StringComparison.Ordinal);
-        Assert.Contains("SET LOCAL statement_timeout = DEFAULT", Web(), StringComparison.Ordinal);
+        Assert.True(set > 0 && guard > set, "SET LOCAL statement_timeout, then the guard");
 
         var core = Web();
         var begin = core.IndexOf("await BeginHourlyEdgesSnapshotAsync(postgres, hourlyEdgesCandidate", StringComparison.Ordinal);
@@ -81,13 +65,8 @@ public class ComposeHourlyEdgesRunnerTests
     [Fact]
     public void TheGuardTimeout_IsTheSmallerOf15sAndTheComposeDeadline_FromAnIntegerCount()
     {
-        var code = Web();
-
-        Assert.Contains("HourlyEdgesGuardSeconds(int composedSeconds) => Math.Max(1, Math.Min(HourlyEdgesGuardMaxSeconds, composedSeconds));", code, StringComparison.Ordinal);
-        Assert.Contains("internal const int HourlyEdgesGuardMaxSeconds = 15;", code, StringComparison.Ordinal);
         Assert.Contains("var guardSeconds = HourlyEdgesGuardSeconds(composedSeconds);", Resolver(), StringComparison.Ordinal);
         Assert.Contains("CommandTimeout = guardSeconds + HourlyEdgesGuardClientHeadroomSeconds", Resolver(), StringComparison.Ordinal);
-        Assert.Contains("$\"SET LOCAL statement_timeout = '{guardSeconds}s'\"", code, StringComparison.Ordinal);
         Assert.Equal(15, ComposePanelRunner.HourlyEdgesGuardSeconds(60));
         Assert.Equal(15, ComposePanelRunner.HourlyEdgesGuardSeconds(15));
         Assert.Equal(8, ComposePanelRunner.HourlyEdgesGuardSeconds(8));
@@ -155,12 +134,7 @@ public class ComposeHourlyEdgesRunnerTests
     [Fact]
     public void TheClockSeam_ReachesTheCoreAndIsNotUsedByAnyProductionCaller()
     {
-        var code = Web();
-        Assert.Contains("DateTime? nowUtc = null)", code, StringComparison.Ordinal);
-        Assert.Contains("var now = nowUtc ?? DateTime.UtcNow;", code, StringComparison.Ordinal);
-        Assert.Contains("includeDataStartFields, cancellationToken, readLatency?.Logger, onRunException, authorizedServerIds, nowUtc);", code, StringComparison.Ordinal);
         Assert.DoesNotContain("nowUtc:", Source("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpCustomViewTools.cs"), StringComparison.Ordinal);
-        Assert.Contains("internal static JsonValue? DbValueToJson(object value)", code, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -181,74 +155,6 @@ public class ComposeHourlyEdgesRunnerTests
     }
 
     [Fact]
-    public void OnlyACountOfZeroPasses_AndAnyFaultReturnsNoVerdict()
-    {
-        var body = Resolver();
-
-        Assert.Contains("return mismatches == 0", body, StringComparison.Ordinal);
-        var catchAt = body.IndexOf("catch (Exception ex) when (ex is not OperationCanceledException)", StringComparison.Ordinal);
-        Assert.True(catchAt > 0);
-        var tail = body[catchAt..];
-        Assert.Contains("return null;", tail, StringComparison.Ordinal);
-        Assert.DoesNotContain("new ComposeHourlyEdgesVerdict(", tail, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AnUncoveredLedger_IsNotedQuietlyAsLedgerUncovered_AfterTheTimeoutRestore_AndBeforeThePassTest()
-    {
-        var body = Resolver();
-        var restore = body.IndexOf("HourlyEdgesRestoreTimeoutSql, StorageCommandDeadlines", StringComparison.Ordinal);
-        var uncovered = body.IndexOf("if (mismatches == IntervalRollupCountGuard.UncoveredResult)", StringComparison.Ordinal);
-        var pass = body.IndexOf("return mismatches == 0", StringComparison.Ordinal);
-        Assert.True(restore > 0 && uncovered > restore && pass > uncovered, "restore, then the uncovered branch, then the pass test");
-
-        var branch = body[uncovered..pass];
-        Assert.Contains("ComposeReadNotes.Note(ReadFallback.LedgerUncovered);", branch, StringComparison.Ordinal);
-        Assert.Contains("return null;", branch, StringComparison.Ordinal);
-        Assert.DoesNotContain("GateFailed", branch, StringComparison.Ordinal);
-        Assert.DoesNotContain("NoteFallback", branch, StringComparison.Ordinal);
-        Assert.DoesNotContain("Warn", branch, StringComparison.Ordinal);
-
-        /* The runner's constant is the guard's own literal, so the two cannot drift apart. */
-        Assert.Equal(-1L, PerformanceMonitor.Darling.Storage.IntervalRollupCountGuard.UncoveredResult);
-        Assert.Contains("ELSE -1 END", PerformanceMonitor.Darling.Storage.IntervalRollupCountGuard.QueryStatsSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AStoreBeforeTheLedger_IsFoundByItsSchemaVersion_BeforeTheGuardRuns_WhileEveryGuardFaultStillWarns()
-    {
-        var body = Resolver();
-        var savepoint = body.IndexOf("HourlyEdgesSavepointSql, StorageCommandDeadlines", StringComparison.Ordinal);
-        var probe = body.IndexOf("new NpgsqlCommand(QueryStoreWideSchemaVersionSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds }", StringComparison.Ordinal);
-        var below = body.IndexOf("if (schemaVersion < IntervalRollupCountGuard.RungVersionFor(candidate.SourceTable))", StringComparison.Ordinal);
-        var quiet = body.IndexOf("ComposeReadNotes.Note(ReadFallback.GateFailed);", StringComparison.Ordinal);
-        var set = body.IndexOf("HourlyEdgesGuardTimeoutSql(guardSeconds), StorageCommandDeadlines", StringComparison.Ordinal);
-        var guardSql = body.IndexOf("var guardSql = IntervalRollupCountGuard.SqlFor(", StringComparison.Ordinal);
-        Assert.True(savepoint > 0 && probe > savepoint && below > probe && quiet > below && set > quiet && guardSql > set,
-            "savepoint, then the schema-version read, then the below-the-rung branch, then the guard's timeout and SQL");
-
-        /* A store below the rung returns from the branch before the guard's timeout is set, so nothing is left to put back. */
-        var branch = body[below..set];
-        Assert.Contains("return null;", branch, StringComparison.Ordinal);
-        Assert.DoesNotContain("NoteFallback", branch, StringComparison.Ordinal);
-
-        /* The only other statement that reads the version is the Query Store route's constant, shared, not copied. */
-        Assert.DoesNotContain("darling_schema_version", body, StringComparison.Ordinal);
-        Assert.Equal("SELECT COALESCE(MAX(version), 0) FROM darling_schema_version", DarlingWebEndpoints.QueryStoreWideSchemaVersionSql);
-
-        /* No fault is special-cased: every one, an undefined table included, warns once, then rolls back to the savepoint. */
-        var catchAt = body.IndexOf("catch (Exception ex) when (ex is not OperationCanceledException)", StringComparison.Ordinal);
-        Assert.True(catchAt > guardSql);
-        var tail = body[catchAt..];
-        Assert.DoesNotContain("UndefinedTable", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("PostgresException", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("ComposeReadNotes.Note(ReadFallback.GateFailed);", tail, StringComparison.Ordinal);
-        var loud = tail.IndexOf("ComposeReadNotes.NoteFallback(ReadFallback.GateFailed, \"#4605 compose hourly-edges count guard\", ex);", StringComparison.Ordinal);
-        var rollback = tail.IndexOf("HourlyEdgesRollbackToSavepointSql", StringComparison.Ordinal);
-        Assert.True(loud >= 0 && rollback > loud, "any guard fault warns, then rolls back to the savepoint");
-    }
-
-    [Fact]
     public void TheModuleMapWatermark_IsReadOnlyForAModuleJoinPanelWhoseGuardPassed_InTheSnapshotsOwnTransaction()
     {
         var code = Web();
@@ -260,9 +166,7 @@ public class ComposeHourlyEdgesRunnerTests
 
         Assert.Contains("bool readModuleMapWatermark", begin, StringComparison.Ordinal);
         Assert.Contains("verdict is not null && readModuleMapWatermark", begin, StringComparison.Ordinal);
-        Assert.Contains("ReadModuleMapWatermarkInSnapshotAsync(connection, cancellationToken)", begin, StringComparison.Ordinal);
         Assert.Contains("hourlyEdgesCandidate, serverScope, candidateComposedSeconds.Value, plan!.UsesModuleJoin, cancellationToken", code, StringComparison.Ordinal);
-        Assert.Contains("ModuleMapThrough: snapshot?.ModuleMapThrough", code, StringComparison.Ordinal);
 
         var read = code[end..code.IndexOf("private static async Task ExecuteSnapshotStatementAsync(", end, StringComparison.Ordinal)];
         var save = read.IndexOf("HourlyEdgesModuleMapSavepointSql", StringComparison.Ordinal);

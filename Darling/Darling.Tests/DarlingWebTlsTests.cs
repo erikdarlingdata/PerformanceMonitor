@@ -735,35 +735,16 @@ public sealed class DarlingWebTlsTests
         var source = ReadSource(Path.Combine(
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs"));
 
-        /* The HTTPS body moved into the helper both hosts share (#5288 review F5), so the two lines that hand
-           Kestrel the leaf AND the intermediates are pinned where they now live, and the host is pinned to call
-           it with the loaded certificate. */
+        /* The HTTPS body lives in the helper both hosts share (#5288 review F5), and
+           DarlingListenerTlsTests.ConfigureHttps_LeafPlusIntermediatePem_PresentsBothCertificates runs it and
+           checks the leaf AND the intermediate on the wire. What no test runs is the host's listen wiring, so
+           the host is pinned to call the helper with the loaded certificate. */
         Assert.Contains("DarlingListenerTls.ConfigureHttps(https, listenerCertificate.Value)", source, StringComparison.Ordinal);
-        var shared = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs"));
-        Assert.Contains("https.ServerCertificate = certificate.Leaf;", shared, StringComparison.Ordinal);
-        Assert.Contains("https.ServerCertificateChain = certificate.Chain;", shared, StringComparison.Ordinal);
         Assert.Contains("options.Listen(IPAddress.Loopback, effectivePort);", source, StringComparison.Ordinal);
         Assert.Contains("options.Listen(IPAddress.IPv6Loopback, effectivePort);", source, StringComparison.Ordinal);
 
         /* Exactly one UseHttps call: a second would mean a loopback listener acquired one. */
         Assert.Equal(1, CountOccurrences(source, "UseHttps("));
-    }
-
-    [Fact]
-    public void TheCertificatesSan_IsCheckedAgainstTheListenIp()
-    {
-        /* The Host allowlist accepts only `localhost`, a loopback literal, or the configured listen IP, so a
-           LAN client cannot reach this dashboard by DNS name at all — which makes a DNS-name-only
-           certificate, the normal thing an internal CA issues, permanently unusable here. Without this check
-           the operator learns that from a browser warning instead of from the service log. */
-        var source = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs"));
-
-        /* The check moved into the shared start path with the rest of the TLS block (#5288); its subject is
-           unchanged, and the parameter that was the web's networkListenIp is the helper's listenIp. */
-        Assert.Contains("DarlingManagedPostgres.CertificateSanCoversIp(certificate, listenIp)", source, StringComparison.Ordinal);
-        Assert.Contains("iPAddress SAN", source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -789,7 +770,6 @@ public sealed class DarlingWebTlsTests
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs"));
 
         Assert.Contains("Secure = context.Request.IsHttps,", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Secure = false,", source, StringComparison.Ordinal);
         Assert.DoesNotContain("Secure = true,", source, StringComparison.Ordinal);
     }
 

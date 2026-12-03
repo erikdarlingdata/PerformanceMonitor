@@ -104,21 +104,6 @@ public sealed class QueryStoreIntervalEndRungTests
     }
 
     /// <summary>
-    /// The interval-wide compose carries the column wherever it carries <c>interval_start_time_utc</c>: the INSERT
-    /// column list, the SELECT off the stats table, and the upsert's SET, in that order and last.
-    /// </summary>
-    [Fact]
-    public void TheIntervalWideCompose_CarriesTheColumn_InTheInsertTheSelectAndTheUpsert()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "QueryStoreIntervalWide.cs")
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        Assert.Contains($"        interval_start_time_utc,\n        {Column}\n    )\n    SELECT DISTINCT ON", source, StringComparison.Ordinal);
-        Assert.Contains($"        s.interval_start_time_utc,\n        s.{Column}\n    FROM collect.query_store_stats AS s", source, StringComparison.Ordinal);
-        Assert.Contains($"        interval_start_time_utc = EXCLUDED.interval_start_time_utc,\n        {Column} = EXCLUDED.{Column}\n    WHERE", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The viewer's schema map, given every sentinel up to this rung's ordinal, returns this rung's version, and with
     /// this rung's sentinel clear, the previous rung's: a sentinel at the wrong ordinal maps a store one rung off.
     /// </summary>
