@@ -823,11 +823,82 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         Assert.True(emptied > 0, "no cell of the dropped hour had its text read from the dropped chunk");
     });
 
+    /// <summary>The chunks of <c>collect.query_stats</c> that hold the raw rows of <paramref name="hour"/> (the table's chunks are one hour long), by the TimescaleDB function that lists or drops them.</summary>
+    private static async Task<long> ChunksOfHourAsync(NpgsqlConnection connection, string function, DateTime hour, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT count(*) FROM {function}('collect.query_stats', older_than => $1::timestamp, newer_than => $2::timestamp)", connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hour.AddHours(1).AddMinutes(1)) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hour.AddMinutes(-1)) });
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>
+    /// An unbuilt hour in a chunk the step has not read yet, on a hypertable. The third whole hour of the window is left unbuilt, so the plan sends it to the raw ranges,
+    /// and its chunk is dropped after the plan, before the step's first raw statement. The step's snapshot is of rows and the drop is a catalog change it does not hide,
+    /// so the step answers as a read made after the drop does: no error, none of that hour's cells, and every other cell as the whole-window read taken after the drop
+    /// has it.
+    /// </summary>
+    [Fact]
+    public Task AnUnbuiltHourInAChunkTheStepHasNotReadYet_IsOmitted_WhenItsChunkIsDroppedAfterTheStepsPlan_OnAHypertable() => RunHypertableAsync(async (connection, pg, a, ct) =>
+    {
+        const int PreviewLength = 200;
+        var end = a.AddMinutes(40);
+        var start = end.AddHours(-6);
+        var unbuiltHour = a.AddHours(-3);
+        await SeedGridAsync(connection, a.AddHours(-6), a.AddMinutes(55), hashes: 24, ct);
+        await LedgerAndBuildAsync(connection, a.AddHours(-6), a.AddHours(1), Hours(a.AddHours(-6), 7).Where(hour => hour != unbuiltHour), ct);
+        var before = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, PreviewLength, bound: false, ct);
+        Assert.Contains(before.Rows, row => row.TimeBucket >= unbuiltHour && row.TimeBucket < unbuiltHour.AddHours(1));
+
+        var drops = 0;
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(AfterPlan: async () =>
+        {
+            drops++;
+            Assert.Equal(1L, await ChunksOfHourAsync(connection, "drop_chunks", unbuiltHour, ct));
+        });
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, PreviewLength, boundTheRead: true, hooks, ct);
+        Assert.Equal(1, drops);
+        Assert.Equal(1, read.Statements);
+        Assert.Equal(4, read.BuiltHours);
+        Assert.Equal(0L, await ChunksOfHourAsync(connection, "show_chunks", unbuiltHour, ct));
+
+        Assert.DoesNotContain(read.Rows, row => row.TimeBucket >= unbuiltHour && row.TimeBucket < unbuiltHour.AddHours(1));
+        var after = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, PreviewLength, bound: false, ct);
+        Assert.True(after.Rows.Count < before.Rows.Count, $"{after.Rows.Count} cells after the drop, {before.Rows.Count} before");
+        Assert.Equal(after.Rows, read.Rows);
+    });
+
+    /// <summary>
+    /// The backends other than <paramref name="connection"/>'s own that hold a granted ACCESS SHARE lock on the raw chunk of <paramref name="hour"/> and sit idle in a
+    /// transaction of this test's database, which is how a step's backend looks while a hook runs: its connection is open in the step's repeatable-read transaction and
+    /// runs no statement.
+    /// </summary>
+    private static async Task<long> ChunkReadersIdleInATransactionAsync(NpgsqlConnection connection, DateTime hour, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(@"
+SELECT count(*)
+FROM pg_locks AS l
+JOIN pg_class AS c ON c.oid = l.relation
+JOIN pg_stat_activity AS s ON s.pid = l.pid
+WHERE l.locktype = 'relation' AND l.mode = 'AccessShareLock' AND l.granted
+  AND l.pid <> pg_backend_pid()
+  AND s.datname = current_database() AND s.state = 'idle in transaction'
+  AND c.oid IN (SELECT chunk::oid FROM show_chunks('collect.query_stats', older_than => $1::timestamp, newer_than => $2::timestamp) AS chunk)", connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hour.AddHours(1).AddMinutes(1)) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hour.AddMinutes(-1)) });
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     /// <summary>
     /// A raw chunk the step has read holds its lock to the end of the step, on a hypertable. The last hour of the window is an edge the step reads raw, so its
     /// statement reads the rows of that hour's chunk, and a drop of that chunk made before the step's whole-text lookup waits on the step's lock and trips the session's
-    /// lock timeout. The chunk is still there for the lookup, and the reply is the whole-window reply taken before the drop. The step holds the lock for as long as the
-    /// hook runs, so the drop trips whatever the length of the timeout, and nothing in the test depends on how long it takes.
+    /// lock timeout. Before the drop, <c>pg_locks</c> shows exactly one backend other than the test's own, idle in its transaction, holding a granted ACCESS SHARE lock
+    /// on that chunk, so the timeout the drop trips is the step's lock and no other. The chunk is still there for the lookup, and the reply is the whole-window reply
+    /// taken before the drop. The step holds the lock for as long as the hook runs, so the drop trips whatever the length of the timeout, and nothing in the test
+    /// depends on how long it takes.
     /// </summary>
     [Fact]
     public Task ARawChunkTheStepHasRead_IsNotDroppedBeforeItsLookup_TheDropTripsTheLockTimeout_OnAHypertable() => RunHypertableAsync(async (connection, pg, a, ct) =>
@@ -844,6 +915,8 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(BeforeLookup: async () =>
         {
             attempts++;
+            Assert.Equal(1L, await ChunksOfHourAsync(connection, "show_chunks", readHour, ct));
+            Assert.Equal(1L, await ChunkReadersIdleInATransactionAsync(connection, readHour, ct));
             await DarlingMcpTestData.ExecAsync(connection, ct, "SET lock_timeout = '1s'");
             await using var drop = new NpgsqlCommand(
                 "SELECT count(*) FROM drop_chunks('collect.query_stats', older_than => $1::timestamp, newer_than => $2::timestamp)", connection);
@@ -884,7 +957,7 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
     /// <summary>
     /// The retention pass on a store whose raw <c>query_stats</c> is a hypertable. The gated raw purge owns those chunks (#4299), so the pass deletes none of the raw rows, marks no
     /// built hour not whole and prunes none of the hourly cells: a built hour answers from its cells, over a raw chunk that is dropped later. The built rows, the cells and the raw
-    /// rows of the hours older than the pass's cutoff are exactly what they were after the pass. On a plain table the same pass marks and prunes
+    /// rows of the hours older than the pass's cutoff are exactly what they were before the pass. On a plain table the same pass marks and prunes
     /// (<see cref="AStep_ReadsOneSnapshot_ARetentionPassCommittedAfterItsPlanIsNotSeen_OnAPlainTable"/> calls the two statements the pass runs there).
     /// </summary>
     [Fact]
@@ -895,7 +968,7 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         await SeedGridAsync(connection, oldest, oldest.AddHours(2).AddMinutes(55), hashes: 24, ct);
         await LedgerAndBuildAsync(connection, oldest, oldest.AddHours(3), Hours(oldest, 3), ct);
 
-        Assert.True((await DarlingRetention.ProbeGatedRawRelationsAsync(pg, NullLogger.Instance, ct)).Contains("query_stats"), "raw query_stats is not a hypertable the gated purge owns");
+        Assert.Contains("query_stats", await TimescaleSupport.ReadRawHypertablesAsync(connection, 60, ct));
         var builtBefore = await FingerprintAsync(connection, "collect.query_heatmap_hourly_built", ct);
         var cellsBefore = await FingerprintAsync(connection, "collect.query_heatmap_hourly", ct);
         var rawBefore = await RowsAsync(connection, "SELECT count(*) FROM collect.query_stats", ct);
