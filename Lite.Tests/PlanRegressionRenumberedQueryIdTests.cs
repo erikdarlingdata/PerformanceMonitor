@@ -23,7 +23,8 @@ namespace PerformanceMonitorLite.Tests;
 /// #10262: Query Store numbers its query ids from 1 again after a clear, a restore or a drop and recreate of a same-named database, so one
 /// query_id can hold the rows of two statements, one per generation, each with its own query_hash. The regressed-queries drill-down compares
 /// the plans of one statement only: the older statement's cheap plan and the newer statement's dear plan are plans of two queries. One
-/// statement with a cheap and a dear plan still regresses, and a NULL query_hash is a statement key of its own.
+/// statement with a cheap and a dear plan still regresses, and a NULL query_hash is a statement key of its own. The PLAN_REGRESSION fact keys
+/// its compare the same way, on the raw rows and on the newest-row table (v90), so the fact and its drill-down agree, as Darling's do.
 /// </summary>
 public sealed class PlanRegressionRenumberedQueryIdTests : IDisposable
 {
@@ -113,6 +114,49 @@ VALUES ({_nextId++}, {Ts(lastExec.AddMinutes(1))}, {ServerId}, 'TestSrv', 'Db1',
         await connection.OpenAsync();
         return (await DrillDownCollector.ReadRegressedQueriesAsync(connection, context, plan, databases: null))
             .Select(r => JsonSerializer.SerializeToElement(r.Item)).ToList();
+    }
+
+    /// <summary>
+    /// The PLAN_REGRESSION facts of the seeded rows. <paramref name="newestTable"/> builds the newest-row table from them first, so the cost read
+    /// takes its rows from that table (the reduced source), else the store stays not ready and the read takes the raw rows.
+    /// </summary>
+    private async Task<List<Fact>> ReadPlanRegressionFactsAsync(bool newestTable)
+    {
+        if (newestTable)
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            connection.Open();
+            Assert.Equal(2L, QueryStoreIntervalNewest.Rebuild(connection));
+        }
+        var facts = new List<Fact>();
+        await new DuckDbFactCollector(_duckDb).CollectPlanRegressionFactsAsync(Context(), facts);
+        return facts.Where(f => f.Key == "PLAN_REGRESSION").ToList();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ThePlanRegressionFact_TwoStatementsUnderOneRenumberedQueryId_TheNewerTwentyTimesAsDear_RaisesNothing_AsTheDrillDown(bool newestTable)
+    {
+        Seed(olderStatement: "0xQOLD", newerStatement: "0xQNEW");
+
+        Assert.Empty(await ReadPlanRegressionFactsAsync(newestTable));
+        Assert.Empty(await ReadDrillDownRowsAsync());
+    }
+
+    [Theory]
+    [InlineData("0xQ1", false)]
+    [InlineData("0xQ1", true)]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    public async Task ThePlanRegressionFact_OneStatementWithACheapAndADearPlan_StillRaises_AsTheDrillDown(string? statement, bool newestTable)
+    {
+        Seed(olderStatement: statement, newerStatement: statement);
+
+        Assert.Single(await ReadPlanRegressionFactsAsync(newestTable));
+        var row = Assert.Single(await ReadDrillDownRowsAsync());
+        Assert.Equal("0xBBB", row.GetProperty("latest_plan_hash").GetString());
     }
 
     [Fact]

@@ -678,7 +678,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 89;
+    internal const int CurrentSchemaVersion = 90;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -3694,6 +3694,30 @@ public partial class DuckDbInitializer : IDisposable
             {
                 _versionHeldBackAt = Math.Min(_versionHeldBackAt ?? 88, 88);
                 _logger?.LogWarning("Migration to v89 newest-row tables encountered an error (non-fatal; the version stays at v88 and the step retries at the next start): {Error}", ex.Message);
+            }
+        }
+
+        if (fromVersion < 90)
+        {
+            /* v90 (#10262): the newest-row tables carry the statement's query_hash, the key the PLAN_REGRESSION cost read compares within, so the
+               two statements a renumbered query_id holds are never compared as two plans of one. Catalog-only adds on the two row tables, then
+               not ready: a reader uses the raw rows until the housekeeping refresh rebuilds them with the hash. A file without the tables gets
+               them from the table statements after the migrations, typed from query_store_stats, which carries query_hash. The derived files'
+               format moves to v3 (QueryStoreDerivedFiles.FormatVersion), so a v2 file matches no source and its source is read raw until its
+               v3 file is built. An older build refuses a file stamped v90 (SchemaVersionTooNewException). */
+            _logger?.LogInformation("Running migration to v90: adding query_hash to the Query Store newest-row tables");
+            if (await TableExistsAsync(connection, QueryStoreIntervalNewestSql.NewestTable))
+            {
+                await ExecuteNonQueryAsync(connection, $"ALTER TABLE {QueryStoreIntervalNewestSql.NewestTable} ADD COLUMN IF NOT EXISTS query_hash VARCHAR");
+            }
+            if (await TableExistsAsync(connection, QueryStoreIntervalNewestSql.PendingTable))
+            {
+                await ExecuteNonQueryAsync(connection, $"ALTER TABLE {QueryStoreIntervalNewestSql.PendingTable} ADD COLUMN IF NOT EXISTS query_hash VARCHAR");
+            }
+            /* A store below v89 built its tables in the v89 step above, with the hash already: only a v89 store's rows lack it. */
+            if (fromVersion >= 89 && await TableExistsAsync(connection, QueryStoreIntervalNewestSql.StateTable))
+            {
+                QueryStoreIntervalNewest.MarkNotReady(connection);
             }
         }
     }
