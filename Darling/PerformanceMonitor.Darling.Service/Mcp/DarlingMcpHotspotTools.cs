@@ -153,7 +153,7 @@ public sealed class DarlingMcpHotspotTools
             var windowStartUtc = windowEndUtc.AddHours(-hoursBack);
 
             var samples = await DarlingHotspotReader.GetTempDbSamplesAsync(postgres, resolved.ServerId, windowStartUtc, windowEndUtc, cancellationToken);
-            var earliestUtc = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, resolved.ServerId, cancellationToken);
+            var earliestUtc = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, resolved.ServerId, windowStartUtc, cancellationToken);
             var nearestFiles = await DarlingHotspotReader.GetNearestTempDbFilesAsync(postgres, resolved.ServerId, windowEndUtc, lookAfterIfMissing: true, cancellationToken);
 
             if (samples.Count == 0)
@@ -315,8 +315,8 @@ public sealed class DarlingMcpHotspotTools
         var versionRates = await DarlingHotspotReader.GetTempDbVersionRatesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
         var snapshots = await DarlingHotspotReader.GetCollapsedQuerySnapshotsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
         var traceEvents = await DarlingHotspotReader.GetTempDbDefaultTraceEventsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-        var earliestTempDb = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, serverId, cancellationToken);
-        var earliestQs = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestQuerySnapshotTimeSql, serverId, cancellationToken);
+        var earliestTempDb = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, serverId, startUtc, cancellationToken);
+        var earliestQs = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestQuerySnapshotTimeSql, serverId, startUtc, cancellationToken);
 
         bool hasAnyData = samples.Count > 0 || snapshots.Count > 0 || traceEvents.Count > 0;
         var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(

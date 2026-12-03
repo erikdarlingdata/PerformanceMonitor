@@ -1513,7 +1513,7 @@ public static class HotspotPayloads
             if (querySnapshotsCapped)
             {
                 root["query_snapshots_truncated_note"] =
-                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; newer snapshots in this window were omitted. Narrow start_utc..end_utc for complete attribution.";
+                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; the snapshots with the least tempdb use in this window were omitted, so the peak snapshots are kept but the sample counts and first_seen_utc and last_seen_utc of lighter sessions can be short. Narrow start_utc..end_utc for complete attribution.";
             }
 
             if (truncationNote != null)

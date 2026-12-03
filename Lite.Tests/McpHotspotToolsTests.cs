@@ -13,6 +13,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
@@ -163,6 +164,23 @@ INSERT INTO query_snapshots (
         await cmd.ExecuteNonQueryAsync();
     }
 
+    private async Task SeedDefaultTraceEventAsync(DateTime atUtc, string eventName)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var conn = _duckDb.CreateConnection();
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO default_trace_events
+    (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, database_name)
+VALUES ($1, $2, $3, 'HotspotServer', $2, $4, 'tempdb')";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = Naive(atUtc) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = eventName });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     [Fact]
     public async Task FindHotspots_Applies9247Gate_AndDurationWeighting()
     {
@@ -257,5 +275,118 @@ INSERT INTO query_snapshots (
         Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.TryGetProperty("window_analysis", out _));
+    }
+
+    /// <summary>#10373 item 3: 21 quiet snapshots of 1000 sessions (more rows than the 20,000-row cap), then one newest snapshot holding the peak.</summary>
+    [Fact]
+    public async Task QuerySnapshotCap_KeepsThePeakSnapshotThatIsNewest_InTheReaderAndInAnalyzeWindow()
+    {
+        var anchor = Naive(DateTime.UtcNow.AddMinutes(-2));
+        var winStart = anchor.AddHours(-3);
+
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var conn = _duckDb.CreateConnection())
+        {
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+INSERT INTO query_snapshots (
+    collection_id, collection_time, server_id, server_name,
+    session_id, request_id, database_name, login_name, host_name, program_name,
+    status, wait_type, total_elapsed_time_ms, cpu_time_ms,
+    tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
+    open_transaction_count, query_hash, query_text)
+SELECT
+    10000000 + g * 10000 + s, CAST($1 AS TIMESTAMP) - to_minutes(CAST(60 + g AS INTEGER)), $2, 'HotspotServer',
+    CAST(s AS INTEGER), 0, 'AppDb', 'app_user', 'app-host', 'MyApp',
+    'running', 'PAGELATCH_UP', 5000, 1200,
+    1, 1, 0,
+    1, '0xQUIET', 'SELECT 1'
+FROM range(1, 22) AS t(g), range(1, 1001) AS u(s)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = anchor });
+            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        /* The peak: one session holding 5000 MB at the newest snapshot of the window. */
+        await SeedQuerySnapshotAsync(anchor.AddMinutes(-5), sessionId: 9999, requestId: 0, tempDbCurrentMb: 5000, tranLogUsedMb: 0, queryHash: "0xPEAK", queryText: "SELECT peak");
+        await SeedTempDbAsync(anchor.AddMinutes(-5), reservedMb: 900, unallocatedMb: 100);
+
+        var rows = await _data.GetHotspotCollapsedQuerySnapshotsAsync(_serverId, winStart, anchor);
+
+        /* One row past the cap tells the payload the cut happened, and the cut kept the peak first. */
+        Assert.Equal(HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1, rows.Count);
+        Assert.Equal(9999, rows[0].SessionId);
+        Assert.Equal(5000.0, rows[0].TempDbCurrentMb);
+
+        var json = await McpHotspotTools.AnalyzeWindow(
+            _data, _serverManager, area: "tempdb",
+            start_utc: HotspotPayloads.FormatUtc(winStart),
+            end_utc: HotspotPayloads.FormatUtc(anchor),
+            server_name: "HotspotServer");
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.True(root.GetProperty("coverage").GetProperty("query_snapshots_truncated").GetBoolean());
+
+        var requests = root.GetProperty("active_requests");
+        Assert.Equal(9999, requests[0].GetProperty("session_id").GetInt32());
+        Assert.Equal(5000.0, requests[0].GetProperty("peak_tempdb_current_mb").GetDouble());
+
+        var statements = root.GetProperty("concurrent_statements");
+        Assert.Equal("0xPEAK", statements[0].GetProperty("query_hash").GetString());
+        Assert.Equal(5000.0, statements[0].GetProperty("sum_tempdb_current_mb_at_peak_snapshot").GetDouble());
+    }
+
+    /// <summary>#10373 item 4: the probe answers the start when retention reaches it, and the real earliest time when it does not.</summary>
+    [Fact]
+    public async Task RetentionProbes_AnswerTheStartWhenRetentionReachesIt_AndTheRealEarliestWhenItDoesNot()
+    {
+        var start = Naive(DateTime.UtcNow.AddHours(-6));
+        var early = start.AddHours(-30);
+        var late = start.AddHours(1);
+
+        await SeedTempDbAsync(early, reservedMb: 200, unallocatedMb: 800);
+        await SeedTempDbAsync(late, reservedMb: 200, unallocatedMb: 800);
+        await SeedQuerySnapshotAsync(early, 51, 0, 1, 0, "0xA", "SELECT 1");
+        await SeedQuerySnapshotAsync(late, 51, 0, 1, 0, "0xA", "SELECT 1");
+
+        /* Retention reaches back past the window start: the answer is not later than the start. */
+        var reachesTempDb = await _data.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestTempDbHotSql, LocalDataService.HotspotEarliestTempDbTimeSql, _serverId, start);
+        var reachesSnapshots = await _data.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestQuerySnapshotHotSql, LocalDataService.HotspotEarliestQuerySnapshotTimeSql, _serverId, start);
+        Assert.NotNull(reachesTempDb);
+        Assert.NotNull(reachesSnapshots);
+        Assert.True(reachesTempDb <= start);
+        Assert.True(reachesSnapshots <= start);
+
+        /* Retention begins after the window start: the answer is the real earliest time. */
+        var beforeEverything = early.AddHours(-10);
+        var lateTempDb = await _data.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestTempDbHotSql, LocalDataService.HotspotEarliestTempDbTimeSql, _serverId, beforeEverything);
+        var lateSnapshots = await _data.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestQuerySnapshotHotSql, LocalDataService.HotspotEarliestQuerySnapshotTimeSql, _serverId, beforeEverything);
+        Assert.Equal(early, lateTempDb);
+        Assert.Equal(early, lateSnapshots);
+
+        /* A server with no rows at all is still null, not a start. */
+        var none = await _data.GetHotspotEarliestTimeAsync(
+            LocalDataService.HotspotEarliestTempDbHotSql, LocalDataService.HotspotEarliestTempDbTimeSql, 777_777, start);
+        Assert.Null(none);
+    }
+
+    /// <summary>Minor 3 of #10373: an auto-shrink is not a growth event.</summary>
+    [Fact]
+    public async Task DefaultTraceGrowthEvents_DropAutoShrinks_AndKeepAutoGrows()
+    {
+        var anchor = Naive(DateTime.UtcNow.AddMinutes(-2));
+        await SeedDefaultTraceEventAsync(anchor.AddHours(-2), "Data File Auto Grow");
+        await SeedDefaultTraceEventAsync(anchor.AddHours(-1), "Data File Auto Shrink");
+
+        var events = await _data.GetHotspotTempDbDefaultTraceEventsAsync(_serverId, anchor.AddHours(-3), anchor, ServerClock.Utc);
+
+        var grow = Assert.Single(events);
+        Assert.Equal("Data File Auto Grow", grow.EventName);
     }
 }
