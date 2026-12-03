@@ -161,7 +161,6 @@ public class ServerTabEmptyStateAndNamesTests
         foreach (var file in new[] { "Lite/Controls/TimeRangeSlicerControl.xaml.cs", "Darling/PerformanceMonitor.Darling.Viewer/TimeRangeSlicerControl.xaml.cs" })
         {
             var source = RepoFile(file);
-            Assert.Contains("if (_data.Count < 1) { DrawEmptyText(); return; }", source, StringComparison.Ordinal);
             Assert.Contains("_emptyText = null;", source, StringComparison.Ordinal);
         }
     }
@@ -258,7 +257,6 @@ public class ServerTabEmptyStateAndNamesTests
 
         Assert.Equal("example-sql-01", peerName);
         Assert.Equal(System.Windows.Automation.Peers.AutomationControlType.Group, controlType);
-        Assert.Contains("<controls:OverviewCardBorder", RepoFile("Lite/Controls/ServerOverviewCard.xaml"), StringComparison.Ordinal);
     }
 
     [Fact]

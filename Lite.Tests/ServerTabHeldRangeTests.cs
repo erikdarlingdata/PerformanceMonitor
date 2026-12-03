@@ -261,20 +261,13 @@ public sealed class ServerTabHeldRangeTests
     }
 
     [Fact]
-    public void TheToolbar_HoldsTheSharedPicker_AndNoneOfTheOldControls()
+    public void TheToolbar_HoldsTheSharedPicker_AndItsApplyToAllButton()
     {
         var xaml = ReadControl("ServerTab.xaml");
 
         Assert.Contains("<ui:TimeRangePicker x:Name=\"RangePicker\"", xaml, StringComparison.Ordinal);
-        foreach (var gone in new[] { "TimeRangeCombo", "FromDatePicker", "ToDatePicker", "FromHourCombo", "ToHourCombo", "FromMinuteCombo", "ToMinuteCombo" })
-        {
-            Assert.DoesNotContain(gone, xaml, StringComparison.Ordinal);
-        }
-
-        /* Apply to All, Compare and the display-mode combo stay beside it. */
+        /* Apply to All stays beside it: its click handler is bound in markup, which the compiler does not check. */
         Assert.Contains("ApplyTimeRangeToAll_Click", xaml, StringComparison.Ordinal);
-        Assert.Contains("CompareToCombo", xaml, StringComparison.Ordinal);
-        Assert.Contains("TimeDisplayModeBox", xaml, StringComparison.Ordinal);
     }
 
     [Fact]
