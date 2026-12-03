@@ -20625,7 +20625,10 @@ public sealed class RollupCoverage
             "execution_count_sum", "last_execution_time_max", "sample_count",
         },
         /* #10226: an io rollup stitched to its frozen interval rollup (IoStitchBoundary) reads the interval rollup's columns from both sides; the
-           I/O sums are the io side's alone, and a read that needs them starts at or after the io floor, where no split is made. */
+           I/O sums are the io side's alone. A read that selects them starts at or after the io floor, where no split is made: the FinOps
+           high-impact route builds its relation from its first hour, which it clamps to the io floor (DarlingFinOpsHighImpactReader.ResolveRoute),
+           the MCP top queries and top procedures io routes name the io hourly alone (DarlingDataReader), and the Viewer's io reads take the io
+           hourly only where its floor is at or before the window start (IoHourlyCoversWindow). */
         [TimescaleSupport.QueryStatsIoHourlyView] = new[]
         {
             "server_id", "server_name", "database_name", "query_hash", "sql_handle", "bucket",
