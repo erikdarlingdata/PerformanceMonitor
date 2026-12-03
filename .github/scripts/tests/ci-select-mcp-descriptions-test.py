@@ -223,15 +223,13 @@ with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as map
         selection["now"] = now
         return cp.plan("pull_request", "dev", "feature/x", [], files, rules, catalog, draft=True, selection=selection)
 
-    commit_edit(LITE_TOOL, TOOLS.format(ns="Lite.Mcp", name="McpFooTools") + "// edited again
-")
+    commit_edit(LITE_TOOL, TOOLS.format(ns="Lite.Mcp", name="McpFooTools") + "// edited again\n")
     d = draft([LITE_TOOL])
     check("plan: a draft that edits a Lite tool file runs the Lite description classes", want <= picked(d, "lite"), True)
     check("plan: a draft that edits a Lite tool file plans as a ready pull request does", d, cp.plan(
         "pull_request", "dev", "feature/x", [], [LITE_TOOL], rules, catalog, draft=False, selection={**cp.build_selection(
             map_path, "", root, "push", files=[LITE_TOOL]), "now": now}))
-    commit_edit(LITE_OTHER, NO_TOOLS.format(ns="Lite.Services", name="Bar") + "// edited again
-")
+    commit_edit(LITE_OTHER, NO_TOOLS.format(ns="Lite.Services", name="Bar") + "// edited again\n")
     d = draft([LITE_OTHER])
     check("plan: a draft that edits a Lite file declaring no tool runs no description class", picked(d, "lite") & want, set())
 
