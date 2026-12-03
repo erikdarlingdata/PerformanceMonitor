@@ -540,7 +540,8 @@ public static class FactRemediation
         /* Insertion order is kept separately from the winners so the emitted order stays what it always
            was — worst regression first, since a query's FIRST row is its worst and the rows arrive
            ordered by the CPU the regression lost, then the factor (PlanRegressionRanking, #7417), the order
-           of the PLAN_REGRESSION fact, so the first target is the fact's lead offender. Upgrading a query to its primary row changes WHICH plan is forced, never
+           of the PLAN_REGRESSION fact, so the first slot is the fact's lead offender. A withheld query (best_plan_forceable false)
+           keeps its slot but yields no target, so when the lead is withheld the first target is the next query. Upgrading a query to its primary row changes WHICH plan is forced, never
            where the query sits in the list. */
         var order = new List<(string Database, long QueryId)>();
         var winners = new Dictionary<(string Database, long QueryId), PlanRegressionSlot>();
