@@ -251,29 +251,20 @@ public sealed class QueryStoreBackfillTests
     }
 
     /// <summary>
-    /// #4197's SQL-shape pin: fails on the unbounded shapes both reads shipped with. The candidate
-    /// scan's old form bound a hardcoded 7-day <c>CandidateWindow</c> — wider than raw retention, so
-    /// no chunk was ever excluded (206 ms / 21,411 buffers on the design's heavy rig server). The
-    /// floor read's old form had no <c>collection_time</c> bound at all. Reverting either method back
-    /// to its pre-#4197 text fails this test; see the PR body for the measured before/after.
+    /// #4197's SQL-shape pin for the floor read's MIN: its old form had no <c>collection_time</c> bound
+    /// at all. The candidate scan's bound, the hole merge and the EXISTS read are run against a real store
+    /// by <c>QueryStoreBackfillCandidateLiveTests</c>.
     /// </summary>
     [Fact]
     public void Sql_CandidateAndFloorReadsAreBound_NotTheOldUnboundedShapes()
     {
         var source = global::Darling.Tests.RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/QueryStoreBackfill.cs");
 
-        Assert.DoesNotContain(
-            "command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow - CandidateWindow, DateTimeKind.Unspecified));",
-            source, StringComparison.Ordinal);
-        Assert.Contains("command.Parameters.AddWithValue(DateTime.SpecifyKind(floorLimit, DateTimeKind.Unspecified));", source, StringComparison.Ordinal);
-        Assert.Contains("QueryStoreBackfillState.MergeHoleDatabases(databases, state)", source, StringComparison.Ordinal);
-
         /* The old GetStoredFloorAsync text: an unqualified MIN with no collection_time predicate at
            all. Its absence is the pin — the exact bounded EXISTS/MIN pair replaces it. */
         Assert.DoesNotContain(
             "\"SELECT MIN(last_execution_time) FROM query_store_stats WHERE server_id = $1 AND database_name = $2\"",
             source, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3 LIMIT 1", source, StringComparison.Ordinal);
         Assert.Contains("SELECT MIN(last_execution_time) FROM query_store_stats WHERE server_id = $1 AND database_name = $2 AND collection_time > $3", source, StringComparison.Ordinal);
     }
 
