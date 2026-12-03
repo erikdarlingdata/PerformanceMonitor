@@ -216,13 +216,16 @@ public sealed class PlanRegressionPlanPickLiveTests
         {
             var list = keys.EnumerateArray().Select(k => k.GetString() ?? string.Empty).ToList();
             var planKey = new[] { "database_name", "query_id", "plan_id", "replica_role" }.All(c => list.Any(k => k.EndsWith(c, StringComparison.Ordinal)));
-            /* The hash key is matched by containing the column name: in the raw read the interval dedup picks the hash with an ordered
-               array_agg, and once the plan drops the subquery scan between the two aggregates, the key reads as that expression. */
-            if (planKey && list.Count == 5 && list.Any(k => k.Contains("query_plan_hash", StringComparison.Ordinal)))
+            /* The hash keys are matched by containing the column names: in the raw read the interval dedup picks the plan hash and the
+               statement's hash with ordered array_aggs, and once the plan drops the subquery scan between the two aggregates, each key
+               reads as that expression. The statement's hash (query_hash, #10262) is in the grain beside the plan hash. */
+            var planHashKey = list.Any(k => k.Contains("query_plan_hash", StringComparison.Ordinal));
+            var statementKey = list.Any(k => k.Replace("query_plan_hash", string.Empty, StringComparison.Ordinal).Contains("query_hash", StringComparison.Ordinal));
+            if (planKey && list.Count == 6 && planHashKey && statementKey)
             {
                 found.Add((node.GetProperty("Strategy").GetString() ?? string.Empty, string.Join(", ", list), SortsOnThePick(node)));
             }
-            else if (planKey && list.Count == 4)
+            else if (planKey && !planHashKey && list.Count <= 5)
             {
                 planIdOnly.Add(string.Join(", ", list));
             }

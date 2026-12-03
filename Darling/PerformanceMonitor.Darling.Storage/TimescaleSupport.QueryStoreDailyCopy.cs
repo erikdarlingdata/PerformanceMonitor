@@ -1,0 +1,1261 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>What one pass of the Query Store corrected daily copy did (#10227).</summary>
+public enum QueryStoreDailyCopyOutcome
+{
+    /// <summary>Nothing to do: no TimescaleDB, a pair missing, the milestone not reached and no marker, or the copy already whole.</summary>
+    NotDue = 0,
+
+    /// <summary>The pass copied days and the copy is still going (bounded batches, newest first): the next pass continues.</summary>
+    Copying = 1,
+
+    /// <summary>The copy is whole and its marker says so: the legacy hourly's freeze may attach.</summary>
+    Done = 2,
+
+    /// <summary>The marker said the copy was whole and the pass copied days the corrected daily had lost.</summary>
+    Healed = 3,
+
+    /// <summary>Another session holds the copy's lock: the pass skipped and the next one tries again.</summary>
+    Busy = 4,
+
+    /// <summary>The copy cannot run on this store (no materialization, a non-finalized aggregate, DML denied, or a failed batch).
+    /// The freeze waits.</summary>
+    Refused = 5,
+}
+
+/// <summary>The marker of the Query Store corrected daily copy (#10227), one <c>collect.collector_state</c> row (server 0,
+/// <see cref="TimescaleSupport.QueryStoreDailyCopyOwner"/>, <see cref="TimescaleSupport.QueryStoreDailyCopyKey"/>).
+/// <paramref name="Floor"/> is F, pinned at the first pass and never recomputed: the copied days are below it and every clamp reads
+/// it. <paramref name="Low"/> is the lowest day the first copy has reached (it runs newest first, from F down).
+/// <paramref name="BatchDays"/> is the days per batch: halved after a batch outruns the copy's budget, down to 1; a marker without it
+/// reads as <see cref="TimescaleSupport.QueryStoreDailyCopyBatchDays"/>. <paramref name="HealedMaterialization"/>,
+/// <paramref name="HealedFloor"/> and <paramref name="HealedDay"/> are what the last heal check of a done copy compared: the corrected
+/// daily's materialization, its oldest bucket after the check, and the UTC day of the check. <paramref name="AnalyzeFrom"/> is the low
+/// edge of the copied chunks still to be analyzed once the copy is whole (the chunks of [AnalyzeFrom, F)), null when none is left.
+/// <paramref name="AnalyzeCut"/> is the start of the chunk whose own ANALYZE the last pass that worked on that range was cut inside, in
+/// the materialization <paramref name="AnalyzeCutMaterialization"/>, null when that pass was not cut inside a chunk. A marker without
+/// them, or with another materialization (a rebuilt corrected daily), has no cut recorded.</summary>
+public sealed record QueryStoreDailyCopyMarker(
+    DateTime Floor, DateTime LegacyFirst, DateTime Low, string State, int BatchDays = TimescaleSupport.QueryStoreDailyCopyBatchDays,
+    string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null,
+    DateTime? AnalyzeCut = null, string? AnalyzeCutMaterialization = null)
+{
+    /// <summary>The marker is written and the creation-time invalidation below F is not cut yet.</summary>
+    public const string CutPending = "cut";
+
+    /// <summary>The first copy is under way.</summary>
+    public const string Copying = "copying";
+
+    /// <summary>The first copy is whole. Only this state lets the freeze attach.</summary>
+    public const string Done = "done";
+
+    private const string Format = "yyyy-MM-dd HH:mm:ss";
+
+    public bool IsDone => string.Equals(State, Done, StringComparison.Ordinal);
+
+    internal string Serialize()
+    {
+        var value = string.Create(CultureInfo.InvariantCulture,
+            $"floor={Floor:yyyy-MM-dd HH:mm:ss};legacy_first={LegacyFirst:yyyy-MM-dd HH:mm:ss};low={Low:yyyy-MM-dd HH:mm:ss};state={State};batch={BatchDays}");
+        if (HealedMaterialization is not null && HealedDay is DateTime day)
+        {
+            value += string.Create(CultureInfo.InvariantCulture,
+                $";healed_mat={HealedMaterialization};healed_floor={(HealedFloor is DateTime f ? f.ToString(Format, CultureInfo.InvariantCulture) : string.Empty)};healed_day={day:yyyy-MM-dd HH:mm:ss}");
+        }
+
+        if (AnalyzeFrom is DateTime from)
+        {
+            value += string.Create(CultureInfo.InvariantCulture, $";analyze_from={from:yyyy-MM-dd HH:mm:ss}");
+        }
+
+        if (AnalyzeCut is DateTime cut && AnalyzeCutMaterialization is not null)
+        {
+            value += string.Create(CultureInfo.InvariantCulture, $";analyze_cut={cut:yyyy-MM-dd HH:mm:ss};analyze_cut_mat={AnalyzeCutMaterialization}");
+        }
+
+        return value;
+    }
+
+    internal static QueryStoreDailyCopyMarker? Parse(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        var parts = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var part in value.Split(';'))
+        {
+            var eq = part.IndexOf('=', StringComparison.Ordinal);
+            if (eq > 0)
+            {
+                parts[part[..eq]] = part[(eq + 1)..];
+            }
+        }
+
+        if (!parts.TryGetValue("floor", out var floor) || !parts.TryGetValue("legacy_first", out var first)
+            || !parts.TryGetValue("low", out var low) || !parts.TryGetValue("state", out var state))
+        {
+            return null;
+        }
+
+        if (!DateTime.TryParseExact(floor, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var f)
+            || !DateTime.TryParseExact(first, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var l)
+            || !DateTime.TryParseExact(low, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var w))
+        {
+            return null;
+        }
+
+        var batch = parts.TryGetValue("batch", out var b) && int.TryParse(b, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 1
+            ? n
+            : TimescaleSupport.QueryStoreDailyCopyBatchDays;
+        parts.TryGetValue("healed_mat", out var healedMat);
+        DateTime? healedFloor = parts.TryGetValue("healed_floor", out var hf)
+            && DateTime.TryParseExact(hf, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var hfv) ? hfv : null;
+        DateTime? healedDay = parts.TryGetValue("healed_day", out var hd)
+            && DateTime.TryParseExact(hd, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var hdv) ? hdv : null;
+        DateTime? analyzeFrom = parts.TryGetValue("analyze_from", out var af)
+            && DateTime.TryParseExact(af, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var afv) ? afv : null;
+        DateTime? analyzeCut = parts.TryGetValue("analyze_cut", out var ac)
+            && DateTime.TryParseExact(ac, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var acv) ? acv : null;
+        parts.TryGetValue("analyze_cut_mat", out var cutMat);
+        if (analyzeCut is null || string.IsNullOrEmpty(cutMat))
+        {
+            analyzeCut = null;
+            cutMat = null;
+        }
+
+        return new QueryStoreDailyCopyMarker(
+            f, l, w, state, batch, string.IsNullOrEmpty(healedMat) ? null : healedMat, healedFloor, healedDay, analyzeFrom, analyzeCut, cutMat);
+    }
+}
+
+/// <summary>
+/// The Query Store corrected daily copy (#10227): once the corrected hourly reaches the hourly tier's horizon, the legacy daily's days
+/// below F (the corrected daily's first whole day) are copied into the corrected daily's materialization, so the corrected daily is the
+/// deepest Query Store daily and the router reads it alone for every window. Only then does the legacy hourly freeze.
+///
+/// <para><b>Order.</b> Newest first, from F down, in bounded batches of the marker's batch size (<see cref="QueryStoreDailyCopyBatchDays"/>
+/// days, halved after each batch that outruns the copy's budget, down to 1), each its own
+/// transaction with the marker's low edge. Every commit leaves the corrected daily contiguous from its new floor to now, and until the
+/// last batch the legacy daily reaches further back, so the router reads the legacy daily alone (it is still fed: the freeze has not
+/// attached). The corrected daily's partial first day is replaced by the legacy's whole one only where the legacy daily holds it.</para>
+///
+/// <para><b>Level-triggered.</b> F is pinned in the marker. While the legacy daily exists, a pass compares the legacy daily's days
+/// below F with the corrected materialization day by day and copies the days the materialization lacks, so a dropped or rebuilt
+/// corrected daily heals itself. Once the copy is whole the compare runs when the corrected daily's materialization or its oldest
+/// bucket has changed since the last compare (the marker keeps both), and otherwise once a UTC day; every other pass reads the
+/// marker, the materialization and its oldest bucket, and stops. A marker lost on a frozen store is written again with a floor no lower than the day the corrected
+/// daily's source starts, and only missing days are copied.</para>
+///
+/// <para><b>One lock.</b> A session advisory lock on <see cref="QueryStoreDailyCopyLockKey"/>, taken by try-lock and held across every
+/// batch and the marker write; the slice runner (<see cref="RollupBackfill.RunSliceAsync"/>) takes the same key before it refreshes
+/// the corrected daily. A busy lock skips the pass.</para>
+///
+/// <para><b>Refusal.</b> A copy that cannot run (no materialization, a non-finalized aggregate, DML denied to the service role, a
+/// failed batch, a batch that outran the copy's budget) counts one failed pass in <see cref="QueryStoreDailyCopyFailuresKey"/>; from <see cref="QueryStoreDailyCopyAlertAfter"/>
+/// failed passes it logs an error naming the cause. The marker stays short of done, so the freeze waits.</para>
+/// </summary>
+public static partial class TimescaleSupport
+{
+    /// <summary>The <c>collect.collector_state</c> owner of the copy's rows, under server 0.</summary>
+    public const string QueryStoreDailyCopyOwner = "store_maintenance";
+
+    /// <summary>The state key of the copy's marker.</summary>
+    public const string QueryStoreDailyCopyKey = "qs_corrected_daily_copy";
+
+    /// <summary>The state key of the copy's count of failed passes in a row.</summary>
+    public const string QueryStoreDailyCopyFailuresKey = "qs_corrected_daily_copy_failures";
+
+    /// <summary>The session advisory lock key the copy and the slice runner share.</summary>
+    public const long QueryStoreDailyCopyLockKey = 1022710227L;
+
+    /// <summary>Days per batch.</summary>
+    public const int QueryStoreDailyCopyBatchDays = 30;
+
+    /// <summary>Batches per pass. The rest is the next pass's.</summary>
+    public const int QueryStoreDailyCopyBatchesPerPass = 12;
+
+    /// <summary>Failed passes in a row before the copy logs an error.</summary>
+    public const int QueryStoreDailyCopyAlertAfter = 3;
+
+    /// <summary>The copy's own budget inside the Periodic pass (<see cref="RunQueryStoreDailyCopyStepAsync"/>): when it runs out the
+    /// statement under way is cancelled, its batch rolls back, and the rest of the pass still runs.</summary>
+    public static readonly TimeSpan QueryStoreDailyCopyBudget = TimeSpan.FromMinutes(2);
+
+    /// <summary>Once this much of the pass has gone the copy starts no new batch; the batch under way finishes or rolls back.</summary>
+    public static readonly TimeSpan QueryStoreDailyCopyBatchCap = TimeSpan.FromMinutes(1);
+
+    /// <summary>The budget of the work after the copy's batches (the ANALYZE, the heal stamp and the pass record), linked to the pass's.
+    /// When it runs out the ANALYZE stops at the chunk under way and the copy step returns, so the steps after it still run. The chunks
+    /// of the whole copy's [AnalyzeFrom, F) not analyzed yet stay pending in the marker for a later pass. A chunk whose own ANALYZE is cut
+    /// on two passes in a row is skipped (autovacuum has its statistics) and the chunks after it stay pending. The chunks a pass wrote
+    /// outside that range (days a heal wrote back) that the budget cuts are left to autovacuum.</summary>
+    public static readonly TimeSpan QueryStoreDailyCopyFinishBudget = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long each write after a spent finish budget may take (the marker, the heal stamp, the pass record): the budget is
+    /// gone, so each runs on a short timeout of its own, linked to the pass's.</summary>
+    private static readonly TimeSpan QueryStoreDailyCopyAfterCutTimeout = TimeSpan.FromSeconds(10);
+
+    /* The day an empty corrected daily last logged its wait, per store (host, port and database), so the line is written once a day
+       for each store. */
+    private static readonly ConcurrentDictionary<string, long> s_queryStoreDailyCopyEmptyLoggedDay = new(StringComparer.Ordinal);
+
+    /// <summary>How long a copy statement waits for a lock (a compression or refresh job) before the pass gives up and counts a failure.</summary>
+    internal const string QueryStoreDailyCopyLockTimeout = "30s";
+
+    private const string QueryStoreDailyCopyColumns =
+        "server_id, server_name, database_name, module_name, query_hash, bucket, execution_count_sum, duration_us_weighted_sum, "
+        + "cpu_us_weighted_sum, max_duration_us_max, max_cpu_time_us_max, sample_count";
+
+    internal static readonly string ReadQueryStoreDailyCopyStateSql = $@"
+SELECT state_value FROM collect.collector_state
+WHERE server_id = 0 AND collector_name = '{QueryStoreDailyCopyOwner}' AND state_key = $1";
+
+    internal static readonly string UpsertQueryStoreDailyCopyStateSql = $@"
+INSERT INTO collect.collector_state AS s (server_id, collector_name, state_key, state_value, updated_at)
+VALUES (0, '{QueryStoreDailyCopyOwner}', $1, $2, now() AT TIME ZONE 'UTC')
+ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
+
+    internal static readonly string DeleteQueryStoreDailyCopyStateSql = $@"
+DELETE FROM collect.collector_state
+WHERE server_id = 0 AND collector_name = '{QueryStoreDailyCopyOwner}' AND state_key = $1";
+
+    /// <summary>Is the corrected daily a finalized aggregate? The catalog row read as JSON, so a TimescaleDB without the column (every
+    /// aggregate finalized) answers true.</summary>
+    internal static readonly string QueryStoreCorrectedDailyFinalizedSql = $@"
+SELECT coalesce((to_jsonb(ca) ->> 'finalized')::boolean, true)
+FROM _timescaledb_catalog.continuous_agg AS ca
+WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsCorrectedDailyView}'";
+
+    /// <summary>Reads the copy's marker: null when there is none. Throws when the read fails, so a caller reads a failure as unmeasured.</summary>
+    public static async Task<QueryStoreDailyCopyMarker?> ReadQueryStoreDailyCopyMarkerAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        using var read = new NpgsqlCommand(ReadQueryStoreDailyCopyStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        read.Parameters.AddWithValue(QueryStoreDailyCopyKey);
+        return QueryStoreDailyCopyMarker.Parse(await read.ExecuteScalarAsync(cancellationToken) as string);
+    }
+
+    /// <summary>The floor every refresh of the corrected daily is clamped to: the marker's F, or null when no copy has started.</summary>
+    public static async Task<DateTime?> ReadQueryStoreDailyCopyFloorAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+        => (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken))?.Floor;
+
+    private static async Task WriteQueryStoreDailyCopyStateAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string key, string value, CancellationToken cancellationToken)
+    {
+        using var write = new NpgsqlCommand(UpsertQueryStoreDailyCopyStateSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+        write.Parameters.AddWithValue(key);
+        write.Parameters.AddWithValue(value);
+        await write.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken, params object[] args)
+    {
+        using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        foreach (var arg in args)
+        {
+            command.Parameters.AddWithValue(arg);
+        }
+
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is DBNull ? null : value;
+    }
+
+    /// <summary>The legacy daily's days in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) that the materialization
+    /// <paramref name="materialization"/> lacks (<paramref name="onlyMissing"/>), or every one of them, newest first, at most
+    /// <paramref name="limit"/>. A skip scan over the bucket index on both sides.</summary>
+    internal static string QueryStoreDailyCopyDaysSql(string materialization, bool onlyMissing) => $@"
+WITH RECURSIVE d(day) AS (
+    SELECT (SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView} WHERE bucket >= $1 AND bucket < $2)
+    UNION ALL
+    SELECT (SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView} WHERE bucket >= $1 AND bucket < d.day)
+    FROM d WHERE d.day IS NOT NULL
+)
+SELECT d.day FROM d
+WHERE d.day IS NOT NULL
+{(onlyMissing ? $"AND NOT EXISTS (SELECT 1 FROM {materialization} AS m WHERE m.bucket = d.day)" : string.Empty)}
+ORDER BY d.day DESC
+LIMIT $3";
+
+    /// <summary>The least budget the copy runs on. A pass with less left for it skips the copy, counting neither a failure nor progress.</summary>
+    public static readonly TimeSpan QueryStoreDailyCopyMinimumBudget = TimeSpan.FromSeconds(10);
+
+    /// <summary>The copy's budget in a pass with <paramref name="passLeft"/> left, keeping <paramref name="reserve"/> for the steps after
+    /// it: min(<see cref="QueryStoreDailyCopyBudget"/>, <paramref name="passLeft"/> - <paramref name="reserve"/>), or null when that is
+    /// under <see cref="QueryStoreDailyCopyMinimumBudget"/>.</summary>
+    public static TimeSpan? QueryStoreDailyCopyBudgetFor(TimeSpan passLeft, TimeSpan reserve)
+    {
+        var left = passLeft - reserve;
+        var budget = left < QueryStoreDailyCopyBudget ? left : QueryStoreDailyCopyBudget;
+        return budget < QueryStoreDailyCopyMinimumBudget ? null : budget;
+    }
+
+    /// <summary>
+    /// The copy as the Periodic pass runs it: on the budget <see cref="QueryStoreDailyCopyBudgetFor"/> gives for <paramref name="passLeft"/>
+    /// and <paramref name="reserve"/> (the steps after the copy), linked to <paramref name="passToken"/>. A pass with too little left skips
+    /// the copy: one Information line, <see cref="QueryStoreDailyCopyOutcome.NotDue"/>, and the failure count and the marker as they were.
+    /// </summary>
+    public static async Task<QueryStoreDailyCopyOutcome> RunQueryStoreDailyCopyInPassAsync(
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, TimeSpan passLeft, TimeSpan reserve, CancellationToken passToken)
+    {
+        if (QueryStoreDailyCopyBudgetFor(passLeft, reserve) is not TimeSpan budget)
+        {
+            logger?.LogInformation(
+                "The Query Store corrected daily copy (#10227) skips this pass: {Left:F1} s of the pass are left and {Reserve:F1} s are kept for the steps after it.",
+                passLeft.TotalSeconds, reserve.TotalSeconds);
+            return QueryStoreDailyCopyOutcome.NotDue;
+        }
+
+        using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(passToken);
+        copyBudget.CancelAfter(budget);
+        return await RunQueryStoreDailyCopyStepAsync(connection, logger, utcNow, copyBudget, QueryStoreDailyCopyBatchCap, passToken);
+    }
+
+    /// <summary>
+    /// The copy as a step of the Periodic pass: one pass of <see cref="CopyLegacyQueryStoreDailyAsync"/> on its own budget
+    /// <paramref name="copyBudget"/> (linked to the pass's, cancelled by the caller), starting no new batch once <paramref name="batchCap"/>
+    /// has gone. When the copy's own budget runs out, the statement under way is cancelled and its batch rolls back; the cancel is caught
+    /// here and counted as a failed pass with the cause "budget" (from <see cref="QueryStoreDailyCopyAlertAfter"/> in a row it logs an
+    /// error), the marker's batch size halves (down to 1 day) and otherwise stays where the last committed batch put it, and the answer is
+    /// <see cref="QueryStoreDailyCopyOutcome.Copying"/>, so the steps after it still run and the next pass resumes from the marker. A
+    /// cancel of <paramref name="passToken"/> (the pass's budget or shutdown) propagates. <paramref name="afterBatch"/> is called with
+    /// the count of batches committed after each commit.
+    /// </summary>
+    public static async Task<QueryStoreDailyCopyOutcome> RunQueryStoreDailyCopyStepAsync(
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationTokenSource copyBudget, TimeSpan batchCap,
+        CancellationToken passToken, Action<int>? afterBatch = null)
+    {
+        ArgumentNullException.ThrowIfNull(copyBudget);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            return await CopyLegacyQueryStoreDailyAsync(
+                connection, logger, utcNow, copyBudget.Token, capSpent: () => clock.Elapsed >= batchCap, afterBatch: afterBatch, passToken: passToken);
+        }
+        catch (OperationCanceledException) when (copyBudget.IsCancellationRequested && !passToken.IsCancellationRequested)
+        {
+            var batchDays = await HalveQueryStoreDailyCopyBatchAsync(connection, logger, passToken);
+            await RecordQueryStoreDailyCopyPassAsync(
+                connection, logger, QueryStoreDailyCopyOutcome.Refused,
+                string.Create(CultureInfo.InvariantCulture,
+                    $"budget: the pass ran out of its budget after {clock.Elapsed.TotalSeconds:F1} s and the batch under way rolled back; the next batch takes {batchDays?.ToString(CultureInfo.InvariantCulture) ?? "the same"} days"),
+                passToken);
+            return QueryStoreDailyCopyOutcome.Copying;
+        }
+    }
+
+    /// <summary>Halves the marker's batch size (down to 1 day) under the copy's lock. Returns the new size, or null when there is no
+    /// marker or the lock or the write could not be had (the size then stays as it is).</summary>
+    private static async Task<int?> HalveQueryStoreDailyCopyBatchAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", cancellationToken, QueryStoreDailyCopyLockKey) is not true)
+            {
+                return null;
+            }
+
+            try
+            {
+                if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
+                {
+                    return null;
+                }
+
+                var halved = marker with { BatchDays = Math.Max(1, marker.BatchDays / 2) };
+                await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, halved.Serialize(), cancellationToken);
+                return halved.BatchDays;
+            }
+            finally
+            {
+                await ScalarAsync(connection, "SELECT pg_advisory_unlock($1)", CancellationToken.None, QueryStoreDailyCopyLockKey);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning("Could not halve the Query Store corrected daily copy's batch (#10227): {Message}", ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// One pass of the copy (see the type's remarks). Runs on the Periodic pass's connection before the freeze step, which attaches only
+    /// once the marker is done. Never throws but for cancellation: every failure is an outcome. <paramref name="maxBatches"/> bounds the
+    /// pass (<see cref="QueryStoreDailyCopyBatchesPerPass"/> by default); the rest is the next pass's. <paramref name="capSpent"/>, read
+    /// before every batch after the first, stops the pass from starting another batch. The work after the batches (the ANALYZE, the heal
+    /// stamp and the pass record) runs on a budget of its own, <paramref name="finishBudget"/> (<see cref="QueryStoreDailyCopyFinishBudget"/>
+    /// by default) from the end of the batches, linked to <paramref name="passToken"/> when one is given: a cancel of the copy's own budget
+    /// there is not read as a batch that outran it, and a finish budget that runs out leaves the rest of that work to a later pass.
+    /// </summary>
+    public static async Task<QueryStoreDailyCopyOutcome> CopyLegacyQueryStoreDailyAsync(
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
+        int maxBatches = QueryStoreDailyCopyBatchesPerPass, Func<bool>? capSpent = null, Action<int>? afterBatch = null,
+        CancellationToken? passToken = null, TimeSpan? finishBudget = null)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        var pass = passToken ?? cancellationToken;
+        var finishSpan = finishBudget ?? QueryStoreDailyCopyFinishBudget;
+
+        /* The work after the batches runs on its own budget, started when the batches end and linked to the pass's. */
+        using var finish = CancellationTokenSource.CreateLinkedTokenSource(pass);
+
+        QueryStoreDailyCopyMarker? marker;
+        try
+        {
+            if (!await DetectAsync(connection, cancellationToken))
+            {
+                return QueryStoreDailyCopyOutcome.NotDue;
+            }
+
+            using (var exists = new NpgsqlCommand(LegacyQueryStorePairExistsSql, connection) { CommandTimeout = SetupTimeoutSeconds })
+            {
+                /* No legacy daily (or any other of the four): no copy, and the freeze read answers NotReached as it does for such a store. */
+                if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
+                {
+                    return QueryStoreDailyCopyOutcome.NotDue;
+                }
+            }
+
+            marker = await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken);
+            if (marker is null
+                && !LegacyQueryStoreHourlyFreezes(await ReadOldestBucketAsync(connection, QueryStoreStatsCorrectedHourlyView, cancellationToken), utcNow))
+            {
+                return QueryStoreDailyCopyOutcome.NotDue;
+            }
+
+            /* A whole copy whose last heal check saw this materialization at this floor today has nothing to heal: the check runs again
+               when the corrected daily is rebuilt or its oldest bucket moves, and otherwise once a UTC day. The marker's day is compared
+               first, so a check due again reads nothing more. Then the materialization's schema and name from two TimescaleDB catalog
+               rows (the information view joins far more to answer the same), and one statement that asks whether the stamped oldest
+               bucket is still the oldest (MaterializationOldestBucketIsSql): its literal bounds keep the planner to the chunk that holds
+               that bucket and any below it. Reading the oldest bucket itself needs the oldest chunk's edge from the chunk view first,
+               and a min(bucket) with no bound is planned over every chunk, which the session's first plan of it opens one by one. */
+            if (marker is { IsDone: true, AnalyzeFrom: null } && marker.HealedDay == utcNow.Date
+                && await ReadCorrectedDailyMaterializationFromCatalogAsync(connection, cancellationToken) is { } current
+                && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current))
+                && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken))
+            {
+                logger?.LogDebug(
+                    "Query Store corrected daily copy (#10227): the heal check of {Day:yyyy-MM-dd} is current (same materialization, same oldest bucket), so this pass checks nothing.",
+                    marker.HealedDay);
+                return QueryStoreDailyCopyOutcome.Done;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning("Could not read the Query Store corrected daily copy's state (#10227); the pass leaves it as it is: {Message}", ex.Message);
+            return QueryStoreDailyCopyOutcome.NotDue;
+        }
+
+        var locked = false;
+        var priorLockTimeout = "0";
+        try
+        {
+            /* Inside the try: a lock read that times out or loses the connection is this step's failure, not the pass's. */
+            if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", cancellationToken, QueryStoreDailyCopyLockKey) is not true)
+            {
+                return QueryStoreDailyCopyOutcome.Busy;
+            }
+
+            locked = true;
+
+            /* The marker again, under the lock: a halved batch size another session wrote after the first read is kept. A marker that
+               was there and is gone now leaves this pass with nothing to do; the next pass reads the store afresh. */
+            var underLock = await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken);
+            if (marker is not null && underLock is null)
+            {
+                return QueryStoreDailyCopyOutcome.NotDue;
+            }
+
+            marker = underLock;
+            priorLockTimeout = await ScalarAsync(connection, "SELECT current_setting('lock_timeout')", cancellationToken) as string ?? "0";
+            await ScalarAsync(connection, $"SELECT set_config('lock_timeout', '{QueryStoreDailyCopyLockTimeout}', false)", cancellationToken);
+            var outcome = await CopyUnderLockAsync(connection, logger, utcNow, marker, maxBatches, capSpent, afterBatch, finish, finishSpan, cancellationToken, pass);
+            await RecordFinishedPassAsync(connection, logger, outcome.Outcome, outcome.Cause, outcome.Progressed, finish, pass);
+            return outcome.Outcome;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            StartFinishBudget(finish, finishSpan);
+            await RecordFinishedPassAsync(connection, logger, QueryStoreDailyCopyOutcome.Refused, ex.Message, progressed: false, finish, pass);
+            return QueryStoreDailyCopyOutcome.Refused;
+        }
+        finally
+        {
+            if (locked)
+            {
+                try
+                {
+                    await ScalarAsync(connection, "SELECT set_config('lock_timeout', $1, false)", CancellationToken.None, priorLockTimeout);
+                    await ScalarAsync(connection, "SELECT pg_advisory_unlock($1)", CancellationToken.None, QueryStoreDailyCopyLockKey);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogDebug("Could not release the Query Store corrected daily copy's lock: {Message}", ex.Message);
+                }
+            }
+        }
+    }
+
+    private static string MaterializationIdentity((string Schema, string Name) mat) => $"{mat.Schema}.{mat.Name}";
+
+    /// <summary>The pass record on the finish budget: a record the budget cut is skipped (the next pass records its own outcome), and a
+    /// cancel of the pass propagates. A pass that moved the copy on (a batch, or the pending ANALYZE advanced, recorded a cut or skipped a
+    /// chunk) records on a short timeout of its own (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) once the finish budget is spent, so
+    /// its outcome still clears the failure count, and a record that timeout cuts is logged as such. A Refused or NotDue outcome returned
+    /// before the batches never starts the finish budget, so its record runs on the pass's token.</summary>
+    private static async Task RecordFinishedPassAsync(
+        NpgsqlConnection connection, ILogger? logger, QueryStoreDailyCopyOutcome outcome, string? cause, bool progressed,
+        CancellationTokenSource finish, CancellationToken pass)
+    {
+        if (progressed && finish.IsCancellationRequested)
+        {
+            using var shortWait = AfterCutTimeout(pass);
+            if (!await RunOnFinishBudgetAsync(() => RecordQueryStoreDailyCopyPassAsync(connection, logger, outcome, cause, shortWait.Token), shortWait, pass))
+            {
+                logger?.LogInformation("The Query Store corrected daily copy (#10227) could not record the pass within its {Seconds:F0} s write timeout (outcome {Outcome}).",
+                    QueryStoreDailyCopyAfterCutTimeout.TotalSeconds, outcome);
+            }
+
+            return;
+        }
+
+        try
+        {
+            await RecordQueryStoreDailyCopyPassAsync(connection, logger, outcome, cause, finish.Token);
+        }
+        catch (OperationCanceledException) when (finish.IsCancellationRequested && !pass.IsCancellationRequested)
+        {
+            logger?.LogInformation("The Query Store corrected daily copy (#10227) ran out of its finish budget before it recorded the pass (outcome {Outcome}).", outcome);
+        }
+    }
+
+    /// <summary>The corrected daily's materialization hypertable from the TimescaleDB catalog (the same schema and name
+    /// <see cref="ResolveMaterializationAsync"/> reads from the information view), or null when it is not a continuous aggregate.</summary>
+    internal static readonly string CorrectedDailyMaterializationFromCatalogSql = $@"
+SELECT h.schema_name, h.table_name
+FROM _timescaledb_catalog.continuous_agg AS ca
+JOIN _timescaledb_catalog.hypertable AS h ON h.id = ca.mat_hypertable_id
+WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsCorrectedDailyView}'";
+
+    private static async Task<(string Schema, string Name)?> ReadCorrectedDailyMaterializationFromCatalogAsync(
+        NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var probe = new NpgsqlCommand(CorrectedDailyMaterializationFromCatalogSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        await using var reader = await probe.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0) || reader.IsDBNull(1))
+        {
+            return null;
+        }
+
+        return (reader.GetString(0), reader.GetString(1));
+    }
+
+    /// <summary>The oldest bucket the materialization <paramref name="mat"/> holds, over every chunk. Null when it holds no row.</summary>
+    internal static string MaterializationOldestBucketSql((string Schema, string Name) mat) => $"SELECT min(bucket) FROM \"{mat.Schema}\".\"{mat.Name}\"";
+
+    /// <summary>The upper edge of the materialization's oldest chunk, read from the chunk catalog (no chunk is opened to answer it), or
+    /// null when it has no chunk.</summary>
+    internal const string MaterializationOldestChunkEndSql = @"
+SELECT c.range_end::timestamp
+FROM timescaledb_information.chunks AS c
+WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2
+ORDER BY c.range_start
+LIMIT 1";
+
+    /// <summary>The oldest bucket the materialization <paramref name="mat"/> holds below <paramref name="edge"/>, the edge written into the
+    /// statement so the planner's chunk exclusion keeps only the chunks below it.</summary>
+    internal static string MaterializationOldestBucketBelowSql((string Schema, string Name) mat, DateTime edge)
+        => string.Create(CultureInfo.InvariantCulture, $"SELECT min(bucket) FROM \"{mat.Schema}\".\"{mat.Name}\" WHERE bucket < '{edge:yyyy-MM-dd HH:mm:ss.ffffff}'::timestamp");
+
+    /// <summary>
+    /// The oldest bucket the materialization <paramref name="mat"/> holds, null when it holds no row. A min(bucket) over the whole
+    /// materialization is planned over every chunk, and a session's first plan of it opens and locks each one, which costs more than the
+    /// rest of the done copy's pass together on a deep corrected daily. So it reads the oldest chunk's upper edge from the chunk catalog
+    /// and the min below that edge, which plans the oldest chunk alone. Chunks do not overlap, so a row in the oldest chunk is the
+    /// minimum. An empty oldest chunk falls back to the read over every chunk.
+    /// </summary>
+    internal static async Task<DateTime?> ReadMaterializationOldestBucketAsync(
+        NpgsqlConnection connection, (string Schema, string Name) mat, CancellationToken cancellationToken)
+    {
+        if (await ScalarAsync(connection, MaterializationOldestChunkEndSql, cancellationToken, mat.Schema, mat.Name) is DateTime edge
+            && await ScalarAsync(connection, MaterializationOldestBucketBelowSql(mat, edge), cancellationToken) is DateTime oldest)
+        {
+            return oldest;
+        }
+
+        return await ScalarAsync(connection, MaterializationOldestBucketSql(mat), cancellationToken) as DateTime?;
+    }
+
+    /// <summary>True when the materialization <paramref name="mat"/> holds a row at <paramref name="oldest"/> and none below it, so
+    /// <paramref name="oldest"/> is its oldest bucket. The bucket is written into the statement, so the planner's chunk exclusion keeps
+    /// only the chunk that holds it and any chunk below it.</summary>
+    internal static string MaterializationOldestBucketIsSql((string Schema, string Name) mat, DateTime oldest)
+    {
+        var at = oldest.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        var relation = $"\"{mat.Schema}\".\"{mat.Name}\"";
+        return $"SELECT EXISTS (SELECT 1 FROM {relation} WHERE bucket = '{at}'::timestamp) AND NOT EXISTS (SELECT 1 FROM {relation} WHERE bucket < '{at}'::timestamp)";
+    }
+
+    /// <summary>Is <paramref name="oldest"/> still the oldest bucket the materialization <paramref name="mat"/> holds (null: does it
+    /// still hold no row)? One statement when a bucket is given (<see cref="MaterializationOldestBucketIsSql"/>).</summary>
+    internal static async Task<bool> MaterializationOldestBucketIsAsync(
+        NpgsqlConnection connection, (string Schema, string Name) mat, DateTime? oldest, CancellationToken cancellationToken)
+        => oldest is DateTime at
+            ? await ScalarAsync(connection, MaterializationOldestBucketIsSql(mat, at), cancellationToken) is true
+            : await ReadMaterializationOldestBucketAsync(connection, mat, cancellationToken) is null;
+
+    /// <summary>Did the done copy's last heal check compare the materialization <paramref name="materialization"/>? The done gate checks
+    /// the marker's state and day before it and the stamped oldest bucket after it.</summary>
+    internal static bool QueryStoreDailyCopyHealIsCurrent(QueryStoreDailyCopyMarker marker, string materialization)
+        => string.Equals(marker.HealedMaterialization, materialization, StringComparison.Ordinal);
+
+    private static DateTime CeilDay(DateTime at) => at == at.Date ? at : at.Date.AddDays(1);
+
+    private static async Task<(QueryStoreDailyCopyOutcome Outcome, string? Cause, bool Progressed)> CopyUnderLockAsync(
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, QueryStoreDailyCopyMarker? marker, int maxBatches,
+        Func<bool>? capSpent, Action<int>? afterBatch, CancellationTokenSource finish, TimeSpan finishSpan, CancellationToken cancellationToken,
+        CancellationToken pass)
+    {
+        if (await ResolveMaterializationAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is not { } mat)
+        {
+            return (QueryStoreDailyCopyOutcome.Refused, "the corrected daily has no materialization hypertable", false);
+        }
+
+        var materialization = $"\"{mat.Schema}\".\"{mat.Name}\"";
+        if (await ScalarAsync(connection, QueryStoreCorrectedDailyFinalizedSql, cancellationToken) is not true)
+        {
+            return (QueryStoreDailyCopyOutcome.Refused, "the corrected daily is not a finalized aggregate", false);
+        }
+
+        if (await ScalarAsync(connection, "SELECT has_table_privilege($1, 'INSERT') AND has_table_privilege($1, 'DELETE')", cancellationToken, materialization) is not true)
+        {
+            return (QueryStoreDailyCopyOutcome.Refused, "the service role may not insert into and delete from the corrected daily's materialization", false);
+        }
+
+        var legacyFirst = await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) as DateTime?;
+
+        if (marker is null)
+        {
+            var (created, refusal) = await NewQueryStoreDailyCopyMarkerAsync(connection, legacyFirst, cancellationToken);
+            if (refusal is not null)
+            {
+                return (QueryStoreDailyCopyOutcome.Refused, refusal, false);
+            }
+
+            if (created is null)
+            {
+                var day = utcNow.Date.Ticks;
+                var store = string.Create(CultureInfo.InvariantCulture, $"{connection.Host}:{connection.Port}/{connection.Database}");
+                /* Under the copy's lock, so one store's passes do not race on their entry. */
+                if (!s_queryStoreDailyCopyEmptyLoggedDay.TryGetValue(store, out var lastLogged) || lastLogged != day)
+                {
+                    s_queryStoreDailyCopyEmptyLoggedDay[store] = day;
+                    logger?.LogInformation(
+                        "Query Store corrected daily copy (#10227) waits: the corrected daily {Corrected} holds no day yet, so the copy has no floor and the legacy Query Store hourly keeps refreshing.",
+                        QueryStoreStatsCorrectedDailyView);
+                }
+
+                return (QueryStoreDailyCopyOutcome.NotDue, null, false);
+            }
+
+            marker = created;
+            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
+        }
+
+        if (string.Equals(marker.State, QueryStoreDailyCopyMarker.CutPending, StringComparison.Ordinal))
+        {
+            /* Decision: cut the creation-time [-inf, +inf] invalidation below F first, so no later plain refresh over these days finds an
+               entry there and deletes the copied rows. The range holds no corrected row but day D, which it rebuilds from its source.
+               Day D guard: when the legacy daily lacks day D the cut stops below it, because the batches below never replace D and its
+               source may have aged out, so a refresh over D would delete it with nothing to put back. */
+            var cutUpper = marker.Floor;
+            if (await ReadOldestBucketAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is DateTime dayD && dayD < cutUpper
+                && await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, dayD) is not true)
+            {
+                cutUpper = dayD;
+            }
+
+            if (legacyFirst is DateTime first && first < cutUpper)
+            {
+                using var cut = new NpgsqlCommand(
+                    $"CALL refresh_continuous_aggregate('collect.{QueryStoreStatsCorrectedDailyView}', $1::timestamp, $2::timestamp)", connection)
+                { CommandTimeout = SetupTimeoutSeconds };
+                cut.Parameters.AddWithValue(first);
+                cut.Parameters.AddWithValue(cutUpper);
+                await cut.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            marker = marker with { State = QueryStoreDailyCopyMarker.Copying };
+            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
+        }
+
+        /* The heal's upper edge. Below F always. On a frozen store with a whole copy also the days in [F, min(the freeze day,
+           ceilDay(min(source floor, raw floor)))): the legacy daily holds them and neither the corrected daily's source nor the raw
+           table does, so a corrected daily that lost them (dropped and rebuilt) has nothing else to rebuild them from. The edge is
+           rounded up to a whole day, so a day the source or the raw table holds only in part (the day their floor falls in) is healed
+           from the legacy daily too. Only a day they hold whole is left out. The service rebuilds such a day with corrected values only
+           near the clock: the corrected daily's refresh policy covers its window, and the start-path hole walk covers the source's scan
+           span (MaterializationHoleScanSpanFor) once the corrected daily holds a later day. An older one stays empty until
+           --backfill-rollups refills the source and the corrected daily from the raw table. The freeze day (partial: the legacy hourly
+           stopped during it) stays out. With the source empty and raw rows left, the heal above F waits for the source to refill. */
+        var healUpper = marker.Floor;
+        if (marker.IsDone
+            && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false
+            && await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) is DateTime freezeDay)
+        {
+            var source = await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
+            var raw = await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) as DateTime?;
+            DateTime? rebuildable;
+            if (source is DateTime sourceFloor)
+            {
+                rebuildable = raw is DateTime rawFloor && rawFloor < sourceFloor ? rawFloor : sourceFloor;
+            }
+            else
+            {
+                rebuildable = raw is null ? freezeDay : null;
+            }
+
+            if (rebuildable is DateTime bound)
+            {
+                var top = CeilDay(bound) < freezeDay ? CeilDay(bound) : freezeDay;
+                healUpper = top > healUpper ? top : healUpper;
+            }
+        }
+
+        /* Before the heal batches above F: the cut of [legacy first, the heal's upper edge), so a rebuilt corrected daily's
+           creation-time invalidation over those days is gone before the healed rows land, and no later plain refresh over them (the
+           slice runner's clamp stops at F) deletes them with nothing in the source to put back. */
+        if (marker.IsDone && healUpper > marker.Floor && legacyFirst is DateTime healFirst && healFirst < healUpper)
+        {
+            using var cut = new NpgsqlCommand(
+                $"CALL refresh_continuous_aggregate('collect.{QueryStoreStatsCorrectedDailyView}', $1::timestamp, $2::timestamp)", connection)
+            { CommandTimeout = SetupTimeoutSeconds };
+            cut.Parameters.AddWithValue(healFirst);
+            cut.Parameters.AddWithValue(healUpper);
+            await cut.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var written = new List<DateTime>();
+        var healed = false;
+        var batches = 0;
+        var complete = false;
+        while (batches < maxBatches)
+        {
+            /* The cap stops new batches only: the first batch of a pass always runs, so a pass always moves the copy on. */
+            if (batches > 0 && capSpent?.Invoke() == true)
+            {
+                break;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var firstCopy = !marker.IsDone;
+            var upper = firstCopy ? marker.Low : healUpper;
+            var days = await CopyDaysAsync(connection, materialization, legacyFirst ?? marker.Floor, upper, onlyMissing: !firstCopy, marker.BatchDays, cancellationToken);
+            if (days.Count == 0)
+            {
+                if (firstCopy)
+                {
+                    /* Zero batches (legacy daily empty, or wholly at or above F) and the last batch both end here: the copy is whole. The
+                       chunks of [Low, F) are analyzed after the batches and stay pending in the marker until that ANALYZE has finished. */
+                    marker = marker with
+                    {
+                        State = QueryStoreDailyCopyMarker.Done,
+                        AnalyzeFrom = marker.Low < marker.Floor ? marker.Low : null,
+                        AnalyzeCut = null,
+                        AnalyzeCutMaterialization = null,
+                    };
+                    await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
+                    logger?.LogInformation(
+                        "Query Store corrected daily copy (#10227) is whole below {Floor:yyyy-MM-dd}: the corrected daily now reaches as far back as the legacy daily.",
+                        marker.Floor);
+                }
+
+                /* The whole range was checked: only now may the heal stamp say so. */
+                complete = true;
+                break;
+            }
+
+            var low = days[^1];
+            await using (var tx = await connection.BeginTransactionAsync(cancellationToken))
+            {
+                /* Day D guard: only days the legacy daily holds are deleted, because the list comes from the legacy daily. */
+                using (var delete = new NpgsqlCommand($"DELETE FROM {materialization} WHERE bucket = ANY($1)", connection, tx) { CommandTimeout = SetupTimeoutSeconds })
+                {
+                    delete.Parameters.AddWithValue(days.ToArray());
+                    await delete.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                using (var insert = new NpgsqlCommand(
+                    $"INSERT INTO {materialization} ({QueryStoreDailyCopyColumns}) SELECT {QueryStoreDailyCopyColumns} FROM collect.{QueryStoreStatsDailyView} WHERE bucket = ANY($1)",
+                    connection, tx) { CommandTimeout = SetupTimeoutSeconds })
+                {
+                    insert.Parameters.AddWithValue(days.ToArray());
+                    await insert.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                if (firstCopy)
+                {
+                    marker = marker with { Low = low };
+                    await WriteQueryStoreDailyCopyStateAsync(connection, tx, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
+                }
+
+                await tx.CommitAsync(cancellationToken);
+            }
+
+            written.AddRange(days);
+            healed |= !firstCopy;
+            batches++;
+            afterBatch?.Invoke(batches);
+        }
+
+        /* The work after the batches runs on the finish budget (QueryStoreDailyCopyFinishBudget, linked to the pass's): the batches are
+           committed, a cancel of the copy's budget here is not a batch that outran it, and the steps after the copy keep the rest of the
+           pass. Each pass analyzes the chunks it wrote outside the pending range. A whole copy with chunks of [AnalyzeFrom, F) pending
+           analyzes them oldest first, and the marker keeps the edge of the first chunk the budget left, so a later pass finishes the
+           rest; the done shortcut does not fire while any is pending. */
+        StartFinishBudget(finish, finishSpan);
+        var progressed = batches > 0;
+        var outside = written.Where(d => marker.AnalyzeFrom is not DateTime from || d < from || d >= marker.Floor).ToList();
+        if (outside.Count > 0 && !await RunOnFinishBudgetAsync(() => AnalyzeQueryStoreDailyCopyChunksAsync(connection, mat, outside, finish.Token), finish, pass))
+        {
+            return (healed ? QueryStoreDailyCopyOutcome.Healed : marker.IsDone ? QueryStoreDailyCopyOutcome.Done : QueryStoreDailyCopyOutcome.Copying, null, progressed);
+        }
+
+        var skippedLast = false;
+        if (marker.IsDone && marker.AnalyzeFrom is DateTime pendingFrom)
+        {
+            var range = await AnalyzeQueryStoreDailyCopyRangeAsync(connection, mat, pendingFrom, marker.Floor, finish.Token, pass);
+            var left = range.Left;
+            progressed |= left != pendingFrom;
+            var identity = MaterializationIdentity(mat);
+            var cutStart = range.CutIn is null ? null : range.CutStart;
+
+            /* A chunk whose own ANALYZE was cut on the pass before (the marker's AnalyzeCut, in this materialization) and is cut again on
+               this one does not fit the finish budget, and keeping it pending would cost every later pass the lock, the whole heal check
+               and the finish budget, with no end. So that chunk is skipped (autovacuum keeps its statistics) and the pending range moves
+               to its upper edge: the chunks after it are analyzed on later passes. */
+            var skipped = cutStart is DateTime again && marker.AnalyzeCut == again
+                && string.Equals(marker.AnalyzeCutMaterialization, identity, StringComparison.Ordinal)
+                && range.CutEnd is not null;
+            if (skipped)
+            {
+                var next = range.CutEnd!.Value;
+                left = next < marker.Floor ? next : null;
+                skippedLast = left is null;
+                cutStart = null;
+                progressed = true;
+            }
+
+            marker = marker with
+            {
+                AnalyzeFrom = left,
+                AnalyzeCut = left is null ? null : cutStart,
+                AnalyzeCutMaterialization = left is null || cutStart is null ? null : identity,
+            };
+
+            using (var shortWait = AfterCutTimeout(pass))
+            {
+                var current = marker;
+                if (!await RunOnFinishBudgetAsync(
+                    () => WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, current.Serialize(), shortWait.Token), shortWait, pass))
+                {
+                    logger?.LogInformation("The Query Store corrected daily copy (#10227) could not write where its ANALYZE of the copied chunks stopped within {Seconds:F0} s: the next pass starts where this one did.",
+                        QueryStoreDailyCopyAfterCutTimeout.TotalSeconds);
+                    return (healed ? QueryStoreDailyCopyOutcome.Healed : QueryStoreDailyCopyOutcome.Done, null, progressed);
+                }
+            }
+
+            /* The skip is logged once its marker is written: a write the short timeout cuts leaves the cut recorded as it was, so the
+               next pass skips the chunk again and logs it then. */
+            if (skipped && left is DateTime rest)
+            {
+                logger?.LogWarning(
+                    "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it skips that chunk: autovacuum covers its statistics. The copied chunks from {From:yyyy-MM-dd} to {Floor:yyyy-MM-dd} are analyzed on later passes.",
+                    range.CutIn, rest, marker.Floor);
+            }
+            else if (skipped)
+            {
+                logger?.LogWarning(
+                    "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it skips that chunk: autovacuum covers its statistics. It was the last copied chunk left to analyze.",
+                    range.CutIn);
+            }
+
+            /* A cut written into the marker moved the copy on (the next cut in that chunk skips it), so the pass is recorded on the
+               short timeout too once the finish budget is spent. */
+            progressed |= marker.AnalyzeCut is not null;
+
+            if (left is not null)
+            {
+                if (!skipped)
+                {
+                    logger?.LogInformation(
+                        "The Query Store corrected daily copy (#10227) ran out of its finish budget (or a lock wait) while it analyzed the copied chunks: the chunks from {From:yyyy-MM-dd} to {Floor:yyyy-MM-dd} are analyzed on a later pass.",
+                        left, marker.Floor);
+                }
+
+                return (healed ? QueryStoreDailyCopyOutcome.Healed : QueryStoreDailyCopyOutcome.Done, null, progressed);
+            }
+        }
+
+        async Task StampAsync(CancellationToken token)
+        {
+            var stamped = marker with
+            {
+                HealedMaterialization = MaterializationIdentity(mat),
+                HealedFloor = await ReadMaterializationOldestBucketAsync(connection, mat, token),
+                HealedDay = utcNow.Date,
+            };
+            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, stamped.Serialize(), token);
+        }
+
+        /* What this heal check compared, so the passes after it skip the check until the corrected daily changes or the day turns.
+           Only a check that reached the end of its range stamps: a pass stopped by maxBatches or the cap leaves the stamp as it was, so
+           the next pass checks again. The stamp runs on the finish budget, or on a short timeout of its own after the last pending chunk
+           was skipped (the budget is spent by then, and that pass's point is that the next one skips the check). */
+        if (marker.IsDone && complete && skippedLast)
+        {
+            using var shortWait = AfterCutTimeout(pass);
+            if (!await RunOnFinishBudgetAsync(() => StampAsync(shortWait.Token), shortWait, pass))
+            {
+                logger?.LogInformation("The Query Store corrected daily copy (#10227) could not stamp its heal check within its {Seconds:F0} s write timeout: the stamp waits for the next pass.",
+                    QueryStoreDailyCopyAfterCutTimeout.TotalSeconds);
+            }
+        }
+        else if (marker.IsDone && complete && !finish.IsCancellationRequested)
+        {
+            await RunOnFinishBudgetAsync(() => StampAsync(finish.Token), finish, pass);
+        }
+
+        return (healed ? QueryStoreDailyCopyOutcome.Healed : marker.IsDone ? QueryStoreDailyCopyOutcome.Done : QueryStoreDailyCopyOutcome.Copying, null, progressed);
+    }
+
+    /// <summary>The first marker: F is the stitch boundary of the corrected daily against the legacy daily (the corrected daily's first
+    /// whole day). On a store already frozen (the legacy hourly's policy detached and the freeze latch written), the marker was lost: F
+    /// is no lower than the day the corrected daily's source starts, and
+    /// the copy starts done, so only days the materialization lacks are copied; with no source to read that day from, F cannot be read
+    /// back and the copy refuses (the cause names it). No marker and no refusal when the corrected daily is empty.</summary>
+    private static async Task<(QueryStoreDailyCopyMarker? Marker, string? Refusal)> NewQueryStoreDailyCopyMarkerAsync(
+        NpgsqlConnection connection, DateTime? legacyFirst, CancellationToken cancellationToken)
+    {
+        if (await ReadOldestBucketAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is not DateTime d)
+        {
+            return (null, null);
+        }
+
+        var hourly = await ReadOldestBucketAsync(connection, QueryStoreStatsCorrectedHourlyView, cancellationToken) ?? d.AddDays(1);
+        var legacyLast = await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) as DateTime?;
+        var floor = RollupCoverage.DailyStitchBoundary(d, hourly, legacyLast);
+
+        /* A detached policy with no latch was never frozen (a policy add that failed, or an operator who removed it): the legacy daily
+           is still whole, so the copy starts from the cut like any first copy. */
+        if (await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false
+            && await ReadLegacyQueryStoreFreezeLatchAsync(connection, cancellationToken))
+        {
+            if (await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime source)
+            {
+                return (null, "the copy's marker is lost on a frozen store and the corrected daily's source is empty, so its floor cannot be read back; "
+                    + "nothing is copied until the source holds a day");
+            }
+
+            var sourceDay = source == source.Date ? source : source.Date.AddDays(1);
+            floor = sourceDay > floor ? sourceDay : floor;
+            return (new QueryStoreDailyCopyMarker(floor, legacyFirst ?? floor, legacyFirst ?? floor, QueryStoreDailyCopyMarker.Done), null);
+        }
+
+        return (new QueryStoreDailyCopyMarker(floor, legacyFirst ?? floor, floor, QueryStoreDailyCopyMarker.CutPending), null);
+    }
+
+    private static async Task<List<DateTime>> CopyDaysAsync(
+        NpgsqlConnection connection, string materialization, DateTime fromUtc, DateTime toUtc, bool onlyMissing, int batchDays, CancellationToken cancellationToken)
+    {
+        var days = new List<DateTime>();
+        if (fromUtc >= toUtc)
+        {
+            return days;
+        }
+
+        using var command = new NpgsqlCommand(QueryStoreDailyCopyDaysSql(materialization, onlyMissing), connection) { CommandTimeout = SetupTimeoutSeconds };
+        command.Parameters.AddWithValue(fromUtc);
+        command.Parameters.AddWithValue(toUtc);
+        command.Parameters.AddWithValue(batchDays);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            days.Add(reader.GetDateTime(0));
+        }
+
+        return days;
+    }
+
+    /// <summary>Starts the finish budget: <see cref="Timeout.InfiniteTimeSpan"/> is no budget (only the pass's token cuts the work), and
+    /// any other budget of zero or less cancels it at once.</summary>
+    private static void StartFinishBudget(CancellationTokenSource finish, TimeSpan budget)
+    {
+        if (budget == Timeout.InfiniteTimeSpan)
+        {
+            return;
+        }
+
+        if (budget <= TimeSpan.Zero)
+        {
+            finish.Cancel();
+        }
+        else
+        {
+            finish.CancelAfter(budget);
+        }
+    }
+
+    /// <summary>A short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) for one write after the finish budget is spent, linked
+    /// to the pass's token, so a shutdown still stops it.</summary>
+    private static CancellationTokenSource AfterCutTimeout(CancellationToken pass)
+    {
+        var shortWait = CancellationTokenSource.CreateLinkedTokenSource(pass);
+        shortWait.CancelAfter(QueryStoreDailyCopyAfterCutTimeout);
+        return shortWait;
+    }
+
+    /// <summary>Runs <paramref name="work"/> on the finish budget (or a short timeout): true when it finished, false when the budget cut it (the work is left
+    /// for a later pass). A cancel of the pass propagates.</summary>
+    private static async Task<bool> RunOnFinishBudgetAsync(Func<Task> work, CancellationTokenSource finish, CancellationToken pass)
+    {
+        try
+        {
+            await work();
+            return true;
+        }
+        catch (OperationCanceledException) when (finish.IsCancellationRequested && !pass.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>ANALYZE of the materialization's chunks that overlap [<paramref name="from"/>, <paramref name="to"/>), oldest first, on
+    /// <paramref name="finish"/>. Left is null when every one is analyzed, or the low edge of the first chunk the budget left (the range
+    /// a later pass analyzes). CutIn names the chunk whose own ANALYZE the budget cut or whose lock wait ran out (55P03, a compression
+    /// job holding it), null when the budget ran out between statements, and CutStart and CutEnd are that chunk's range. A cancel of
+    /// <paramref name="pass"/> propagates.</summary>
+    internal static async Task<(DateTime? Left, string? CutIn, DateTime? CutStart, DateTime? CutEnd)> AnalyzeQueryStoreDailyCopyRangeAsync(
+        NpgsqlConnection connection, (string Schema, string Name) mat, DateTime from, DateTime to, CancellationToken finish, CancellationToken pass)
+    {
+        var chunks = new List<(string Name, DateTime Start, DateTime End)>();
+        try
+        {
+            using (var list = new NpgsqlCommand(
+                "SELECT format('%I.%I', c.chunk_schema, c.chunk_name), c.range_start, c.range_end FROM timescaledb_information.chunks AS c "
+                + "WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2 AND c.range_end > $3::timestamp AND c.range_start < $4::timestamp "
+                + "ORDER BY c.range_start",
+                connection) { CommandTimeout = SetupTimeoutSeconds })
+            {
+                list.Parameters.AddWithValue(mat.Schema);
+                list.Parameters.AddWithValue(mat.Name);
+                list.Parameters.AddWithValue(from);
+                list.Parameters.AddWithValue(to);
+                await using var reader = await list.ExecuteReaderAsync(finish);
+                while (await reader.ReadAsync(finish))
+                {
+                    chunks.Add((reader.GetString(0), reader.GetDateTime(1), reader.GetDateTime(2)));
+                }
+            }
+
+            foreach (var (name, start, end) in chunks)
+            {
+                if (finish.IsCancellationRequested)
+                {
+                    return (start > from ? start : from, null, null, null);
+                }
+
+                using var analyze = new NpgsqlCommand($"ANALYZE {name}", connection) { CommandTimeout = SetupTimeoutSeconds };
+                try
+                {
+                    await analyze.ExecuteNonQueryAsync(finish);
+                }
+                catch (OperationCanceledException) when (!pass.IsCancellationRequested)
+                {
+                    return (start > from ? start : from, name, start, end);
+                }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable && !pass.IsCancellationRequested)
+                {
+                    /* The ANALYZE waited out its lock timeout behind a lock another job holds: the chunks before it are kept as analyzed,
+                       as a budget cut keeps them. With the copy's own settings the finish budget normally fires first (it starts before
+                       the chunk list, and the copy's lock timeout is no shorter than it and starts at the ANALYZE), so this is for a
+                       lock_timeout shorter than the finish budget. */
+                    return (start > from ? start : from, name, start, end);
+                }
+            }
+
+            return (null, null, null, null);
+        }
+        catch (OperationCanceledException) when (!pass.IsCancellationRequested)
+        {
+            /* The chunk list itself was cut: the whole range stays pending. */
+            return (from, null, null, null);
+        }
+    }
+
+    /// <summary>ANALYZE of the materialization's chunks that hold a day this pass wrote (below F or above it), so the copied rows have
+    /// statistics before any read plans over them, and no chunk the pass did not write is analyzed again.</summary>
+    private static async Task AnalyzeQueryStoreDailyCopyChunksAsync(
+        NpgsqlConnection connection, (string Schema, string Name) mat, List<DateTime> days, CancellationToken cancellationToken)
+    {
+        var chunks = new List<string>();
+        using (var list = new NpgsqlCommand(
+            "SELECT format('%I.%I', c.chunk_schema, c.chunk_name) FROM timescaledb_information.chunks AS c WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2 "
+            + "AND EXISTS (SELECT 1 FROM unnest($3::timestamp[]) AS d(day) WHERE d.day >= c.range_start AND d.day < c.range_end)",
+            connection) { CommandTimeout = SetupTimeoutSeconds })
+        {
+            list.Parameters.AddWithValue(mat.Schema);
+            list.Parameters.AddWithValue(mat.Name);
+            list.Parameters.AddWithValue(days.ToArray());
+            await using var reader = await list.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                chunks.Add(reader.GetString(0));
+            }
+        }
+
+        foreach (var chunk in chunks)
+        {
+            using var analyze = new NpgsqlCommand($"ANALYZE {chunk}", connection) { CommandTimeout = SetupTimeoutSeconds };
+            await analyze.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>Counts a refused pass and resets the count on any other. From <see cref="QueryStoreDailyCopyAlertAfter"/> refused passes
+    /// in a row it logs an error naming the cause: the freeze waits on the copy, so the write saving does not arrive until it runs.</summary>
+    private static async Task RecordQueryStoreDailyCopyPassAsync(
+        NpgsqlConnection connection, ILogger? logger, QueryStoreDailyCopyOutcome outcome, string? cause, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (outcome != QueryStoreDailyCopyOutcome.Refused)
+            {
+                using var clear = new NpgsqlCommand(DeleteQueryStoreDailyCopyStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+                clear.Parameters.AddWithValue(QueryStoreDailyCopyFailuresKey);
+                await clear.ExecuteNonQueryAsync(cancellationToken);
+                return;
+            }
+
+            using var read = new NpgsqlCommand(ReadQueryStoreDailyCopyStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+            read.Parameters.AddWithValue(QueryStoreDailyCopyFailuresKey);
+            var failures = int.TryParse(await read.ExecuteScalarAsync(cancellationToken) as string, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n + 1 : 1;
+            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyFailuresKey, failures.ToString(CultureInfo.InvariantCulture), cancellationToken);
+
+            if (failures >= QueryStoreDailyCopyAlertAfter)
+            {
+                logger?.LogError(
+                    "The Query Store corrected daily copy (#10227) has failed {Failures} passes in a row: {Cause}. The legacy Query Store hourly keeps refreshing until the copy runs.",
+                    failures, cause ?? "unknown");
+            }
+            else
+            {
+                logger?.LogWarning("The Query Store corrected daily copy (#10227) could not run this pass: {Cause}", cause ?? "unknown");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* Warning, not Debug: a role without DML on collect.collector_state cannot count a refusal, so this line is the only word of it. */
+            logger?.LogWarning(
+                "Could not record the Query Store corrected daily copy's pass (#10227, outcome {Outcome}, cause {Cause}): {Message}",
+                outcome, cause ?? "none", ex.Message);
+        }
+    }
+
+    /// <summary>The count of failed copy passes in a row, or 0.</summary>
+    public static async Task<int> ReadQueryStoreDailyCopyFailuresAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var read = new NpgsqlCommand(ReadQueryStoreDailyCopyStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        read.Parameters.AddWithValue(QueryStoreDailyCopyFailuresKey);
+        return int.TryParse(await read.ExecuteScalarAsync(cancellationToken) as string, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
+    }
+
+    /// <summary>Is a refresh policy attached to the legacy hourly? Throws when the catalog cannot be read.</summary>
+    internal static async Task<bool?> ReadLegacyQueryStoreHourlyPolicyAttachedAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var jobs = new NpgsqlCommand(LegacyQueryStoreHourlyRefreshJobCountSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        return Convert.ToInt64(await jobs.ExecuteScalarAsync(cancellationToken) ?? 0L, CultureInfo.InvariantCulture) > 0;
+    }
+
+    /// <summary>
+    /// Undoes the copy: deletes the corrected daily's rows below F and the marker, in one transaction. Refused once the legacy hourly's
+    /// policy is detached (the legacy daily then lacks every day since the freeze, and a window below F would read it alone), and refused
+    /// when the legacy daily no longer reaches the copied low edge (the copy would be the only copy of those days). Returns null when it
+    /// ran, or the reason it refused.
+    /// </summary>
+    public static async Task<string?> UndoQueryStoreDailyCopyAsync(NpgsqlConnection connection, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        var marker = await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken);
+        if (marker is null)
+        {
+            return "there is no Query Store corrected daily copy to undo";
+        }
+
+        if (await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) != true)
+        {
+            return "the legacy Query Store hourly is frozen (its refresh policy is detached), so the legacy daily lacks every day since the freeze; "
+                + "the copied days are the only daily the router can read below the floor, and the undo is refused";
+        }
+
+        var legacyFirst = await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) as DateTime?;
+        if (legacyFirst is not DateTime first || first > marker.Low)
+        {
+            return "the legacy daily no longer reaches the lowest copied day, so the copied rows are the only copy of those days and the undo is refused";
+        }
+
+        if (await ResolveMaterializationAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is not { } mat)
+        {
+            return "the corrected daily has no materialization hypertable";
+        }
+
+        if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", cancellationToken, QueryStoreDailyCopyLockKey) is not true)
+        {
+            return "the Query Store corrected daily copy is running; try again after it finishes";
+        }
+
+        try
+        {
+            await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+            using (var delete = new NpgsqlCommand($"DELETE FROM \"{mat.Schema}\".\"{mat.Name}\" WHERE bucket < $1", connection, tx) { CommandTimeout = SetupTimeoutSeconds })
+            {
+                delete.Parameters.AddWithValue(marker.Floor);
+                await delete.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            using (var clear = new NpgsqlCommand(DeleteQueryStoreDailyCopyStateSql, connection, tx) { CommandTimeout = SetupTimeoutSeconds })
+            {
+                clear.Parameters.AddWithValue(QueryStoreDailyCopyKey);
+                await clear.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            return null;
+        }
+        finally
+        {
+            await ScalarAsync(connection, "SELECT pg_advisory_unlock($1)", CancellationToken.None, QueryStoreDailyCopyLockKey);
+        }
+    }
+}

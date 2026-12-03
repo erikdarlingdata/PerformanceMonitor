@@ -3801,10 +3801,16 @@ internal sealed class DarlingSelfAlertEvaluator
     /// that times out or fails logs one warning, is counted in the alert-read-failure census, and leaves THAT source
     /// unread; the audit goes on with the others.</para>
     /// </summary>
-    public Task EvaluateCollectionHistoryAuditAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
-        => ApplyCollectionHistoryAuditAsync(
+    public async Task EvaluateCollectionHistoryAuditAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        /* #10227: a store at the legacy Query Store hourly's freeze point does not audit it, and neither does a store that could not be measured. */
+        var rollups = CollectionHistoryAudit.RollupsFor(
+            await CollectionHistoryAudit.ReadLegacyQueryStoreHourlyFreezeAsync(postgres, cancellationToken));
+
+        await ApplyCollectionHistoryAuditAsync(
             (rollup, from, to, token) => CollectionHistoryAudit.ReadAsync(postgres, rollup, from, to, token),
-            CollectionHistoryAudit.Rollups, cancellationToken);
+            rollups, cancellationToken);
+    }
 
     /// <summary>One audit day's held state: the sources read so far and the findings of the ones that flagged.</summary>
     private sealed class HistoryAuditDay

@@ -794,6 +794,29 @@ public sealed partial class DarlingWorker
         {
             await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.RetentionReevaluate, budget.Token);
 
+            /* #10227: a store whose corrected Query Store hourly reaches the hourly tier's horizon freezes the legacy hourly on
+               this pass rather than at its next start. First, so the seam repair, the coverage sweep and the purge trigger below
+               already see the legacy hourly as frozen. The call handles its own failures and leaves a store it cannot measure as
+               it is: it detaches nothing and attaches nothing. The corrected daily copy runs first: the freeze attaches only once the
+               copy's marker says the corrected daily reaches as far back as the legacy daily, and the copy heals any copied day the
+               corrected daily has lost on every pass. */
+            /* #10227: the copy's batches run on their own child budget, as the seam repair below does: the smaller of
+               QueryStoreDailyCopyBudget and what the pass has left after the reserve (the copy's own finish budget, the seam repair's
+               budget and a minute for the coverage sweep and the purge trigger). At the defaults that is 1.5 minutes (the 5-minute pass
+               budget less the 3.5-minute reserve, less what the pass has spent before the copy), under QueryStoreDailyCopyBudget. It
+               starts no new batch once its batch cap has gone, and when that budget runs out the batch under way rolls back, the pass
+               counts as a failed copy pass and the step returns. The work after the batches (the
+               ANALYZE of the copied chunks, the heal stamp and the pass record) runs on a budget of its own, QueryStoreDailyCopyFinishBudget:
+               when it runs out the chunks not analyzed yet stay pending in the copy's marker for a later pass and the step returns. Either
+               way the steps after it still run this pass. Once that finish budget is spent, up to three writes (the marker, the heal
+               stamp and the pass record) still run on a 10 s timeout each, so up to 30 s more fall outside the reserve and come out of
+               the minute left for the coverage sweep and the purge trigger. */
+            await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
+                connection, _logger, DateTime.UtcNow, s_retentionReevaluationBudget - passClock.Elapsed,
+                TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + TimeSpan.FromMinutes(1), budget.Token);
+
+            await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, _logger, DateTime.UtcNow, budget.Token);
+
             /* #4300: the seam-only repair runs BEFORE the coverage sweep below, on the SAME connection, so a
                seam it closes this tick is already gone by the time EnsureRetentionPoliciesAsync re-judges
                coverage a moment later — the gate can release in this very tick rather than waiting for next
@@ -1090,9 +1113,22 @@ AND   j.hypertable_name = '{relation}'", connection))
 
                 var holeFree = true;
                 var successorUnresolved = false;
+
+                /* #10227: a store at the legacy Query Store hourly's freeze point does not scan it. It takes no bucket after
+                   the freeze, so every hour since would read as a hole and hold the raw table for good. The coverage measure
+                   above dropped it at the same read. */
+                var legacyQueryStoreFrozen = string.Equals(relation, "query_store_stats", StringComparison.Ordinal)
+                    && TimescaleSupport.HoleGateSkipsLegacyQueryStoreHourly(
+                        await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, measuredAt, cancellationToken));
+
                 foreach (var target in TimescaleSupport.MaterializationHoleTargets)
                 {
                     if (!string.Equals(target.Source, relation, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (legacyQueryStoreFrozen && TimescaleSupport.IsLegacyQueryStoreHourly(target.View))
                     {
                         continue;
                     }

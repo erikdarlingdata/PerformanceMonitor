@@ -6622,9 +6622,12 @@ public static partial class DarlingCliCommands
            already carries — a rollup refreshed before its source materializes nothing, reports success, and
            consumes the invalidations that covered the range. The window is the collapsed rows' own span,
            widened to whole buckets so a partially-covered bucket is recomputed rather than left half-old. */
-        var affected = RollupBackfill.Targets
-            .Where(t => string.Equals(t.RawTable, QueryStoreSliceRepair.Table, StringComparison.Ordinal))
-            .ToList();
+        var freeze = await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken);
+        var affected = QueryStoreSliceRepairRefreshTargets(freeze);
+        if (RollupBackfill.FrozenLegacyQueryStoreHourlySkipLine(freeze) is string sliceSkip)
+        {
+            output.WriteLine($"  [SKIP] {sliceSkip}");
+        }
 
         /* ONE disclosure for the whole run, so a pre-2.21 store's missing `options` parameter is reported once
            rather than per rollup — and reported at all, which is the point of it being required (#1797). */
@@ -6655,6 +6658,19 @@ public static partial class DarlingCliCommands
 
         return 0;
     }
+
+    /// <summary>The rollups the Query Store slice repair re-materializes after its collapse: those fed by query_store_stats, in
+    /// <see cref="RollupBackfill.Targets"/>' dependency order, without the frozen legacy hourly on a frozen store
+    /// (<see cref="RollupBackfill.TargetsFor"/>).</summary>
+    internal static List<RollupBackfillTarget> QueryStoreSliceRepairRefreshTargets(LegacyQueryStoreFreeze freeze)
+        => RollupBackfill.TargetsFor(freeze)
+            .Where(t => string.Equals(t.RawTable, QueryStoreSliceRepair.Table, StringComparison.Ordinal))
+            .ToList();
+
+    /// <summary>The rollups <c>--backfill-rollups</c> plans, without the frozen legacy Query Store hourly on a frozen store
+    /// (<see cref="RollupBackfill.TargetsFor"/>).</summary>
+    internal static IReadOnlyList<RollupBackfillTarget> BackfillRollupsTargets(LegacyQueryStoreFreeze freeze)
+        => RollupBackfill.TargetsFor(freeze);
 
     /// <summary>Floors an instant to its bucket, so a refresh window covers whole buckets on both edges.</summary>
     private static DateTime Floor(DateTime value, TimeSpan bucket)
@@ -10174,7 +10190,13 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
         var refusedPlans = new List<string>();
         var rawBytesCache = new Dictionary<string, long>(StringComparer.Ordinal);
         var rawOldestCache = new Dictionary<string, DateTime?>(StringComparer.Ordinal);
-        foreach (var target in RollupBackfill.Targets)
+        var backfillFreeze = await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken);
+        if (RollupBackfill.FrozenLegacyQueryStoreHourlySkipLine(backfillFreeze) is string backfillSkip)
+        {
+            output.WriteLine($"  [SKIP] {backfillSkip}");
+        }
+
+        foreach (var target in BackfillRollupsTargets(backfillFreeze))
         {
             RollupBackfillProbe probe;
             try

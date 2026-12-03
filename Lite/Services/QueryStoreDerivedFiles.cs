@@ -26,7 +26,7 @@ namespace PerformanceMonitorLite.Services;
 /// interval key of its source, the newest one, plus that key's bounds, so a reader takes the file's few rows instead of
 /// the source's many.
 ///
-/// <para><b>Where they live.</b> <c>archive/qs_newest/{sourceName}.{length}.{lastWriteTicks}.v2.parquet</c>. The
+/// <para><b>Where they live.</b> <c>archive/qs_newest/{sourceName}.{length}.{lastWriteTicks}.v3.parquet</c>. The
 /// subfolder is the point: every archive listing (the views' globs, compaction, retention, the store health read, the
 /// layout reader, import, slice repair) reads the archive's top level only, and DuckDB's <c>*</c> does not cross a
 /// slash, so a file in <c>qs_newest/</c> is in no view, no compaction batch, no retention pass and no import. The only
@@ -36,7 +36,7 @@ namespace PerformanceMonitorLite.Services;
 /// merge, a recut, slice repair, a re-import) is a different file with a different key, so its old derived file is
 /// simply unmatched: a reader looks the name up from the source's current identity and never reads a stale file, and no
 /// path is ever overwritten in place (a path DuckDB has already read can be served from its file cache, the trap
-/// <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c> documents). <c>.v2</c> is the format generation
+/// <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c> documents). <c>.v3</c> is the format generation (v3, #10262: the newest row carries <c>query_hash</c>)
 /// (<see cref="FormatVersion"/>): a file of another generation matches no source, so its source is read whole until the
 /// next pass sweeps the file and builds this generation's.</para>
 ///
@@ -57,7 +57,7 @@ internal static class QueryStoreDerivedFiles
     internal const string DirectoryName = "qs_newest";
 
     /// <summary>The format generation in every derived file's name. A different format changes it, which orphans the old files.</summary>
-    internal const string FormatVersion = "v2";
+    internal const string FormatVersion = "v3";
 
     /// <summary>
     /// The rows in a row group of a derived file: the size the sorted archive files are cut at. At the archive writer's
@@ -298,6 +298,7 @@ internal static class QueryStoreDerivedFiles
         ("last_execution_time", "TIMESTAMP"),
         ("is_forced_plan", "BOOLEAN"),
         ("force_failure_count", "BIGINT"),
+        ("query_hash", "VARCHAR"),
     ];
 
     /// <summary>
