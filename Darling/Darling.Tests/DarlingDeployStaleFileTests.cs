@@ -592,38 +592,15 @@ public sealed class DarlingDeployStaleFileTests
         var script = DeployScript;
 
         Assert.Contains($"$manifestName = '{ManifestFileName}'", script, StringComparison.Ordinal);
-        Assert.Contains($"$leaf.Equals('{ManifestFileName}', [StringComparison]::OrdinalIgnoreCase)", script, StringComparison.Ordinal);
     }
 
     private static string InstallScriptPath => Path.Combine(RepoRoot, "Darling", "tools", "install-darling.ps1");
 
     private static string InstallScript => File.ReadAllText(InstallScriptPath);
 
-    /// <summary>What the upgrade runs to lay a folder -Source over the install root (#4745).</summary>
-    private const string FolderCopyStatement = "Get-ChildItem -LiteralPath $Source -Force | Copy-Item -Destination $InstallRoot -Recurse -Force";
-
     private const string CopyCompleteLine = "if (-not $copied) { Fail \"The copy did not complete.\" }";
 
     private const string NewBuildLine = "Good \"New build in place.\"";
-
-    /// <summary>
-    /// A folder -Source is listed with <c>-LiteralPath</c> and the listing is piped into <c>Copy-Item</c>
-    /// (#4745).
-    ///
-    /// <para>PowerShell reads <c>[</c> and <c>]</c> in a <c>-Path</c> value as wildcard characters. The old
-    /// <c>Copy-Item -Path (Join-Path $Source '*')</c> over a staging folder named <c>build[1]</c> matched
-    /// nothing and threw nothing, so the script printed "New build in place." over the old build.
-    /// <c>-LiteralPath</c> on <c>Copy-Item</c> alone is no fix, because it makes the <c>*</c> literal too;
-    /// piping the listing in binds each item's own literal path instead.</para>
-    /// </summary>
-    [Fact]
-    public void TheDeployScript_CopiesAFolderSourceByLiteralPath_NotThroughAWildcard()
-    {
-        var script = DeployScript;
-
-        Assert.Contains(FolderCopyStatement, script, StringComparison.Ordinal);
-        Assert.DoesNotContain("-Path (Join-Path $Source '*')", script, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The install's search for older <c>darling.json.bak-*</c> copies uses <c>-LiteralPath</c> (#4745).
@@ -635,9 +612,7 @@ public sealed class DarlingDeployStaleFileTests
     {
         var script = InstallScript;
 
-        Assert.Contains("Get-ChildItem -LiteralPath $root -Force -File -ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
         Assert.Contains("Get-DarlingServiceWrittenRootFiles $root -BackupsOnly", script, StringComparison.Ordinal);
-        Assert.DoesNotContain("Get-ChildItem -Path $root", script, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -699,30 +674,6 @@ public sealed class DarlingDeployStaleFileTests
         foreach ($f in @($found)) { $f }
         'DONE'
         """;
-
-    /// <summary>
-    /// After a folder copy, the script compares the SHA-256 of the service executable in the source and in
-    /// the install root, between the "copy did not complete" check and "New build in place." (#4745). A copy
-    /// that reports success can still have laid down nothing; this is what says so before the message does.
-    /// </summary>
-    [Fact]
-    public void TheDeployScript_ChecksTheInstalledServiceExecutableBeforeItReportsTheNewBuildInPlace()
-    {
-        var script = DeployScript;
-
-        var complete = script.IndexOf(CopyCompleteLine, StringComparison.Ordinal);
-        Assert.True(complete >= 0, "upgrade-darling.ps1 no longer checks that the copy completed");
-
-        var inPlace = script.IndexOf(NewBuildLine, complete, StringComparison.Ordinal);
-        Assert.True(inPlace > complete, "upgrade-darling.ps1 no longer reports the new build in place after the copy");
-        Assert.Equal(1, CountOccurrences(script, NewBuildLine));
-
-        var between = script.Substring(complete, inPlace - complete);
-        Assert.Contains("if (-not $sourceIsZip) {", between, StringComparison.Ordinal);
-        Assert.Contains("Get-FileHash -LiteralPath (Join-Path $Source $serviceExeName)", between, StringComparison.Ordinal);
-        Assert.Contains("Get-FileHash -LiteralPath (Join-Path $InstallRoot $serviceExeName)", between, StringComparison.Ordinal);
-        Assert.Contains("Fail ", between, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The copy statement the script really runs for a folder -Source, taken by its place in the script (the

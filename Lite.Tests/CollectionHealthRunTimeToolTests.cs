@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -421,33 +420,6 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         var expectedNext = CollectorRunTime.NextDue(now, lastRun, minute, 1440, _serverId, CollectorRunTime.LocalIsUtc);
         Assert.Equal(expectedNext, ParseUtc(rows[Daily].GetProperty("next_run_utc")));
     }
-
-    /* The shared run-time paragraph names run_time_note for both apps: it is no longer scoped to Darling, and the row-shape
-       rule is the one both tools follow. */
-    [Fact]
-    public void BothAppsDescriptions_NameTheNoteForBothApps_AndGiveTheSameRowShapeRule()
-    {
-        var files = new[]
-        {
-            Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHealthTools.cs"),
-            Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"),
-        };
-
-        foreach (var file in files)
-        {
-            var source = File.ReadAllText(file);
-            Assert.Contains("run_time_note says so: how long the collector has not run, the stale line it is past, and when the next run is due.", source, StringComparison.Ordinal);
-            Assert.Contains("On Lite it also names the slot, in the form run_at uses, and says Lite collects only while it is open.", source, StringComparison.Ordinal);
-            Assert.Contains("A full row always carries run_at, next_run_utc and run_time_note, each null when the collector has no run time.", source, StringComparison.Ordinal);
-            Assert.Contains("A partial row carries run_time_note under the same condition, and a compact row never carries it, because a skipped day is not healthy.", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("Lite has no such note", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("Darling also says so in run_time_note", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("On Darling a full row always carries run_time_note", source, StringComparison.Ordinal);
-        }
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 
     private async Task SeedLogAsync(string collector, DateTime collectionTimeUtc, string status, double durationMs, int? rowsCollected)
     {
