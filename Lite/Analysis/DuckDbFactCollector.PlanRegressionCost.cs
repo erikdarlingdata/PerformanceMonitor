@@ -506,6 +506,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
+        QueryStoreReducedSource.NoteArchiveViewReads(plan, cmd.CommandText, source is not null);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
@@ -625,6 +626,30 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     {
         var micros = (PlanRegressionStatementFixedCost.TotalMicroseconds + Math.Max(0, rows) * PlanRegressionStatementRowMicroseconds) * Math.Max(1.0, priceFactor);
         return micros >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(micros);
+    }
+
+    /// <summary>
+    /// The time the copy of a split read's source into its snapshot (<see cref="QueryStoreReducedSource.Snapshot"/>, #10330) is estimated
+    /// to take over <paramref name="listedRows"/> listed rows: the statement's price for every row
+    /// (<see cref="PlanRegressionStatementRowMicroseconds"/>) times <paramref name="priceFactor"/>, with no fixed cost of its own, because the
+    /// hold's fixed cost is in its statement's estimate. The copy decodes every row of the source once and writes it, so on a host faster
+    /// than the slowest the price errs long, as the statement's does.
+    /// </summary>
+    internal static TimeSpan EstimatedSnapshot(long listedRows, double priceFactor = 1.0)
+    {
+        var micros = Math.Max(0, listedRows) * PlanRegressionStatementRowMicroseconds * Math.Max(1.0, priceFactor);
+        return micros >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(micros);
+    }
+
+    /// <summary>
+    /// The log line for the copy of a split read's source into its snapshot (#10330): the rows listed, the time the copy was estimated to
+    /// take (<see cref="EstimatedSnapshot"/>) and the time it took, written once the first hold's read lock is let go.
+    /// </summary>
+    internal static string DescribeSnapshot(string serverName, int serverId, long listedRows, TimeSpan estimated, TimeSpan actual)
+    {
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"Plan regression cost read for {serverName} (server {serverId}) copied its source into a snapshot under its first hold: {listedRows} listed rows, estimated {Ms(estimated)} ms, actual {Ms(actual)} ms");
     }
 
     /// <summary>
@@ -764,6 +789,25 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
     private static readonly AsyncLocal<TimeSpan?> s_holdActual = new();
 
+    private static readonly AsyncLocal<TimeSpan?> s_snapshotTook = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time a split read's copy into its snapshot counts as having taken, in place of the time it took,
+    /// so a test can say how much of the first hold the copy was without timing anything. Null for the time it took, as in production. A
+    /// test that sets <see cref="SetFirstHoldSpentForTests"/> and not this counts the copy as none.
+    /// </summary>
+    internal static void SetSnapshotTimeForTests(TimeSpan? took) => s_snapshotTook.Value = took;
+
+    private static readonly AsyncLocal<List<string>?> s_snapshotLines = new();
+
+    /// <summary>A test seam, per async flow: collects the lines <see cref="DescribeSnapshot"/> wrote on this flow from here on.</summary>
+    internal static List<string> CaptureSnapshotLinesForTests()
+    {
+        var lines = new List<string>();
+        s_snapshotLines.Value = lines;
+        return lines;
+    }
+
     /// <summary>
     /// A test seam, per async flow: the time every hold of a compare read counts as having run when it is reported to the store's price
     /// and to the overrun log, in place of the time it ran, so a test can say that a hold ended past its target, and with
@@ -820,8 +864,12 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// left goes in one final hold when its rows are within that
     /// tolerance of what the first hold's rate says one target reads (<see cref="RemainderFitsOneHold"/>), and otherwise in batches,
     /// each under a hold of its own, sized by <see cref="NextBatchRows"/> from the whole hold before it. A read that splits takes its
-    /// source once, under the first hold (<see cref="QueryStoreReducedSource.Snapshot"/>, #10330): the first batch and every later one
-    /// read that file, so no later hold builds a source or decodes the archive again, and every batch reads the first hold's snapshot. A
+    /// source once, under the first hold (<see cref="QueryStoreReducedSource.Snapshot"/>, #10330): the rows every window's filter passes,
+    /// copied to a file the first batch and every later one read, so no later hold builds a source or decodes the archive's files for it
+    /// again, and every batch reads the first hold's snapshot. The copy is priced from the listed rows (<see cref="EstimatedSnapshot"/>)
+    /// before the first batch is sized, so the first hold's estimate holds the list, the copy and its statement, and it logs its own
+    /// time (<see cref="DescribeSnapshot"/>). The rate the later holds are sized from is the first hold's without the copy. A folder that
+    /// cannot take the file, or a copy DuckDB refuses, leaves the read as it is with no snapshot: each hold reads a source of its own. A
     /// hold that runs past the target logs its estimate and its actual time (<see cref="DescribeHoldPastTarget"/>).
     /// </para>
     /// </summary>
@@ -848,7 +896,12 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var holdPrice = firstBatchInListHold ? PlanRegressionHoldPrice.For(duckDb) : null;
         var overrunLines = new List<string>();
         /* #10330: a compare's read that splits takes its source once, under its first hold, and every batch reads that. */
-        using var snapshot = new QueryStoreReducedSource.Snapshot();
+        using var snapshot = new QueryStoreReducedSource.Snapshot(QueryStoreReducedSource.Snapshot.FolderFor(duckDb));
+        var snapshotAllowed = true;
+        DuckDBException? copyRefused = null;
+        var copyEstimate = TimeSpan.Zero;
+        var copyTook = TimeSpan.Zero;
+        var snapshotLines = new List<string>();
 
         void Listed(List<PlanRegressionDatabase> databases)
         {
@@ -878,7 +931,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
            hold's measured rate and teaches the price nothing: the price counts first holds only. A hold takes at least one database, so a
            later hold whose largest database alone is past what that rate allows runs past its target, as the hold after a first hold
            with no room does. */
-        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold, bool noRoom)
+        /* #10330: holdCopyEstimate and holdCopyTime are the first hold's copy into the snapshot, zero for a hold with none. The estimate in
+           the line is the one made before the hold's statement ran, with the copy's price, and the price learns the statement's time alone. */
+        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold, bool noRoom, TimeSpan holdCopyEstimate, TimeSpan holdCopyTime)
         {
             holds++;
             if (!firstBatchInListHold) return;
@@ -886,14 +941,20 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var pastTarget = actual > target;
             /* A hold whose read faults or is cancelled throws before it is reported: it carries no time, so it neither raises the factor
                nor ends the run of overruns. */
-            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target), firstHold, noRoom);
+            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore - holdCopyTime, PlanRegressionHoldPrice.Overran(actual, target), firstHold, noRoom);
             if (!pastTarget) return;
             overrunLines.Add(DescribeHoldPastTarget(
-                context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
+                context.ServerName, context.ServerId, holds, rows, heldBefore + holdCopyEstimate + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
         }
 
         void WriteHoldLines()
         {
+            foreach (var line in snapshotLines)
+            {
+                AppLogger.Info("DuckDbFactCollector", line);
+                s_snapshotLines.Value?.Add(line);
+            }
+            snapshotLines.Clear();
             foreach (var line in overrunLines)
             {
                 AppLogger.Info("DuckDbFactCollector", line);
@@ -927,43 +988,89 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             }
             else
             {
-                rows.AddRange(await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows,
-                    async source =>
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
                     {
-                        Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
-                        /* The statement reads Regular runs only, as the list does: a list with no database is a window with no row the
-                           statement could return, so no statement runs (the failures read beside it reads non-Regular rows, and has its own). */
-                        if (listedRows == 0) return new List<T>();
-                        var heldBefore = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
-                        firstPriced = true;
-                        /* The row price scaled by what the store's earlier holds taught it: 1 until a hold ran past its target. */
-                        firstPriceFactor = holdPrice!.Factor;
-                        firstHeldBefore = heldBefore;
-                        budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
-                        firstNoRoom = readBatches && NoDatabaseFits(pending, budget);
-                        var (batch, batchRows) = NextBatch();
-                        firstBatchRows = batchRows;
-                        /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
-                        if (pending.Count == 0 && onlyDatabases is null) batch = null;
-                        var covered = batch is null ? listedRows : batchRows;
-                        var read = source;
-                        if (pending.Count > 0)
-                        {
-                            /* #10330: holds follow, so the source is taken once into a file in this hold's snapshot, and this batch and
-                               every later one read the file. The statement is priced from the end of the copy, so the price learns the
-                               statement's time alone. */
-                            await snapshot.TakeAsync(connection, source, plan, context.ServerId, context.CancellationToken);
-                            read = snapshot.Source!;
-                            heldBefore = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
-                            firstHeldBefore = heldBefore;
-                        }
+                        rows.AddRange(await QueryStoreReducedSource.RunAsync(
+                            connection, duckDb, plan, context.ServerId, reducedWindows,
+                            async source =>
+                            {
+                                Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
+                                /* The statement reads Regular runs only, as the list does: a list with no database is a window with no row the
+                                   statement could return, so no statement runs (the failures read beside it reads non-Regular rows, and has its own). */
+                                if (listedRows == 0) return new List<T>();
+                                var heldBefore = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
+                                firstPriced = true;
+                                /* The row price scaled by what the store's earlier holds taught it: 1 until a hold ran past its target. */
+                                firstPriceFactor = holdPrice!.Factor;
+                                firstHeldBefore = heldBefore;
+                                budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
+                                /* #10330: a read of several databases that does not fit one hold splits, and its first hold copies the source
+                                   into the snapshot before its statement: the copy is priced from the listed rows, and the first batch gets
+                                   what is left of the target after it. */
+                                copyEstimate = TimeSpan.Zero;
+                                copyTook = TimeSpan.Zero;
+                                if (snapshotAllowed && readBatches && budget < long.MaxValue)
+                                {
+                                    copyEstimate = EstimatedSnapshot(listedRows, firstPriceFactor);
+                                    budget = FirstBatchRows(listedRows, heldBefore + copyEstimate, target, firstPriceFactor);
+                                }
 
-                        firstEstimatedHold = heldBefore + EstimatedStatement(covered, firstPriceFactor);
-                        firstCovered = covered;
-                        return await readOne(connection, batch, read);
-                    },
-                    context.CancellationToken));
+                                firstNoRoom = readBatches && NoDatabaseFits(pending, budget);
+                                var (batch, batchRows) = NextBatch();
+                                firstBatchRows = batchRows;
+                                /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
+                                if (pending.Count == 0 && onlyDatabases is null) batch = null;
+                                var covered = batch is null ? listedRows : batchRows;
+                                var read = source;
+                                if (snapshotAllowed && pending.Count > 0)
+                                {
+                                    /* #10330: holds follow, so the rows every window's filter passes are taken once into a file, and this
+                                       batch and every later one read the file. */
+                                    var copyFrom = Stopwatch.GetTimestamp();
+                                    bool taken;
+                                    try
+                                    {
+                                        taken = await snapshot.TryTakeAsync(connection, source, plan, context.ServerId, context.ServerName, context.CancellationToken);
+                                    }
+                                    catch (DuckDBException e)
+                                    {
+                                        copyRefused = e;
+                                        throw;
+                                    }
+
+                                    /* A test that fixes the first hold's spent time and not the copy's counts the copy as none. */
+                                    copyTook = s_snapshotTook.Value ?? (s_firstHeldBefore.Value is null ? Stopwatch.GetElapsedTime(copyFrom) : TimeSpan.Zero);
+                                    if (taken)
+                                    {
+                                        read = snapshot.Source!;
+                                        snapshotLines.Add(DescribeSnapshot(context.ServerName, context.ServerId, listedRows, copyEstimate, copyTook));
+                                    }
+                                    else
+                                    {
+                                        copyEstimate = TimeSpan.Zero;
+                                    }
+                                }
+
+                                /* The estimate made before the statement runs: what the hold had spent, the copy's price and the statement's. */
+                                firstEstimatedHold = heldBefore + copyEstimate + EstimatedStatement(covered, firstPriceFactor);
+                                firstCovered = covered;
+                                return await readOne(connection, batch, read);
+                            },
+                            context.CancellationToken));
+                        break;
+                    }
+                    catch (DuckDBException) when (attempt == 0 && copyRefused is { } refused)
+                    {
+                        /* The refused copy ended the hold's transaction, so the hold reads again, in a new one, with no snapshot. */
+                        snapshotAllowed = false;
+                        copyRefused = null;
+                        AppLogger.Warn("DuckDbFactCollector", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                            $"Plan regression cost read for {context.ServerName} (server {context.ServerId}) could not copy its source into a snapshot ({refused.Message}). Each of its holds reads its own source."));
+                    }
+                }
+
                 first = false;
             }
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
@@ -971,9 +1078,10 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             if (firstPriced)
             {
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
-                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom);
+                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom, copyEstimate, copyTook);
             }
-            if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
+            /* #10330: the later holds read no copy, so they are sized from the first hold's rate without it. */
+            if (!first) budget = NextBatchRows(firstBatchRows, time.Held - copyTook, target);
         }
 
         WriteHoldLines();
@@ -1000,8 +1108,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                    estimate adds it to the statement's, so the estimate and the actual measure the same span, from the lock to the end of the
                    statement, as the first hold's do. */
                 var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
-                /* #10330: with the first hold's snapshot, a later hold builds no source and reads no archive file: its statement reads
-                   the snapshot, which never changes, so it needs no read transaction of its own. */
+                /* #10330: with the first hold's snapshot, a later hold builds no source: its statement reads the snapshot, which never
+                   changes, so it needs no read transaction of its own. Its `texts` step still reads v_query_store_stats, the archive's
+                   files included, for its own candidates' text. */
                 rows.AddRange(snapshot.Source is { } taken
                     ? await readOne(connection, batch, taken)
                     : reducedWindows is null
@@ -1017,7 +1126,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 time.Statement += Stopwatch.GetElapsedTime(statementFrom);
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 if (held > time.Held) time.Held = held;
-                ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
+                ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false, TimeSpan.Zero, TimeSpan.Zero);
                 budget = NextBatchRows(batchRows, held, target);
             }
 

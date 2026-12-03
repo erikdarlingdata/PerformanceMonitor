@@ -22,13 +22,16 @@ public sealed partial class PlanRegressionReducedSourceTests
 
     /// <summary>
     /// The pair read of the windows ending two hours ago and now, as the compare makes it (the first batch under the list's hold),
-    /// beside one statement over every raw row of every database.
+    /// beside one statement over every raw row of every database. <paramref name="tally"/> is a tally the caller started on its own
+    /// flow, so it can read it after a read that throws, and <paramref name="cancel"/> the read's token.
     /// </summary>
     private static async Task<PairRead> ReadPairInTheListHoldAsync(
-        DuckDbInitializer store, TimeSpan holdTarget, List<IReadOnlyList<string>?>? batches = null, Action? betweenReads = null)
+        DuckDbInitializer store, TimeSpan holdTarget, List<IReadOnlyList<string>?>? batches = null, Action? betweenReads = null,
+        QueryStoreReducedSource.ReadTally? tally = null, System.Threading.CancellationToken? cancel = null)
     {
         var token = TestContext.Current.CancellationToken;
         var context = Context(Now);
+        if (cancel is { } readToken) context.CancellationToken = readToken;
         var first = Scan(Now.AddHours(-2));
         var second = Scan(Now);
         var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
@@ -44,7 +47,7 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         var statements = 0;
         var lockReleases = 0;
-        var tally = QueryStoreReducedSource.TallyForTests();
+        tally ??= QueryStoreReducedSource.TallyForTests();
         var (rows, time) = await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
             store, context, plan,
             (connection, databases, source) =>
@@ -114,6 +117,8 @@ public sealed partial class PlanRegressionReducedSourceTests
            more than once, and the aggregate and the pass-through that split the intervals by them. A read that splits reads it once
            more, into its snapshot, and its statements read the snapshot. */
         Assert.Equal(derivedFile && !hotOnly ? (room ? 5 : 2) : 0, read.Tally.DerivedFileReads);
+        /* #10330: each hold's statement reads the archive view once outside the source, in its `texts` step, a read that splits included. */
+        Assert.Equal(hotOnly ? 0 : holds, read.Tally.ArchiveViewReads);
     }
 
     /// <summary>
