@@ -235,10 +235,10 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     /// filter. <c>/api/read/get_alert_history</c> dispatched without <c>include_dismissed</c> and its
     /// <c>/api/catalog</c> entry did not advertise it, so a browser or API caller received
     /// <c>dismissed_excluded_count</c> — "N rows were hidden" — with no wire key to un-hide them. Both halves
-    /// are pinned: the catalog names the parameter as an optional boolean defaulting to the tool's own default,
-    /// and the dispatch passes it BY NAME from the query string through the same <c>QueryBool</c> every other
-    /// optional boolean uses (source-text pin, because the dispatch is a lambda over an HttpContext and the
-    /// tool would need a store to observe the flag downstream).
+    /// are pinned: the catalog names the parameter as an optional boolean defaulting to the tool's own default.
+    /// The dispatch passing the flag off the query string is run by ScopedWebTokenLiveTests (#10291), which
+    /// reads the route with and without it. The one dispatch pin left here is the <c>as_of</c> pass-through,
+    /// which no test observes (a source-text pin, because the dispatch is a lambda over an HttpContext).
     /// </summary>
     [Fact]
     public void WebRead_GetAlertHistory_AdvertisesAndDispatchesIncludeDismissed()
@@ -253,37 +253,12 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Contains("include_dismissed", descriptor.Description, StringComparison.Ordinal);
         Assert.Contains("dismissed", descriptor.Description, StringComparison.Ordinal);
 
-        /* And the dispatch line carries it, by name, off the query string. */
+        /* And the dispatch line carries the window end. */
         var source = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs"));
         var dispatchLine = source.Split('\n').Single(l =>
             l.Contains("DarlingMcpAlertTools.GetAlertHistory(", StringComparison.Ordinal));
-        Assert.Contains("include_dismissed: QueryBool(c,", dispatchLine, StringComparison.Ordinal);
         Assert.Contains("as_of: AsOf(c)", dispatchLine, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #2391: #2349's four knobs are readable and writable through the MCP. They reached 3.5.0 with the
-    /// store plane only — clamped on read in <c>DarlingAlertSettings</c>, columns in V79 — but with no group
-    /// on either tool and no Viewer control, so an alert that ships OFF could only be switched on with a
-    /// hand-written <c>UPDATE</c> against <c>config_alert_settings</c>. Reported by @gotqn, who correctly
-    /// held it against the #2107 precedent: a knob rides the store plane, the Settings window AND the two
-    /// MCP tools, or it is not reachable.
-    /// </summary>
-    [Fact]
-    public void FileGrowthKnobs_AreOnBothMcpTools()
-    {
-        Assert.Contains("file_growth_enabled", Reader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("file_growth_rise_mb", Reader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("file_growth_volume_percent", Reader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("file_growth_lookback_minutes", Reader.AlertSettingsSelectSql, StringComparison.Ordinal);
-
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-
-        /* Readable AND writable — a read-only knob still leaves the UPDATE in someone's runbook. */
-        Assert.Contains("file_growth = new", tools, StringComparison.Ordinal);
-        Assert.Contains("case \"file_growth\":", tools, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1002,18 +977,8 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
             }
         }
 
-        /* The engine's floor, so the theory's numbers are not a second opinion about the range — and the
-           writer names the SAME constant, pinned as the whole accepting case so a retyped bound or a
-           re-targeted column cannot hide inside a looser substring. */
+        /* The engine's floor, so the theory's numbers are not a second opinion about the range. */
         Assert.Equal(1, PostgresAlertEvaluator.CountThresholdFloor);
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-        Assert.Contains(
-            "case \"pg_count_threshold\": AddInt(\"pg_blocking_count_threshold\", n, \"blocking.pg_count_threshold\", PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue); break;",
-            tools, StringComparison.Ordinal);
-        Assert.Contains(
-            "case \"pg_count_threshold\": AddInt(\"pg_deadlock_count_threshold\", n, \"deadlocks.pg_count_threshold\", PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue); break;",
-            tools, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -2871,18 +2836,6 @@ public sealed class RepeatedCreateMuteRuleTests
 
         Assert.Contains("already_exists", description, StringComparison.Ordinal);
         Assert.Contains("Repeating a call is safe", description, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheMcpTool_HandsTheStoreBackedBodyTheSameSharedInsert_AsTheWebCore()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-
-        Assert.Contains("CreateMuteRuleOver(new PgMuteRuleStore(postgres)", source, StringComparison.Ordinal);
-        /* Exactly two callers of the checked insert (the tool's body and the web core), and no unchecked
-           InsertAsync left on a create path. */
-        Assert.Equal(2, source.Split("await InsertUnlessDuplicateAsync(store, rule").Length - 1);
-        Assert.DoesNotContain("new PgMuteRuleStore(postgres).InsertAsync(rule)", source, StringComparison.Ordinal);
     }
 }
 

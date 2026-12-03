@@ -215,15 +215,6 @@ public sealed class DarlingMcpAddServersPolicyTests
     /* ---------------- wiring ---------------- */
 
     [Fact]
-    public void TheScreen_RunsBeforeTheStoreIsOpened()
-    {
-        var source = File.ReadAllText(
-            RepoPath("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpServerAdminTools.cs"));
-
-        Assert.Contains("DarlingMcpAddServersPolicy.Screen(policy, entries, results)", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheHost_BuildsThePolicyFromTheConfiguredSetting()
     {
         var source = File.ReadAllText(

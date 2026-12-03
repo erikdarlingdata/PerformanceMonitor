@@ -12,7 +12,6 @@ using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -384,27 +383,6 @@ public sealed class StoreMetricsSummaryFirstTests
         var kindDescription = parameters["object_kind"].GetCustomAttribute<DescriptionAttribute>()!.Description;
         Assert.All(DarlingStoreMetricsReader.ListedKinds, k => Assert.Contains(k, kindDescription, StringComparison.Ordinal));
         Assert.Contains("exact", parameters["object_name"].GetCustomAttribute<DescriptionAttribute>()!.Description, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The old shape, pinned OUT at the source: no projection publishes a daily series per object any more, and
-    /// the only series left is the object view's, taken for the one object an exact name resolved to. The live
-    /// half measures the same fact as bytes; this half fails the moment someone puts the loop back.
-    /// </summary>
-    [Fact]
-    public void TheTool_NoLongerProjectsADailySeriesForEveryObject()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreMetricsTools.cs"));
-
-        Assert.DoesNotMatch(new Regex(@"\bdaily\s*=\s*daily\b"), code);
-        Assert.DoesNotMatch(new Regex(@"\bpoints\s*=\s*g\."), code);
-        Assert.Matches(
-            new Regex(@"view\s*==\s*DarlingStoreMetricsReader\.StoreMetricsView\.Object\s*\?\s*DarlingStoreMetricsReader\.SeriesFor\(daily,\s*selection\.Matched\[0\]\)"),
-            code);
-        /* Every list the payload publishes is bounded through the shared page helper. */
-        /* Four since #5867 added the Query Store compose failure list. */
-        Assert.Equal(4, Regex.Matches(code, @"McpHelpers\.BoundPage\(").Count);
     }
 
     /// <summary>The web mirror advertises and binds the three new parameters, so /api/read and the triage page

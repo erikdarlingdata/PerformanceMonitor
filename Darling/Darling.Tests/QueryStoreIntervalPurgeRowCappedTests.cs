@@ -63,13 +63,13 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
     /* ---- source pins ---------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// Both interval fact tables call <c>PurgeOneAsync</c> with the row-capped statement, the ceiling as the batch
-    /// size (so the drain loop's "a full-cap batch means there may be more" contract applies), and the adaptive
-    /// time column; neither uses the one-day slice. Their pending-replay tables keep the slice on
-    /// <c>recorded_at</c> (small, and not the table that timed out).
+    /// The legacy interval table goes through <c>PurgeOneAsync</c> with the adaptive row cap on
+    /// <c>first_execution_time</c> and never the one-day slice. Their pending-replay tables keep the slice on
+    /// <c>recorded_at</c> (small, and not the table that timed out). Which table takes which shape is a speed
+    /// choice: the purge result tests pass with either shape, so this check is what holds it.
     /// </summary>
     [Fact]
-    public void BothIntervalFactTables_TakeTheAdaptiveRowCap_OnTheLegacyTable_PendingTablesKeepTheSlice()
+    public void TheLegacyIntervalTable_TakesTheAdaptiveRowCap_AndThePendingTablesKeepTheTimeSlice_ASpeedChoice()
     {
         var source = ReadRetentionSource();
 
@@ -79,9 +79,6 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
         {
             Assert.Contains($"PurgeIntervalTableAsync(\n                postgres, QueryStoreIntervalPartitions.{table}, utcNow", source.Replace("\r\n", "\n"), StringComparison.Ordinal);
         }
-
-        Assert.DoesNotContain("PurgeOneAsync(\n                postgres, QueryStoreIntervalLatest.TableName", source.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        Assert.DoesNotContain("PurgeOneAsync(\n                postgres, QueryStoreIntervalWide.TableName", source.Replace("\r\n", "\n"), StringComparison.Ordinal);
 
         var at = source.IndexOf("var legacyDeleted = await PurgeOneAsync(", StringComparison.Ordinal);
         Assert.True(at >= 0, "the legacy purge call moved");
