@@ -47,7 +47,7 @@ public sealed partial class DarlingMcpFinOpsTools
 
         Task<McpWindowNotice> NoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, sources, resolved.ServerName, start, now, ct),
-            start, now, "query_stats", emptyAnswer: emptyAnswer, cancellationToken: ct);
+            start, now, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: ct);
 
         if (rows.Count == 0)
         {
