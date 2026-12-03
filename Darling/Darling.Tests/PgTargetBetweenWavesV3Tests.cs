@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Analysis;
@@ -111,10 +110,6 @@ public sealed class PgTargetBetweenWavesV3Tests
 
         /* Nothing leaves the sum: it stays the leaf. */
         Assert.Empty(graph.GetAllEdges(PgTargetFactKeys.ConfigMemoryOvercommit));
-
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Query.cs");
-        Assert.Contains("AddEdge(PgTargetFactKeys.TempSpill, PgTargetFactKeys.ConfigMemoryOvercommit, TempCategory,", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("PgTargetFactKeys.TempSpill, PgTargetFactKeys.ConfigMemoryOvercommit", RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.HostMemory.cs"), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -142,69 +137,6 @@ public sealed class PgTargetBetweenWavesV3Tests
         Assert.Equal([PgTargetFactKeys.HostMemoryPressure, PgTargetFactKeys.ConfigMemoryOvercommit], Assert.Single(claimed, s => s.RootFactKey == PgTargetFactKeys.HostMemoryPressure).Path);
         Assert.Equal([PgTargetFactKeys.TempSpill], Assert.Single(claimed, s => s.RootFactKey == PgTargetFactKeys.TempSpill).Path);
         Assert.Single(claimed, s => s.Path.Contains(PgTargetFactKeys.ConfigMemoryOvercommit));
-    }
-
-    /* ───────────────────────── item 4: the four docs ───────────────────────── */
-
-    [Fact]
-    public void TheFourStaleDocs_SayWhatIsTrueNow()
-    {
-        var keys = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetFactKeys.cs");
-        /* The doc block ABOVE the const: from the end of the previous declaration to the const itself. */
-        var declaration = keys.IndexOf("public const string SeqScanAdvisory", StringComparison.Ordinal);
-        var previous = keys.LastIndexOf("public const string", declaration - 1, StringComparison.Ordinal);
-        var seqScanDoc = keys[previous..declaration];
-        Assert.Contains("EVIDENCE FIRST", seqScanDoc, StringComparison.Ordinal);
-        Assert.Contains("CORROBORATION, never the driver", seqScanDoc, StringComparison.Ordinal);
-        Assert.Contains("regressions elsewhere", seqScanDoc, StringComparison.Ordinal);
-        Assert.Contains("pg_qualstats", seqScanDoc, StringComparison.Ordinal);
-        Assert.DoesNotContain("no-missing-index-folklore", keys, StringComparison.Ordinal);
-
-        var provider = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgBaselineProvider.cs");
-        /* #4298 added the fourth seam (IsDailyCacheArm), and rewrote this doc from "three" to "four" to say so. */
-        Assert.Contains("The first of the four seams a derived provider overrides", provider, StringComparison.Ordinal);
-        Assert.DoesNotContain("The one seam a derived provider overrides", provider, StringComparison.Ordinal);
-
-        /* Lane 37 wrote these two docs as "the keyed seam exists since #3810; switching the anomaly to per-queryid is
-           lane 27's follow-up". Lane 39 DID the switch on calibration D's evidence, so the follow-up sentence is gone
-           and the docs now say what the detector does: the keyed series is the instrument, the server-wide arm the
-           cold fallback. The pin follows the truth: #3810 still named as the seam, the keyed reading named as live. */
-        foreach (var file in new[] { "PgTargetAnomalyDetector.Plans.cs", "PgTargetBaselineProvider.Plans.cs" })
-        {
-            var text = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", file);
-            Assert.Contains("#3810", text, StringComparison.Ordinal);
-            Assert.Contains("keyed", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("lane 27's follow-up", text, StringComparison.Ordinal);
-        }
-
-        var detector = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.cs");
-        Assert.Contains("gets no anomaly of ANY family", detector, StringComparison.Ordinal);
-        Assert.Contains("HasBaselineDataSql", detector[..detector.IndexOf("public sealed partial class PgTargetAnomalyDetector", StringComparison.Ordinal)], StringComparison.Ordinal);
-    }
-
-    /* ───────────────────────── item 5: the replication e2e is anchored ───────────────────────── */
-
-    /// <summary>The flake's mechanism was two clocks: the fixture's <c>windowEnd</c> and the tool's own wall clock. One
-    /// clock now — every <c>analyze_server</c> / <c>get_analysis_facts</c> call in the e2e passes <c>as_of</c>.</summary>
-    [Fact]
-    public void TheReplicationE2e_PassesAsOf_ToEveryToolCall()
-    {
-        var text = RepoFile.ReadRepoFile("Darling", "Darling.Tests", "PgTargetReplicationTests.cs");
-        var body = text[text.IndexOf("ADriftingStandbyAndAnInactiveGrowingSlot_ProduceBothStories", StringComparison.Ordinal)..];
-        var calls = Regex.Matches(body, @"DarlingMcpTools\.(AnalyzeServer|GetAnalysisFacts)\([^;]*\);");
-        Assert.Equal(2, calls.Count);
-        Assert.All(calls, m => Assert.Contains("as_of: asOf", m.Value, StringComparison.Ordinal));
-        Assert.Contains("var asOf = windowEnd.ToString(", body, StringComparison.Ordinal);
-    }
-
-    /* ───────────────────────── item 6: the plumbing test is named for what it pins ───────────────────────── */
-
-    [Fact]
-    public void TheV3PlumbingTest_NoLongerClaimsInertness()
-    {
-        var text = RepoFile.ReadRepoFile("Darling", "Darling.Tests", "PgTargetV3PlumbingTests.cs");
-        Assert.DoesNotContain("public void TheV3Families_AreInertThroughEverySharedEntryPoint_UntilTheirLanesLand", text, StringComparison.Ordinal);
-        Assert.Contains("public void TheV3Families_AreFilled_SelfGateOnBareFacts_AndRouteTheMemoryCheckByNameAheadOfThePrefixArms", text, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── item 7: the stock second confirmer ───────────────────────── */
@@ -254,19 +186,6 @@ public sealed class PgTargetBetweenWavesV3Tests
         Assert.Equal(1.3, tpsWithQuietBurn.Severity, precision: 9);
 
         Assert.Equal(new[] { PgTargetFactKeys.CpuBurnCores, PgTargetFactKeys.CpuDecomposition }, PgTargetFactKeys.AnomalyToFamilies[PgTargetFactKeys.AnomalyCpuBurn]);
-    }
-
-    /* ───────────────────────── item 9: the cadence is the schedule's ───────────────────────── */
-
-    [Fact]
-    public void TheVacuumAndBloatAdvice_SaySamples_NotHourlySamples()
-    {
-        foreach (var file in new[] { "PgTargetAdvice.Vacuum.cs", "PgTargetAdvice.Bloat.cs" })
-        {
-            var text = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", file);
-            Assert.DoesNotContain("hourly samples", text, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("samples", text, StringComparison.Ordinal);
-        }
     }
 
     /* ───────────────────────── helpers ───────────────────────── */

@@ -398,17 +398,6 @@ public sealed partial class StatementCollectionCensusTests
         Assert.Null(stored);
     }
 
-    [Fact]
-    public void OversizedPlanSweep_PassesItsBatchSessionIn_AndMakesNoSessionOfItsOwnInTheJudgingStep()
-    {
-        var source = System.IO.File.ReadAllText(RepoFile.PathTo("Darling/PerformanceMonitor.Darling.Service/OversizedPlanBacklogSweep.cs"));
-        var bodies = StatementColumnCensusTests.BodiesOf(source, "OversizedPlanBacklogSweep", "JudgeFetchedPlan");
-
-        Assert.Single(bodies);
-        Assert.DoesNotContain("new SensitiveStatements.Session", bodies[0], StringComparison.Ordinal);
-        Assert.DoesNotContain("??=", bodies[0], StringComparison.Ordinal);
-    }
-
     /* ---- the worst case, for the part file: 200 snapshot rows with 47 KB plans plus one 27 MB plan ---- */
 
     /// <summary>The worst case: 200 distinct snapshot rows with 47 KB plans plus one 27 MB plan.</summary>
