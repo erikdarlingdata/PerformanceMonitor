@@ -685,7 +685,22 @@ WITH plan_agg AS
 
     /// <summary>The start of <c>plan_agg</c> up to the daily half's day list, which is the one place the block read differs.</summary>
     private const string PlanRegressionDailyHeadTop = @"
-WITH plan_agg AS
+WITH statement_split AS
+(
+    -- #10262: whether the read keys by statement. Not while any built day it takes ($3) still awaits its rebuild with the statement hash
+    -- (rehash_due, set by V330 on the days built before the store held the column): those days' rows hold every statement of a query_id under
+    -- one NULL hash, so until the builder reaches them the read leaves the hash out of its grain and answers as it did before V330, from the
+    -- built days, with no day read live because of the rung. Read in the same snapshot as $3.
+    SELECT NOT EXISTS
+    (
+        SELECT 1
+        FROM plan_regression_daily_built AS h
+        WHERE h.server_id = $1::integer
+        AND   h.day = ANY($3::date[])
+        AND   h.rehash_due
+    ) AS split
+),
+plan_agg AS
 (
     -- #5448: built days from collect.plan_regression_daily (summed totals, so days recombine exactly), every other row
     -- from the interval table with the daily builder's own aggregate, taken in double precision (#8570). A row is in
@@ -700,9 +715,9 @@ WITH plan_agg AS
         -- The hash is in the grain (#10260), as the raw twin's plan_agg has it. Each row below is one plan_id and hash per built day, block or
         -- live group, so a plan_id that carries two hashes has a row per hash and each hash sums only its own rows.
         query_plan_hash,
-        -- query_hash is in the grain (#10262), as the raw twin's plan_agg has it. A day or block built before the store held the column carries
-        -- a NULL query_hash, a key of its own, until the builder builds it again.
-        query_hash,
+        -- query_hash is in the grain (#10262), as the raw twin's plan_agg has it, once statement_split allows it. A day or block built before the
+        -- store held the column and left unmarked by V330 carries a NULL query_hash, a key of its own.
+        CASE WHEN ss.split THEN query_hash END AS query_hash,
         SUM(execs) AS execs,
         SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
@@ -778,7 +793,8 @@ WITH plan_agg AS
         AND   l.first_execution_time >= COALESCE(($6::timestamp[])[array_position($3::date[], l.last_execution_time::date)], '-infinity'::timestamp)
         GROUP BY l.database_name, l.query_id, l.plan_id, l.replica_role, l.query_plan_hash, l.query_hash
     ) AS u
-    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, query_hash
+    CROSS JOIN statement_split AS ss
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, CASE WHEN ss.split THEN query_hash END
 ),
 ";
 
@@ -1159,6 +1175,9 @@ LEFT JOIN query_store_text AS x
   ON  x.server_id = $1
   AND x.database_name = c.database_name
   AND x.query_id = c.query_id
+  -- #10262: the text row is per query_id, so after a renumbering it holds the newer statement. When its hash is known and is not the row's
+  -- statement hash, the row carries no text (the input check counts it unverified, as a missing text).
+  AND (x.query_hash IS NULL OR c.query_hash IS NULL OR x.query_hash = c.query_hash)
 -- #9353: the candidates' tail again, so the rows leave in the order the 100 were cut by.
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", c.database_name, c.query_id, c.query_hash NULLS LAST, c.replica_role NULLS LAST";
 

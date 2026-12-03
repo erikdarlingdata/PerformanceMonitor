@@ -224,16 +224,30 @@ ON CONFLICT (server_id, day) DO NOTHING;";
     /// clock when that is earlier, so the trigger's bound and this one read one clock. $1 server_id, $2 day. The third to fifth
     /// columns are what the build needs to take the slice path (#9458), read in the same statement as <c>late_seq</c>: whether the
     /// day holds a valid partial build (the rule <see cref="PlanSql"/>'s second queue and <see cref="BuiltDaysSql"/> use), its
-    /// stored <c>built_through</c>, and its <c>source_rows</c>.</summary>
+    /// stored <c>built_through</c>, and its <c>source_rows</c>.
+    ///
+    /// <para><b>A day marked by V330 (<c>rehash_due</c>, #10262).</b> Its <c>late_seq</c> moves here, in the build's own transaction, and the
+    /// moved value is the one the build is stamped with: readers keep the old build until this one commits, and the new <c>built_seq</c>
+    /// stales the blocks over the day so the block step sums them again with the statement hash. A marked day never takes the slice path,
+    /// since its stored totals carry no statement hash to add to.</para></summary>
     public static readonly string SeqSql = $@"
-SELECT late_seq,
+WITH rehash AS
+(
+    UPDATE collect.plan_regression_daily_built
+    SET late_seq = late_seq + 1
+    WHERE server_id = $1::integer
+    AND   day = $2::date
+    AND   rehash_due
+    RETURNING late_seq
+)
+SELECT COALESCE((SELECT r.late_seq FROM rehash AS r), b.late_seq),
        LEAST(($2::date + 1)::timestamp, date_trunc('hour', now() AT TIME ZONE 'UTC') - interval '{PartialWatermarkLagHours} hours'),
-       COALESCE(partial_seq = late_seq AND built_through IS NOT NULL AND built_seq IS DISTINCT FROM late_seq, false),
-       built_through,
-       COALESCE(source_rows, 0)
-FROM collect.plan_regression_daily_built
-WHERE server_id = $1::integer
-AND   day = $2::date;";
+       COALESCE(b.partial_seq = b.late_seq AND b.built_through IS NOT NULL AND b.built_seq IS DISTINCT FROM b.late_seq AND NOT b.rehash_due, false),
+       b.built_through,
+       COALESCE(b.source_rows, 0)
+FROM collect.plan_regression_daily_built AS b
+WHERE b.server_id = $1::integer
+AND   b.day = $2::date;";
 
     /// <summary>Stamps a finished build. $1 server_id, $2 day, $3 the <c>late_seq</c> read before the build, $4 built_at, $5 the
     /// rows inserted (<c>source_rows</c>), $6 the watermark the build covered. A whole build (its watermark at the next
@@ -246,7 +260,8 @@ SET built_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN $3::bi
     partial_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN NULL ELSE $3::bigint END,
     built_through = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN NULL ELSE $6::timestamp END,
     built_at = $4::timestamp,
-    source_rows = $5::bigint
+    source_rows = $5::bigint,
+    rehash_due = false
 WHERE server_id = $1::integer
 AND   day = $2::date;";
 
@@ -327,6 +342,11 @@ ORDER BY b.day;";
     /// yesterday, today and tomorrow here, and the oldest-build order brings any it skipped first next tick). The open days
     /// never use up queue 1's cap, and a fleet larger than the cap
     /// still gets every server's today advanced each tick, under <see cref="MaxTickDuration"/>.</para>
+    ///
+    /// <para><b>Queue 3, the valid days V330 marked for a rebuild with the statement hash</b> (<c>rehash_due</c>, #10262), newest
+    /// first, in what queue 1 leaves of $2, and last, so the tick's time budget cuts them before any other build. They stay valid while
+    /// they wait, so a read takes them as built. A marked partial day (an open day) is here too and not in queue 2: it is built from its
+    /// midnight again (<see cref="SeqSql"/>), not topped up, since its stored totals carry no statement hash.</para>
     /// </summary>
     public static readonly string PlanSql = $@"
 WITH s AS
@@ -338,6 +358,7 @@ days AS
     SELECT s.server_id, d.day, b.built_at, b.built_through,
            COALESCE(b.built_seq = b.late_seq, false) AS is_whole,
            COALESCE(b.partial_seq = b.late_seq AND b.built_through IS NOT NULL, false) AS is_partial,
+           COALESCE(b.rehash_due, false) AS rehash_due,
            LEAST((d.day + 1)::timestamp, date_trunc('hour', $1::timestamp) - interval '{PartialWatermarkLagHours} hours') AS through_now
     FROM s
     CROSS JOIN LATERAL
@@ -364,12 +385,22 @@ due AS
     FROM days AS x
     WHERE NOT x.is_whole
     AND   x.is_partial
+    AND   NOT x.rehash_due
     AND   x.built_through < x.through_now
     AND   {RowsInSpan("x.server_id", "x.day", "x.built_through", "x.through_now")}
+
+    UNION ALL
+
+    SELECT x.server_id, x.day, 3 AS queue, row_number() OVER (ORDER BY x.day DESC, x.server_id) AS slot
+    FROM days AS x
+    WHERE x.rehash_due
+    AND   (x.is_whole OR x.is_partial)
 )
 SELECT due.server_id, due.day
 FROM due
-WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer ELSE (SELECT count(*) FROM s) END
+WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer
+                       WHEN due.queue = 3 THEN $2::integer - (SELECT count(*) FROM due AS q1 WHERE q1.queue = 1)
+                       ELSE (SELECT count(*) FROM s) END
 ORDER BY due.queue, due.slot;";
 
     /// <summary>

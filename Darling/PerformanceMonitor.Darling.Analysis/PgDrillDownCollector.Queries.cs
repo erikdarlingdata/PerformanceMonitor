@@ -1187,7 +1187,20 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     public static string RegressedQueriesDailySql => RegressedQueriesHead + RegressedQueriesDailyMiddle + RegressedQueriesDailyTail;
 
     /// <summary>The daily twin's offender pairs and <c>plan_dedup</c> (#5794).</summary>
-    private const string RegressedQueriesDailyMiddle = @"offender AS
+    private const string RegressedQueriesDailyMiddle = @"statement_split AS
+(
+    -- #10262: whether the read keys by statement, as the fact's daily read decides it (PgFactCollector.PlanRegressionDailySql): not while any
+    -- built day it takes ($8) still awaits its rebuild with the statement hash (rehash_due, set by V330).
+    SELECT NOT EXISTS
+    (
+        SELECT 1
+        FROM plan_regression_daily_built AS h
+        WHERE h.server_id = $1::integer
+        AND   h.day = ANY($8::date[])
+        AND   h.rehash_due
+    ) AS split
+),
+offender AS
 (
     -- #5794: the fact's offenders as (database, query_id) PAIRS, not two arrays matched independently. DISTINCT, because the
     -- fact can list one pair once per replica role, and the LATERAL below would read its rows once per copy.
@@ -1201,12 +1214,12 @@ plan_pairs AS
     -- day not built is all live, and a built day keeps only its rows at or above its watermark ($10) live. Summed per
     -- (query_id, plan_id, plan hash), the only read of either source: plan_dedup recombines it per hash (sums recombine exactly),
     -- and the best plan's force target is picked from it (plan_pick), so the sources are read once for both.
-    -- #10262: per statement (query_hash) too, as the fact's plan_dedup keys it. A day built before the totals held the column carries a NULL
-    -- query_hash, a key of its own, until the builder builds it again.
+    -- #10262: per statement (query_hash) too, as the fact's plan_dedup keys it, once statement_split allows it. A day built before the totals
+    -- held the column and left unmarked by V330 carries a NULL query_hash, a key of its own.
     SELECT
         u.database_name,
         u.query_id,
-        u.query_hash,
+        CASE WHEN ss.split THEN u.query_hash END AS query_hash,
         u.replica_role,
         u.query_plan_hash,
         u.plan_id,
@@ -1251,10 +1264,11 @@ plan_pairs AS
         -- every row), as in the fact's read.
         WHERE l.first_execution_time >= COALESCE(($10::timestamp[])[array_position($8::date[], l.last_execution_time::date)], '-infinity'::timestamp)
     ) AS u
+    CROSS JOIN statement_split AS ss
     -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
     WHERE u.query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY u.database_name, u.query_id, u.query_hash, u.replica_role, u.query_plan_hash, u.plan_id
+    GROUP BY u.database_name, u.query_id, CASE WHEN ss.split THEN u.query_hash END, u.replica_role, u.query_plan_hash, u.plan_id
 ),
 plan_dedup AS
 (

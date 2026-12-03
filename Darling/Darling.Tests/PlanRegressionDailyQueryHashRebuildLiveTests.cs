@@ -21,8 +21,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// V330 (#10262) hands the built days of the window whose source is whole back to the builder (<see cref="PlanRegressionDailyQueryHash.InvalidateSql"/>),
-/// so the builder's next tick builds them again with the statement hash. Each fact builds the days with the builder's own tick, takes the store back to
+/// V330 (#10262) marks the built days of the window whose source is whole for a rebuild with the statement hash (<see cref="PlanRegressionDailyQueryHash.MarkRehashSql"/>),
+/// so the builder's next ticks build them again with it, while each stays valid until then. Each fact builds the days with the builder's own tick, takes the store back to
 /// V329 (the column dropped, the rung's version row deleted), migrates again and runs the tick again. The seeds sit relative to the real clock, because
 /// the rung bounds its days by the store's clock. Two more facts pin the statement hash pick for a key that holds two statements: the day build's on a day, the block's across its days.
 /// Live facts run when <c>DARLING_TEST_PG</c> is set, each on its own scratch store.
@@ -113,6 +113,82 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
 
         Assert.Equal(built.Select(r => r.Replace("|0xQD|", "|<null>|", StringComparison.Ordinal)), await DailyRowsAsync(connection, edge, ct, through: edge.AddDays(1)));
         Assert.Equal(stamp, await StampAsync(connection, edge, ct));
+    }
+
+    /// <summary>
+    /// The rebuild after V330 runs under the builder's own budget and resumes where a tick stopped. A tick whose budget ends after two builds rebuilds
+    /// the two newest marked days and leaves the rest marked, each still valid; the next tick rebuilds the rest, to the rows of a fresh build. The rung
+    /// run again on the store that has the column marks nothing.
+    /// </summary>
+    [Fact]
+    public async Task ARebuildCutOffByTheTickBudget_ResumesOnTheNextTick_AndTheRungRunAgainMarksNothing()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var today = now.Date;
+
+        await CoverAsync(connection, today.AddDays(-20), ct);
+        foreach (var (day, statement, plan) in new (int, string, long)[] { (-10, "0xQA", 2001), (-9, "0xQA", 2001), (-3, "0xQB", 2001), (-2, "0xQB", 2002) })
+        {
+            await SeedAsync(connection, today.AddDays(day).AddHours(12), 200, statement, plan, "0xA1", ct);
+        }
+
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        var from = today.AddDays(-13);
+        var fresh = await DailyRowsAsync(connection, from, ct);
+
+        await BackToV329AndUpgradeAsync(connection, ct);
+        const string MarkedSql = "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due";
+        const string ValidSql = "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND day >= @d::date AND (built_seq = late_seq OR (partial_seq = late_seq AND built_through IS NOT NULL))";
+        var marked = await CountAsync(connection, MarkedSql, ct);
+        Assert.True(marked > 2, $"the rung marked {marked} days");
+        var valid = await CountAsync(connection, ValidSql.Replace("@d", "'" + from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'", StringComparison.Ordinal), ct);
+
+        var starts = 0;
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, () => ++starts <= 2 ? TimeSpan.Zero : PlanRegressionDaily.MaxTickDuration, ct);
+        Assert.Equal(marked - 2, await CountAsync(connection, MarkedSql, ct));
+        Assert.Equal(valid, await CountAsync(connection, ValidSql.Replace("@d", "'" + from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'", StringComparison.Ordinal), ct));
+
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        Assert.Equal(0L, await CountAsync(connection, MarkedSql, ct));
+        Assert.Equal(fresh, await DailyRowsAsync(connection, from, ct));
+
+        await DdlAsync(connection, PlanRegressionDailyQueryHash.MigrationSql, ct);
+        Assert.Equal(0L, await CountAsync(connection, MarkedSql, ct));
+    }
+
+    /// <summary>
+    /// The interval table's coverage starts at 06:00 five days back, so the day four days back is built from a source that does not hold the day
+    /// before it, which its build reads. The rung leaves that day unmarked, its rows and stamp as they are, and marks the days after it.
+    /// </summary>
+    [Fact]
+    public async Task ADayWhoseSourceStartsAfterItsBuildsFloor_IsNotMarked()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var today = now.Date;
+
+        await CoverAsync(connection, today.AddDays(-5).AddHours(6), ct);
+        await SeedAsync(connection, today.AddDays(-4).AddHours(12), 400, "0xQD", 4001, "0xD1", ct);
+        await SeedAsync(connection, today.AddDays(-3).AddHours(12), 400, "0xQD", 4002, "0xD2", ct);
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        var stamp = await StampAsync(connection, today.AddDays(-4), ct);
+        Assert.StartsWith("whole|", stamp, StringComparison.Ordinal);
+
+        await BackToV329AndUpgradeAsync(connection, ct);
+
+        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = (now() AT TIME ZONE 'UTC')::date - 4", ct));
+        Assert.Equal(1L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = (now() AT TIME ZONE 'UTC')::date - 3", ct));
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        Assert.Equal(stamp, await StampAsync(connection, today.AddDays(-4), ct));
     }
 
     /// <summary>
@@ -252,6 +328,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
     {
         await DdlAsync(connection, "ALTER TABLE collect.plan_regression_daily DROP COLUMN query_hash", ct);
         await DdlAsync(connection, "ALTER TABLE collect.plan_regression_block DROP COLUMN query_hash", ct);
+        await DdlAsync(connection, "ALTER TABLE collect.plan_regression_daily_built DROP COLUMN rehash_due", ct);
         await DdlAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + PlanRegressionDailyQueryHash.Version.ToString(CultureInfo.InvariantCulture), ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await using var version = new NpgsqlCommand("SELECT MAX(version) FROM darling_schema_version", connection);

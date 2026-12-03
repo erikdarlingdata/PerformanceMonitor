@@ -14,17 +14,24 @@ namespace PerformanceMonitor.Darling.Storage;
 /// raw and interval table reads do. Query Store numbers its query ids from 1 again after a clear, a restore or a drop and recreate of a
 /// same-named database, so one query_id can hold two statements in the window, and only the statement hash tells them apart.
 ///
-/// <para><b>No rows move in the rung.</b> Each table gains one nullable text column with no default, which PostgreSQL records in the catalog
-/// only, and the rung moves <c>late_seq</c> on the built days it hands back to the builder (<see cref="InvalidateSql"/>), one row per server
-/// and day, so the rung costs the same on a store with years of days as on an empty one. The builder then builds those days again under its
-/// own per-tick budget (<c>PlanRegressionDaily.MaxBuildsPerTick</c> and <c>MaxTickDuration</c>), newest first, and each build writes the
-/// statement hash. Until the builder reaches a day it reads live, as any day with no valid build does.</para>
+/// <para><b>No rows move in the rung, and no read slows.</b> Each table gains one nullable text column with no default, and the builder's stamps
+/// gain <c>rehash_due</c> (boolean, default false), which PostgreSQL records in the catalog only. The rung sets <c>rehash_due</c> on the
+/// built days it hands back to the builder (<see cref="MarkRehashSql"/>), one row per server and day, so it costs the same on a store with
+/// years of days as on an empty one. A marked day keeps its stamp, so it stays valid and the reads keep taking its totals as built: no read
+/// re-aggregates a day live because of the rung. While any built day a read takes is marked, the daily reads of that server leave the
+/// statement hash out of their grain (<c>statement_split</c> in <c>PgFactCollector.PlanRegressionDailySql</c> and in the drill-down's daily
+/// read), so they answer as a build from before the rung did. The builder rebuilds the marked days after the days with no valid build
+/// (<c>PlanRegressionDaily.PlanSql</c>'s third queue), inside the same per-tick cap and budget (<c>PlanRegressionDaily.MaxBuildsPerTick</c>
+/// and <c>MaxTickDuration</c>), newest first. Each rebuild moves the day's <c>late_seq</c> inside its own transaction
+/// (<c>PlanRegressionDaily.SeqSql</c>), so readers see the old build until it commits, its new <c>built_seq</c> stales the blocks over the
+/// day, and it clears the mark. A tick cut off midway leaves the rest marked for the next. Once a server's last marked day is rebuilt, its
+/// reads key by statement.</para>
 ///
 /// <para><b>Which days go back to the builder.</b> Only the days inside the read's window (<c>PlanRegressionDaily.WindowDays</c>) whose
 /// source still holds every row the day's build reads: the build reads the interval rows whose first execution is at or after the day's
 /// start less one day, so that instant must be at or after both the coverage claim's <c>filled_since</c> and the interval table's retention
 /// horizon (<see cref="QueryStoreIntervalPartitions.Latest"/>). A day whose source is partly gone keeps its build: built again, it would
-/// lose the rows the source no longer holds. A server with no coverage row keeps all its days. A day the rung leaves keeps a NULL
+/// lose the rows the source no longer holds. A server with no coverage row keeps all its days. A day the rung leaves is not marked and keeps a NULL
 /// <c>query_hash</c>, and the daily read takes NULL as a key of its own: its rows are compared with each other only, never with a statement
 /// whose hash is known, until the day leaves the window.</para>
 ///
@@ -41,23 +48,21 @@ public static class PlanRegressionDailyQueryHash
     public const int Version = 330;
 
     /// <summary>
-    /// Hands the built days of the window whose source is whole back to the builder: moves <c>late_seq</c>, as a late row's trigger does,
-    /// so neither the whole nor the partial stamp holds and the builder's first queue takes the day, and clears <c>built_at</c>, so that
-    /// queue (a day with no <c>built_at</c> first, then the newest day) takes them newest first. The store's own clock (UTC) bounds the
-    /// window and the retention horizon.
+    /// Marks the built days of the window whose source is whole for a rebuild with the statement hash (<c>rehash_due</c>). Their stamps
+    /// are left as they are, so each stays valid, and readable as built, until the builder rebuilds it. The store's own clock (UTC) bounds
+    /// the window and the retention horizon.
     /// </summary>
-    public static readonly string InvalidateSql = $@"
+    public static readonly string MarkRehashSql = $@"
         UPDATE collect.plan_regression_daily_built AS b
-        SET late_seq = b.late_seq + 1,
-            built_at = NULL
+        SET rehash_due = true
         FROM collect.query_store_interval_latest_coverage AS c
         WHERE c.server_id = b.server_id
         AND   b.day >= (now() AT TIME ZONE 'UTC')::date - {PlanRegressionDaily.WindowDays}
         AND   (b.day - 1)::timestamp >= c.filled_since
         AND   (b.day - 1)::timestamp >= (now() AT TIME ZONE 'UTC') - interval '{QueryStoreIntervalPartitions.Latest.HorizonDays} days';";
 
-    /// <summary>The DDL of the rung: the two catalog-only <c>ADD COLUMN</c>s, each holding its lock for an instant, and the days handed back
-    /// to the builder in the same step as the totals' column, so they run once, on the store that gains the column. Idempotent.</summary>
+    /// <summary>The DDL of the rung: the three catalog-only <c>ADD COLUMN</c>s, each holding its lock for an instant, and the days marked
+    /// for the builder in the same step as the totals' column, so they are marked once, on the store that gains the column. Idempotent.</summary>
     public static readonly string MigrationSql = @"
 DO $$
 BEGIN
@@ -71,7 +76,8 @@ BEGIN
     )
     THEN
         ALTER TABLE collect.plan_regression_daily ADD COLUMN query_hash text;
-" + InvalidateSql + @"
+        ALTER TABLE collect.plan_regression_daily_built ADD COLUMN IF NOT EXISTS rehash_due boolean NOT NULL DEFAULT false;
+" + MarkRehashSql + @"
     END IF;
 END
 $$;

@@ -182,6 +182,96 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
         Assert.Equal("500|5001|0xE1|0xX1\n500|5003|0xF1|0xX1", string.Join("\n", (await DrillDownRowsAsync(postgres, route, [500], ct)).Split('\n').OrderBy(r => r, StringComparer.Ordinal)));
     }
 
+    /// <summary>
+    /// Right after V330 every built day of the window is marked for a rebuild with the statement hash (<c>rehash_due</c>) and stays valid. The builder
+    /// rebuilds the newest marked days first, so for a while query 300's late days (its dear plan 3002) carry 0xQC while its early days (its cheap plan
+    /// 3001) still carry NULL. The daily reads take every day as built ($3 holds all twelve) and, while any of them is marked, leave the statement hash
+    /// out of their grain, as before V330: query 300 keeps its regression, the row the interval table read gives, and query 200's two statements pair
+    /// as they did before the rung. Once the last marked day is rebuilt, the daily reads key by statement and equal the interval table read.
+    /// </summary>
+    [Fact]
+    public async Task DaysMarkedByV330_AreReadAsBuilt_AsBeforeTheRung_UntilTheLastOneIsRebuilt_ThenSplitByStatement()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10262 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAndBuildAsync(connection, postgres, Statements("0xQ"), ct);
+        var table = await FactRowsAsync(connection, "table", ct);
+        Assert.Equal("300", Assert.Single(table).Split('|')[0]);
+
+        /* The days as a build before the rung left them, each marked as the rung marks it. */
+        await ExecAsync(connection, "UPDATE collect.plan_regression_daily SET query_hash = NULL WHERE server_id = @s", ct);
+        await ExecAsync(connection, "UPDATE collect.plan_regression_daily_built SET rehash_due = true WHERE server_id = @s", ct);
+
+        /* The builder's own build, newest first: the late days get their statement hash and lose the mark. */
+        foreach (var day in Enumerable.Range(6, 6).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))
+        {
+            Assert.NotNull(await PlanRegressionDaily.BuildDayAsync(connection, ServerId, day, DateTime.UtcNow, ct));
+        }
+
+        Assert.Equal(6L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due", ct));
+        Assert.Equal(12, (await BuiltDaysAsync(connection, ct)).Count);
+
+        var during = await FactRowsAsync(connection, "daily", ct);
+        Assert.Equal(["200", "300"], during.Select(r => r.Split('|')[0]).OrderBy(q => q, StringComparer.Ordinal));
+        Assert.Equal(Assert.Single(table), Assert.Single(during, r => r.StartsWith("300|", StringComparison.Ordinal)));
+        Assert.Contains("300|3001|0xC1|0xC2", (await DrillDownRowsAsync(postgres, "daily", [200, 300], ct)).Split('\n'));
+
+        foreach (var day in Enumerable.Range(0, 6).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))
+        {
+            Assert.NotNull(await PlanRegressionDaily.BuildDayAsync(connection, ServerId, day, DateTime.UtcNow, ct));
+        }
+
+        Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due", ct));
+        Assert.Equal(table, await FactRowsAsync(connection, "daily", ct));
+        Assert.Equal("300|3001|0xC1|0xC2", await DrillDownRowsAsync(postgres, "daily", [200, 300], ct));
+    }
+
+    /// <summary>
+    /// The stored statement text is one row per query_id, so after a renumbering it holds the newer statement. Query 500's statement 0xQE regresses
+    /// (plan 5001 at 400 us, then plan 5002 at 1,000 us), the Query Store is cleared, and 0xQF runs steadily under the same query_id, whose text the
+    /// store now holds. 0xQE's row carries no text, never 0xQF's; with the text row's hash 0xQE it carries the text.
+    /// </summary>
+    [Theory]
+    [InlineData("raw")]
+    [InlineData("table")]
+    [InlineData("daily")]
+    public async Task AnOlderStatementsRow_UnderARenumberedQueryId_NeverCarriesTheNewerStatementsText(string route)
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10262 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAndBuildAsync(connection, postgres,
+        [
+            (1, 500, "0xQE", 5001, "0xE1", 600, 400), (2, 500, "0xQE", 5001, "0xE1", 600, 400),
+            (3, 500, "0xQE", 5002, "0xX1", 20000, 1000), (4, 500, "0xQE", 5002, "0xX1", 20000, 1000),
+            (7, 500, "0xQF", 5003, "0xF1", 20000, 400), (8, 500, "0xQF", 5003, "0xF1", 20000, 400),
+        ], ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, query_hash) VALUES (@s, 'qsA', 500, 'SELECT newer', @t, '0xQF') "
+            + "ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET query_sql_text = EXCLUDED.query_sql_text, query_hash = EXCLUDED.query_hash",
+            ct, ("t", TimeRangeStart));
+
+        var row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
+        Assert.Equal("500|5002|5001|<null>", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
+
+        await ExecAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0xQE' WHERE server_id = @s", ct);
+        row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
+        Assert.Equal("500|5002|5001|SELECT newer", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
+    }
+
     /// <summary>The seed with each statement hash under <paramref name="prefix"/> (0xQA becomes prefix + "A"), or with query 300's statement hash NULL when it is null.</summary>
     private static IReadOnlyList<(int Day, long Query, string? QueryHash, long Plan, string Hash, long Executions, long CpuUs)> Statements(string? prefix) =>
         [.. Seeds.Select(s => s with { QueryHash = prefix is null && s.Query == 300 ? null : (prefix ?? "0xQ") + s.QueryHash![3..] })];
