@@ -175,7 +175,8 @@ public sealed class JobCountWithinWorkerSizingTests
            retention policy, two jobs, so each leaves one granted slot unused on top of the 38 the rest of the model leaves (the bound was 40 with two
            children). A bound that follows the child count stays exact: a constant that inflates the ceiling by one slot still fails here. */
         var sampleCountChildren = IntervalHourlySampleCounts.Pairs.Length + IoHourlySampleCounts.Pairs.Length;
-        var allowedSlack = 38 + sampleCountChildren;
+        /* Each io daily (#10226) carries one job, its refresh (no compression, no retention), so each leaves two granted slots unused. */
+        var allowedSlack = 38 + sampleCountChildren + 2 * TimescaleSupport.IoSupersededDailyRollups.Length;
         Assert.True(ceiling - (jobs + 1) <= allowedSlack,
             $"The worker ceiling {ceiling} is more than {allowedSlack} slots above the {jobs} jobs (+1 scheduler) a migrated store holds; "
             + "lower the per-aggregate or headroom constants so the ceiling stays a measured bound.");

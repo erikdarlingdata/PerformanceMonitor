@@ -37,13 +37,14 @@ public sealed class MaterializationHoleRepairTests
     public void Targets_AreEveryRegisteredAggregate_InDependencyOrder_WithTheirOwnCreate()
     {
         var targets = TimescaleSupport.MaterializationHoleTargets;
-        var registered = TimescaleSupport.HourlyAggregates.Concat(TimescaleSupport.DailyAggregates).Concat(TimescaleSupport.BaselineAggregates).ToArray();
+        var registered = TimescaleSupport.HourlyAggregates.Concat(TimescaleSupport.DailyAggregates).Concat(TimescaleSupport.BaselineAggregates)
+            .Concat(TimescaleSupport.OffGridAggregates.Where(a => TimescaleSupport.RollupViews.Any(r => r.View == a.View)).Select(a => (a.CreateSql, a.View))).ToArray();
 
         Assert.Equal(registered.Length, targets.Count);
         // #3653 LC: 26 (A6 lane LB's count) minus the six the freeze took out of HourlyAggregates/DailyAggregates
         // (they stay in TimescaleSupport.RollupViews and FrozenRollupAggregates, but nothing repairs them now).
-        /* 20 + the two io hourlies (#5329). */
-        Assert.Equal(22, targets.Count);
+        /* 20 + the two io hourlies (#5329) + the two io dailies built from them (#10226), the off-grid rollups in RollupViews. */
+        Assert.Equal(24, targets.Count);
         Assert.Equal(registered.Select(a => a.View).OrderBy(v => v, StringComparer.Ordinal), targets.Select(t => t.View).OrderBy(v => v, StringComparer.Ordinal));
 
         /* The rollups come first in the backfill's dependency order — every raw-sourced rollup before the

@@ -170,8 +170,8 @@ public sealed class IntervalHonestHourlyRollupTests
         Assert.True(RollupAvailability.All.AllPresent);
         /* 16 through #3653 Q12, +3 for the A6 successor DAILIES this lane registers
            (query_stats_interval_daily, procedure_stats_interval_daily, query_stats_db_interval_daily). */
-        /* 19 through the A6 dailies, +2 for #5329's io hourlies. */
-        Assert.Equal(21, TimescaleSupport.RollupViews.Length);
+        /* 19 through the A6 dailies, +2 for #5329's io hourlies, +2 for the io dailies built from them (#10226). */
+        Assert.Equal(23, TimescaleSupport.RollupViews.Length);
     }
 
     /// <summary>
