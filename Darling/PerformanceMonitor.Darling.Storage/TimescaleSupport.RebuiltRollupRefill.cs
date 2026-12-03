@@ -34,8 +34,10 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>The refill.</b> <see cref="RefillRebuiltRollupsAsync"/> runs inside a housekeeping pass's own budget and works the marked
 /// rollups in <see cref="RollupBackfill.Targets"/> order (by depth from raw), so an hourly is refilled before any daily on it: a marked
-/// rollup waits while any rollup in its source chain is still marked. Each rollup is planned the way the operator verb plans it
-/// (<see cref="RollupBackfill.Plan"/> on its probe, from its measured floor down to its source's oldest row), passes the verb's disk
+/// rollup waits while any rollup in its source chain is still marked. It works only the targets the store's legacy Query Store hourly
+/// freeze leaves (<see cref="RollupBackfill.TargetsFor"/>, #10227): a frozen view is not refreshed, so its marker is deleted as stale,
+/// as is a marker on a view that is no target at all (one of <see cref="FrozenRollupAggregates"/>, or a retired view). Each rollup is
+/// planned the way the operator verb plans it (<see cref="RollupBackfill.Plan"/> on its probe, from its measured floor down to its source's oldest row), passes the verb's disk
 /// preflight (<see cref="RollupBackfill.HasRoom"/>) before its first slice of the pass, and is refreshed by the verb's slice runner
 /// (<see cref="RollupBackfill.RunSliceAsync"/>) newest first, at most <c>maxSlices</c> slices per pass across every rollup.</para>
 ///
@@ -501,7 +503,8 @@ SELECT EXISTS (
     /// kind of WARNING to once per UTC day per rollup and counts a rollup's lock deferrals since a pass last ran one of its slices. With it null, every other kind
     /// warns every time and the lock deferral warning never fires, since nothing counts the deferrals. <paramref name="beforeSlice"/> and
     /// <paramref name="afterSlice"/> are called around each slice with the view and the slice's bounds. <paramref name="clock"/> answers
-    /// the time since the pass began (a stopwatch unless given), which the width rule and the 55P03 wait read. Failure-isolated per rollup: a
+    /// the time since the pass began (a stopwatch unless given), which the width rule and the 55P03 wait read. <paramref name="utcNow"/> is
+    /// the instant the freeze read judges the store at (the UTC clock unless given). Failure-isolated per rollup: a
     /// throw other than cancellation logs, counts, and the next rollup goes on. Cancellation propagates, and the markers stay for the
     /// next pass.
     /// </summary>
@@ -511,7 +514,8 @@ SELECT EXISTS (
         RebuiltRollupRefillWarnings? warnings = null,
         Action<string, DateTime, DateTime>? afterSlice = null,
         Action<string, DateTime, DateTime>? beforeSlice = null,
-        Func<TimeSpan>? clock = null)
+        Func<TimeSpan>? clock = null,
+        DateTime? utcNow = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(freeSpace);
@@ -536,15 +540,18 @@ SELECT EXISTS (
         /* Each kind of WARNING once per UTC day per rollup, the repeats at Debug. */
         LogLevel Daily(string view, string kind) => warnings is null || warnings.ShouldWarn(view, kind) ? LogLevel.Warning : LogLevel.Debug;
 
-        /* A marker whose view is no longer a backfill target (frozen since, or retired) has nothing to refill. */
-        foreach (var stale in marked.Where(v => RebuiltRollupRefillTargetFor(v) is null).ToArray())
+        /* #10335: the targets the store's freeze leaves, so a legacy Query Store hourly this store froze (#10227) is not refreshed. */
+        var targets = RollupBackfill.TargetsFor(await ReadLegacyQueryStoreHourlyFreezeAsync(connection, utcNow ?? DateTime.UtcNow, cancellationToken));
+
+        /* A marker whose view is not one of those targets (frozen, or retired) has nothing to refill. */
+        foreach (var stale in marked.Where(v => !targets.Any(t => string.Equals(t.View, v, StringComparison.Ordinal))).ToArray())
         {
             await DeleteRebuiltRollupMarkerAsync(connection, stale, cancellationToken);
             warnings?.LockDeferralsEnded(stale);
             marked.Remove(stale);
         }
 
-        foreach (var target in RollupBackfill.Targets)
+        foreach (var target in targets)
         {
             if (!marked.Contains(target.View))
             {
@@ -705,7 +712,7 @@ SELECT EXISTS (
                     }
 
                     var floor = await RebuiltRollupRefillFloorAsync(connection, target.View, cancellationToken);
-                    var sourceOldest =await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
+                    var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
                     if (sourceOldest is DateTime oldest && (floor is not DateTime reached || reached > oldest))
                     {
                         /* Every slice of the plan ran and the floor still stops short: the slice runner has done what it does, and the

@@ -706,40 +706,6 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The #3812 hourly retention re-evaluation (fleet-level, Timescale-only, on the compression tick): run
-    /// <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync(NpgsqlConnection, ILogger, TimescaleSupport.RetentionSweepPass, CancellationToken)"/>
-    /// as the <see cref="TimescaleSupport.RetentionSweepPass.Periodic"/> pass on a connection from the worker's
-    /// pool. The start-path pass's <c>timescaleConnection</c> is scoped to the setup block and disposed after
-    /// it, which is why this cannot simply reuse it and why the method exists at all rather than a second line
-    /// beside the startup call.
-    ///
-    /// <para><b>What the pass does is the start path's, exactly.</b> Create what is missing (paused), converge
-    /// horizons, measure every policy's coverage, arm the Covered ones and hold the Short ones. Every step is
-    /// idempotent and was tested as such before it was scheduled (the method's own summary says how). What
-    /// differs is what it SAYS: a hold that was already a hold is Debug here, a policy ARMED this pass is
-    /// Information, a policy RE-HELD this pass is Warning, and the one line every pass writes whatever it found
-    /// is <c>Retention re-evaluation: N policies held, M armed this pass, K unchanged</c> — the #3756
-    /// discipline, so an operator can see the gate was re-judged without a restart marker.</para>
-    ///
-    /// <para><b>Failure-isolated at the worker level, with three distinct outcomes that read differently.</b>
-    /// The pass completed — its own tally line, inside the method. The pass would not open a connection or
-    /// threw outside its per-policy isolation — the WARNING below, naming the elapsed and the message. The pass
-    /// ran out its <see cref="s_retentionReevaluationBudget"/> — a different WARNING, because a store that
-    /// cannot answer twenty catalog reads and twenty chunk-pruned <c>min()</c> probes in five minutes is the
-    /// finding, not the retention. Shutdown cancellation is quiet: the next start's own pass re-judges every
-    /// policy, so a pass cut short by stopping the service has nothing to report. Not counted by #3013's
-    /// swallowed-read counter: this is a maintenance ACTION, not an alert read whose failure would leave a
-    /// condition unjudged — the Retention Held alert's own read is inside the compression method and counts
-    /// there.</para>
-    ///
-    /// <para>The budget is ONE linked token for the WHOLE pass (#2327's shape), not a per-statement deadline:
-    /// the sweep's statements carry <c>TimescaleSupport</c>'s 300 s bulk-setup bound each, which is right for
-    /// a first conversion and, multiplied by a hundred statements on a slow store, wrong for something awaited
-    /// on the serial sweep loop. A cancellation from that budget propagates out of the sweep's per-policy
-    /// isolation by design (<c>when (ex is not OperationCanceledException)</c>), so the policies it had not
-    /// reached keep their state and the WARNING here is the pass's line for the hour.</para>
-    /// </summary>
-    /// <summary>
     /// The retention re-evaluation pass's refill of the rollups the ensure sweep rebuilt WITH NO DATA (#10320,
     /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its own child budget (<c>s_rebuiltRollupRefillBudget</c>) linked to
     /// the pass's token and a slice cap, the seam repair's shape: a budget cut leaves the markers and the floor inside refreshed
@@ -777,6 +743,40 @@ public sealed partial class DarlingWorker
         }
     }
 
+    /// <summary>
+    /// The #3812 hourly retention re-evaluation (fleet-level, Timescale-only, on the compression tick): run
+    /// <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync(NpgsqlConnection, ILogger, TimescaleSupport.RetentionSweepPass, CancellationToken)"/>
+    /// as the <see cref="TimescaleSupport.RetentionSweepPass.Periodic"/> pass on a connection from the worker's
+    /// pool. The start-path pass's <c>timescaleConnection</c> is scoped to the setup block and disposed after
+    /// it, which is why this cannot simply reuse it and why the method exists at all rather than a second line
+    /// beside the startup call.
+    ///
+    /// <para><b>What the pass does is the start path's, exactly.</b> Create what is missing (paused), converge
+    /// horizons, measure every policy's coverage, arm the Covered ones and hold the Short ones. Every step is
+    /// idempotent and was tested as such before it was scheduled (the method's own summary says how). What
+    /// differs is what it SAYS: a hold that was already a hold is Debug here, a policy ARMED this pass is
+    /// Information, a policy RE-HELD this pass is Warning, and the one line every pass writes whatever it found
+    /// is <c>Retention re-evaluation: N policies held, M armed this pass, K unchanged</c> — the #3756
+    /// discipline, so an operator can see the gate was re-judged without a restart marker.</para>
+    ///
+    /// <para><b>Failure-isolated at the worker level, with three distinct outcomes that read differently.</b>
+    /// The pass completed — its own tally line, inside the method. The pass would not open a connection or
+    /// threw outside its per-policy isolation — the WARNING below, naming the elapsed and the message. The pass
+    /// ran out its <see cref="s_retentionReevaluationBudget"/> — a different WARNING, because a store that
+    /// cannot answer twenty catalog reads and twenty chunk-pruned <c>min()</c> probes in five minutes is the
+    /// finding, not the retention. Shutdown cancellation is quiet: the next start's own pass re-judges every
+    /// policy, so a pass cut short by stopping the service has nothing to report. Not counted by #3013's
+    /// swallowed-read counter: this is a maintenance ACTION, not an alert read whose failure would leave a
+    /// condition unjudged — the Retention Held alert's own read is inside the compression method and counts
+    /// there.</para>
+    ///
+    /// <para>The budget is ONE linked token for the WHOLE pass (#2327's shape), not a per-statement deadline:
+    /// the sweep's statements carry <c>TimescaleSupport</c>'s 300 s bulk-setup bound each, which is right for
+    /// a first conversion and, multiplied by a hundred statements on a slow store, wrong for something awaited
+    /// on the serial sweep loop. A cancellation from that budget propagates out of the sweep's per-policy
+    /// isolation by design (<c>when (ex is not OperationCanceledException)</c>), so the policies it had not
+    /// reached keep their state and the WARNING here is the pass's line for the hour.</para>
+    /// </summary>
     private async Task ReevaluateRetentionPoliciesAsync(CancellationToken cancellationToken)
     {
         /* #10112: the hourly relation-size measurement waits while this pass runs. */
