@@ -127,6 +127,24 @@ public static class RollupBackfill
             .OrderBy(SourceDepth)
             .ToArray();
 
+    /// <summary>
+    /// The rollups the operator verbs (the Query Store slice repair and <c>--backfill-rollups</c>) refresh on a store whose legacy Query
+    /// Store hourly freeze reads <paramref name="freeze"/> (#10227): <see cref="Targets"/> without the legacy hourly when it is
+    /// <see cref="LegacyQueryStoreFreeze.Frozen"/>, since refreshing a frozen rollup is what its freeze stops. Every other verdict keeps
+    /// it: an operator verb is explicit, and <see cref="LegacyQueryStoreFreeze.Unknown"/> may be a read that failed.
+    /// </summary>
+    public static IReadOnlyList<RollupBackfillTarget> TargetsFor(LegacyQueryStoreFreeze freeze)
+        => freeze == LegacyQueryStoreFreeze.Frozen
+            ? Targets.Where(t => !TimescaleSupport.IsLegacyQueryStoreHourly(t.View)).ToArray()
+            : Targets;
+
+    /// <summary>The one line an operator verb logs when <see cref="TargetsFor"/> left the frozen legacy Query Store hourly out, or
+    /// <c>null</c> when it kept it.</summary>
+    public static string? FrozenLegacyQueryStoreHourlySkipLine(LegacyQueryStoreFreeze freeze)
+        => freeze == LegacyQueryStoreFreeze.Frozen
+            ? $"{TimescaleSupport.QueryStoreStatsHourlyView}: frozen (#10227), the corrected Query Store pair replaced it, so it is not refreshed."
+            : null;
+
     /// <summary>How many rollups sit between <paramref name="target"/> and the raw table underneath it: 0 for a
     /// raw-sourced rollup, 1 for one reading a raw-sourced rollup, and so on. The backfill's ordering key —
     /// refreshing a rollup before its source materializes nothing while REPORTING success (see

@@ -542,6 +542,41 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             Assert.Equal(copied.Value, await CorrectedHashAsync(connection, floor!.Value, ct));
         });
 
+    /// <summary>
+    /// On a frozen store neither operator verb plans the legacy Query Store hourly: the slice repair's re-materialize list and the
+    /// <c>--backfill-rollups</c> plan both leave it out and name it in one skip line. An attached store (NotReached) and an Unknown
+    /// verdict still plan it, and the legacy daily stays in both lists either way.
+    /// </summary>
+    [Fact]
+    public void OnAFrozenStore_NeitherOperatorVerbPlansTheLegacyHourly_AnAttachedStoreStillDoes()
+    {
+        var legacyHourly = "collect." + TimescaleSupport.QueryStoreStatsHourlyView;
+        bool PlansLegacyHourly(IEnumerable<RollupBackfillTarget> targets)
+            => targets.Any(t => t.View == TimescaleSupport.QueryStoreStatsHourlyView || t.View == legacyHourly);
+        bool PlansLegacyDaily(IEnumerable<RollupBackfillTarget> targets)
+            => targets.Any(t => t.View == LegacyDaily || t.View == "collect." + LegacyDaily);
+
+        Assert.True(PlansLegacyHourly(RollupBackfill.Targets));
+
+        Assert.False(PlansLegacyHourly(DarlingCliCommands.QueryStoreSliceRepairRefreshTargets(LegacyQueryStoreFreeze.Frozen)));
+        Assert.False(PlansLegacyHourly(DarlingCliCommands.BackfillRollupsTargets(LegacyQueryStoreFreeze.Frozen)));
+        Assert.True(PlansLegacyDaily(DarlingCliCommands.QueryStoreSliceRepairRefreshTargets(LegacyQueryStoreFreeze.Frozen)));
+        Assert.True(PlansLegacyDaily(DarlingCliCommands.BackfillRollupsTargets(LegacyQueryStoreFreeze.Frozen)));
+        var skip = RollupBackfill.FrozenLegacyQueryStoreHourlySkipLine(LegacyQueryStoreFreeze.Frozen);
+        Assert.NotNull(skip);
+        Assert.Contains(TimescaleSupport.QueryStoreStatsHourlyView, skip);
+
+        foreach (var open in new[] { LegacyQueryStoreFreeze.NotReached, LegacyQueryStoreFreeze.Unknown })
+        {
+            Assert.True(PlansLegacyHourly(DarlingCliCommands.QueryStoreSliceRepairRefreshTargets(open)));
+            Assert.True(PlansLegacyHourly(DarlingCliCommands.BackfillRollupsTargets(open)));
+            Assert.Equal(RollupBackfill.Targets.Length, DarlingCliCommands.BackfillRollupsTargets(open).Count);
+            Assert.Null(RollupBackfill.FrozenLegacyQueryStoreHourlySkipLine(open));
+        }
+
+        Assert.Equal(RollupBackfill.Targets.Length - 1, DarlingCliCommands.BackfillRollupsTargets(LegacyQueryStoreFreeze.Frozen).Count);
+    }
+
     private static Task RunLiveAsync(string what, Func<NpgsqlConnection, CancellationToken, Task> body)
         => RunLiveAsync(what, (connection, _, ct) => body(connection, ct));
 
