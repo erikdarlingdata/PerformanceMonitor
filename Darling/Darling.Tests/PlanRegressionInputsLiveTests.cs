@@ -393,10 +393,14 @@ public sealed class PlanRegressionInputsLiveTests
     /// <summary>
     /// #10262: query 399 was renumbered, so it holds two statements. Statement 0xQHOLD's two plans were compiled for different values
     /// over unchanged statistics (a change of input, left out), and statement 0xQHNEW's two plans for the same value (a real
-    /// regression). The verdict on the older statement leaves the newer one reported, and the drill-down lists only the newer one.
+    /// regression). The verdict on the older statement leaves the newer one reported, and the drill-down lists only the newer one, on the
+    /// raw, the interval table and the daily route (the statement filter is bound into each route's own statement).
     /// </summary>
-    [Fact]
-    public async Task AChangeOfInputOnOneStatement_UnderARenumberedQueryId_LeavesTheOtherStatementsRealRegression_AgainstDevPostgres()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AChangeOfInputOnOneStatement_UnderARenumberedQueryId_LeavesTheOtherStatementsRealRegression_AgainstDevPostgres(bool intervalTable, bool daily)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -429,8 +433,8 @@ public sealed class PlanRegressionInputsLiveTests
                 /* A control query that stays, so the fact is raised whatever query 399's verdict is. */
                 await InsertPlanAsync(connection, 5001, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
                 await InsertPlanAsync(connection, 5002, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
-                await InsertStatsAsync(connection, ReplicaServerId, Control, 5001, "0xC1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct);
-                await InsertStatsAsync(connection, ReplicaServerId, Control, 5002, "0xC2", 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5001, "0xC1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5002, "0xC2", 600_000, periodEnd, periodStart, periodEnd, intervalTable, ct);
                 await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
 
                 /* The older statement ranks first (it lost more CPU) and is a change of input; the newer one is a real regression. */
@@ -438,17 +442,34 @@ public sealed class PlanRegressionInputsLiveTests
                 await InsertPlanAsync(connection, 5014, PlanFor(Text, "(1)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
                 await InsertPlanAsync(connection, 5011, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
                 await InsertPlanAsync(connection, 5012, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
-                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5013, "0xS1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: "0xQHOLD");
-                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5014, "0xS2", 9_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: "0xQHOLD");
-                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5011, "0xP1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: "0xQHNEW");
-                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5012, "0xP2", 5_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: "0xQHNEW");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5013, "0xS1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHOLD");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5014, "0xS2", 9_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHOLD");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5011, "0xP1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHNEW");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5012, "0xP2", 5_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHNEW");
                 await InsertTextAsync(connection, ReplicaServerId, Renumbered, Text, periodEnd, ct);
+                if (intervalTable)
+                {
+                    await CoverAsync(connection, ReplicaServerId, periodEnd, ct);
+                }
+
+                if (daily)
+                {
+                    /* The closed days come from the per-day totals, the best plans' days among them. */
+                    for (var d = -PgFactCollector.PlanRegressionWindowDays; d <= -3; d++)
+                    {
+                        await PlanRegressionDaily.BuildDayAsync(connection, ReplicaServerId, DateOnly.FromDateTime(periodStart.Date.AddDays(d)), periodEnd, ct);
+                    }
+                }
             }
 
             await using var postgres = NpgsqlDataSource.Create(connectionString!);
             var pass = NewContext(ReplicaServerId, periodStart, periodEnd);
             var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
                 .Single(f => f.Key == "PLAN_REGRESSION");
+
+            /* The route the read took is the one the case names. */
+            Assert.Equal(intervalTable, pass.PlanRegressionReadsIntervalTable);
+            Assert.Equal(daily, pass.PlanRegressionWindowStart is not null);
 
             Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
             Assert.Equal(
@@ -967,13 +988,19 @@ public sealed class PlanRegressionInputsLiveTests
 
         if (intervalTable)
         {
-            await using var coverage = new NpgsqlCommand(
-                "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES ($1, $2, $2) "
-                + "ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since", connection);
-            coverage.Parameters.AddWithValue(ServerId);
-            coverage.Parameters.AddWithValue(NpgsqlDbType.Timestamp, periodEnd.Date.AddDays(-40));
-            await coverage.ExecuteNonQueryAsync(ct);
+            await CoverAsync(connection, ServerId, periodEnd, ct);
         }
+    }
+
+    /// <summary>The interval table's coverage claim for <paramref name="serverId"/>, from 40 days before <paramref name="periodEnd"/>, so the read takes the table.</summary>
+    private static async Task CoverAsync(NpgsqlConnection connection, int serverId, DateTime periodEnd, CancellationToken ct)
+    {
+        await using var coverage = new NpgsqlCommand(
+            "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES ($1, $2, $2) "
+            + "ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since", connection);
+        coverage.Parameters.AddWithValue(serverId);
+        coverage.Parameters.AddWithValue(NpgsqlDbType.Timestamp, periodEnd.Date.AddDays(-40));
+        await coverage.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task InsertStatsAsync(
