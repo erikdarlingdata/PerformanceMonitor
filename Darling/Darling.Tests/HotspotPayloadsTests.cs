@@ -855,4 +855,24 @@ public sealed class HotspotPayloadsTests
         var b = Assert.Single(buckets);
         Assert.Equal(500.0, b.LogGrowthMb);
     }
+
+    [Fact]
+    public void FindHotspots_LogGrowthAcrossACollectionHole_IsNotCreditedToTheFirstBucketAfterIt()
+    {
+        /* #10373: grouped holds only buckets with samples, so the carried log size must not span an outage. The second sample is
+           four bucket widths after the first, with empty buckets between, and the log grew while nothing was collected. */
+        var start = AnchorEnd.AddMinutes(-60);
+        var samples = new[]
+        {
+            Sample(start.AddMinutes(3), logTotalMb: 1000, logUsedPct: 10, logUsedMb: 100),
+            Sample(start.AddMinutes(33), logTotalMb: 1500, logUsedPct: 10, logUsedMb: 150),
+        };
+
+        var (buckets, total) = HotspotPayloads.ScoreTempDbHotspotsWithTotal(
+            samples, [], start, AnchorEnd, bucketMinutes: 5, focus: "LOG", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+
+        Assert.Equal(0, total);
+        Assert.Empty(buckets);
+    }
 }

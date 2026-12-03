@@ -646,8 +646,12 @@ public static class HotspotPayloads
         }
 
         /* Score each individual bucket. The previous log size carries across buckets (#10373), so growth over a bucket edge counts
-           and a bucket with one sample can show growth against the sample before it. */
+           and a bucket with one sample can show growth against the sample before it. The carry spans a bucket edge but not a
+           collection hole longer than a bucket: grouped holds only buckets that have samples, so after an outage the first sample
+           would otherwise be credited with all the growth during the gap and pass the NOTHING gate with no growth inside the bucket. */
         double? prevLogTotalMb = null;
+        DateTime prevLogSampleUtc = default;
+        var maxLogCarryGap = TimeSpan.FromMinutes(bucketMinutes);
         var rawQualifying = new List<(long Index, TempDbHotspotBucket Bucket)>();
         foreach (var (idx, bucketSamples) in grouped)
         {
@@ -689,11 +693,12 @@ public static class HotspotPayloads
                 }
                 if (s.LogTotalMb is { } ltm)
                 {
-                    if (prevLogTotalMb is { } prev && ltm > prev + 0.01)
+                    if (prevLogTotalMb is { } prev && s.CollectionTimeUtc - prevLogSampleUtc <= maxLogCarryGap && ltm > prev + 0.01)
                     {
                         positiveLogGrowthMb += ltm - prev;
                     }
                     prevLogTotalMb = ltm;
+                    prevLogSampleUtc = s.CollectionTimeUtc;
                 }
 
                 if (HasCapturedHolder(s))
