@@ -846,7 +846,7 @@ plan_pairs AS
         replica_role,
         query_plan_hash,
         plan_id,
-        any_value(query_hash) AS query_hash,
+        query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
@@ -855,7 +855,7 @@ plan_pairs AS
     FROM deduped
     WHERE rn = 1
     AND   query_plan_hash IS NOT NULL
-    GROUP BY database_name, query_id, replica_role, query_plan_hash, plan_id
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash, plan_id
 ),
 plan_dedup AS
 (
@@ -868,14 +868,14 @@ plan_dedup AS
         replica_role,
         query_plan_hash,
         MAX(plan_id) AS plan_id,
-        any_value(query_hash) AS query_hash,
+        query_hash,
         any_value(query_text) AS query_text,
         SUM(execs) AS execs,
         SUM(cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
         MAX(last_exec) AS last_exec
     FROM plan_pairs
-    GROUP BY database_name, query_id, replica_role, query_plan_hash
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ";
@@ -897,7 +897,7 @@ plan_dedup AS
         replica_role,
         query_plan_hash,
         plan_id,
-        any_value(query_hash) AS query_hash,
+        query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
@@ -912,7 +912,7 @@ plan_dedup AS
     -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
     AND   query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY database_name, query_id, replica_role, query_plan_hash, plan_id
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash, plan_id
 ),
 plan_dedup AS
 (
@@ -925,14 +925,14 @@ plan_dedup AS
         replica_role,
         query_plan_hash,
         MAX(plan_id) AS plan_id,
-        any_value(query_hash) AS query_hash,
+        query_hash,
         any_value(query_text) AS query_text,
         SUM(execs) AS execs,
         SUM(cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
         MAX(last_exec) AS last_exec
     FROM plan_pairs
-    GROUP BY database_name, query_id, replica_role, query_plan_hash
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ";
@@ -946,16 +946,16 @@ plan_dedup AS
     -- best plan this replica has run, never a cross-replica comparison of two different workloads.
     -- DISTINCT ON groups NULL replica_role rows together (it is a grouping, not an equality test), so
     -- non-AG servers behave exactly as before.
-    SELECT DISTINCT ON (database_name, query_id, replica_role) *
+    SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, replica_role, last_exec DESC
+    ORDER BY database_name, query_id, query_hash, replica_role, last_exec DESC
 ),
 cheapest AS
 (
     -- The cheapest (best) plan per query by cpu-per-exec, on the same replica.
-    SELECT DISTINCT ON (database_name, query_id, replica_role) *
+    SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, replica_role, cpu_per_exec ASC
+    ORDER BY database_name, query_id, query_hash, replica_role, cpu_per_exec ASC
 ),
 scored AS
 (
@@ -989,6 +989,7 @@ scored AS
         -- cutover, so history collected earlier still shows a statement instead of an empty drill-down.
         COALESCE(x.query_sql_text, l.query_text) AS query_text,
         l.replica_role,
+        l.query_hash,
         l.execs * l.cpu_per_exec AS latest_total_cpu_us,
         -- #7417: the CPU the regression lost, the PLAN_REGRESSION fact's ranking key (PlanRegressionRanking). The force
         -- statement is built from the rows of this read in order, so it must rank them the way the fact does.
@@ -1014,6 +1015,8 @@ scored AS
       -- is UNKNOWN — matching on it with = would join nothing and silently empty this drill-down for the
       -- overwhelming majority of installs. The NULL-safe operator groups those rows as DISTINCT ON does.
       AND b.replica_role IS NOT DISTINCT FROM l.replica_role
+      -- #10262: and the same statement, NULL-safe for the same reason. A query_id renumbered after a Query Store clear holds two.
+      AND b.query_hash IS NOT DISTINCT FROM l.query_hash
     -- #2150 text resolution (see the projection). LEFT, so a query whose text has not been fetched yet
     -- still reports its regression; one row per key by primary key, so no fan-out and none of the
     -- aggregates above are affected.
@@ -1040,7 +1043,7 @@ AND   NOT EXISTS (SELECT 1 FROM query_store_text AS x
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
 -- #9353: then the row's own key, as the fact's statement ends, so rows that tie on both keys come out in one order and the same five stay.
-ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, replica_role NULLS LAST
+ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, query_hash NULLS LAST, replica_role NULLS LAST
 LIMIT 5
 ),
 " + RegressedQueriesPlanPick + @"
@@ -1067,7 +1070,7 @@ SELECT
 FROM top_five AS t
 " + RegressedQueriesBestPlanJoin + @"
 -- #9353: the top five's tail again, so the rows leave in the order the five were cut by.
-ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.replica_role NULLS LAST";
+ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role NULLS LAST";
 
     /// <summary>
     /// The force target of the best plan, picked for the five output rows only, from the pairs the route's own source was already read into
@@ -1088,21 +1091,27 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     SELECT
         g.database_name,
         g.query_id,
+        g.row_query_hash,
         g.replica_role,
         COUNT(*) AS hash_groups,
         (array_agg(g.plan_id ORDER BY g.last_seen DESC NULLS LAST, g.plan_id DESC) FILTER (WHERE g.plan_hashes = 1 AND NOT g.moved))[1] AS plan_id,
         COALESCE(bool_or(g.plan_hashes > 1), FALSE) AS reused
     FROM
     (
+        -- #10262: a row is one statement (query_hash) of its query_id, so its candidates are that statement's pairs. The shared-id count
+        -- is over every statement of the query_id, per output row: the stored plan is one per plan_id, and a renumbered plan_id can stand
+        -- for both statements.
         SELECT
             p.database_name,
             p.query_id,
+            t.query_hash AS row_query_hash,
+            p.query_hash,
             p.replica_role,
             p.plan_id,
             p.query_plan_hash,
             p.last_exec AS last_seen,
             t.best_plan_hash,
-            COUNT(p.query_plan_hash) OVER (PARTITION BY p.database_name, p.query_id, p.replica_role, p.plan_id) AS plan_hashes,
+            COUNT(p.query_plan_hash) OVER (PARTITION BY t.query_hash, p.database_name, p.query_id, p.replica_role, p.plan_id) AS plan_hashes,
             (m.plan_hash IS NOT NULL AND upper(m.plan_hash) <> upper(p.query_plan_hash)) AS moved
         FROM top_five AS t
         JOIN plan_pairs AS p
@@ -1115,12 +1124,14 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
           AND m.plan_id = p.plan_id
     ) AS g
     WHERE g.query_plan_hash = g.best_plan_hash
-    GROUP BY g.database_name, g.query_id, g.replica_role
+    AND   g.query_hash IS NOT DISTINCT FROM g.row_query_hash
+    GROUP BY g.database_name, g.query_id, g.row_query_hash, g.replica_role
 )";
 
     private const string RegressedQueriesBestPlanJoin = @"LEFT JOIN plan_pick AS pick
   ON  pick.database_name = t.database_name
   AND pick.query_id = t.query_id
+  AND pick.row_query_hash IS NOT DISTINCT FROM t.query_hash
   AND pick.replica_role IS NOT DISTINCT FROM t.replica_role";
 
     private const string RegressedQueriesBestPlanIdSql = "CASE WHEN COALESCE(pick.hash_groups, 0) > 0 THEN COALESCE(pick.plan_id, 0) ELSE t.best_plan_id END";
@@ -1189,9 +1200,12 @@ plan_pairs AS
     -- day not built is all live, and a built day keeps only its rows at or above its watermark ($10) live. Summed per
     -- (query_id, plan_id, plan hash), the only read of either source: plan_dedup recombines it per hash (sums recombine exactly),
     -- and the best plan's force target is picked from it (plan_pick), so the sources are read once for both.
+    -- #10262: per statement (query_hash) too, as the fact's plan_dedup keys it. A day built before the totals held the column carries a NULL
+    -- query_hash, a key of its own, until the builder builds it again.
     SELECT
         u.database_name,
         u.query_id,
+        u.query_hash,
         u.replica_role,
         u.query_plan_hash,
         u.plan_id,
@@ -1202,7 +1216,7 @@ plan_pairs AS
     FROM
     (
         SELECT
-            d.database_name, d.query_id, d.replica_role, d.query_plan_hash, d.plan_id,
+            d.database_name, d.query_id, d.query_hash, d.replica_role, d.query_plan_hash, d.plan_id,
             d.execs, d.cpu_us_sum, d.dur_us_sum, d.last_exec
         FROM plan_regression_daily AS d
         WHERE d.server_id = $1::integer
@@ -1212,7 +1226,7 @@ plan_pairs AS
         UNION ALL
 
         SELECT
-            l.database_name, l.query_id, l.replica_role, l.query_plan_hash, l.plan_id,
+            l.database_name, l.query_id, l.query_hash, l.replica_role, l.query_plan_hash, l.plan_id,
             l.execution_count::numeric,
             l.avg_cpu_time_us::numeric * l.execution_count,
             l.avg_duration_us::numeric * l.execution_count,
@@ -1239,14 +1253,15 @@ plan_pairs AS
     -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
     WHERE u.query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY u.database_name, u.query_id, u.replica_role, u.query_plan_hash, u.plan_id
+    GROUP BY u.database_name, u.query_id, u.query_hash, u.replica_role, u.query_plan_hash, u.plan_id
 ),
 plan_dedup AS
 (
-    -- Per (query_id, plan hash), the sum of the pairs above: MAX(plan_id) and MAX(last_exec) are unchanged.
+    -- Per (query_id, statement hash, plan hash), the sum of the pairs above: MAX(plan_id) and MAX(last_exec) are unchanged.
     SELECT
         database_name,
         query_id,
+        query_hash,
         replica_role,
         query_plan_hash,
         MAX(plan_id) AS plan_id,
@@ -1255,7 +1270,7 @@ plan_dedup AS
         SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
         MAX(last_exec) AS last_exec
     FROM plan_pairs
-    GROUP BY database_name, query_id, replica_role, query_plan_hash
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ";
@@ -1265,16 +1280,16 @@ plan_dedup AS
     private const string RegressedQueriesDailyTail = @"latest AS
 (
     -- As in the shared tail: the most recently executed plan per query and replica.
-    SELECT DISTINCT ON (database_name, query_id, replica_role) *
+    SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, replica_role, last_exec DESC
+    ORDER BY database_name, query_id, query_hash, replica_role, last_exec DESC
 ),
 cheapest AS
 (
     -- The cheapest (best) plan per query by cpu-per-exec, on the same replica.
-    SELECT DISTINCT ON (database_name, query_id, replica_role) *
+    SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, replica_role, cpu_per_exec ASC
+    ORDER BY database_name, query_id, query_hash, replica_role, cpu_per_exec ASC
 ),
 scored AS
 (
@@ -1298,6 +1313,7 @@ scored AS
                 THEN l.dur_per_exec / NULLIF(b.dur_per_exec, 0) / 2
         END AS regression_factor,
         l.replica_role,
+        l.query_hash,
         l.execs * l.cpu_per_exec AS latest_total_cpu_us,
         -- #7417: as in the table read above.
         " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuExpressionSql + @" AS lost_cpu_us
@@ -1306,6 +1322,7 @@ scored AS
       ON  b.database_name = l.database_name
       AND b.query_id = l.query_id
       AND b.replica_role IS NOT DISTINCT FROM l.replica_role
+      AND b.query_hash IS NOT DISTINCT FROM l.query_hash
     WHERE l.query_plan_hash <> b.query_plan_hash
 ),
 top_five AS
@@ -1325,7 +1342,7 @@ top_five AS
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
     -- #9353: the row's own key last, as above.
-    ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, replica_role NULLS LAST
+    ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, query_hash NULLS LAST, replica_role NULLS LAST
     LIMIT 5
 ),
 " + RegressedQueriesPlanPick + @"
@@ -1404,7 +1421,7 @@ LEFT JOIN query_store_text AS x
   AND x.database_name = t.database_name
   AND x.query_id = t.query_id
 -- #9353: the top five's tail again, so the rows leave in the order the five were cut by.
-ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.replica_role NULLS LAST";
+ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role NULLS LAST";
 
     /// <summary>
     /// Top regressed queries behind a PLAN_REGRESSION finding.
