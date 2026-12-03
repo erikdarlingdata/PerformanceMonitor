@@ -34,7 +34,11 @@ namespace PerformanceMonitorLite.Tests;
 /// DuckDB store. A differently cased name reads the same rows as the stored spelling and the answer names the spelling it used; two
 /// stored names that differ only by case are refused with both listed; a name the list does not hold reads as before and says so; a
 /// server with no list reads as before and says nothing. Darling's twin is <c>McpDatabaseNameResolutionLiveTests</c>.
+///
+/// <para>The class runs alone (<c>Lite.Tests.StoreLockRendezvousCollection</c>): one of its tests holds the process-wide write lock for
+/// longer than the lookup's deadline, and every class that reads through that one lock queues behind it while it does.</para>
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class McpDatabaseNameResolutionTests : IClassFixture<SharedDuckDbFixture>, IAsyncDisposable
 {
     private const string Listed = "DbnListedSrv";

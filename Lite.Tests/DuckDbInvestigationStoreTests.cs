@@ -28,6 +28,7 @@ namespace PerformanceMonitorLite.Tests;
 /// until a newer claim, the sweep expires without reopening, a release keeps its claim counted, and the agent journal is
 /// capped at 200. Times are bound from a moved clock; the suite runs in the machine's zone, which need not be UTC.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class DuckDbInvestigationStoreTests : IDisposable
 {
     private static readonly DateTime T0 = new(2026, 10, 14, 12, 0, 0, DateTimeKind.Utc);
