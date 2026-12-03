@@ -149,6 +149,42 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
     }
 
     /// <summary>
+    /// Two statements under one renumbered query_id that both regress: query 500 holds 0xQE (plan 5001 at 400 us, then plan 5002 at 1,000 us)
+    /// and then 0xQF (plan 5003 at 400 us, then plan 5004 at 1,200 us). Both dear plans carry one plan hash, 0xX1, so only the statement hash
+    /// tells their plan_ids apart. Each statement is its own row, with its own latest and best plan_id, on every route, and the drill-down lists
+    /// each with its own best plan.
+    /// </summary>
+    [Theory]
+    [InlineData("raw")]
+    [InlineData("table")]
+    [InlineData("daily")]
+    public async Task TwoStatementsUnderOneRenumberedQueryId_BothRegressing_AreTwoRows_EachWithItsOwnPlans(string route)
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10262 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAndBuildAsync(connection, postgres,
+        [
+            (1, 500, "0xQE", 5001, "0xE1", 600, 400), (2, 500, "0xQE", 5001, "0xE1", 600, 400),
+            (3, 500, "0xQE", 5002, "0xX1", 20000, 1000), (4, 500, "0xQE", 5002, "0xX1", 20000, 1000),
+            (7, 500, "0xQF", 5003, "0xF1", 600, 400), (8, 500, "0xQF", 5003, "0xF1", 600, 400),
+            (9, 500, "0xQF", 5004, "0xX1", 20000, 1200), (10, 500, "0xQF", 5004, "0xX1", 20000, 1200),
+        ], ct);
+
+        /* query, latest plan_id, best plan_id: the dearer statement leads (it lost more CPU). */
+        var rows = await FactRowsAsync(connection, route, ct);
+        Assert.Equal(["500|5004|5003", "500|5002|5001"], rows.Select(r => r.Split('|')).Select(c => $"{c[0]}|{c[10]}|{c[11]}"));
+
+        Assert.Equal("500|5001|0xE1|0xX1\n500|5003|0xF1|0xX1", string.Join("\n", (await DrillDownRowsAsync(postgres, route, [500], ct)).Split('\n').OrderBy(r => r, StringComparer.Ordinal)));
+    }
+
+    /// <summary>
     /// The read rule for days built before V330 (#10262). Query 400 is one statement, 0xQD. Days 0 to 8 are NULLed as a build before the rung
     /// left them, and days 9 to 11 carry the hash. "cheap-then-dear": the cheap plan ran on NULL days only and the dear plan on hashed days
     /// only, a regression the table read raises and the daily read must raise too. "cheap-dear-cheap": cheap, then dear, both on NULL days,
