@@ -126,6 +126,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
         Assert.Equal(0.875, logFact.Value, precision: 4);
         Assert.Equal(87.5, logFact.Metadata["max_log_used_percent"], precision: 2);
         Assert.Equal(1, logFact.Metadata["holder_samples"]);
+        Assert.Equal(1, logFact.Metadata["known_held_samples"]);
 
         new FactScorer().ScoreAll(facts);
         Assert.True(logFact.BaseSeverity >= 0.5);
@@ -198,5 +199,31 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
             await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Context(nullWaitServer)),
             f => f.Key == "TEMPDB_LOG_USAGE");
         Assert.Equal(0.86, logFact.Value, precision: 4);
+        Assert.Equal(0, logFact.Metadata["known_held_samples"]);
+        var advice = FactAdvice.Compose("TEMPDB_LOG_USAGE", new Dictionary<string, Fact> { ["TEMPDB_LOG_USAGE"] = logFact });
+        Assert.NotNull(advice);
+        Assert.Contains("86.0% used (220 MB of 256 MB) with no log_reuse_wait_desc recorded", advice!.Investigation, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("log reuse was held up", advice.Investigation, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DuckDbFactCollector_TakesLogSizesFromPeakPercentRow_AfterAutogrow()
+    {
+        const int serverId = 103_526;
+        await InsertTempDbRowAsync(serverId, Clock(10), 400, 600, 1000, 950, 95.0,
+            "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", Clock(15), 950_000_000);
+        await InsertTempDbRowAsync(serverId, Clock(5), 400, 600, 2000, 1200, 60.0,
+            "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", Clock(15), 1_200_000_000);
+
+        var facts = await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Context(serverId));
+        var logFact = Assert.Single(facts, f => f.Key == "TEMPDB_LOG_USAGE");
+        Assert.Equal(95.0, logFact.Metadata["max_log_used_percent"], precision: 2);
+        Assert.Equal(950.0, logFact.Metadata["max_log_used_mb"], precision: 2);
+        Assert.Equal(1000.0, logFact.Metadata["max_log_total_mb"], precision: 2);
+        Assert.Equal(2, logFact.Metadata["known_held_samples"]);
+
+        var advice = FactAdvice.Compose("TEMPDB_LOG_USAGE", facts.ToDictionary(f => f.Key));
+        Assert.NotNull(advice);
+        Assert.Contains("95.0% used (950 MB of 1,000 MB)", advice!.Headline, StringComparison.Ordinal);
     }
 }

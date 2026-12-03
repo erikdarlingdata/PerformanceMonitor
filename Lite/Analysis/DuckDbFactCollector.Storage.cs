@@ -241,25 +241,27 @@ SELECT
        rows — collected before the v56 migration — are skipped rather than dragging the answer down. */
     MIN(max_size_mb) AS min_max_size_mb,
     /* #10352: tempdb log usage, gated strictly by the #9247 predicate so small active-VLF logs
-       with log_reuse_wait_desc = 'NOTHING' and no captured holder do not create noise. */
+       with log_reuse_wait_desc = 'NOTHING' and no captured holder do not create noise.
+       log_used_mb and log_total_mb come from the peak-percent gated row (newest on tie) so an
+       autogrow later in the window cannot pair a lower-percent larger size with an earlier peak %. */
     MAX(CASE WHEN log_used_percent IS NOT NULL
               AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
                    OR holder_session_id IS NOT NULL
                    OR holder_begin_time IS NOT NULL
                    OR holder_log_bytes_used IS NOT NULL)
              THEN log_used_percent END) AS max_log_used_percent,
-    MAX(CASE WHEN log_used_percent IS NOT NULL
-              AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
-                   OR holder_session_id IS NOT NULL
-                   OR holder_begin_time IS NOT NULL
-                   OR holder_log_bytes_used IS NOT NULL)
-             THEN log_used_mb END) AS max_log_used_mb,
-    MAX(CASE WHEN log_used_percent IS NOT NULL
-              AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
-                   OR holder_session_id IS NOT NULL
-                   OR holder_begin_time IS NOT NULL
-                   OR holder_log_bytes_used IS NOT NULL)
-             THEN log_total_mb END) AS max_log_total_mb,
+    arg_max_null(log_used_mb, (log_used_percent, collection_time))
+        FILTER (WHERE log_used_percent IS NOT NULL
+                  AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
+                       OR holder_session_id IS NOT NULL
+                       OR holder_begin_time IS NOT NULL
+                       OR holder_log_bytes_used IS NOT NULL)) AS max_log_used_mb,
+    arg_max_null(log_total_mb, (log_used_percent, collection_time))
+        FILTER (WHERE log_used_percent IS NOT NULL
+                  AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
+                       OR holder_session_id IS NOT NULL
+                       OR holder_begin_time IS NOT NULL
+                       OR holder_log_bytes_used IS NOT NULL)) AS max_log_total_mb,
     CAST(COUNT(CASE WHEN log_used_percent IS NOT NULL
                      AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
                           OR holder_session_id IS NOT NULL
@@ -269,7 +271,11 @@ SELECT
     CAST(COUNT(CASE WHEN holder_session_id IS NOT NULL
                       OR holder_begin_time IS NOT NULL
                       OR holder_log_bytes_used IS NOT NULL
-                    THEN 1 END) AS BIGINT) AS holder_samples
+                    THEN 1 END) AS BIGINT) AS holder_samples,
+    CAST(COUNT(CASE WHEN log_used_percent IS NOT NULL
+                     AND log_reuse_wait_desc IS NOT NULL
+                     AND UPPER(TRIM(log_reuse_wait_desc)) NOT IN ('', 'NOTHING')
+                    THEN 1 END) AS BIGINT) AS known_held_samples
 FROM v_tempdb_stats
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -295,6 +301,7 @@ AND   collection_time <= $3";
             var maxLogTotalMb = reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9));
             var heldLogSamples = reader.IsDBNull(10) ? 0L : Convert.ToInt64(reader.GetValue(10));
             var holderSamples = reader.IsDBNull(11) ? 0L : Convert.ToInt64(reader.GetValue(11));
+            var knownHeldSamples = reader.IsDBNull(12) ? 0L : Convert.ToInt64(reader.GetValue(12));
 
             if (maxReserved > 0)
             {
@@ -345,7 +352,8 @@ AND   collection_time <= $3";
                         ["max_log_used_mb"] = maxLogUsedMb,
                         ["max_log_total_mb"] = maxLogTotalMb,
                         ["held_log_samples"] = heldLogSamples,
-                        ["holder_samples"] = holderSamples
+                        ["holder_samples"] = holderSamples,
+                        ["known_held_samples"] = knownHeldSamples
                     }
                 });
             }

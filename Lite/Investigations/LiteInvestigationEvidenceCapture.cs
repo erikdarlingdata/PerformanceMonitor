@@ -60,7 +60,7 @@ public sealed class LiteInvestigationEvidenceCapture
     /// <summary>Characters of a top statement's sample text kept in <c>client_timeouts</c>.</summary>
     public const int ClientTimeoutStatementMaxChars = 1000;
 
-    /// <summary>Characters of an active tempdb/log-using query's text kept in <c>tempdb</c> (#10352).</summary>
+    /// <summary>Characters of an active tempdb-using query's text kept in <c>tempdb</c> (#10352).</summary>
     public const int TempDbQueryMaxChars = 500;
     public static readonly TimeSpan BreachLeadIn = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan BreachTail = TimeSpan.FromMinutes(1);
@@ -1331,7 +1331,7 @@ ORDER BY collection_time DESC";
 
     /// <summary>
     /// <c>tempdb</c> (#10352), the DuckDB twin of Darling's section: freezes the tempdb capacity/log timeline from
-    /// <c>tempdb_stats</c>, distinct historical log holders in the window (gated by #9247), and active tempdb/log-using
+    /// <c>tempdb_stats</c>, distinct historical log holders in the window (gated by #9247), and active tempdb-using
     /// queries from <c>query_snapshots</c>. One summary row; an empty list when none of the three reads found any rows.
     /// </summary>
     private Task<List<JsonObject>> ReadTempDbAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
@@ -1392,7 +1392,7 @@ SELECT collection_time, session_id, database_name, login_name, host_name, progra
        status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
        tran_log_used_mb, tran_start_time, open_transaction_count, query_text
 FROM (
-    SELECT DISTINCT ON (session_id, COALESCE(request_id, 0))
+    SELECT DISTINCT ON (session_id, COALESCE(request_id, 0), login_name)
            collection_time, session_id, database_name, login_name, host_name, program_name,
            status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
            tran_log_used_mb, tran_start_time, open_transaction_count, query_text
@@ -1405,14 +1405,15 @@ FROM (
           COALESCE(tempdb_current_mb, 0) > 0
           OR COALESCE(tempdb_allocations_mb, 0) > 0
       )
-    ORDER BY session_id, COALESCE(request_id, 0),
+    ORDER BY session_id, COALESCE(request_id, 0), login_name,
              COALESCE(tempdb_current_mb, 0) DESC,
              COALESCE(tempdb_allocations_mb, 0) DESC,
              collection_time DESC
 ) AS q
 ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
          COALESCE(tempdb_allocations_mb, 0) DESC,
-         collection_time DESC
+         collection_time DESC,
+         session_id
 LIMIT 10";
 
             var timeline = await QueryRows(timelineSql, r => new JsonObject

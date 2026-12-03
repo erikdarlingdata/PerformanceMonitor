@@ -107,6 +107,60 @@ public sealed class TempDbLogUsageFactTests
     }
 
     [Fact]
+    public void InferenceEngine_TempDbUsageRoot_PreservesQuerySpills_WhenTempDbLogUsageIsAlsoActive()
+    {
+        var spaceFact = new Fact { Source = "tempdb", Key = "TEMPDB_USAGE", Value = 0.90 };
+        var logFact = new Fact { Source = "tempdb", Key = "TEMPDB_LOG_USAGE", Value = 0.80 };
+        var spillFact = new Fact
+        {
+            Source = "queries",
+            Key = "QUERY_SPILLS",
+            Value = 35_000,
+            Metadata = new Dictionary<string, double>
+            {
+                ["period_duration_ms"] = 3_600_000,
+                ["coverage_fraction"] = 1.0,
+            },
+        };
+        var facts = new List<Fact> { spaceFact, logFact, spillFact };
+        new FactScorer().ScoreAll(facts);
+
+        Assert.Equal(1.0, spaceFact.BaseSeverity, precision: 4);
+        Assert.True(logFact.BaseSeverity > spillFact.BaseSeverity,
+            $"Expected TEMPDB_LOG_USAGE ({logFact.BaseSeverity:F3}) to outrank QUERY_SPILLS ({spillFact.BaseSeverity:F3})");
+
+        var stories = new InferenceEngine(new RelationshipGraph()).BuildStories(facts);
+        var tempdbStory = Assert.Single(stories, s => s.RootFactKey == "TEMPDB_USAGE");
+        Assert.Contains("QUERY_SPILLS", tempdbStory.Path);
+        Assert.DoesNotContain("TEMPDB_LOG_USAGE", tempdbStory.Path);
+    }
+
+    [Fact]
+    public void Advice_WhenReuseWaitUnknown_DoesNotClaimLogReuseHeldUp()
+    {
+        var unknownFact = new Fact
+        {
+            Source = "tempdb",
+            Key = "TEMPDB_LOG_USAGE",
+            Value = 0.86,
+            Metadata = new Dictionary<string, double>
+            {
+                ["max_log_used_percent"] = 86.0,
+                ["max_log_used_mb"] = 220.0,
+                ["max_log_total_mb"] = 256.0,
+                ["held_log_samples"] = 1,
+                ["holder_samples"] = 0,
+                ["known_held_samples"] = 0,
+            },
+        };
+
+        var composed = FactAdvice.Compose("TEMPDB_LOG_USAGE", new Dictionary<string, Fact> { ["TEMPDB_LOG_USAGE"] = unknownFact });
+        Assert.NotNull(composed);
+        Assert.Contains("86.0% used (220 MB of 256 MB) with no log_reuse_wait_desc recorded", composed!.Investigation, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("log reuse was held up", composed.Investigation, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task LiveStore_TempDbLogUsageFact_FiresOnHeldLog_StaysSilentOnNothingWithNoHolder_AndDrillsDown()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -143,6 +197,7 @@ public sealed class TempDbLogUsageFactTests
         Assert.Equal(0.875, logFact.Value, precision: 4);
         Assert.Equal(87.5, logFact.Metadata["max_log_used_percent"], precision: 2);
         Assert.Equal(1, logFact.Metadata["holder_samples"]);
+        Assert.Equal(1, logFact.Metadata["known_held_samples"]);
 
         new FactScorer().ScoreAll(activeFacts);
         Assert.True(logFact.BaseSeverity >= 0.5);
@@ -197,6 +252,23 @@ public sealed class TempDbLogUsageFactTests
             null, null, null, null, null, null, null, ct);
         var nullWaitFact = Assert.Single(await collector.CollectFactsAsync(Context(nullWaitServer)), f => f.Key == "TEMPDB_LOG_USAGE");
         Assert.Equal(0.86, nullWaitFact.Value, precision: 4);
+        Assert.Equal(0, nullWaitFact.Metadata["known_held_samples"]);
+
+        /* Case 5: autogrow later in the window — log_used_mb and log_total_mb must come from the
+           peak-percent gated row (95% = 950 of 1,000 MB), not independent MAX() from the post-autogrow row. */
+        var autogrowServer = ServerId - 5;
+        await InsertTempDbRowAsync(connection, autogrowServer, Clock(10), 400, 600, 1000, 950, 95.0,
+            "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", Clock(15), 950_000_000, ct);
+        await InsertTempDbRowAsync(connection, autogrowServer, Clock(5), 400, 600, 2000, 1200, 60.0,
+            "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", Clock(15), 1_200_000_000, ct);
+        var autogrowFacts = await collector.CollectFactsAsync(Context(autogrowServer));
+        var autogrowFact = Assert.Single(autogrowFacts, f => f.Key == "TEMPDB_LOG_USAGE");
+        Assert.Equal(95.0, autogrowFact.Metadata["max_log_used_percent"], precision: 2);
+        Assert.Equal(950.0, autogrowFact.Metadata["max_log_used_mb"], precision: 2);
+        Assert.Equal(1000.0, autogrowFact.Metadata["max_log_total_mb"], precision: 2);
+        var autogrowAdvice = FactAdvice.Compose("TEMPDB_LOG_USAGE", autogrowFacts.ToDictionary(f => f.Key));
+        Assert.NotNull(autogrowAdvice);
+        Assert.Contains("95.0% used (950 MB of 1,000 MB)", autogrowAdvice!.Headline, StringComparison.Ordinal);
     }
 
     private static Task InsertTempDbRowAsync(

@@ -238,7 +238,7 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
                 await CollectLockModeBreakdown(finding, context);
 
             if (pathKeys.Contains("TEMPDB_USAGE") || pathKeys.Contains("TEMPDB_LOG_USAGE"))
-                await CollectTempDbBreakdown(finding, context, byLogUsage: pathKeys.Contains("TEMPDB_LOG_USAGE"));
+                await CollectTempDbBreakdown(finding, context, byLogUsage: string.Equals(finding.RootFactKey, "TEMPDB_LOG_USAGE", StringComparison.Ordinal));
 
             if (pathKeys.Contains("MEMORY_GRANT_PENDING"))
                 await CollectPendingGrants(finding, context);

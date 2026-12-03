@@ -2185,6 +2185,7 @@ public static class FactAdvice
         var usedMb = FactMeta(facts, "TEMPDB_LOG_USAGE", "max_log_used_mb");
         var totalMb = FactMeta(facts, "TEMPDB_LOG_USAGE", "max_log_total_mb");
         var holderSamples = FactMeta(facts, "TEMPDB_LOG_USAGE", "holder_samples") ?? 0;
+        var knownHeldSamples = FactMeta(facts, "TEMPDB_LOG_USAGE", "known_held_samples");
 
         var sizeClause = usedMb is > 0 && totalMb is > 0
             ? $" ({usedMb.Value:N0} MB of {totalMb.Value:N0} MB)"
@@ -2193,10 +2194,18 @@ public static class FactAdvice
             ? $" An active tempdb log holder was captured in {(int)holderSamples} sample{((int)holderSamples == 1 ? "" : "s")}."
             : string.Empty;
 
+        string investigationLead;
+        if (knownHeldSamples is 0 && holderSamples <= 0)
+            investigationLead = $"TempDB log reached {peakPct.Value:N1}% used{sizeClause} with no log_reuse_wait_desc recorded.";
+        else if (knownHeldSamples is 0)
+            investigationLead = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while an open tempdb transaction was captured.{holderClause}";
+        else
+            investigationLead = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while log reuse was held up or an open tempdb transaction was captured.{holderClause}";
+
         return fallback with
         {
             Headline = $"TempDB transaction log reached {peakPct.Value:N1}% used{sizeClause}",
-            Investigation = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while log reuse was held up or an open tempdb transaction was captured.{holderClause} {fallback.Investigation}"
+            Investigation = $"{investigationLead} {fallback.Investigation}"
         };
     }
 

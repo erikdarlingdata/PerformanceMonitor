@@ -169,7 +169,8 @@ SELECT collection_time, user_object_reserved_mb, internal_object_reserved_mb,
        log_truncation_holdup_reason, holder_session_id, holder_login_name, holder_program_name
 FROM v_tempdb_stats
 WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
-ORDER BY (user_object_reserved_mb + internal_object_reserved_mb + version_store_reserved_mb) DESC
+ORDER BY (user_object_reserved_mb + internal_object_reserved_mb + version_store_reserved_mb) DESC,
+         collection_time DESC
 LIMIT 5";
 
     public const string TempDbLogBreakdownSql = @"
@@ -188,7 +189,8 @@ ORDER BY CASE
              THEN 0 ELSE 1
          END,
          log_used_percent DESC NULLS LAST,
-         (user_object_reserved_mb + internal_object_reserved_mb + version_store_reserved_mb) DESC
+         (user_object_reserved_mb + internal_object_reserved_mb + version_store_reserved_mb) DESC,
+         collection_time DESC
 LIMIT 5";
 
     private async Task CollectTempDbBreakdown(AnalysisFinding finding, AnalysisContext context, bool byLogUsage = false)
