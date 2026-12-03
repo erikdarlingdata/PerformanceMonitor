@@ -27,6 +27,13 @@ runs:
         if (-not $version) { throw 'global.json names no sdk.version' }
         "version=$version" >> $env:GITHUB_OUTPUT
 
+    # A fresh folder, put first on PATH by setup-dotnet. The SDKs a runner image already carries (windows-latest has an
+    # 11.0 SDK) sit in the image's own folder, which the first dotnet on PATH never looks into.
+    - name: Choose a fresh install folder
+      shell: pwsh
+      run: |
+        "DOTNET_INSTALL_DIR=$(Join-Path $env:RUNNER_TEMP 'dotnet-pinned')" >> $env:GITHUB_ENV
+
     - name: Install the SDK
       uses: actions/setup-dotnet@v6
       with:

@@ -18,11 +18,11 @@ namespace Darling.Tests;
 /// The container builds on the SDK <c>global.json</c> pins (#3906).
 ///
 /// <para><c>Darling/Dockerfile</c> pins its build stage to an exact SDK image rather than the floating
-/// <c>:10.0</c> tag. <c>global.json</c>'s <c>latestPatch</c> never leaves its feature band, and the floating tag
-/// moving to a new band once broke every container build at the same time. That leaves two declarations of
-/// one fact. Dependabot's <c>dotnet-sdk</c> updates edit only <c>global.json</c>. They exist so that .NET
-/// runtime security servicing reaches the self-contained builds, which is exactly what stopped happening when
-/// the 3xx band ended at 10.0.303.</para>
+/// <c>:10.0</c> tag. <c>global.json</c> names its SDK as a minimum (<c>rollForward</c> is <c>latestMajor</c>), CI
+/// builds on exactly that version, and the floating tag moving to a new band once broke every container build at
+/// the same time. That leaves two declarations of one fact. Dependabot's <c>dotnet-sdk</c> updates edit only
+/// <c>global.json</c>. They exist so that .NET runtime security servicing reaches the self-contained builds,
+/// which is exactly what stopped happening when the 3xx band ended at 10.0.303.</para>
 ///
 /// <para>The container build runs only when the Darling path gate fires, and a <c>global.json</c>-only change
 /// does not fire it. This pin runs in the build job on every <c>global.json</c> change, so it names the second

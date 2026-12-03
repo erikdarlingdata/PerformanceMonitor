@@ -196,6 +196,12 @@ for candidate in /usr/bin/dotnet "$(command -v dotnet || true)" "${DOTNET_ROOT:+
   fi
 done
 [ -n "${dotnet_path}" ] || fail "no dotnet on this machine lists both Microsoft.AspNetCore.App 10. and Microsoft.NETCore.App 10."
+# On the runner the pinned SDK is installed under runner.temp (.github/actions/setup-pinned-dotnet), and DOTNET_ROOT, which the
+# workflow keeps through sudo, names that folder. Falling through to it would prove a path the Linux install page never gives
+# a user, so on a runner the leg takes only the page's /usr/bin/dotnet.
+if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${dotnet_path}" != /usr/bin/dotnet ]; then
+  fail "/usr/bin/dotnet, the path docs/darling/linux.md gives, does not list both 10.x runtimes on this runner, and the leg found ${dotnet_path} instead. Install the runtimes the page names (dotnet-runtime-10.0, aspnetcore-runtime-10.0) before the leg."
+fi
 if [ "${dotnet_path}" != /usr/bin/dotnet ]; then
   echo "NOTE: dotnet is ${dotnet_path}, not /usr/bin/dotnet, so the unit names that path and the pre-flight finds it on PATH."
   PATH="$(dirname "${dotnet_path}"):${PATH}"
