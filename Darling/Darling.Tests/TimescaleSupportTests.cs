@@ -3064,7 +3064,8 @@ LIMIT 1", connection))
             ceiling < TimescaleSupport.RefreshSlotWarningSeconds,
             $"the chosen {TimescaleSupport.RefreshSlotWarningSeconds} s line no longer sits above the "
             + $"{ceiling} s recorded ceiling");
-        Assert.Equal(50, TimescaleSupport.RefreshSlotWarningSeconds - alternative);
+        /* #10226: 1,050 - 1,020 = 30 s at the 1,260 s window. */
+        Assert.Equal(30, TimescaleSupport.RefreshSlotWarningSeconds - alternative);
 
         /* THE COUPLING, as the derivations rather than as prose. The alternative is the slot less one guard
            band, so it moves with the light class's declared width; the chosen line tracks only the window.
@@ -3359,7 +3360,8 @@ LIMIT 1", connection))
             + $"before the {TimescaleSupport.RefreshSlotWarningSeconds} s watch line, so the two signals have "
             + "collapsed to a coincidence again — re-read #3174 and Q12 rather than editing this assertion");
         /* #5329: 950 - 900 = 50 s (was 150 s at the 1,260 s window). */
-        Assert.Equal(50, TimescaleSupport.RefreshSlotWarningSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
+        /* #10226: the freeze takes the window back to 1,260 s, so 1,050 - 900 = 150 s. */
+        Assert.Equal(150, TimescaleSupport.RefreshSlotWarningSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
         Assert.True(
             hourlyCadenceSeconds * ShippedWarnPercent / 100 <= TimescaleSupport.RefreshSlotWarningSeconds
             && TimescaleSupport.RefreshSlotWarningSeconds < TimescaleSupport.RefreshPhaseSlotSeconds,
