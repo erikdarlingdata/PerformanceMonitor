@@ -489,16 +489,23 @@ AND   ca.user_view_name = '{view}'";
     /// so on an older bring-your-own store this raises 42883 — which the caller reports rather than crashing
     /// the run, and which never happens at all unless a shortfall was already measured.</para>
     /// </summary>
-    public static async Task<DateTime?> RepairAsync(
+    public static Task<DateTime?> RepairAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
         RefreshDisclosure disclosure, CancellationToken cancellationToken)
+        => RepairWithCopyLockHookAsync(connection, view, fromUtc, toUtc, disclosure, beforeCopyLock: null, cancellationToken);
+
+    /// <summary>The forced repair with a hook that runs just before the Query Store corrected daily refresh takes the copy's lock
+    /// (tests only).</summary>
+    internal static async Task<DateTime?> RepairWithCopyLockHookAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
+        RefreshDisclosure disclosure, Func<CancellationToken, Task>? beforeCopyLock, CancellationToken cancellationToken)
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
-        await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken);
+        await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken, beforeCopyLock: beforeCopyLock);
         return await ReadCoverageFloorAsync(connection, view, cancellationToken);
     }
 
@@ -530,12 +537,14 @@ AND   ca.user_view_name = '{view}'";
     /// than the copy's floor (<see cref="TimescaleSupport.ReadQueryStoreDailyCopyFloorAsync"/>): the days below it are copied from the
     /// legacy daily and have no source rows, so any refresh over them deletes them. A range wholly below the floor is refused (nothing
     /// runs). The refresh takes the copy's lock (<see cref="TimescaleSupport.QueryStoreDailyCopyLockKey"/>) by try-lock and throws
-    /// when the copy holds it.
+    /// when the copy holds it. The floor is read once the lock is held, so a refresh that starts while a copy pass runs clamps to the
+    /// floor that pass wrote. <paramref name="beforeCopyLock"/> runs just before the try-lock (tests only).
     /// </summary>
     private static async Task RefreshAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
-        int concurrentRefreshAttempts = ConcurrentRefreshAttempts)
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts,
+        Func<CancellationToken, Task>? beforeCopyLock = null)
     {
         ArgumentNullException.ThrowIfNull(disclosure);
 
@@ -545,14 +554,9 @@ AND   ca.user_view_name = '{view}'";
             return;
         }
 
-        if (await TimescaleSupport.ReadQueryStoreDailyCopyFloorAsync(connection, cancellationToken) is DateTime floor && fromUtc < floor)
+        if (beforeCopyLock is not null)
         {
-            fromUtc = floor;
-        }
-
-        if (fromUtc >= toUtc)
-        {
-            return;
+            await beforeCopyLock(cancellationToken);
         }
 
         using (var take = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", connection) { CommandTimeout = ProbeTimeoutSeconds })
@@ -567,7 +571,15 @@ AND   ca.user_view_name = '{view}'";
 
         try
         {
-            await RefreshUnclampedAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts);
+            if (await TimescaleSupport.ReadQueryStoreDailyCopyFloorAsync(connection, cancellationToken) is DateTime floor && fromUtc < floor)
+            {
+                fromUtc = floor;
+            }
+
+            if (fromUtc < toUtc)
+            {
+                await RefreshUnclampedAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts);
+            }
         }
         finally
         {

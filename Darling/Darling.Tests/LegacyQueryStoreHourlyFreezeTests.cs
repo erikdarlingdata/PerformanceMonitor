@@ -507,6 +507,41 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         }
     }
 
+    /// <summary>
+    /// A forced repair of the corrected daily that started before the copy's first pass wrote its marker clamps to the floor that pass
+    /// wrote: the repair reads the floor once it holds the copy's lock. The copy's first pass runs on a second session after the repair
+    /// has started and before it takes the lock, and the copied days keep their rows and hash.
+    /// </summary>
+    [Fact]
+    public Task ARepairThatStartsBeforeTheCopysMarker_ClampsToTheFloorTheCopyWrote()
+        => RunLiveAsync("repair floor read", async (connection, connectionString, ct) =>
+        {
+            for (var day = -40; day <= 129; day++)
+            {
+                await InsertRowAsync(connection, D0.AddDays(day).AddHours(6).AddMinutes(30), 2000 + day, ct);
+            }
+
+            await RefreshLegacyAsync(connection, D0.AddDays(-42), D0.AddDays(130), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(12), D0.AddDays(130), ct);
+            Assert.Null(await MarkerAsync(connection, ct));
+
+            DateTime? floor = null;
+            (long Rows, string Hash)? copied = null;
+            var disclosure = new RefreshDisclosure(_ => { });
+            await RollupBackfill.RepairWithCopyLockHookAsync(connection, CorrectedDaily, D0.AddDays(-50), D0.AddDays(13), disclosure, async lockCt =>
+            {
+                await using var copier = new NpgsqlConnection(connectionString);
+                await copier.OpenAsync(lockCt);
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(copier, null, Reached, lockCt));
+                floor = (await MarkerAsync(copier, lockCt))!.Floor;
+                copied = await CorrectedHashAsync(copier, floor.Value, lockCt);
+            }, ct);
+
+            Assert.NotNull(floor);
+            Assert.True(copied!.Value.Rows > 0);
+            Assert.Equal(copied.Value, await CorrectedHashAsync(connection, floor!.Value, ct));
+        });
+
     private static Task RunLiveAsync(string what, Func<NpgsqlConnection, CancellationToken, Task> body)
         => RunLiveAsync(what, (connection, _, ct) => body(connection, ct));
 
