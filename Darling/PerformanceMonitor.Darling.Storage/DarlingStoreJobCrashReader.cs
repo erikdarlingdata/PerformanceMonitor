@@ -47,16 +47,18 @@ public static class DarlingStoreJobCrashReader
     /// <para><b>A run in its start window is running too (#10333).</b> The scheduler writes the provisional crash (<c>next_start</c>
     /// <c>-infinity</c>, both crash counts up one) and commits it before the job's worker exists, and the worker sets its name only after it
     /// has connected, so for that moment no backend carries the name. A crash in backoff has the same <c>next_start</c> and counts, so the
-    /// row alone is told apart by <c>flags</c>: a run's start clears <c>LAST_CRASH_REPORTED</c> (bit 1), and a scheduler sets it when it
+    /// row alone is told apart by <c>flags</c>: a run's start clears <c>LAST_CRASH_REPORTED</c> (flag value 1), and a scheduler sets it when it
     /// records a crash it found, so a crash a scheduler has seen keeps the bit set for as long as it backs off and stays a crash here. A
     /// provisional crash (the bit clear) is then told from a run that died by the scheduler: while this database's scheduler is alive, a
     /// worker that exits without marking its end is marked ended by the scheduler as a failure, which takes the crash back, and a worker
     /// that dies outright restarts the server and the new scheduler sets the bit. So a provisional crash with this database's scheduler
     /// alive is a run that has started and not yet finished, and one with no scheduler alive is a run that died with its scheduler, which
     /// reads as a crash. The scheduler is found by its <see cref="SchedulerApplicationName"/>, which every role can see. The arm holds only
-    /// while the run's <c>last_start</c> is under a minute old by the database's own clock: a start window is far shorter, and the cap is
-    /// not what detects the run, it bounds how long a provisional crash no scheduler reports (a paused job, a wedged scheduler, a session
-    /// that took the scheduler's name) can read as running before it reads as the crash it is.</para>
+    /// while the run's <c>last_start</c> is within a minute of the database's own clock, on either side. A start window is far shorter,
+    /// and the bounds are not what detects the run. The lower bound limits how long a provisional crash no scheduler reports (a paused
+    /// job, a wedged scheduler, a session that took the scheduler's name) can read as running before it reads as the crash it is. The
+    /// upper bound keeps a <c>last_start</c> in the future (a server clock that stepped back) from passing the lower bound for as long as
+    /// the step lasts, and it allows a minute ahead so a read whose transaction began just before the start was written still holds.</para>
     /// </summary>
     public const string Sql = $@"
 SELECT s.job_id, j.proc_name, j.hypertable_name, s.consecutive_crashes, s.total_crashes, s.consecutive_failures,
@@ -69,6 +71,7 @@ SELECT s.job_id, j.proc_name, j.hypertable_name, s.consecutive_crashes, s.total_
         OR (s.next_start = '-infinity' AND s.consecutive_crashes > 0
             AND (s.flags & 1) = 0
             AND s.last_start > pg_catalog.now() - interval '1 minute'
+            AND s.last_start <= pg_catalog.now() + interval '1 minute'
             AND EXISTS (SELECT 1
                         FROM pg_catalog.pg_stat_activity AS a
                         WHERE a.datid = (SELECT d.oid FROM pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database())
