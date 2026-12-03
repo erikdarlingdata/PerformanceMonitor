@@ -272,19 +272,20 @@ public sealed class InvestigationFeedbackLiveTests
     internal static readonly TimeSpan ExportGateWait = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// Waits for <paramref name="gate"/> to be free. The export route gives its one-export gate back in a finally that runs after the work
-    /// file is deleted. A client that goes away gets its call back before that finally, so the next request can be told 429 "already
-    /// running": the wait after an abort is the one the abort needs. Every other wait is a bounded check of the finally, and it fails
-    /// naming the gate when the gate is still held (#10284), where a send into a held gate would fail as a bare 429. A free gate also
-    /// means the work file is gone, so a step that reads or deletes the work folder after an export calls it first too. Bounded at
-    /// <see cref="ExportGateWait"/>.
+    /// Waits for <paramref name="gate"/> to be free. Once an export is admitted, the route gives its one-export gate back in a finally
+    /// that runs after the work file is deleted. A client that goes away gets its call back before that finally, so the next request
+    /// can be told 429 "already running": the wait after an abort is the one the abort needs. Every other wait is a bounded check of
+    /// the finally, and it fails naming the gate when the gate is still held (#10284), where a send into a held gate would fail as a
+    /// bare 429. On Windows a free gate also means the work file is gone, so a step that reads or deletes the work folder after an
+    /// export calls it first too (off Windows the work file's name is removed when it is created, so the folder is always empty).
+    /// Bounded at <see cref="ExportGateWait"/>.
     /// </summary>
     internal static Task ExportGateIsFreeAsync(InvestigationExportGate gate, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(gate);
         return TestWait.UntilAsync(
             () => !gate.IsRunning,
-            "the investigation export gate to be free (InvestigationExportGate.IsRunning stays true: the export route's finally has not given the gate back)",
+            "the investigation export gate to be free (InvestigationExportGate.IsRunning stays true: the export route has not given the gate back)",
             ExportGateWait, ct);
     }
 

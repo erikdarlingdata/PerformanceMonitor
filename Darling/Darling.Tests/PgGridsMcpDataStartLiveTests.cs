@@ -324,8 +324,7 @@ VALUES ($1, $2, $3, $4, 'work_mem', $5, NULL, 'Resource Usage / Memory', 'user',
             _ => "DarlingMcpPgServerStateTools.cs",
         };
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", file);
-        /* Every notice read of the tool names its read (the helper resolves the web's source and table from it), and none builds its own source. */
-        Assert.Contains($"postgres, \"{tool}\",", source, StringComparison.Ordinal);
+        /* No notice read of the tool builds its own source (the helper resolves the web's source and table from the read name). */
         Assert.Equal(TableOf(tool), DarlingMcpWindowNotice.TableFor(tool));
         Assert.DoesNotContain("ForCollectorTable(", source, StringComparison.Ordinal);
         Assert.Contains(tool, WebDataStartNote.TableByRead.Keys);

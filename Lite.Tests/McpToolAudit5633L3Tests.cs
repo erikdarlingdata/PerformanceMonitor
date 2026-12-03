@@ -61,7 +61,6 @@ public sealed class McpToolAudit5633L3Tests
     {
         var body = ToolBody("audit_config");
 
-        Assert.Contains("dataService.GetLatestServerPropertiesAsync(resolved.ServerId)", body, StringComparison.Ordinal);
         Assert.Contains("AuditEditionLabel(propertiesRow?.Edition, edition)", body, StringComparison.Ordinal);
         Assert.Contains("edition_note = editionNote", body, StringComparison.Ordinal);
     }

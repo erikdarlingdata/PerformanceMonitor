@@ -444,13 +444,21 @@ ORDER BY h.bucket;";
         }
 
         /* The raw ranges, in order: the start edge, each run of excluded hours, the end edge. A range's After is one microsecond below its first
-           instant and its Through one microsecond below its end, so (After, Through] is [first, end). Ranges that touch are one range. */
-        var ranges = new List<(DateTime After, DateTime Through)> { (startUtc, midStart.AddTicks(-MicrosecondTicks)) };
+           instant and its Through one microsecond below its end, so (After, Through] is [first, end). Ranges that touch are one range. A range with
+           After >= Through holds no instant and is never read: a window that starts one microsecond below an hour (a slice whose floor is that hour)
+           has no start edge. The end edge always holds the instant midEnd at least, so the list is never empty. */
+        var ranges = new List<(DateTime After, DateTime Through)>();
+        var firstThrough = midStart.AddTicks(-MicrosecondTicks);
+        if (startUtc < firstThrough)
+        {
+            ranges.Add((startUtc, firstThrough));
+        }
+
         foreach (var hour in excluded)
         {
             var after = hour.AddTicks(-MicrosecondTicks);
             var through = hour.AddHours(1).AddTicks(-MicrosecondTicks);
-            if (ranges[^1].Through == after)
+            if (ranges.Count > 0 && ranges[^1].Through == after)
             {
                 ranges[^1] = (ranges[^1].After, through);
             }
@@ -461,7 +469,7 @@ ORDER BY h.bucket;";
         }
 
         var lastAfter = midEnd.AddTicks(-MicrosecondTicks);
-        if (ranges[^1].Through == lastAfter)
+        if (ranges.Count > 0 && ranges[^1].Through == lastAfter)
         {
             ranges[^1] = (ranges[^1].After, endUtc);
         }
@@ -484,14 +492,29 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
     /// when <paramref name="databaseName"/> is null. Cells of different hours never share a bin, so the caller adds these to the raw ranges' cells
     /// and sums nothing.
     /// </summary>
-    public static async Task<List<Cell>> ReadCellsAsync(
+    public static Task<List<Cell>> ReadCellsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int metric, string? databaseName, ReadPlan plan, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        => ReadCellsAsync(connection, transaction, serverId, metric, databaseName, plan, null, commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ReadCellsAsync(NpgsqlConnection, NpgsqlTransaction, int, int, string?, ReadPlan, int, CancellationToken)"/> for a reader that keeps only the newest cells:
+    /// with <paramref name="newestFirstLimit"/> set the answer is the newest <c>newestFirstLimit</c> cells, newest bin first and the lower bucket first within a bin, the order
+    /// a capped read cuts in. Null reads every cell, in no order.
+    /// </summary>
+    public static async Task<List<Cell>> ReadCellsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int metric, string? databaseName, ReadPlan plan, int? newestFirstLimit, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(plan);
 
         var cells = new List<Cell>();
-        await using var command = new NpgsqlCommand(ReadCellsSqlHead + (databaseName is null ? "IS NULL" : "= $6"), connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        var sql = ReadCellsSqlHead + (databaseName is null ? "IS NULL" : "= $6");
+        if (newestFirstLimit is not null)
+        {
+            sql += "\nORDER BY time_bin DESC, bucket_index\nLIMIT $" + (databaseName is null ? "6" : "7");
+        }
+
+        await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Smallint, Value = (short)metric });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(plan.MidStart) });
@@ -500,6 +523,11 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
         if (databaseName is not null)
         {
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = databaseName });
+        }
+
+        if (newestFirstLimit is { } limit)
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

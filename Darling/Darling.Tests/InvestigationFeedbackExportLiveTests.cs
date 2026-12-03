@@ -538,8 +538,9 @@ public sealed class InvestigationFeedbackExportLiveTests
             Assert.Equal(200, exact.Status);
             Assert.Contains(request.ToString(), Encoding.UTF8.GetString(exact.Raw), StringComparison.Ordinal);
 
-            /* The route deletes the work file before its finally gives the gate back, so a free gate means no work file is left in the
-               folder. The folder is deleted below after the same bounded wait. */
+            /* On Windows the route deletes the work file before its finally gives the gate back, so a free gate means no work file is
+               left in the folder (off Windows the work file's name is removed when it is created). The folder is deleted below after the
+               same bounded wait. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
         }, gate);
 

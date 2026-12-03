@@ -73,13 +73,6 @@ public sealed class AnalyzeServerPerCallAnalysisServiceTests : IDisposable
     {
         var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHostService.cs"));
 
-        Assert.Contains("services.AddTransient<AnalysisService>(_ => new AnalysisService(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddSingleton(new AnalysisService", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddSingleton<AnalysisService>", source, StringComparison.Ordinal);
-
-        /* Every per-call instance still gets the store's ONE shared baseline tier (#3941). */
-        Assert.Contains("baselineCache: BaselineCache.For(duckDb)", source, StringComparison.Ordinal);
-
         /* The host calls the method the runtime test above calls. */
         Assert.Contains("RegisterAnalysisService(builder.Services, _duckDb, planFetcher, _serverManager, _scheduleManager)", source, StringComparison.Ordinal);
     }

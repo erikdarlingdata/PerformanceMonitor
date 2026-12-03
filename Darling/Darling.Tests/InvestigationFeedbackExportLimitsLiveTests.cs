@@ -86,9 +86,15 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
 
             var first = Send("GET", "/api/investigation-export", null, null);
             await TestWait.UntilAsync(
-                () => reached.Task.IsCompleted,
-                "the first export to reach its send seam (BeforeSend), where it is held until the test releases it",
+                () => reached.Task.IsCompleted || first.IsCompleted,
+                "the first export to reach its send seam (BeforeSend), where it is held until the test releases it, or to end without reaching it",
                 TimeSpan.FromSeconds(30), ct);
+            if (!reached.Task.IsCompleted)
+            {
+                Assert.Fail(first.IsCompletedSuccessfully
+                    ? $"The first export answered {first.Result.Status} without reaching its send seam (BeforeSend): {Encoding.UTF8.GetString(first.Result.Raw)}"
+                    : $"The first export ended {first.Status} without reaching its send seam (BeforeSend): {first.Exception?.GetBaseException().Message}");
+            }
 
             /* The slot covered the store read only: the first export is now sending, and holds none. */
             Assert.Equal(0, runningAtSend);
@@ -116,8 +122,9 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             gate.BeforeSend = null;
             Assert.Equal(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
 
-            /* The route deletes the work file before its finally gives the gate back, so a free gate means no file is left. The wait is
-               the same bounded check, ahead of the folder check here and the folder delete below. */
+            /* On Windows the route deletes the work file before its finally gives the gate back, so a free gate means no file is left
+               (off Windows the work file's name is removed when it is created, so the folder is always empty). The wait is the same
+               bounded check, ahead of the folder check here and the folder delete below. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
         }, gate, admission);
@@ -139,9 +146,10 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             var feedback = new InvestigationFeedbackStore(owner, 30);
             await feedback.RecordAsync(new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
 
-            /* A send. The route deletes the work file, and then its finally gives the gate back. Each wait below is a bounded check of
-               the gate ahead of the folder check, and it fails naming the gate if the finally never runs. A free gate also means the
-               next send is not told busy. */
+            /* A send. On Windows the route deletes the work file, and then its finally gives the gate back (off Windows the work file's
+               name is removed when it is created, so each folder check below finds the folder empty). Each wait below is a bounded
+               check of the gate ahead of the folder check, and it fails naming the gate if the gate is never given back. A free gate
+               also means the next send is not told busy. */
             Assert.Equal(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
@@ -164,23 +172,34 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
-            /* A client that goes away while the file is being sent. */
+            /* A client that goes away while the file is being sent. The first flag is set where the abort fires, and the second where the
+               send ends in the cancellation the abort causes, so an export that answered 403 or 429 without reaching the seam fails the
+               leg instead of passing it. */
+            var aborted = false;
+            var cancelled = false;
+            int? answered = null;
             gate.BeforeSend = () =>
             {
+                aborted = true;
                 lifetime!.Abort();
                 return Task.CompletedTask;
             };
             try
             {
-                await Send("GET", "/api/investigation-export", null, null);
+                answered = (await Send("GET", "/api/investigation-export", null, null)).Status;
             }
             catch (OperationCanceledException)
             {
                 /* The aborted request ends in a cancellation, which is the point. */
+                cancelled = true;
             }
 
-            /* The client sees the abort before the server's handler has unwound and closed its delete-on-close handle, so the file goes
-               a moment after the client call returns (#6317: slower under the TimescaleDB store). It must still go: wait for it, bounded. */
+            Assert.True(aborted, $"The abort leg: the export never reached its send seam, so no client was aborted (it answered {answered}).");
+            Assert.True(cancelled, $"The abort leg: the aborted send was not cancelled (it answered {answered}).");
+
+            /* On Windows the client sees the abort before the server's handler has unwound and closed its delete-on-close handle, so the
+               file goes a moment after the client call returns (#6317: slower under the TimescaleDB store). It must still go: wait for
+               it, bounded. */
             await TestWait.UntilAsync(
                 () => Left(folder).Length == 0,
                 "the work file to be deleted after the client went away (the export folder still holds a file)",
@@ -193,8 +212,9 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
 
             /* A case with a credential statement: the check withholds the statement and the download is served (a 200) with the case in
-               it, the statement replaced by the placeholder, and no work file remains. A busy 429 (the gate still held), a 403 (a seat or
-               a login the export refuses) or a 500 (the statement check refusing the whole export) fails the leg at its status. */
+               it, the statement replaced by the placeholder in each field that held it, and no work file remains (on Windows). A busy
+               429 (the gate still held), a 403 (a seat or a login the export refuses) or a 500 (the statement check refusing the whole
+               export) fails the leg at its status, and the message carries the response body. */
             gate.BeforeSend = null;
             var risky = await InvestigationFeedbackExportLiveTests.CaseAsync(
                 owner, store, InvestigationFeedbackLiveTests.ServerId, InvestigationFeedbackLiveTests.ServerName, "resources", 2, ct,
@@ -203,13 +223,23 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
                 InvestigationFeedbackOutcome.Recorded,
                 (await feedback.RecordAsync(new InvestigationFeedbackSubmission(risky, "wrong", null, null, "note", "dana"), ct)).Outcome);
             var download = await Send("GET", "/api/investigation-export", null, null);
+            var body = Encoding.UTF8.GetString(download.Raw);
             Assert.True(
                 download.Status == 200,
-                $"The withheld-statement leg: the download answered {download.Status}, not 200 (429 is a held gate, 403 a refused seat or login, 500 the statement check's refusal).");
-            var body = Encoding.UTF8.GetString(download.Raw);
-            Assert.Contains(risky.ToString(), body, StringComparison.Ordinal);
+                $"The withheld-statement leg: the download answered {download.Status}, not 200 (429 is a held gate, 403 a refused seat or login, 500 the statement check's refusal). Body: {body}");
             Assert.DoesNotContain(Credential, body, StringComparison.Ordinal);
-            Assert.Contains(SensitiveStatements.PlaceholderText, body, StringComparison.Ordinal);
+
+            /* The body holds two cases, one per line: the harness case and this one. The placeholder is in this case's line, in each of
+               the three fields that held the statement (the root cause, the first evidence item the case writes it into, and the first
+               finding's story), and the other case's line carries none. */
+            bool IsRisky(string line) => string.Equals((string?)JsonNode.Parse(line)?["request_id"], risky.ToString(), StringComparison.Ordinal);
+            var lines = body.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var riskyLine = JsonNode.Parse(Assert.Single(lines, line => IsRisky(line)))!;
+            var otherLine = Assert.Single(lines, line => !IsRisky(line));
+            Assert.Contains(SensitiveStatements.PlaceholderText, (string)riskyLine["report"]!["root_cause"]!, StringComparison.Ordinal);
+            Assert.Contains(SensitiveStatements.PlaceholderText, riskyLine["report"]!["evidence_unlabelled"]![0]!.ToJsonString(), StringComparison.Ordinal);
+            Assert.Contains(SensitiveStatements.PlaceholderText, (string)riskyLine["brief"]!["findings"]![0]!["story"]!, StringComparison.Ordinal);
+            Assert.DoesNotContain(SensitiveStatements.PlaceholderText, otherLine, StringComparison.Ordinal);
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
         }, gate, null, http => lifetime = http.Features.Get<IHttpRequestLifetimeFeature>());
