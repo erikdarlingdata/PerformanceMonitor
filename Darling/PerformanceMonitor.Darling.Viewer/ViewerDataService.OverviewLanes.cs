@@ -240,12 +240,22 @@ public sealed partial class ViewerDataService
     /// #7644: the lane's band as one step per local hour of the window, the way the web Overview draws it. Read from the same shared
     /// entry the web reply reads, computed and cached at now (the key the worker fills), so the Viewer and the web agree. An hour with
     /// no usable bucket has no step.
+    /// <para>#10435: the CPU and I/O lanes read the entry the service stored for today's key first (<see cref="OverviewBaselineEntries"/>),
+    /// a primary-key read in place of a 30-day aggregate, and compute as before when there is no entry this build can use. A store older
+    /// than the table (the schema version gate, never a caught error) always computes.</para>
     /// </summary>
-    public async Task<IReadOnlyList<PerformanceMonitor.Ui.BaselineBand.HourStep>> GetBaselineStepsForLaneAsync(
+    public Task<IReadOnlyList<PerformanceMonitor.Ui.BaselineBand.HourStep>> GetBaselineStepsForLaneAsync(
         int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc)
+        => GetBaselineStepsForLaneAsync(serverId, metricName, windowStartUtc, windowEndUtc, DateTime.UtcNow);
+
+    /// <summary>The lane's band computed or read at <paramref name="computeTime"/>, the key the entry and the compute both take.</summary>
+    internal async Task<IReadOnlyList<PerformanceMonitor.Ui.BaselineBand.HourStep>> GetBaselineStepsForLaneAsync(
+        int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime, CancellationToken cancellationToken = default)
     {
-        var steps = await GetBaselineProvider().GetBaselineStepsSharedAsync(
-            serverId, metricName, windowStartUtc, windowEndUtc, DateTime.UtcNow);
+        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+        var storeHasEntries = storeVersion is int version && version >= OverviewBaselineEntries.Version;
+        var steps = await GetBaselineProvider().GetBaselineStepsStoredFirstAsync(
+            serverId, metricName, windowStartUtc, windowEndUtc, computeTime, storeHasEntries, cancellationToken);
         return ToBandSteps(steps, windowStartUtc, windowEndUtc);
     }
 

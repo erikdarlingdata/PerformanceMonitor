@@ -485,14 +485,15 @@ public static class DarlingRetention
     /// <summary>
     /// The sweep behind <see cref="PurgeAsync"/>, with its <see cref="RetentionWalPacer"/> supplied instead of
     /// built: null runs unpaced. Split out so a test can hand it a pacer with a tiny rate and a delay that
-    /// does not sleep (#4823's live test) while the public entry point keeps one simple switch.
+    /// does not sleep (#4823's live test) while the public entry point keeps one simple switch. <paramref name="nowUtc"/> is the
+    /// instant every cutoff is taken from, the wall clock when null, so a test can seed rows against the same instant the sweep cuts at.
     /// </summary>
     internal static async Task<PurgeSummary> PurgeWithPacerAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, ILogger? logger, CancellationToken cancellationToken,
         Func<string, int>? retentionDaysFor = null, int planContentRetentionDays = 0,
         int livenessTouchedTablePruneRowCap = LivenessTouchedTablePruneRowCap, RetentionWalPacer? walPacer = null,
         string? runLabel = null, QueryTextPruneGate? queryTextPruneGate = null, LivenessAdoptState? livenessAdopt = null,
-        QueryTagSightingBuffer? sightings = null)
+        QueryTagSightingBuffer? sightings = null, DateTime? nowUtc = null)
     {
         /* No state handed in: one for this pass alone, from the first key of every table, kept in memory only. */
         livenessAdopt ??= new LivenessAdoptState(
@@ -513,7 +514,7 @@ public static class DarlingRetention
         var tablesFailed = 0;
 
         /* Naive-UTC storage: Npgsql 6+ rejects Kind=Utc against `timestamp` — see PgCollectorRowWriter. */
-        var utcNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var utcNow = DateTime.SpecifyKind(nowUtc ?? DateTime.UtcNow, DateTimeKind.Unspecified);
 
         /* Decide which raw relations leave this sweep on what the store's own catalogs say, not on the worker's
            _timescaleAvailable latch: the raw relations that are HYPERTABLES here belong to the service-triggered
@@ -1335,6 +1336,27 @@ public static class DarlingRetention
             {
                 tablesFailed++;
             }
+
+            /* collect.overview_baseline_entries (#10435, V334): the stored Overview baselines. NOT in CollectorCatalog.All (the hourly tick's writer
+               writes it), so the loop above skips it. A FIXED two key days (OverviewBaselineEntries.RetentionDays): the Viewer reads only today's key,
+               so an older key day is past every window a reader asks for. A plain table of one row per server, lane and day; one execution is the
+               whole purge. Failure-isolated like every sibling. */
+            var overviewBaselinesDeleted = await PurgeOneAsync(
+                postgres, OverviewBaselineEntries.Table,
+                OverviewBaselineEntries.PruneSql,
+                utcNow.AddDays(-OverviewBaselineEntries.RetentionDays), logger, cancellationToken,
+                batchSize: SingleShotStatement,
+                pacer: walPacer);
+            if (overviewBaselinesDeleted is not null)
+            {
+                tablesPurged++;
+                totalRowsDeleted += overviewBaselinesDeleted.Value;
+            }
+            else
+            {
+                tablesFailed++;
+            }
+
             /* collect.procedure_stats_totals (#5638, V176): the per-collection totals of procedure_stats. NOT in CollectorCatalog.All
                (the collector runner's COPY transaction writes it), so the loop above skips it. It ages with the raw collector it
                summarises: the same resolved days as procedure_stats (EffectivePurgeRetentionDays, so a per-collector override moves both),
