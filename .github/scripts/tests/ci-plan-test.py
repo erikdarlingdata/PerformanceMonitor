@@ -606,6 +606,13 @@ check("const: a cast default, a grouped default and an indexer default keep the 
           "class Foo {\n    %s\n    void M(long n = (long)Limit) { }\n}\n" % PRIV,
           "class Foo {\n    %s\n    void M(int n = (Limit + 1) * 2) { }\n}\n" % PRIV,
           "class Foo {\n    %s\n    int this[int i = Limit] => i;\n}\n" % PRIV)], [True, True, True])
+check("const: a short cast, an enum cast and a nested cast in a default keep the full suite (review bot)",
+      ["default parameter" in (const_change(PRIV, "class Foo {\n    %s\n    public void M(%s) { }\n}\n" % (PRIV, p)) or "")
+       for p in ("short x = (short)Limit", "MyEnum x = (MyEnum)Limit", "int x = (int)(Limit + 1)")], [True, True, True])
+check("const: a global:: typed public const that reads it keeps the full suite (review bot)",
+      "non-private const Y" in (const_change(PRIV, "class Foo {\n    %s\n    public const global::System.String Y = Limit;\n}\n" % PRIV) or ""), True)
+check("const: a one-line class with an enum member that reads it keeps the full suite (review bot)",
+      "enum member" in (const_change(PRIV, "public class Foo { %s public enum Kind { Max = Limit } }\n" % PRIV) or ""), True)
 check("const: a default that stops before it, then a body that reads it, selects by the map",
       const_change(PRIV, "class Foo {\n    %s\n    int M(int a = 3) { var y = (long)Limit; return a; }\n    int this[int i = 3] => arr[Limit];\n}\n" % PRIV), None)
 check("const: public on the line above const keeps the full suite",

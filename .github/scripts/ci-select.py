@@ -1352,7 +1352,7 @@ _CONST_MODS = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*((?:(?:public|private|protected
 _SRC_MARK = "\x01"
 _PARTIAL_TYPE = re.compile(r"\bpartial\s+(?:class|struct|interface|record)\b")
 _INTERFACE_DECL = re.compile(r"\binterface\s+\w+")
-_CONST_STMT = re.compile(r"\bconst\s+[\w.<>\[\]?]+\s+([^;]*);")
+_CONST_STMT = re.compile(r"\bconst\s+[\w.:<>\[\]?]+\s+([^;]*);")
 _NON_PRIVATE_WORD = re.compile(r"\b(?:public|internal|protected)\b")
 # The head of a default parameter value: `(`, `,` or `[` (an indexer), optional attributes and modifiers, a type, a name,
 # then `=` (not `==`, `=>`). _default_reads() reads the expression after it. An assignment inside a call's parentheses
