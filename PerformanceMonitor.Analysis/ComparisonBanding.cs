@@ -8,7 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
 
@@ -300,6 +303,55 @@ public static class ComparisonBanding
             .Distinct(StringComparer.Ordinal)
             .OrderBy(m => m, StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>The fact keys <see cref="BaselinedMetricFor"/> maps on a SQL Server target.</summary>
+    private static readonly string[] SqlServerBaselinedKeys =
+        ["CPU_SQL_PERCENT", "CPU_SPIKE", "IO_READ_LATENCY_MS", "IO_WRITE_LATENCY_MS", "SESSION_STATS"];
+
+    /// <summary>The fact keys <see cref="BaselinedMetricFor"/> maps on a PostgreSQL target.</summary>
+    private static readonly string[] PostgresBaselinedKeys =
+    [
+        PgTargetFactKeys.Tps, PgTargetFactKeys.ConnectionSaturation, PgTargetFactKeys.DeadlockRate, PgTargetFactKeys.CpuPercent,
+        PgTargetFactKeys.IoReadLatencyMs, PgTargetFactKeys.ReplicationLag, PgTargetFactKeys.WalVolumeShift
+    ];
+
+    /// <summary>
+    /// #10454: every baseline metric <see cref="BaselinedMetricFor"/> names for one engine, distinct and in ordinal order:
+    /// four on a SQL Server target, seven on a PostgreSQL target. An on-demand comparison starts these lookups before its
+    /// facts exist, so it reads the metrics a key of the engine can be measured in, and <see cref="DispersionMetricsFor"/>
+    /// later picks the ones the facts need.
+    /// </summary>
+    public static IReadOnlyList<string> BaselinedMetricsFor(bool postgresTarget) =>
+        (postgresTarget ? PostgresBaselinedKeys : SqlServerBaselinedKeys)
+            .Select(BaselinedMetricFor)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(m => m, StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
+    /// #10454: <see cref="BandRulesPayload"/> itself when every baseline the comparison needed was read in time, so such a
+    /// reply keeps its bytes. Otherwise the same rules with <c>baselines_left_out</c> appended: one entry per metric whose
+    /// baseline read had not finished when the call's time budget ended, with the reason and what the reader can do. Every
+    /// key measured in such a metric is banded by the absolute rule, and its row still names the metric in
+    /// <c>baseline_metric</c>.
+    /// </summary>
+    public static object BandRulesPayloadFor(IReadOnlyList<string> baselinesLeftOut, TimeSpan? budget, JsonSerializerOptions options)
+    {
+        if (baselinesLeftOut is null || baselinesLeftOut.Count == 0)
+            return BandRulesPayload;
+
+        var rules = JsonSerializer.SerializeToNode(BandRulesPayload, options)!.AsObject();
+        var seconds = Math.Round((budget ?? FamilyTimeBudget.OnDemand).TotalSeconds, 1);
+        rules["baselines_left_out"] = new JsonArray(baselinesLeftOut.Select(metric => (JsonNode)new JsonObject
+        {
+            ["metric"] = metric,
+            ["reason"] = FamilyTimeBudget.Reason,
+            ["budget_seconds"] = seconds,
+            ["note"] = $"this metric's baseline read had not finished {seconds.ToString("0.#", CultureInfo.InvariantCulture)} s after the call started, so every key measured in it is banded by the absolute rule (band_source absolute). The read goes on after this answer, and a call made once it has finished bands those keys by sigma."
+        }).ToArray());
+        return rules;
+    }
 
     /// <summary>
     /// <c>BAD_ACTOR_&lt;query_hash&gt;</c>: the key IS a plan-cache identity. Its appearance in one window and

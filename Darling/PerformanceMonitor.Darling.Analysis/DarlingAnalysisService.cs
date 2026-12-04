@@ -1299,6 +1299,11 @@ public sealed class DarlingAnalysisService
     /// families under <see cref="OnDemandFamilyBudget"/>, one instant counted from the start of the call. A family either
     /// window left out for time is taken out of both windows' facts before they are scored, so the comparison never
     /// holds a family on one side only, and the last element names each such family and the window that left it out.
+    ///
+    /// <para>#10454: the baseline lookups start with the family stage, one per metric the engine has a baseline in, all at
+    /// once, and end with its deadline. A needed metric whose read had not finished by then is absent from the dispersion,
+    /// so its keys take the absolute rule, and <see cref="ComparisonFamilyCuts.BaselinesLeftOut"/> names it. Its compute
+    /// runs on (#9972 kept path) and a later call finds it cached.</para>
     /// </summary>
     public Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries, ComparisonFamilyCuts FamilyCuts)> ComparePeriodsOnDemandAsync(
         int serverId, string serverName,
@@ -1357,8 +1362,27 @@ public sealed class DarlingAnalysisService
 
         try
         {
-            var (engine, _) = await ResolveEngineAsync(serverId, comparisonContext.CancellationToken);
-            var (baselineFacts, comparisonFacts) = await CollectBothWindowsAsync(engine, baselineContext, comparisonContext);
+            var (engine, engineKind) = await ResolveEngineAsync(serverId, comparisonContext.CancellationToken);
+
+            /* #10454: under a budget the baseline lookups start here, beside the family stage, for every metric the engine
+               has a baseline in, and end with that stage's deadline. With no budget they run after scoring, for the
+               metrics the facts need, to their end. */
+            var besideLookups = familyBudget is null
+                ? null
+                : LookUpDispersionBesideAsync(engine, serverId, ComparisonBanding.BaselinedMetricsFor(MonitoredEngineKind.IsPostgres(engineKind)),
+                    comparisonStart, deadline, cancellationToken);
+
+            List<Fact> baselineFacts, comparisonFacts;
+            try
+            {
+                (baselineFacts, comparisonFacts) = await CollectBothWindowsAsync(engine, baselineContext, comparisonContext);
+            }
+            catch (Exception) when (besideLookups is not null)
+            {
+                /* The lookups are awaited before the collection's own exception goes on, so none is left unobserved. */
+                await ObserveAsync(besideLookups);
+                throw;
+            }
 
             /* #10096: ahead of scoring, because a fact's amplifiers read the other facts of its window: a family present
                on one side only would move the severities of that side's other facts too. */
@@ -1369,7 +1393,19 @@ public sealed class DarlingAnalysisService
 
             /* A caller that stops between the two collections and the baseline lookups reads no baseline. */
             cancellationToken.ThrowIfCancellationRequested();
-            var dispersion = await LookUpDispersionAsync(engine, serverId, serverName, baselineFacts, comparisonFacts, comparisonStart, cancellationToken);
+            IReadOnlyDictionary<string, BaselineBucket> dispersion;
+            if (besideLookups is null)
+            {
+                dispersion = await LookUpDispersionAsync(engine, serverId, serverName, baselineFacts, comparisonFacts, comparisonStart, cancellationToken);
+            }
+            else
+            {
+                var (kept, leftOut) = KeepNeededDispersion(
+                    await besideLookups, ComparisonBanding.DispersionMetricsFor(baselineFacts, comparisonFacts), serverName);
+                dispersion = kept;
+                if (leftOut.Count > 0)
+                    familyCuts = familyCuts with { BaselinesLeftOut = leftOut, Budget = familyCuts.Budget ?? familyBudget };
+            }
 
             return (baselineFacts, comparisonFacts, baselineContext.Coverage, comparisonContext.Coverage, dispersion,
                 baselineContext.SecondaryReplicaDatabases, comparisonContext.SecondaryReplicaDatabases, familyCuts);
@@ -1472,6 +1508,88 @@ public sealed class DarlingAnalysisService
             dispersion.Clear();
         }
         return dispersion;
+    }
+
+    /// <summary>#10454: one baseline lookup of <see cref="LookUpDispersionBesideAsync"/>. <see cref="LeftOut"/> is a read the
+    /// budget's deadline stopped, and <see cref="Fault"/> the message of one that failed.</summary>
+    internal sealed record DispersionLookup(string Metric, BaselineBucket? Bucket, bool LeftOut, string? Fault);
+
+    /// <summary>
+    /// #10454: the baseline lookups of an on-demand comparison, started beside the family stage, one per metric, all at
+    /// once. Each read runs on the provider's kept path (#9972): its compute runs on the provider's own token and is
+    /// stored when it finishes, and <paramref name="deadline"/> (the family stage's) stops only the wait. A read the
+    /// deadline stopped is left out, and the next call finds its compute cached or still running. A read past
+    /// <see cref="KeptBaselineComputes.MaxInFlight"/> computes on the deadline and stores nothing. The caller's own
+    /// cancellation ends the comparison as that cancellation.
+    /// </summary>
+    private static async Task<IReadOnlyList<DispersionLookup>> LookUpDispersionBesideAsync(
+        AnalysisEngineSet engine, int serverId, IReadOnlyList<string> metrics, DateTime comparisonStart,
+        CancellationToken deadline, CancellationToken cancellationToken) =>
+        await Task.WhenAll(metrics.Select(metric => LookUpOneBesideAsync(engine.Baselines, serverId, metric, comparisonStart, deadline, cancellationToken)));
+
+    private static async Task<DispersionLookup> LookUpOneBesideAsync(
+        PgBaselineProvider baselines, int serverId, string metric, DateTime comparisonStart,
+        CancellationToken deadline, CancellationToken cancellationToken)
+    {
+        /* Each lookup leaves the caller's flow before it reads, so the family stage starts at once and the kept-path flag
+           set below holds for this lookup's flow only. */
+        await Task.Yield();
+        baselines.KeepComputesForThisFlow(true);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline, cancellationToken);
+        try
+        {
+            return new DispersionLookup(metric, await baselines.GetBaselineAsync(serverId, metric, comparisonStart, linked.Token), false, null);
+        }
+        catch (Exception) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return new DispersionLookup(metric, null, true, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
+        {
+            return new DispersionLookup(metric, null, false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #10454: the buckets of <paramref name="needed"/> (<see cref="ComparisonBanding.DispersionMetricsFor"/>) out of the
+    /// lookups, and the needed metrics the deadline left out, in ordinal order. A lookup of a metric no fact needs is
+    /// dropped whatever its outcome. A failed lookup of a needed metric empties the map, as
+    /// <see cref="LookUpDispersionAsync"/> does, and every key takes the absolute rule.
+    /// </summary>
+    private (IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlyList<string> LeftOut) KeepNeededDispersion(
+        IReadOnlyList<DispersionLookup> lookups, IReadOnlyList<string> needed, string serverName)
+    {
+        var neededSet = new HashSet<string>(needed, StringComparer.Ordinal);
+        var dispersion = new Dictionary<string, BaselineBucket>(StringComparer.Ordinal);
+        var leftOut = new List<string>();
+        foreach (var lookup in lookups.Where(l => neededSet.Contains(l.Metric)).OrderBy(l => l.Metric, StringComparer.Ordinal))
+        {
+            if (lookup.Fault is not null)
+            {
+                _logger?.LogWarning("[DarlingAnalysisService] Baseline dispersion lookup failed for {Server}; compare_analysis bands every key by the absolute rule: {Message}",
+                    serverName, lookup.Fault);
+                return (new Dictionary<string, BaselineBucket>(StringComparer.Ordinal), []);
+            }
+
+            if (lookup.LeftOut)
+                leftOut.Add(lookup.Metric);
+            else if (lookup.Bucket is not null)
+                dispersion[lookup.Metric] = lookup.Bucket;
+        }
+        return (dispersion, leftOut);
+    }
+
+    /// <summary>Waits for <paramref name="task"/> and drops its outcome, for a caller that is already ending with its own.</summary>
+    private static async Task ObserveAsync(Task task)
+    {
+        try
+        {
+            await task;
+        }
+        catch (Exception)
+        {
+            /* The caller's exception is the one that goes on. */
+        }
     }
 
     /// <summary>
