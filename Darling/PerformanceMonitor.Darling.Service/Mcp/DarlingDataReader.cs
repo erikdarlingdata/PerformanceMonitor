@@ -3418,8 +3418,13 @@ internal static partial class DarlingDataReader
         ),
         """;
 
-    /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: every column, and the literal <c>rn</c> of <see cref="QueryStoreTopTablePrefix"/>.</summary>
-    private const string QueryStoreTopTableSplitSelect = "*, 1 AS rn";
+    /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: the columns <c>ranked</c>
+    /// (<see cref="QueryStoreTopRankedHead"/>, with the self-statement and tag slots) reads from <c>deduped</c>, and the literal <c>rn</c> of
+    /// <see cref="QueryStoreTopTablePrefix"/> (#10417). Naming them keeps the query text and the other wide columns out of the UNION ALL and the
+    /// CTE. The WHERE of each arm reads its own columns whatever this list holds.</summary>
+    private const string QueryStoreTopTableSplitSelect =
+        "database_name, query_id, plan_id, query_hash, execution_type_desc, module_name, replica_role, execution_count, avg_duration_us, "
+        + "avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, avg_rowcount, last_execution_time, query_plan_hash, 1 AS rn";
 
     /// <summary>The predicates both arms repeat: the database list ($5) and the execution outcome ($6).</summary>
     private const string QueryStoreTopTableSplitTrailing =
