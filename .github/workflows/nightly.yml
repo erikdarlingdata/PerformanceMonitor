@@ -393,14 +393,15 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # #10404: Darling.Tests and Lite.Tests are built once here and the legs below fetch the build, as pr.yml's build-darling
-  # and build-lite jobs do (#10053). Each of the 6 darling-pg legs, the 4 lite-tests legs and pg-old-targets used to run its
-  # own restore and Release build of the same commit, 5.5 to 7.9 minutes of setup a leg. The two builds run in their own
-  # jobs, side by side, and start with the check job as the legs do, so the legs wait for the slower of the two builds
-  # (their gating is the legs' gating, so a run that skips the legs skips these). Each build records where it was made,
-  # and a leg fails unless that is its own workspace and commit: the tests find the repo root through [CallerFilePath],
-  # so a binary built at another path would read another tree. test-map-shard, altcover-probe and darling-live-sql keep
-  # their own builds: AltCover instruments its build, and the live SQL leg builds without the Viewer.
+  # #10404: Darling.Tests and Lite.Tests are each built once, here, and the legs fetch the build, as pr.yml's build-darling
+  # and build-lite jobs do (#10053). The 6 darling-pg legs and pg-old-targets fetch build-darling's artifact, and the 4
+  # lite-tests legs fetch build-lite's. The two builds run in their own jobs, side by side, and start with the check job,
+  # so each leg waits only for the build it fetches. The legs' gating is these jobs' gating, so a run that skips the legs
+  # skips the builds. Each build records where it was made, and a leg fails unless that is its own workspace and commit:
+  # the tests find the repo root through [CallerFilePath], so a binary built at another path would read another tree.
+  # test-map-shard, altcover-probe and darling-live-sql build for themselves: AltCover instruments its build, and the
+  # live SQL leg builds without the Viewer. The artifacts keep 3 days, as publish's assets do, so a re-run of failed jobs
+  # a day later still finds the build.
   build-darling:
     name: Build Darling.Tests
     needs: check
@@ -463,7 +464,7 @@ jobs:
           }
           Write-Host "Removed $removed runtime folder(s) for other platforms."
 
-      # One day of retention: only this run's legs read it.
+      # Three days of retention, as publish's assets keep: only this run's legs read it, and a re-run of failed jobs needs it.
       - name: Upload the built test project
         uses: actions/upload-artifact@v6
         with:
@@ -477,7 +478,7 @@ jobs:
             Darling/Darling.Tests/obj/*.nuget.g.props
             Darling/Darling.Tests/obj/*.nuget.g.targets
             Darling/Darling.Tests/obj/*.nuget.dgspec.json
-          retention-days: 1
+          retention-days: 3
           compression-level: 1
           overwrite: true
           if-no-files-found: error
@@ -554,7 +555,7 @@ jobs:
             Lite.Tests/obj/*.nuget.g.props
             Lite.Tests/obj/*.nuget.g.targets
             Lite.Tests/obj/*.nuget.dgspec.json
-          retention-days: 1
+          retention-days: 3
           compression-level: 1
           overwrite: true
           if-no-files-found: error
@@ -578,10 +579,10 @@ jobs:
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
     # Cold pg-runtime fetch + the fetched build + one shard of the live-PG suite. From numbers (#9015, #10394): the job runs
-    # 5.5 to 7.9 minutes longer than the test step (6.7 on every leg of run 47227216511, 12-03). Those setup numbers include
-    # the restore and build each leg made then, before the build-darling job (#10404), so they are an upper bound now. 62 minutes is the
-    # 41-minute step plus that setup with 13 minutes to spare, and still bounds a cluster that never comes up
-    # (pg_ctl -w).
+    # 5.5 to 7.9 minutes longer than the test step (6.7 on every leg of run 47227216511, 12-03). Those setup numbers were
+    # measured when each leg restored and built Darling.Tests itself, so they are an upper bound for a leg that fetches the
+    # build from build-darling (#10404). 62 minutes is the 41-minute step plus that setup with 13 minutes to spare, and
+    # still bounds a cluster that never comes up (pg_ctl -w).
     timeout-minutes: 62
     strategy:
       fail-fast: false
@@ -629,7 +630,8 @@ jobs:
           }
 
       # No .NET SDK install here, as pr.yml's legs have none (#7098, #10404): the shard script runs the built
-      # Darling.Tests.exe on the runner image's own .NET 10, and this leg compiles nothing.
+      # Darling.Tests.exe on the runner image's own .NET 10, and this leg compiles nothing. So this leg tests on the
+      # image's .NET 10 patch, not the pinned runtime the shipped zip carries, the trade pr.yml's legs make.
 
       # Darling bundles a PostgreSQL 18 + TimescaleDB runtime (pg-runtime.zip). The fetch script
       # pulls ~340MB of pinned EDB/TimescaleDB archives, so cache the assembled zip on the SAME
@@ -861,12 +863,12 @@ jobs:
 
   # #5616: the Lite.Tests suite, in the four shards build.yml's lite-tests job runs (run-lite-shard.ps1, the ONE copy
   # both call). It used to be one step of the build job, 32 to 44 minutes long, and publish waited for it. Every leg
-  # builds Lite.Tests itself and runs a quarter of the classes, so publish waits for the slowest leg. No timing source
+  # fetches the Lite.Tests build from build-lite and runs a quarter of the classes, so publish waits for the slowest leg. No timing source
   # is passed, so the cut is the class-name hash (the cut the script falls back to when the gate pins none); no
   # ci-select call is made, so every class runs, the Guard classes too (there is no Guard job here). The release
   # run in build.yml still runs the suite whole, in one log.
   # #6985: every PostgreSQL collector against a REAL PostgreSQL 10, 13, 14, 16, 17, 18 and 19 (pr.yml runs the same job when a
-  # pull request changes a file it covers). Builds Darling.Tests itself: this workflow has no shared test build.
+  # pull request changes a file it covers). Fetches the Darling.Tests build from build-darling.
   pg-old-targets:
     name: PostgreSQL collectors on old targets
     needs: [check, build-darling]
@@ -998,7 +1000,7 @@ jobs:
     # quarter is 8 to 11 minutes; build.yml's four legs ran this step for 5.6 to 19.9 minutes over the last 7
     # successful dev pushes (the job 0.4 to 0.8 minutes longer), with the timing-packed cut. The hash cut is less even
     # than the packed one, so allow twice the packed worst case: the step gets 40 minutes (the 19.9-minute worst case is
-    # 50% of that, under the 70% bar) and the job 50, which leaves 10 for the setup, the build and the uploads.
+    # 50% of that, under the 70% bar) and the job 50, which leaves 10 for the setup, the build fetch and the uploads.
     timeout-minutes: 50
     strategy:
       fail-fast: false
