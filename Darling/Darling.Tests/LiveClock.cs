@@ -33,6 +33,10 @@ namespace Darling.Tests;
 /// <para>An override on the UTC day after the real clock's puts <see cref="AnchoredEnd"/> after the real clock until 22:00 UTC.
 /// A test that asks the product about the anchored window (a tool's <c>as_of</c>, a write the store must see as late) anchors at
 /// <see cref="AnchoredEndNotAfterNow"/>, which both clocks have passed.</para>
+///
+/// <para>A seed the product reads back as "the last N hours" (a read that ends at the real clock) takes its instant from
+/// <see cref="NowNotAfterReal()"/>: the earlier of the test clock and the real clock, so a seeded row is never in the product's future.
+/// Take the hour and the date from that one call.</para>
 /// </summary>
 internal static class LiveClock
 {
@@ -57,8 +61,16 @@ internal static class LiveClock
     /// </summary>
     public static DateTime NowNotAfterReal()
     {
-        var testNow = Now();
         var realNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        return NowNotAfterReal(Now(), realNow);
+    }
+
+    /// <summary>
+    /// The choice <see cref="NowNotAfterReal()"/> makes, on two given instants so a test can check it without setting the
+    /// process-wide override: the earlier of the two, cut to the second, unspecified kind.
+    /// </summary>
+    internal static DateTime NowNotAfterReal(DateTime testNow, DateTime realNow)
+    {
         realNow = new DateTime(realNow.Ticks - (realNow.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
         return testNow < realNow ? testNow : realNow;
     }
