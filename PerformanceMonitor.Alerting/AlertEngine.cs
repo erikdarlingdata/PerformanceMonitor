@@ -3511,7 +3511,7 @@ public sealed class AlertEngine
                     /* :382-392. ShortMessage = the toast body of :374. */
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, "Long-Running Query",
-                        $"{longRunning.Count} {(longRunning.Count == 1 ? "query" : "queries")}, longest {elapsedMinutes}m",
+                        AlertContextBuilders.FormatLongRunningQueryValue(longRunning.Count, elapsedMinutes),
                         $"{lrqThresholdMinutes}m",
                         lrqContext, detailText,
                         NumericCurrentValue: elapsedMinutes,

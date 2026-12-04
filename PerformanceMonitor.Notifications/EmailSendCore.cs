@@ -243,7 +243,7 @@ public sealed class EmailSendCore
                         string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, render.Context, _settings));
 
                 var (htmlBody, plainTextBody) = EmailTemplateBuilder.BuildAlertEmail(
-                    metricName, serverName, currentValue, thresholdValue, _settings.EmailCooldownMinutes, _branding,
+                    metricName, serverName, render.CurrentValue ?? currentValue /* #10433 */, thresholdValue, _settings.EmailCooldownMinutes, _branding,
                     render.Context, render.Prose, displayName, triageUrl);
 
                 /* #7041: a scheduled report that rendered its own page (the Daily Health Report) supplies the HTML
