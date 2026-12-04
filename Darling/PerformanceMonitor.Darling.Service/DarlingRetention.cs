@@ -1395,6 +1395,33 @@ public static class DarlingRetention
             {
                 tablesFailed++;
             }
+
+            /* collect.procedure_plan_locator (#10442, V335): the newest plan row per (server, sql_handle). NOT in CollectorCatalog.All (the
+               collector runner's COPY transaction writes it). It ages with procedure_stats at the same resolved days, and a row is kept until an
+               hour after the raw floor passes it (ProcedurePlanLocator.PrunePredicate): a plan whose raw rows survive was refreshed within the
+               hour, so the trim never drops one dev's walk would still find. The floor is measured the way the totals' is, on the purge's own
+               connection after the wall-budget gate. The table holds one row per handle and its only index is the key, so a slice is a scan of a
+               small table. Failure-isolated like every sibling. */
+            var locatorDeleted = await PurgeOneAsync(
+                postgres, ProcedurePlanLocator.Table,
+                TimeSlicedDeleteSql(ProcedurePlanLocator.Table, "collection_time", ProcedurePlanLocator.PrunePredicate),
+                utcNow.AddDays(-procedureTotalsDays), logger, cancellationToken,
+                pacer: walPacer,
+                secondParameterFactory: async (floorConnection, ct) =>
+                {
+                    var locatorRawFloor = await ProcedureStatsTotals.MeasureRawFloorAsync(
+                        floorConnection, timescaleAvailable, DeleteTimeoutSeconds, ct);
+                    return new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = locatorRawFloor is { } floorValue ? floorValue : DBNull.Value };
+                });
+            if (locatorDeleted is not null)
+            {
+                tablesPurged++;
+                totalRowsDeleted += locatorDeleted.Value;
+            }
+            else
+            {
+                tablesFailed++;
+            }
             /* collect.query_stats_collection (#9147, V286): the per-collection summary of query_stats that the duration trend reads for a window
                its oldest row covers. NOT in CollectorCatalog.All (the collector runner's COPY transaction writes it), so the loop above skips it.
                It ages with the raw collector it summarises, at the same resolved days as query_stats (EffectivePurgeRetentionDays, so a

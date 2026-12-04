@@ -520,6 +520,14 @@ public sealed partial class DarlingWorker : BackgroundService
             (connection, logger, ct) => PgTableTuning.ApplyAsync(connection, logger, ct),
             (connection, logger, ct) => PgTableTuning.ApplyAsync(connection, logger, hourly: true, ct)),
 
+        /* #10442: the procedure plan locator's catch-up, after the tuning, so on the start path it runs BEFORE the collectors. The start walks the
+           procedure_stats rows past the mark (all of them on the first start after the upgrade) one chunk at a time under its own 300 s budget and
+           moves the mark as each chunk commits, so a cut walk resumes at the next start. The hourly pass only moves the mark to an hour ago, and
+           not at all once a locator write has failed in this process. Counted as a delta: locator rows written, or 1 when the mark moved. */
+        new("procedure plan locator catch-up", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
+            (connection, logger, ct) => ProcedurePlanLocator.CatchUpAsync(connection, logger, clock: null, ct),
+            (connection, logger, ct) => ProcedurePlanLocator.AdvanceMarkAsync(connection, clock: null, ct)),
+
         /* #5571: the day partitions of the two Query Store interval tables. A table that is not promoted yet is
            converged first: arm the legacy CHECK when there is none, try ONE promote when it is valid, and re-arm it with
            a later S when the table is still not promoted and S is close, so the CHECK never refuses a current row

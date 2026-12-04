@@ -933,6 +933,17 @@ public sealed partial class DarlingCollectorRunner
                         _logger, server.StorageName);
                 }
 
+                /* #10442: the batch's handles into the procedure plan locator, on THIS transaction behind its own savepoint, after the totals.
+                   A fault rolls back to the savepoint and is logged, and the batch commits either way: the next start's catch-up
+                   (ProcedurePlanLocator.CatchUpAsync) heals a lost write. A batch of 0 rows writes nothing. */
+                if (totalsBatch)
+                {
+                    await ProcedurePlanLocator.TryWriteBatchAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rowsWritten, ServiceCommandDeadlines.CollectionSweepSeconds,
+                        _logger, server.StorageName, cancellationToken);
+                }
+
                 /* #3953: after the COPY and the dimension flush, in the unstamped region (#3095): a fault here is not
                    the COPY's and is never re-attempted. The apply cannot fail the batch: it rolls back to its own
                    savepoint and records the batch for replay, so raw commits either way. */

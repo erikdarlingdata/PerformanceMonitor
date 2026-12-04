@@ -500,6 +500,23 @@ internal static class DarlingStoredPlanReader
             return null;
         }
 
+        /* #10442: on a store whose locator has caught up, the locator answers. A handle it does not hold never carried a plan (or aged out
+           with its rows), which is the walk's miss, and the backlog is asked as before. A row that cannot be resolved (its dimension row has no
+           content, or its inline row is gone) takes the walk, so the answer always equals the walk's. */
+        if (await ProcedurePlanLocator.IsCaughtUpAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken))
+        {
+            var located = await ReadProcedurePlanViaLocatorAsync(postgres, serverId, sqlHandle, cancellationToken);
+            if (located.Found && located.Plan is not null)
+            {
+                return located.Plan;
+            }
+
+            if (!located.Found)
+            {
+                return await ReadProcedureBacklogAsync(postgres, serverId, sqlHandle, cancellationToken);
+            }
+        }
+
         await using (var command = postgres.CreateCommand(ProcedurePlanXmlBySqlHandleSql))
         {
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
@@ -513,13 +530,58 @@ internal static class DarlingStoredPlanReader
             }
         }
 
-        /* #3392, the same second look as the query_stats read above — a module-grain plan is the shape most
-           likely to cross the capture cap, so this arm carries more of the population than its sibling. */
+        return await ReadProcedureBacklogAsync(postgres, serverId, sqlHandle, cancellationToken);
+    }
+
+    /// <summary>
+    /// #3392, the same second look as the query_stats read above — a module-grain plan is the shape most likely to cross the capture cap,
+    /// so this arm carries more of the population than its sibling.
+    /// </summary>
+    private static async Task<string?> ReadProcedureBacklogAsync(
+        NpgsqlDataSource postgres, int serverId, string sqlHandle, CancellationToken cancellationToken)
+    {
         await using var backlog = postgres.CreateCommand(OversizedPlanBacklog.ProcedureStatsFallbackBySqlHandleSql);
         backlog.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         backlog.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         backlog.Parameters.Add(new NpgsqlParameter<string> { TypedValue = sqlHandle });
         return await ReadBacklogPlanXmlAsync(backlog, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10442: the locator's answer for a handle (<see cref="ProcedurePlanLocator.ReadSql"/>). <c>Found</c> false: the locator holds no row
+    /// for it. <c>Found</c> true with a plan: the dimension's content, or for a NULL digest the inline plan of that one collection's row
+    /// (<see cref="ProcedurePlanLocator.InlinePlanSql"/>). <c>Found</c> true with no plan: the row names content the store does not hold.
+    /// </summary>
+    private static async Task<(bool Found, string? Plan)> ReadProcedurePlanViaLocatorAsync(
+        NpgsqlDataSource postgres, int serverId, string sqlHandle, CancellationToken cancellationToken)
+    {
+        DateTime seen;
+        await using (var command = postgres.CreateCommand(ProcedurePlanLocator.ReadSql))
+        {
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = sqlHandle });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return (false, null);
+            }
+
+            seen = reader.GetDateTime(0);
+            if (!reader.GetBoolean(1))
+            {
+                return (true, PayloadDimensions.ResolveContent(
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3)));
+            }
+        }
+
+        await using var inline = postgres.CreateCommand(ProcedurePlanLocator.InlinePlanSql);
+        inline.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        inline.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        inline.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(seen, DateTimeKind.Unspecified) });
+        inline.Parameters.Add(new NpgsqlParameter<string> { TypedValue = sqlHandle });
+        return (true, await inline.ExecuteScalarAsync(cancellationToken) as string);
     }
 
     /// <summary>
