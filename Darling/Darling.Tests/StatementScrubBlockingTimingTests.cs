@@ -111,12 +111,21 @@ public sealed class StatementScrubBlockingTimingTests
     /// to have reached before the rate verdict counts: a pair reads 3.0 at 2 and 2.5 at 1, where the check passes.</summary>
     private const double QuadraticMinimumAchievedGrowth = 2;
 
+    /// <summary>How many times an unloaded run's own rate the load test adds to each loaded run, per megabyte. The load is a
+    /// busy-wait on the clock, and a run's two halves of the pair carry the same one, so what moves a pair's ratio is a
+    /// disturbance of one run over that run's length, and the load is most of that length: a disturbance that lands in the
+    /// wait ends it early and costs the run nothing, so only the share of the run that is work feels it. At 3 (#10271) a
+    /// 4 MB loaded run lasted about 0.3 s, a base run about 0.08 s, and on a host shared with other gates a pair after the
+    /// step read over the 2.0 veto, which is the failure of #10412. At 10 the same disturbance is spread over a run three
+    /// times as long, and about a tenth of it is work.</summary>
+    private const double LoadOverUnloadedRate = 10;
+
     /// <summary>The most the load test counts an unloaded run's rate at when it sizes a pair's load, so an unloaded run that a
-    /// stall slowed cannot become a long busy-wait: the load adds at most three times this per megabyte to the 24 MB the
-    /// nine loaded runs read, about 15 s in all. The fastest unloaded run at 0.4 s/MB or more (three times this cap, over the
-    /// 1.5 the fastest loaded run must reach beyond the limit) leaves the load too small to exercise the check, and the test
-    /// says so.</summary>
-    private const double LoadSizingRateCapSecondsPerMegabyte = 0.2;
+    /// stall slowed cannot become a long busy-wait: the load adds at most <see cref="LoadOverUnloadedRate"/> times this per
+    /// megabyte (0.6 s) to the 24 MB the nine loaded runs read, about 15 s in all. The fastest unloaded run at 0.4 s/MB or
+    /// more (the 0.6 of the most load, over the 1.5 the fastest loaded run must reach beyond the limit) leaves the load too
+    /// small to exercise the check, and the test says so.</summary>
+    private const double LoadSizingRateCapSecondsPerMegabyte = 0.06;
 
     /// <summary>One timed read and write of a buffer: the seconds it took, its size, its output, whether the context it read
     /// under started the product's own statement filter session, and the values the statement filter left unjudged
@@ -660,24 +669,25 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.True(delayToken.IsCancellationRequested, "the backstop's delay was still live after its run ended");
     }
 
-    /// <summary>The load the load test sizes from an unloaded run is three times that run's rate per megabyte, the floor when
-    /// the rate is under it and the cap when a stall pushed the rate past it, spread over the run's rows.</summary>
+    /// <summary>The load the load test sizes from an unloaded run is <see cref="LoadOverUnloadedRate"/> times that run's rate
+    /// per megabyte, the floor when the rate is under it and the cap when a stall pushed the rate past it, spread over the
+    /// run's rows.</summary>
     [Fact]
-    public void TheLoadSizedFromAnUnloadedRun_NeverExceedsThreeTimesTheCap()
+    public void TheLoadSizedFromAnUnloadedRun_NeverExceedsTheMultipleOfTheCap()
     {
-        Assert.Equal(3 * 0.05, LoadPerRow(Synthetic(0.05, 1)), 9);
-        Assert.Equal(3 * BaselineFloorSecondsPerMegabyte, LoadPerRow(Synthetic(0.005, 1)), 9);
-        Assert.Equal(3 * LoadSizingRateCapSecondsPerMegabyte, LoadPerRow(Synthetic(5.0, 1)), 9);
+        Assert.Equal(LoadOverUnloadedRate * 0.05, LoadPerRow(Synthetic(0.05, 1)), 9);
+        Assert.Equal(LoadOverUnloadedRate * BaselineFloorSecondsPerMegabyte, LoadPerRow(Synthetic(0.005, 1)), 9);
+        Assert.Equal(LoadOverUnloadedRate * LoadSizingRateCapSecondsPerMegabyte, LoadPerRow(Synthetic(5.0, 1)), 9);
     }
 
-    /// <summary>The wait per row times the run's rows is the whole run's load: three times the rate per megabyte times the
-    /// megabytes, whatever the row count, so a run of 640 rows and 1.6 MB waits 0.24 s in all and not 640 times that.</summary>
+    /// <summary>The wait per row times the run's rows is the whole run's load: the multiple of the rate per megabyte times
+    /// the megabytes, whatever the row count, so a run of 640 rows and 1.6 MB waits that much in all and not 640 times it.</summary>
     [Fact]
-    public void TheLoadSizedFromAnUnloadedRun_SpreadsThreeTimesTheRateOverTheRunsRows()
+    public void TheLoadSizedFromAnUnloadedRun_SpreadsTheMultipleOfTheRateOverTheRunsRows()
     {
         var run = new TimedRun(0.08, 1.6, 640, new StatementScrubRecordingWriter());
 
-        Assert.Equal(3 * 0.05 * 1.6, LoadPerRow(run) * 640, 9);
+        Assert.Equal(LoadOverUnloadedRate * 0.05 * 1.6, LoadPerRow(run) * 640, 9);
     }
 
     // ---- the quadratic self-test's premise ------------------------------------------------------------------------
@@ -962,12 +972,12 @@ public sealed class StatementScrubBlockingTimingTests
     // ---- the statistic on real runs ------------------------------------------------------------------------------
 
     /// <summary>The wait after each row of the load the load test applies to a pair, from the unloaded run the pair is sized
-    /// from: three times that run's rate per megabyte, never under the floor and never over
+    /// from: <see cref="LoadOverUnloadedRate"/> times that run's rate per megabyte, never under the floor and never over
     /// <see cref="LoadSizingRateCapSecondsPerMegabyte"/>, spread over its rows.</summary>
     private static double LoadPerRow(TimedRun unloaded)
     {
         var rate = Math.Min(Math.Max(unloaded.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte), LoadSizingRateCapSecondsPerMegabyte);
-        return 3 * rate * unloaded.Megabytes / unloaded.Count;
+        return LoadOverUnloadedRate * rate * unloaded.Megabytes / unloaded.Count;
     }
 
     /// <summary>Busy-waits <paramref name="seconds"/>: a stand-in for another process taking the processor.</summary>
@@ -982,7 +992,7 @@ public sealed class StatementScrubBlockingTimingTests
     /// <summary>
     /// A linear collector passes the rate check under a load that starts after the first base run and stays. The load is a
     /// delay after every row written by every run but the first base run. Each pair's delay is sized from the unloaded run
-    /// it pairs with, at three times that run's rate (or the floor, if larger, and never past
+    /// it pairs with, at <see cref="LoadOverUnloadedRate"/> times that run's rate (or the floor, if larger, and never past
     /// <see cref="LoadSizingRateCapSecondsPerMegabyte"/>) per megabyte, so both runs of the pair carry the same delay per
     /// megabyte at both sizes: the first pair's from the first base run, every later pair's from a fresh unloaded run of the
     /// base size measured just before the pair. A host that slows after the first run slows the load with it, and a stall on
