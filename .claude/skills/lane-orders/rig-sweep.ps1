@@ -10,7 +10,8 @@
                                                  -> keep, and rewrite the line's PID;
     - the registered postmaster PID is gone      -> stale: stop whatever is left, delete the rig, drop the line;
     - otherwise                                  -> keep.
-  A line whose data directory is outside the allowed roots is refused and kept. Then every running postgres.exe
+  A line whose data directory is outside the allowed roots is refused and kept. A line that does not parse (NUL
+  characters, the wrong field count, an unusable data directory) is dropped first and counted as malformed. Then every running postgres.exe
   postmaster whose data directory is not registered is listed with its PID and data directory, and left running.
   Run it at every wave boundary.
 .EXAMPLE
@@ -27,6 +28,13 @@ $ErrorActionPreference = 'Stop'
 if ($RegistryPath) { $script:RigRegistryPath = $RegistryPath }
 
 $stopped = 0; $deleted = 0; $kept = 0; $repinned = 0; $refused = 0; $gone = 0
+
+# A line that does not parse (a machine stop leaves NUL characters) is dropped under the lock before anything else, so
+# the sweep acts on every other line (#10388).
+$malformed = @(Remove-RigMalformedLines)
+foreach ($m in $malformed) {
+    Write-Host "dropped  registry line $($m.LineNumber), $($m.Reason): $(Format-RigLineExcerpt $m.Text)"
+}
 
 foreach ($snapshot in Read-RigRegistry) {
     $data = ConvertTo-RigPath $snapshot.DataDir
@@ -89,4 +97,4 @@ foreach ($u in $unregistered) {
     Write-Host "UNREGISTERED  PID $($u.ProcessId)  data $dataText  ($($u.Children) child processes). Not stopped."
 }
 
-Write-Host "Summary: stopped $stopped, deleted $deleted, kept $kept (PID rewritten after a restart: $repinned), unregistered $($unregistered.Count), refused $refused, already gone $gone."
+Write-Host "Summary: stopped $stopped, deleted $deleted, kept $kept (PID rewritten after a restart: $repinned), unregistered $($unregistered.Count), refused $refused, already gone $gone, malformed $($malformed.Count)."
