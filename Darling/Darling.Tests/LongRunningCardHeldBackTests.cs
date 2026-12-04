@@ -321,9 +321,9 @@ public sealed class LongRunningCardHeldBackTests
     }
 
     /// <summary>#10448: four sessions over threshold, the three on the card already delivered and inside their cooldown, and a
-    /// fourth newly over. The fourth is beyond the card's display cap, so no session block could name it. It used to be an
-    /// incident anyway: the cooldown approved a card for it, the delivery filter dropped the three held-back blocks, and the
-    /// card went out with no session block and the held-back longest session's duration as its headline.</summary>
+    /// fourth newly over. The fourth is beyond the card's display cap, so no session block could name it. Were it an
+    /// incident, the cooldown would approve a card for it, the delivery filter would drop the three held-back blocks, and the
+    /// card would go out with no session block and the held-back longest session's duration as its headline.</summary>
     [Fact]
     public async Task ThePostgreSqlCard_NeverFiresForAFourthSession_ItDoesNotShow_WhenTheShownThreeAreInCooldown()
     {
@@ -406,9 +406,9 @@ public sealed class LongRunningCardHeldBackTests
         Enumerable.Range(1, count).Select(i => PgRoot(i)).ToList();
 
     /// <summary>#10448: eleven roots over threshold, the ten the card shows already delivered and inside their cooldown, and an
-    /// eleventh that is new. The eleventh has no "Blocking chain n of N" item. It used to be an incident anyway: the cooldown
-    /// approved a card for it, the delivery filter dropped the ten held-back items, and the card said only "+1 more distinct
-    /// blocking chain".</summary>
+    /// eleventh that is new. The eleventh has no "Blocking chain n of N" item. Were it an incident, the cooldown would
+    /// approve a card for it, the delivery filter would drop the ten held-back items, and the card would say only "+1 more
+    /// distinct blocking chain".</summary>
     [Fact]
     public async Task ThePostgreSqlBlockingCard_NeverFiresForAnEleventhRoot_ItDoesNotShow_WhenTheShownTenAreInCooldown()
     {
