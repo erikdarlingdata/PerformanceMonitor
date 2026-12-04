@@ -109,7 +109,8 @@ public sealed class PlanCorrectionCollector : CollectorDefinitionBase<PlanCorrec
 
         /* #10413: when this database's recommendation set did not change since its last full ship, the run ships ONE row (the
            enablement row, the recommendation columns null) and this is the collection_time of that full ship, so a reader
-           rebuilds the set from it. Null on a full ship and on the empty set's enablement-only row. */
+           rebuilds the set from it. The SQL does not return it: ReadRow fills it from the stored fingerprint state. Null on a
+           full ship and on the empty set's enablement-only row. */
         public DateTime? CarriedFrom { get; set; }
     }
 
@@ -855,7 +856,7 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
         return row;
     }
 
-    /// <summary>Ordinals follow <see cref="PayloadBodyText"/>'s SELECT list, which follows PayloadColumns.</summary>
+    /// <summary>Ordinals follow <see cref="PayloadBodyText"/>'s SELECT list, which follows PayloadColumns up to implementation_script. carried_from (#10413) has no ordinal here: the SELECT does not return it, and <see cref="ReadRow"/> fills it.</summary>
     private static Row ReadPayloadRow(DbDataReader reader, string databaseName, SensitiveStatements.Session scrub) =>
         new()
         {
@@ -959,6 +960,7 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
         new CollectorColumn("revert_action_start_time", CollectorColumnType.Timestamp),
         new CollectorColumn("revert_action_duration_seconds", CollectorColumnType.Double),
         new CollectorColumn("implementation_script", CollectorColumnType.Varchar),
+        new CollectorColumn("carried_from", CollectorColumnType.Timestamp),
     };
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)
@@ -1005,6 +1007,7 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
             .Value(row.RevertActionInitiatedTime)         /* revert_action_initiated_time TIMESTAMP */
             .Value(row.RevertActionStartTime)             /* revert_action_start_time TIMESTAMP */
             .Value(row.RevertActionDurationSeconds)       /* revert_action_duration_seconds DOUBLE */
-            .Value(row.ImplementationScript);             /* implementation_script VARCHAR */
+            .Value(row.ImplementationScript)              /* implementation_script VARCHAR */
+            .Value(row.CarriedFrom);                      /* carried_from TIMESTAMP — NULL on every row until the heartbeat ship fills it (#10413) */
     }
 }
