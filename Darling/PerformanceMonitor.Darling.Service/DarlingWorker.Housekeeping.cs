@@ -815,7 +815,11 @@ public sealed partial class DarlingWorker
                 connection, _logger, DateTime.UtcNow, s_retentionReevaluationBudget - passClock.Elapsed,
                 TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + TimeSpan.FromMinutes(1), budget.Token);
 
+            /* #10429: the copy's refusal on a 53400 closed this connection, and every step below failed with "Connection is not open". */
+            await ReopenPassConnectionAsync(connection, "the Query Store corrected daily copy", _logger, budget.Token);
+
             await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, _logger, DateTime.UtcNow, budget.Token);
+            await ReopenPassConnectionAsync(connection, "the legacy Query Store hourly freeze", _logger, budget.Token);
 
             /* #4300: the seam-only repair runs BEFORE the coverage sweep below, on the SAME connection, so a
                seam it closes this tick is already gone by the time EnsureRetentionPoliciesAsync re-judges
@@ -899,6 +903,8 @@ public sealed partial class DarlingWorker
                 }
             }
 
+            await ReopenPassConnectionAsync(connection, "the seam repair", _logger, budget.Token);
+
             /* #10320: a rollup the ensure sweep rebuilt WITH NO DATA while raw held rows is refilled from its source here, before the
                coverage sweep, so a rollup that reaches raw again this pass lets the gate release in the same tick. Skipped while a
                full materialization-hole repair runs in this process, as the seam repair is: both would refresh the same aggregate on
@@ -910,11 +916,13 @@ public sealed partial class DarlingWorker
             else
             {
                 await RefillRebuiltRollupsWithinBudgetAsync(connection, budget.Token, cancellationToken);
+                await ReopenPassConnectionAsync(connection, "the rebuilt rollup refill", _logger, budget.Token);
             }
 
             await TimescaleSupport.EnsureRetentionPoliciesAsync(
                 connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic,
                 otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token);
+            await ReopenPassConnectionAsync(connection, "the retention policy sweep", _logger, budget.Token);
 
             /* #4299: the service's own raw-purge trigger — ONLY reached from this Periodic pass, never
                from the start path. TriggerRawPurgeAsync re-reads the sweep's own verdict (config->>'darling_armed',
@@ -994,6 +1002,31 @@ public sealed partial class DarlingWorker
         {
             await PassSteps.RecordAsync(
                 StorePassSteps.StoreMaintenancePass, "retention_reevaluation", stepStarted, passClock.Elapsed, default, stepFailure);
+        }
+    }
+
+    /// <summary>
+    /// #10429: after a step of <see cref="ReevaluateRetentionPoliciesAsync"/>, a connection that is no longer Open is reopened
+    /// through <see cref="TimescaleSupport.ReopenBrokenConnectionAsync"/>, as the convergence pass does after each of its steps (#5444).
+    /// Npgsql closes a connection on an ERROR in SQLSTATE class 53, 58 or XX (the corrected daily copy's 53400 is one), and the
+    /// pass's steps share one connection, so without this a step that broke it failed every step after it with "Connection is not
+    /// open" and the pass reported only the last of those. A connection that is still Open is left alone, a failed reopen is logged
+    /// and never thrown (the next step's own catch decides what that costs, and the next check tries again), and cancellation
+    /// propagates.
+    /// </summary>
+    internal static async Task ReopenPassConnectionAsync(NpgsqlConnection connection, string step, ILogger logger, CancellationToken cancellationToken)
+    {
+        if (connection.State == System.Data.ConnectionState.Open)
+        {
+            return;
+        }
+
+        if (await TimescaleSupport.ReopenBrokenConnectionAsync(
+                connection, logger, cancellationToken,
+                "Retention re-evaluation: the store connection is closed and could not be reopened, so the steps after it fail; the next step tries the reopen again (#10429): {Message}"))
+        {
+            logger.LogWarning(
+                "Retention re-evaluation: {Step} left the store connection closed; it was reopened so the steps after it still run (#10429).", step);
         }
     }
 

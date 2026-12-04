@@ -223,6 +223,12 @@ public static partial class TimescaleSupport
     /// <summary>How long a copy statement waits for a lock (a compression or refresh job) before the pass gives up and counts a failure.</summary>
     internal const string QueryStoreDailyCopyLockTimeout = "30s";
 
+    /// <summary>#10429: lifts TimescaleDB's per-transaction decompression limit for the transaction it runs in (<c>set_config</c> with
+    /// is_local, so it reverts at COMMIT or ROLLBACK), and does nothing on a store whose TimescaleDB has no such setting.</summary>
+    internal const string LiftDecompressionLimitForTransactionSql =
+        "SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true) "
+        + "WHERE current_setting('timescaledb.max_tuples_decompressed_per_dml_transaction', true) IS NOT NULL";
+
     private const string QueryStoreDailyCopyColumns =
         "server_id, server_name, database_name, module_name, query_hash, bucket, execution_count_sum, duration_us_weighted_sum, "
         + "cpu_us_weighted_sum, max_duration_us_max, max_cpu_time_us_max, sample_count";
@@ -533,6 +539,14 @@ LIMIT $3";
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             StartFinishBudget(finish, finishSpan);
+
+            /* #10429: Npgsql closes the connection on an ERROR in SQLSTATE class 53, 58 or XX (a 53400 from a batch's DML), so the
+               refusal below is recorded on a connection that is open again: a closed one drops the record, the failure count never
+               rises and the error after QueryStoreDailyCopyAlertAfter refused passes is never logged. The session's advisory lock
+               and lock timeout went with the closed session, so the cleanup below is a no-op on the new one. */
+            await ReopenBrokenConnectionAsync(
+                connection, logger, pass,
+                "The Query Store corrected daily copy's connection broke and could not be reopened, so its refusal is not recorded this pass (#10429): {Message}");
             await RecordFinishedPassAsync(connection, logger, QueryStoreDailyCopyOutcome.Refused, ex.Message, progressed: false, finish, pass);
             return QueryStoreDailyCopyOutcome.Refused;
         }
@@ -835,6 +849,18 @@ LIMIT 1";
             var low = days[^1];
             await using (var tx = await connection.BeginTransactionAsync(cancellationToken))
             {
+                /* #10429: the DELETE and the INSERT below touch compressed chunks of the materialization, and TimescaleDB stops a DML
+                   transaction at 100000 decompressed tuples (53400, which Npgsql answers by closing the connection). A store whose
+                   corrected daily holds compressed chunks past that limit was refused on every pass, so the copy never finished and
+                   the legacy hourly never froze. Lifted for this transaction only (the setting reverts at COMMIT or ROLLBACK), as the
+                   slice repair and the retention purge's fallback DELETE lift it: the batch is bounded by BatchDays and by the copy's
+                   budget, which halves the batch when it runs out. Guarded: the setting arrived in TimescaleDB 2.14, and set_config
+                   on a store without it would raise 42704 on every batch. */
+                using (var lift = new NpgsqlCommand(LiftDecompressionLimitForTransactionSql, connection, tx) { CommandTimeout = SetupTimeoutSeconds })
+                {
+                    await lift.ExecuteNonQueryAsync(cancellationToken);
+                }
+
                 /* Day D guard: only days the legacy daily holds are deleted, because the list comes from the legacy daily. */
                 using (var delete = new NpgsqlCommand($"DELETE FROM {materialization} WHERE bucket = ANY($1)", connection, tx) { CommandTimeout = SetupTimeoutSeconds })
                 {
