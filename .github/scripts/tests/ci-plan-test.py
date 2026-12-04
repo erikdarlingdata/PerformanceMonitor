@@ -527,7 +527,7 @@ got, _ = cs.classes_naming_files(["PerformanceMonitor.Collectors/Foo.cs", "Darli
 check("naming: a full path in a literal names the file, a test file and a document name nothing", got["darling"], ["PathTests"])
 # --- the five shared projects are judged by the diff, like Common and PlanAnalysis (#7734) ------------------------
 check("shared: all seven projects are shared projects", len(cs.SHARED_PROJECT_DIRS), 7)
-live_args = cs.selection_args(live_rules)
+live_args = cs.selection_args(cs.Rules())
 check("shared: none of the core filter's projects is keep-full wholesale",
       [p for p in live_args["keep_full"] if p.startswith(cs.SHARED_PROJECT_DIRS)], [])
 COLL = "PerformanceMonitor.Collectors/Foo.cs"
@@ -1024,7 +1024,7 @@ for name in ("directory.build.props", "directory.build.targets", "directory.pack
     check(f"harness restore: {name} is listed by name", name in cs._BUILD_INPUT_NAMES, True)
 
 # --- the real filters, three stable paths ----------------------------------------------------------------------
-live = live_rules
+live = cs.Rules()
 check("real filters: README.md is docs-only", cp.classify(live, "pull_request", "dev", ["README.md"])["areas"], "docs-only")
 check("real filters: Darling file is the Darling suite",
       cp.classify(live, "pull_request", "dev", ["Darling/PerformanceMonitor.Darling.Service/X.cs"])["darling_scope"], "full")
@@ -1089,18 +1089,13 @@ cli_files = os.path.join(cli_dir, "files.txt")
 with open(cli_files, "w", encoding="utf-8") as fh:
     fh.write("global.json\n")
 cli_out = {}
-real_rules3 = cs.Rules
-cs.Rules = lambda: live_rules  # the real filters, built once at the real-table block
-try:
-    for flag in ("true", "false"):
-        out_path = os.path.join(cli_dir, f"out-{flag}.txt")
-        with contextlib.redirect_stdout(io.StringIO()):
-            cp.main(["--event", "pull_request", "--base", "dev", "--draft", flag, "--files-file", cli_files, "--github-output", out_path,
-                     "--map", "", "--map-error", "no map in this test"])
-        with open(out_path, encoding="utf-8") as fh:
-            cli_out[flag] = fh.read()
-finally:
-    cs.Rules = real_rules3
+for flag in ("true", "false"):
+    out_path = os.path.join(cli_dir, f"out-{flag}.txt")
+    with contextlib.redirect_stdout(io.StringIO()):
+        cp.main(["--event", "pull_request", "--base", "dev", "--draft", flag, "--files-file", cli_files, "--github-output", out_path,
+                 "--map", "", "--map-error", "no map in this test"])
+    with open(out_path, encoding="utf-8") as fh:
+        cli_out[flag] = fh.read()
 check("draft = ready: the command line's --draft changes no output", cli_out["true"], cli_out["false"])
 check("draft = ready: the command line plans a build input as the full suite", "full_suite=true" in cli_out["true"], True)
 
