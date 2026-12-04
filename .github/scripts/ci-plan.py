@@ -172,8 +172,8 @@ MAP_MAX_AGE_HOURS = 48
 SCRIPTS_TREE = ".github/scripts/"
 ACTIONS_TREE = ".github/actions/"  # composite actions every job runs before its build (#10384)
 SCRIPT_TESTS_DIR = ".github/scripts/tests/"
-# A standalone tool outside .github/scripts whose only test is a Python test of SCRIPT_TESTS_DIR (#10405): it is part of the CI scripts
-# area, so a change to it runs that test. No other file under Darling/tools is one: a tool that a .NET class covers plans as Darling.
+# A standalone tool outside .github/scripts whose only tests are Python tests of SCRIPT_TESTS_DIR (#10405): it is part of the CI scripts
+# area, so a change to it runs those tests (time-mcp-reads-test.py and time-mcp-reads-seeds-test.py, #10456). No other file under Darling/tools is one: a tool that a .NET class covers plans as Darling.
 SCRIPT_TOOL_FILES = ("Darling/tools/time-mcp-reads.py",)
 # The scripts that decide which classes a leg runs. A change to one adds the map-selected self-test leg.
 SELF_TEST_TRIGGERS = tuple(SCRIPTS_TREE + n for n in ("ci-select.py", "ci-plan.py", "run-ci-leg.ps1", "test-map.py", "ci-map-replay.py"))

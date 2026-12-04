@@ -901,6 +901,12 @@ r = scripts_run([TOOL])
 check("scripts: the MCP read timer alone runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
 r = scripts_run([TOOL, ".github/scripts/tests/time-mcp-reads-test.py"])
 check("scripts: the MCP read timer with its test runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+# #10456: the seed layer's offline test sits beside it and runs on the same plans.
+TOOL_SEEDS_TEST = ".github/scripts/tests/time-mcp-reads-seeds-test.py"
+r = scripts_run([TOOL, TOOL_SEEDS_TEST])
+check("scripts: the MCP read timer with its seed test runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+r = scripts_run([TOOL_SEEDS_TEST])
+check("scripts: the seed test alone runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
 r = scripts_run([TOOL, SERVICE])
 check("scripts: the MCP read timer with a product file is every area and runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
 fetched = []
@@ -970,6 +976,9 @@ with open(os.path.join(extras, "script-tests.txt"), encoding="utf-8") as fh:
 check("leg extras: the script tests are every .py of the tests folder",
       (listed_tests == sorted(listed_tests), all(t.startswith(".github/scripts/tests/") and t.endswith(".py") for t in listed_tests),
        ".github/scripts/tests/ci-plan-test.py" in listed_tests), (True, True, True))
+check("leg extras: both MCP read timer tests are listed",
+      [t for t in (".github/scripts/tests/time-mcp-reads-test.py", TOOL_SEEDS_TEST) if t in listed_tests],
+      [".github/scripts/tests/time-mcp-reads-test.py", TOOL_SEEDS_TEST])
 with open(os.path.join(extras, "self-test-darling-classes.txt"), encoding="utf-8") as fh:
     check("leg extras: the self-test Darling list", fh.read(), "D3\n")
 with open(os.path.join(extras, "self-test.txt"), encoding="utf-8") as fh:
