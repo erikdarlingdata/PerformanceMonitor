@@ -55,6 +55,9 @@ param(
     # than about 980 Darling classes does not fit the 32,767 characters of a Windows environment variable; a file has no limit.
     [string] $OnlyDarlingClassesFile = '',
     [string] $OnlyLiteClassesFile = '',
+    # #10424: the plan's script-tests.txt (one Python test path a line), run on leg 1. A plan of every area has no class list file
+    # to sit beside, so the workflow names it.
+    [string] $ScriptTestsFile = '',
     # #10400: the plan's CI quarantine decision (JSON). Empty: nothing is quarantined.
     [string] $QuarantineJson = '',
     [string] $RunAttempt = '1',
@@ -86,12 +89,12 @@ function Read-ClassListFile([string] $path, [string] $csv, [string] $what) {
     return (@(Get-Content -LiteralPath $path | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ',')
 }
 # #7743: a CI scripts change. The plan writes these files beside the class lists: self-test.txt (the note) with
-# self-test-darling-classes.txt and self-test-lite-classes.txt, when it added a self-test leg; script-tests.txt, the Python tests leg 1
-# runs. With self-test.txt the LAST leg runs the self-test lists as a leg of its own (one leg, the lists read from files and checked
-# against the listing as any plan's are, #6734), and the other legs cut the class lists over one leg fewer.
+# self-test-darling-classes.txt and self-test-lite-classes.txt, when it added a self-test leg. The Python tests leg 1 runs are
+# named by -ScriptTestsFile (script-tests.txt, #10424), whatever the plan's areas. With self-test.txt the LAST leg runs the
+# self-test lists as a leg of its own (one leg, the lists read from files and checked against the listing as any plan's are, #6734), and the other legs cut the class lists over one leg fewer.
 $listDir = ''
 foreach ($f in @($OnlyDarlingClassesFile, $OnlyLiteClassesFile)) { if ($f -and -not $listDir) { $listDir = Split-Path -Parent $f } }
-$scriptTestsFile = if ($listDir) { Join-Path $listDir 'script-tests.txt' } else { '' }
+$scriptTestsFile = $ScriptTestsFile
 $selfTestNote = if ($listDir -and -not $AllLegs) { Join-Path $listDir 'self-test.txt' } else { '' }
 $isSelfTestLeg = $false
 if ($selfTestNote -and (Test-Path -LiteralPath $selfTestNote)) {

@@ -27,8 +27,9 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   legs_json        [1, 2, ..., N], for the test job's matrix
   actionlint       true when a workflow file changed
   check_web_js     true when a dashboard JavaScript file changed
-  script_tests     true when leg 1 runs the Python script tests of .github/scripts/tests (#7743): a change to the CI scripts only
-                   (SCRIPT_TOOL_FILES count as CI scripts)
+  script_tests     true when leg 1 runs the Python script tests of .github/scripts/tests (#7743, #10424): a change to any file under
+                   .github/scripts/ or in SCRIPT_TOOL_FILES, whatever else the change touches and whatever areas the plan picks,
+                   and every run that plans every area (a dev push the map cannot narrow, the hourly dispatch)
   self_test_darling, self_test_lite, self_test_note
                    the map-selected self-test leg's class lists and a sentence on where they came from (#7743; empty unless the
                    change touches a selection or leg script). With --class-lists-dir they are files, see write_leg_extras.
@@ -84,7 +85,8 @@ Rules, in order:
      the fixed sample diff SELF_TEST_SAMPLE, read by run-ci-leg.ps1 from a file with the #6734 check. A missing, old or
      unreadable map, or a sample that selects nothing or too many classes, makes that leg run the Guard classes instead and
      say why; it never fails for the map. A scripts file together with a file of any other area is rule 5 as before, and so
-     is a workflow file (.github/workflows/*, which build.yml's root filter knows).
+     is a workflow file (.github/workflows/*, which build.yml's root filter knows). That plan still runs the script tests
+     whenever one of the files is under .github/scripts/ or in SCRIPT_TOOL_FILES (#10424), and so does every plan of every area.
 
   11. A file no area knows that is no build input (#9441): a generated reference file (docs/darling/store-tables.csv, docs/codemap.*),
      a tool under tools/ (its own job builds it), a workflow other than the CI's own (actionlint checks it), a SQL script under
@@ -681,8 +683,11 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
             # know) can still leave one empty: the runners let such a leg pass under -Areas classes, and the other legs run every class.
             sizes = [len(_selected(catalog["classes"][s], c[f"{s}_scope"], "", picks[s])) for s in ("darling", "lite") if picks[s]]
             n = max(1, min([n] + sizes))
+        # #10424: a script change that comes with a test class or a product file plans every area or the classes, not "scripts only",
+        # and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a failure. A run
+        # that plans every area has no file list to trust, so it runs them as well.
+        out["script_tests"] = _bool(c.get("scripts_only", False) or c["areas"] == "all" or any(_is_ci_script(f) for f in files))
         if c.get("scripts_only"):
-            out["script_tests"] = "true"
             if c.get("self_test"):
                 if self_test_map is not None:
                     test_map, map_error = self_test_map()
@@ -699,6 +704,11 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         out["legs"] = str(n)
         out["legs_json"] = json.dumps(list(range(1, n + 1)), separators=(",", ":"))
     return out
+
+
+def _is_ci_script(f: str) -> bool:
+    """True for a file under SCRIPTS_TREE or one of SCRIPT_TOOL_FILES: a change to it runs the script tests (#10424)."""
+    return f.startswith(SCRIPTS_TREE) or f in SCRIPT_TOOL_FILES
 
 
 def _all_docs(rules, files: "list[str]") -> bool:
