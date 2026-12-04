@@ -67,6 +67,12 @@ def make_server(tools, require_token=True):
         def log_message(self, *a):
             pass
 
+        def handle(self):
+            try:
+                super().handle()
+            except OSError:
+                pass  # the client gave up on the slow tool, which is the point of that tool
+
         def _send(self, code, body, content_type="application/json"):
             data = body.encode("utf-8")
             self.send_response(code)
