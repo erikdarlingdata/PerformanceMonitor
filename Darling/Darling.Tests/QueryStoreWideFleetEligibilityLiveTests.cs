@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]; works entirely inside its own scratch database. */
 public sealed class QueryStoreWideFleetEligibilityLiveTests
 {
-    private static readonly DateTime S = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+    private static readonly DateTime S = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-6), DateTimeKind.Unspecified);
 
     private static async Task<(ScratchPostgres Scratch, NpgsqlDataSource Postgres, NpgsqlConnection Connection)> SeedAsync(
         string baseCs, int[] eligibleIds, int? legacyId, CancellationToken ct)

@@ -158,7 +158,7 @@ public sealed class SuccessorDailyLiveTests
 
         /* Four whole UTC days, aligned to midnight so the daily buckets are unambiguous. Naive-UTC storage,
            as PgCollectorRowWriter writes it. */
-        var startDay = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-5), DateTimeKind.Unspecified);
+        var startDay = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-5), DateTimeKind.Unspecified);
         var endDay = startDay.AddDays(4);
 
         await SeedQueryStatsAsync(connection, startDay, endDay, ct);
