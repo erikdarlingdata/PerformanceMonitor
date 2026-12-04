@@ -165,6 +165,7 @@ MAP_MAX_AGE_HOURS = 48
 # #7743: the CI scripts area. A change to files under this tree that no other area knows runs the script tests, the build and the
 # Guard classes (rule 9). SCRIPT_TESTS_DIR holds the Python tests leg 1 runs.
 SCRIPTS_TREE = ".github/scripts/"
+ACTIONS_TREE = ".github/actions/"  # composite actions every job runs before its build (#10384)
 SCRIPT_TESTS_DIR = ".github/scripts/tests/"
 # The scripts that decide which classes a leg runs. A change to one adds the map-selected self-test leg.
 SELF_TEST_TRIGGERS = tuple(SCRIPTS_TREE + n for n in ("ci-select.py", "ci-plan.py", "run-ci-leg.ps1", "test-map.py", "ci-map-replay.py"))
@@ -237,10 +238,10 @@ CI_BUILD_FILES = (".editorconfig", ".github/ci-quarantine.txt")
 
 def keeps_full(f: str) -> bool:
     """True for a file no area knows that still plans every area (#9441): the workflow's own list of unknown paths (`unknown/`,
-    a file list that cannot be trusted), the CI scripts and workflows, and the build inputs (ci-select.py's KEEP_FULL,
+    a file list that cannot be trusted), the CI scripts, composite actions and workflows, and the build inputs (ci-select.py's KEEP_FULL,
     restore_input and _BUILD_INPUT_PATHS). A project file under tools/ is a repro of its own with its own job (pr.yml's
     compaction-repro), not an input of the test build, so it is not one. Every other file no area knows is a quiet file."""
-    if f.startswith(("unknown/", SCRIPTS_TREE)) or f in CI_WORKFLOWS or f in CI_BUILD_FILES or f in _CS._BUILD_INPUT_PATHS:
+    if f.startswith(("unknown/", SCRIPTS_TREE, ACTIONS_TREE)) or f in CI_WORKFLOWS or f in CI_BUILD_FILES or f in _CS._BUILD_INPUT_PATHS:
         return True
     if f.startswith("tools/"):
         return False
