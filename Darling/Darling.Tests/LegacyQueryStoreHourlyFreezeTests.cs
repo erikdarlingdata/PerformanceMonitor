@@ -1950,6 +1950,7 @@ LIMIT 1", connection);
             /* One batch (days -17 to 12) lands in the materialization, then its chunks are compressed. */
             Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1));
             var materialization = await MaterializationAsync(connection, CorrectedDaily, ct);
+            await ExecAsync(connection, TimescaleSupport.EnableAggregateCompressionSql(CorrectedDaily), ct);
             var compressed = await ScalarLongAsync(
                 connection, $"SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('{materialization}'::regclass) AS c", ct);
             Assert.True(compressed > 0, "the materialization has no chunk to compress");
