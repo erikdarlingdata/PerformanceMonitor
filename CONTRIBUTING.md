@@ -59,7 +59,7 @@ PostgreSQL.
 ### Prerequisites
 
 - **Windows 10/11** (required for WPF)
-- **.NET 10 SDK, version 10.0.404 or newer** ([download](https://dotnet.microsoft.com/download/dotnet)). A newer major version such as .NET 11 also works. Use it from Visual Studio or from the command line.
+- **.NET 10.0 SDK** ([download](https://dotnet.microsoft.com/download/dotnet/10.0))
 - **Visual Studio 2022** or **VS Code** with C# extension
 - **SQL Server** (2016 SP2 or later) for testing
 - **Git** for version control

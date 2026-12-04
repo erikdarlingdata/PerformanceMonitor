@@ -371,7 +371,7 @@ public sealed class LockedModeRestoreCoverageTests
            and the requirement reports it — which is the state a decision to keep that lock file has to
            reach. */
         var pinnedSdk = globalJson.Replace(
-            "\"rollForward\": \"latestMajor\"",
+            "\"rollForward\": \"latestPatch\"",
             "\"rollForward\": \"disable\"",
             StringComparison.Ordinal);
 

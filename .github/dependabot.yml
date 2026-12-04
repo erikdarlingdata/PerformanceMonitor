@@ -103,12 +103,8 @@ updates:
   # them), so a runtime security release reaches users only through this pin. The NuGet group above
   # never moves it. After 10.0.12 (2026-09-08, three CVEs in Microsoft.DiaSymReader.Native among
   # others), Dependabot moved Microsoft.Extensions.* to 10.0.12, but global.json stayed on 10.0.302,
-  # and its then roll-forward never left the 3xx band. That band ended at 10.0.303, so 3.8.0
+  # whose latestPatch roll-forward never leaves the 3xx band. That band ended at 10.0.303, so 3.8.0
   # shipped runtime 10.0.11 and a security scan flagged it.
-  #
-  # global.json now says rollForward latestMajor, so a source build works on any newer SDK. CI does not:
-  # the setup-pinned-dotnet action installs exactly the pinned version, and fails the job when
-  # `dotnet --version` reports anything else, so the pin alone decides the runtime CI publishes.
   #
   # Each pull request needs one more line by hand: the FROM line in Darling/Dockerfile has to name
   # the same SDK. DockerfileSdkPinTests fails the pull request, with the version to use, until it

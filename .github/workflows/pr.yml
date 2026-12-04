@@ -376,10 +376,23 @@ jobs:
             echo "::notice title=Nothing to build::The plan for this run says run=${PLAN_RUN:-none} and build=${PLAN_BUILD:-none}, so this job builds nothing."
           fi
 
+      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
+      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
+      # With an exact version the install script downloads from the release feed and never asks aka.ms.
+      - name: Read the SDK version from global.json
+        if: steps.go.outputs.go == 'true'
+        id: globaljson_sdk
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
+          if (-not $version) { throw 'global.json names no sdk.version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - name: Setup .NET 10.0
         if: steps.go.outputs.go == 'true'
-        uses: ./.github/actions/setup-pinned-dotnet
+        uses: actions/setup-dotnet@v6
         with:
+          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -557,10 +570,23 @@ jobs:
             echo "::notice title=Nothing to build::The plan for this run says run=${PLAN_RUN:-none} and build=${PLAN_BUILD:-none}, so this job builds nothing."
           fi
 
+      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
+      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
+      # With an exact version the install script downloads from the release feed and never asks aka.ms.
+      - name: Read the SDK version from global.json
+        if: steps.go.outputs.go == 'true'
+        id: globaljson_sdk
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
+          if (-not $version) { throw 'global.json names no sdk.version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - name: Setup .NET 10.0
         if: steps.go.outputs.go == 'true'
-        uses: ./.github/actions/setup-pinned-dotnet
+        uses: actions/setup-dotnet@v6
         with:
+          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -656,9 +682,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Read the SDK version from global.json
+        id: globaljson_sdk
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
+          if (-not $version) { throw 'global.json names no sdk.version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - name: Setup .NET 10.0
-        uses: ./.github/actions/setup-pinned-dotnet
+        uses: actions/setup-dotnet@v6
         with:
+          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -849,9 +884,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The exact SDK version from global.json, for the reason the build job gives.
+      - name: Read the SDK version from global.json
+        id: globaljson_sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          version=$(python3 -c "import json; print(json.load(open('global.json'))['sdk']['version'])")
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
       - name: Setup .NET 10.0
-        uses: ./.github/actions/setup-pinned-dotnet
+        uses: actions/setup-dotnet@v6
         with:
+          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -912,8 +958,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The exact SDK version from global.json, for the reason the build job gives.
+      - name: Read the SDK version from global.json
+        id: globaljson_sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          version=$(python3 -c "import json; print(json.load(open('global.json'))['sdk']['version'])")
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
       - name: Setup .NET 10.0
-        uses: ./.github/actions/setup-pinned-dotnet
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
 
       - name: Restore the compaction repro
         shell: bash
@@ -973,8 +1031,18 @@ jobs:
             if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
           }
 
+      - name: Read the SDK version from global.json
+        id: globaljson_sdk
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
+          if (-not $version) { throw 'global.json names no sdk.version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - name: Setup .NET 10.0
-        uses: ./.github/actions/setup-pinned-dotnet
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
 
       # The same key as every other job (the fetch script's own content hash): a warm cache means no ~340MB download.
       - name: Cache Darling pg-runtime.zip

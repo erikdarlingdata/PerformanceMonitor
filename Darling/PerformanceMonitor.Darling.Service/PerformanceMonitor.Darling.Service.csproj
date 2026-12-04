@@ -8,7 +8,7 @@
     <Company>Darling Data, LLC</Company>
     <Copyright>Copyright © 2026 Darling Data, LLC</Copyright>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
     <!-- #5796: true when this build targets Windows, which gates the three PowerShell scripts below. -->
     <DarlingShipsWindowsScripts>false</DarlingShipsWindowsScripts>
     <DarlingShipsWindowsScripts Condition="$(RuntimeIdentifier.StartsWith('win'))">true</DarlingShipsWindowsScripts>

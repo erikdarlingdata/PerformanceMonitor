@@ -20,7 +20,7 @@
     <ApplicationIcon>EDD.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
     <!-- NU1701: SkiaSharp.Views.WPF via ScottPlot.WPF — same suppression as Lite and PerformanceMonitor.Ui.
          CA1001: the copied CorrelatedTimelineLanesControl owns the disposable crosshair manager but is
          deliberately NOT disposable (WPF fires Unloaded transiently — see the control's header), matching
