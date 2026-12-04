@@ -8,6 +8,7 @@ argument nothing fills is listed as not timed, a timeout is recorded as one (als
 and is cancelled with the server, three failures in a row, a 503, a redirect and the time cap each stop the run, an id from an earlier
 read reaches only the tools it belongs to, the id sources go through the same gate as every call, a tool that answers either engine is
 timed on both, a malformed reply does not lose the run, and the token appears in no stdout, no stderr and no output file."""
+import atexit
 import glob
 import http.server
 import json
@@ -22,6 +23,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 script = os.path.join(here, "..", "..", "..", "Darling", "tools", "time-mcp-reads.py")
 TOKEN = "s3cr3t-token-VALUE-0123456789"
 failures = []
+timings = {}  # what the deadline and cooldown checks saw, printed at the end
 
 
 def check(name, actual, expected):
@@ -92,10 +94,18 @@ SERVERS = [{"server_name": "alpha", "status": "Online", "engine_kind": "sqlserve
            {"server_name": "gone", "status": "Disabled", "engine_kind": "sqlserver"}]
 
 
-# The deadline of a timeout test. Loopback calls take milliseconds, so this leaves a margin of hundreds of times for a busy runner, and a
-# slow tool lasts well past it, so a deadline that fires is the only way a call ends at about this long.
-TIMEOUT = 2
-SLOW = 4.0
+# The deadline of a timeout test and the cooldown after one. --timeout bounds every call of a run (initialize, tools/list and the fast
+# tools as well), and loopback calls take milliseconds, so the deadline leaves a margin of hundreds of times for a busy runner. A slow tool
+# is held until its case ends (the server's release event, set by shutdown), so a deadline that fires is the only way a slow call ends.
+TIMEOUT = 1.0
+COOLDOWN = 0.5
+HOLD_LIMIT = 60  # a held call that is never released still ends, so a broken case fails instead of hanging
+POLL = 0.02
+
+
+def serve(httpd):
+    # The loop looks for shutdown every POLL seconds: at the default of 0.5 s each case's shutdown waited about half a second.
+    threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": POLL}, daemon=True).start()
 
 
 def make_server(tools, token=TOKEN, behave=None, session_id=None):
@@ -153,7 +163,7 @@ def make_server(tools, token=TOKEN, behave=None, session_id=None):
                 if behave and name in behave and behave[name](self, mid, arguments, count[name]):
                     return
                 if name == "get_slow_read":
-                    time.sleep(SLOW)
+                    self.server.release.wait(HOLD_LIMIT)
                 payload = {"status": "ok", "rows": [{"n": 1}, {"n": 2}]}
                 if name == "list_servers":
                     payload = {"server_count": len(SERVERS), "servers": SERVERS}
@@ -188,37 +198,61 @@ def make_server(tools, token=TOKEN, behave=None, session_id=None):
             self._send(200, json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}),
                        extra={"Mcp-Session-Id": session_id} if session_id and method == "initialize" else None)
 
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    httpd = FakeServer(("127.0.0.1", 0), Handler)
+    serve(httpd)
     return httpd, state
+
+
+class FakeServer(http.server.ThreadingHTTPServer):
+    """The fake MCP server. Its slow tools wait on release, which shutdown sets, so a held call lasts until its case ends. A server a
+    case did not shut down (the case raised) is shut down at exit."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.release = threading.Event()
+        self.stopped = False
+        LIVE.append(self)
+
+    def shutdown(self):
+        if self.stopped:
+            return
+        self.stopped = True
+        self.release.set()
+        super().shutdown()
+        self.server_close()  # joins the handler threads, which the release has let go
+
+
+LIVE = []
+atexit.register(lambda: [server.shutdown() for server in LIVE])
 
 
 def url_of(httpd, userinfo=""):
     return "http://%s127.0.0.1:%d/" % (userinfo, httpd.server_address[1])
 
 
-def slow(seconds):
-    def behave(handler, mid, arguments, n):
-        time.sleep(seconds)
-        return False
-    return behave
+def held(handler, mid, arguments, n):
+    # a slow tool: it answers only once the case ends
+    handler.server.release.wait(HOLD_LIMIT)
+    return False
 
 
-def slow_on_repeat(handler, mid, arguments, n):
+def held_on_repeat(handler, mid, arguments, n):
     if n == 2:
-        time.sleep(SLOW)
+        handler.server.release.wait(HOLD_LIMIT)
     return False
 
 
 def drip(handler, mid, arguments, n):
-    # an event stream that keeps sending a comment line, so no socket idle timeout ever fires
+    # an event stream that sends a comment line ten times a deadline until the case ends, so no socket idle timeout ever fires
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
     handler.end_headers()
-    for _ in range(30):  # 6 seconds, three times the deadline
+    stop_at = time.monotonic() + HOLD_LIMIT
+    while time.monotonic() < stop_at:
         handler.wfile.write(b": keepalive\n\n")
         handler.wfile.flush()
-        time.sleep(0.2)
+        if handler.server.release.wait(TIMEOUT / 10):
+            break
     return True
 
 
@@ -259,7 +293,7 @@ def document(out_dir):
 # The main run: a reader token's tools, plus the odd ones, with every odd behaviour a server can have.
 # ---------------------------------------------------------------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as out:
-    httpd, state = make_server(READS + WRITES, behave={"get_second_slow": slow_on_repeat, "get_drip": drip})
+    httpd, state = make_server(READS + WRITES, behave={"get_second_slow": held_on_repeat, "get_drip": drip})
     proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT), "--allow-served-writes"])
     check("exit code", proc.returncode, 0)
     if proc.returncode != 0:
@@ -313,13 +347,17 @@ with tempfile.TemporaryDirectory() as out:
     check("repeat timeout: repeat outcome", [c["repeat_outcome"] for c in second], ["timeout"])
     check("repeat timeout is over the bar", [c["over_bar"] for c in second], [True])
 
-    # a wall-clock deadline: an event stream that never goes idle still times out, long before the stream ends (3 s)
+    # a wall-clock deadline: an event stream that never goes idle still times out, although it sends until the case ends
     dripped = [c for c in calls if c["tool"] == "get_drip"]
     check("event stream with keepalives times out", [c["outcome"] for c in dripped], ["timeout"])
-    # the deadline fires at TIMEOUT seconds: not early, and long before the stream ends (6 s) or a plain read finishes (4 s)
+    # the deadline fires at TIMEOUT seconds: not early, and not late (the held calls would last until the case ends)
     if not all(TIMEOUT * 1000 * 0.9 <= c["first_ms"] < TIMEOUT * 1000 * 1.75 for c in dripped + slow_rows):
-        failures.append("timeouts come at the deadline of %d s: took %s ms (event stream), %s ms (slow read)" % (
+        failures.append("timeouts come at the deadline of %g s: took %s ms (event stream), %s ms (slow read)" % (
             TIMEOUT, [c["first_ms"] for c in dripped], [c["first_ms"] for c in slow_rows]))
+    timings["timeouts_ms"] = [c["first_ms"] for c in dripped + slow_rows] + [c.get("repeat_ms") for c in second]
+    timings["slowest_answered_ms"] = max([c["first_ms"] for c in calls if c["outcome"] != "timeout" and c["first_ms"] is not None]
+                                      + [c["repeat_ms"] for c in calls if c.get("repeat_outcome") not in (None, "timeout")
+                                         and c.get("repeat_ms") is not None])
 
     # a malformed reply is recorded and the run goes on to write its files
     garbage = [c for c in calls if c["tool"] == "get_garbage"]
@@ -490,7 +528,7 @@ with tempfile.TemporaryDirectory() as out:
         do_POST = do_GET
 
     elsewhere = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
-    threading.Thread(target=elsewhere.serve_forever, daemon=True).start()
+    serve(elsewhere)
     target = "http://127.0.0.1:%d/" % elsewhere.server_address[1]
 
     class Redirector(http.server.BaseHTTPRequestHandler):
@@ -505,12 +543,13 @@ with tempfile.TemporaryDirectory() as out:
             self.end_headers()
 
     redirector = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
-    threading.Thread(target=redirector.serve_forever, daemon=True).start()
+    serve(redirector)
     proc = run_script(url_of(redirector), out)
     check("redirect: run does not succeed", proc.returncode != 0, True)
     check("redirect: nothing reached the other host", seen, [])
     check("redirect: says so", "redirect" in proc.stdout, True)
     redirector.shutdown()
+    redirector.server_close()
 
     # an environment proxy is not used: the proxy here sees nothing
     httpd, state = make_server(SMALL)
@@ -520,13 +559,14 @@ with tempfile.TemporaryDirectory() as out:
     check("proxy: the server was reached directly", state["requests"] > 0, True)
     httpd.shutdown()
     elsewhere.shutdown()
+    elsewhere.server_close()
 
 # ---------------------------------------------------------------------------------------------------------------------------------
 # When to stop: three failures in a row, a 503, the time cap, and a cooldown after a timeout
 # ---------------------------------------------------------------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as out:
     names4 = ["get_t1_slow", "get_t2_slow", "get_t3_slow", "get_t4_slow"]
-    httpd, state = make_server([tool(n) for n in names4], behave={n: slow(SLOW) for n in names4})
+    httpd, state = make_server([tool(n) for n in names4], behave={n: held for n in names4})
     proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT)])
     check("three failures: exit", proc.returncode, 3)
     check("three failures: the fourth tool is not called", [c[0] for c in state["calls"]], names4[:3])
@@ -543,21 +583,26 @@ with tempfile.TemporaryDirectory() as out:
     httpd.shutdown()
 
 with tempfile.TemporaryDirectory() as out:
-    httpd, state = make_server([tool("get_a_slow"), tool("get_b_ok")], behave={"get_a_slow": slow(SLOW)})
-    proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT), "--max-minutes", "0.005"])
+    # The cap is checked before each call, from when the run starts. The first call starts milliseconds in, so the cap (0.6 s) leaves it
+    # room even on a busy runner. The next call is checked at least TIMEOUT after the start, since the held call ends only at its
+    # deadline, so the cap has passed by then when it is under TIMEOUT: milliseconds < 0.6 s < TIMEOUT.
+    httpd, state = make_server([tool("get_a_slow"), tool("get_b_ok")], behave={"get_a_slow": held})
+    proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT), "--max-minutes", "0.01"])
     check("time cap: exit", proc.returncode, 3)
     check("time cap: the next tool is not called", [c[0] for c in state["calls"]], ["get_a_slow"])
     check("time cap: says why", "--max-minutes" in (document(out)["aborted"] or ""), True)
     httpd.shutdown()
 
 with tempfile.TemporaryDirectory() as out:
-    httpd, state = make_server([tool("get_a_slow")], behave={"get_a_slow": slow(SLOW)})
-    proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT), "--cooldown", "3"])
+    httpd, state = make_server([tool("get_a_slow")], behave={"get_a_slow": held})
+    proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT), "--cooldown", str(COOLDOWN)])
     data = document(out)
     from datetime import datetime
     elapsed = (datetime.fromisoformat(data["finished_utc"]) - datetime.fromisoformat(data["started_utc"])).total_seconds()
-    # the timeout alone is 2 s, so only the cooldown can take the run past 4.5 s
-    check("cooldown: the run waited after the timeout", elapsed >= TIMEOUT + 3 - 0.5, True)
+    timings["cooldown_run_s"] = elapsed
+    # the timeout and the cooldown are both waited in full, and the rest of the run takes milliseconds, so a run that skipped the
+    # cooldown ends most of a cooldown under this (100 ms is left for the clocks)
+    check("cooldown: the run waited after the timeout", elapsed >= TIMEOUT + COOLDOWN - 0.1, True)
     httpd.shutdown()
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -740,6 +785,9 @@ with tempfile.TemporaryDirectory() as out:
     check("no session, 404: recorded as an HTTP answer", {c["outcome"] for c in document(out)["calls"]}, {"http_404"})
     httpd.shutdown()
 
+print("time-mcp-reads-test: deadline %g s, timeouts at %s ms (allowed %g to %g), slowest answered call %s ms, cooldown run %s s "
+      "(at least %g)" % (TIMEOUT, timings.get("timeouts_ms"), TIMEOUT * 1000 * 0.9, TIMEOUT * 1000 * 1.75, timings.get("slowest_answered_ms"),
+                         round(timings["cooldown_run_s"], 3) if "cooldown_run_s" in timings else None, TIMEOUT + COOLDOWN - 0.1))
 if failures:
     print("\n".join(failures))
     sys.exit(1)
