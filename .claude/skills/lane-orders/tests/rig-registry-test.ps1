@@ -242,7 +242,7 @@ try {
             Assert-That (Test-Path -LiteralPath (Join-Path $freshOrphan 'data\PG_VERSION')) 'the fresh folder (files under 2 hours old) is kept'
             Assert-That (Test-Path -LiteralPath (Join-Path $outsideOrphan 'data\PG_VERSION')) 'the folder outside the allowed roots is not touched'
             Assert-That ($out -match 'REFUSED\s+.*outside') 'the sweep reports the outside folder as refused'
-            Assert-That ($out -match 'Summary: .*refused 1, .*orphaned 1, malformed 1\.') 'the summary says orphaned 1, refused 1, malformed 1'
+            Assert-That ($out -match 'Summary: .*refused 1, .*orphaned 1, shells 0, malformed 1\.') 'the summary says orphaned 1, shells 0, refused 1, malformed 1'
             Assert-That (@(Get-StrayFiles | Where-Object { $_.Name -ne 'outside' }).Count -eq 0) 'no temp file left'
             $env:RIG_ORPHAN_SCAN_ROOTS = $scanRoot
         }
@@ -267,6 +267,120 @@ try {
         Assert-That ($code -eq 0) "rig-sweep exits 0 (got $code)"
         Assert-That (-not (Test-Path -LiteralPath $pidOrphan)) 'the orphan whose postmaster.pid names a non-postgres process is deleted'
         Assert-That ($out -notmatch 'postmaster\.pid names live postgres') 'the sweep does not report a pid-file keep for it'
+
+        # Remove-RigFolder (#10395): data and pgsql go, and the folder goes too when only log, output and stamp files
+        # are left. Any other file keeps the folder with that file.
+        Write-Host 'Remove-RigFolder deletes the whole folder when only log and output files are left beside data and pgsql'
+        function New-FakeShell {
+            param([string]$Parent, [string[]]$Files = @(), [switch]$Pgsql, [switch]$Data, [switch]$Young)
+            $folder = Join-Path $Parent ('shell-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $folder | Out-Null
+            if ($Pgsql) {
+                New-Item -ItemType Directory -Path (Join-Path $folder 'pgsql\bin') | Out-Null
+                Set-Content -LiteralPath (Join-Path $folder 'pgsql\bin\postgres.exe') -Value 'x'
+            }
+            if ($Data) {
+                New-Item -ItemType Directory -Path (Join-Path $folder 'data\base') | Out-Null
+                Set-Content -LiteralPath (Join-Path $folder 'data\PG_VERSION') -Value '16'
+            }
+            foreach ($f in $Files) { Set-Content -LiteralPath (Join-Path $folder $f) -Value 'x' }
+            if (-not $Young) {
+                $when = [DateTime]::UtcNow.AddHours(-3)
+                foreach ($i in @(Get-ChildItem -LiteralPath $folder -Recurse -Force)) { $i.LastWriteTimeUtc = $when }
+                (Get-Item -LiteralPath $folder).LastWriteTimeUtc = $when
+            }
+            return $folder
+        }
+        $logsFolder = New-FakeShell -Parent $scanRoot -Pgsql -Data -Files 'pg.log', 'restart.log'
+        $del = Remove-RigFolder -DataDir (Join-Path $logsFolder 'data')
+        Assert-That ($del.Deleted -and -not $del.Failed -and -not (Test-Path -LiteralPath $logsFolder)) 'data, pgsql, pg.log and restart.log: the whole folder is deleted'
+        Assert-That ($del.Note -notmatch 'holds other files') 'it is reported as a whole-folder delete'
+        $notesFolder = New-FakeShell -Parent $scanRoot -Pgsql -Data -Files 'pg.log', 'notes.txt'
+        $del = Remove-RigFolder -DataDir (Join-Path $notesFolder 'data')
+        Assert-That ($del.Deleted -and -not $del.Failed) 'with notes.txt beside them, data and pgsql are deleted'
+        Assert-That ((Test-Path -LiteralPath (Join-Path $notesFolder 'notes.txt')) -and -not (Test-Path -LiteralPath (Join-Path $notesFolder 'data')) -and -not (Test-Path -LiteralPath (Join-Path $notesFolder 'pgsql'))) 'the folder is kept with notes.txt, data and pgsql gone'
+        Remove-Item -LiteralPath $notesFolder -Recurse -Force
+
+        # Shells (#10395): Find-RigShellFolders and the sweep's shell pass. Fake folders only, inside this test's scan root.
+        Write-Host 'Find-RigShellFolders finds shells and keeps every folder that holds anything else'
+        $shellRoot = (New-Item -ItemType Directory -Path (Join-Path $scanRoot 'shells')).FullName
+        $script:RigOrphanScanRoots = @($shellRoot + '\')
+        $env:RIG_ORPHAN_SCAN_ROOTS = $shellRoot
+        $shellPgsql = New-FakeShell -Parent $shellRoot -Pgsql -Files 'pg.log'
+        $shellStamp = New-FakeShell -Parent $shellRoot -Files 'pg-runtime.stamp', 'pg.log'
+        $shellDeep = New-FakeShell -Parent (New-Item -ItemType Directory -Path (Join-Path $shellRoot 'level1')).FullName -Pgsql -Files 'pg.log', 'pgctl.out'
+        $keepNotes = New-FakeShell -Parent $shellRoot -Files 'pg.log', 'notes.txt'
+        $keepNoAnchor = New-FakeShell -Parent $shellRoot -Files 'a.log', 'b.out', 'c.stamp'
+        $keepYoung = New-FakeShell -Parent $shellRoot -Pgsql -Files 'pg.log' -Young
+        $keepPgsqlNotes = New-FakeShell -Parent $shellRoot -Pgsql -Files 'pg.log', 'notes.txt'
+        $keepSubfolder = New-FakeShell -Parent $shellRoot -Pgsql -Files 'pg.log'
+        New-Item -ItemType Directory -Path (Join-Path $keepSubfolder 'extra') | Out-Null
+        $keepData = New-FakeShell -Parent $shellRoot -Pgsql -Data -Files 'pg.log'
+        $keepRegistered = New-FakeShell -Parent $shellRoot -Pgsql -Files 'pg.log'
+        $keepRunning = New-FakeShell -Parent $shellRoot -Pgsql -Files 'pg.log'
+        $junctionTarget = New-Item -ItemType Directory -Path (Join-Path $scratch 'junction-target')
+        Set-Content -LiteralPath (Join-Path $junctionTarget 'precious.txt') -Value 'x'
+        $keepJunction = New-FakeShell -Parent $shellRoot -Files 'pg.log'
+        New-Item -ItemType Junction -Path (Join-Path $keepJunction 'pgsql') -Target $junctionTarget.FullName | Out-Null
+        $regLine = ((Join-Path $keepRegistered 'data'), '999999', '55437', '2026-12-03T19:00:00Z', 'agent') -join "`t"
+        Set-TestRegistry @($regLine)
+        $fakePostmaster = [pscustomobject]@{ ProcessId = 1; DataDir = ConvertTo-RigPath (Join-Path $keepRunning 'data'); CommandLine = ''; Children = 0 }
+        $found = @()
+        if (Get-Command Find-RigShellFolders -ErrorAction SilentlyContinue) {
+            $found = @(Find-RigShellFolders -Postmasters @($fakePostmaster) 3>$null | ForEach-Object { $_.Folder })
+        }
+        else { Assert-That $false 'Find-RigShellFolders exists in these scripts' }
+        Assert-That ($found -contains $shellPgsql) 'pgsql plus pg.log, old: a shell'
+        Assert-That ($found -contains $shellStamp) 'pg-runtime.stamp plus pg.log, old: a shell'
+        Assert-That ($found -contains $shellDeep) 'a shell two levels under the scan root is found'
+        Assert-That ($found -notcontains $keepNotes) 'pg.log plus notes.txt is not a shell'
+        Assert-That ($found -notcontains $keepNoAnchor) 'only log files with no pg.log and no pgsql is not a shell'
+        Assert-That ($found -notcontains $keepYoung) 'a shell with a file newer than 2 hours is not taken'
+        Assert-That ($found -notcontains $keepPgsqlNotes) 'a shell plus one other file is not taken'
+        Assert-That ($found -notcontains $keepSubfolder) 'a shell plus another subfolder is not taken'
+        Assert-That ($found -notcontains $keepData) 'a folder with a data subfolder is not a shell'
+        Assert-That ($found -notcontains $keepRegistered) 'a shell a registry line names is not taken'
+        Assert-That ($found -notcontains $keepRunning) 'a shell a running postmaster uses is not taken'
+        Assert-That ($found -notcontains $keepJunction) 'a shell whose pgsql is a junction is not taken'
+
+        # A process running from a copy of an executable under pgsql keeps the shell (a locked binary is what a failed
+        # earlier delete of pgsql leaves behind). ping.exe copies run standalone, unlike a copied pwsh.exe.
+        Write-Host 'rig-sweep.ps1 deletes the shells, keeps the rest, and keeps a shell with a process running from its pgsql'
+        $pingSource = Join-Path ([Environment]::SystemDirectory) 'ping.exe'
+        $pingCopy = Join-Path $keepRunning 'pgsql\bin\ping.exe'
+        $pingProc = $null
+        try {
+            Copy-Item -LiteralPath $pingSource -Destination $pingCopy
+            $pingProc = Start-Process -FilePath $pingCopy -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
+        }
+        catch { Write-Host "SKIP  the running-process case: the copy would not start ($($_.Exception.Message))" }
+        try {
+            if ($pingProc) { Assert-That (Test-RigPgsqlInUse -Folder $keepRunning) 'Test-RigPgsqlInUse sees the process running from the copy' }
+            else { Remove-Item -LiteralPath $keepRunning -Recurse -Force }
+            # The sweep below has no registry line for these two (a line would sweep the folder through the registry path).
+            Remove-Item -LiteralPath $keepRegistered -Recurse -Force
+            Set-TestRegistry @($nulLine)
+            $out = & $pwshPath -NoProfile -File (Join-Path $ScriptsDir 'rig-sweep.ps1') 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Assert-That ($code -eq 0) "rig-sweep exits 0 (got $code)"
+            Assert-That (-not (Test-Path -LiteralPath $shellPgsql)) 'the pgsql plus pg.log shell is deleted'
+            Assert-That (-not (Test-Path -LiteralPath $shellStamp)) 'the stamp plus pg.log shell is deleted'
+            Assert-That (-not (Test-Path -LiteralPath $shellDeep)) 'the shell two levels down is deleted'
+            foreach ($k in @($keepNotes, $keepNoAnchor, $keepYoung, $keepPgsqlNotes, $keepSubfolder, $keepData, $keepJunction)) {
+                Assert-That (Test-Path -LiteralPath $k) "the folder $(Split-Path -Leaf $k) is kept"
+            }
+            Assert-That (Test-Path -LiteralPath (Join-Path $junctionTarget 'precious.txt')) 'the junction target is untouched'
+            if ($pingProc) {
+                Assert-That (Test-Path -LiteralPath $pingCopy) 'the shell with a process running from its pgsql is kept'
+                Assert-That ($out -match 'keep\s+.*executable under pgsql') 'the sweep says why it kept it'
+            }
+            Assert-That ($out -match 'Summary: .*orphaned 0, shells 3, malformed 1\.') 'the summary says shells 3'
+        }
+        finally {
+            if ($pingProc) { Stop-Process -Id $pingProc.Id -Force -ErrorAction SilentlyContinue }
+        }
+        $script:RigOrphanScanRoots = @($scanRoot + '\')
+        $env:RIG_ORPHAN_SCAN_ROOTS = $scanRoot
 
         # The sweep counts a folder that vanished between the scan and the lock as already gone, and relies on
         # Remove-RigFolder reporting neither Deleted nor Failed for it.

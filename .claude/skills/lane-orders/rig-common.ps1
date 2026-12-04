@@ -25,6 +25,16 @@ $script:RigAllowedRoots = @(
 # Top-level entries a rig folder holds. A folder with anything else in it keeps those files: only data and pgsql go.
 $script:RigFolderEntries = @('pgsql', 'data', 'pg.log')
 
+# File kinds a rig folder collects beside pgsql and data (server log, restart log, hand-run output, runtime stamp). A
+# folder whose only other entries are files of these kinds goes whole once data and pgsql go (#10395).
+$script:RigShellFilePatterns = @('*.log', '*.out', '*.stamp')
+
+function Test-RigShellFileName {
+    param([Parameter(Mandatory)][string]$Name)
+    foreach ($pattern in $script:RigShellFilePatterns) { if ($Name -like $pattern) { return $true } }
+    return $false
+}
+
 function ConvertTo-RigPath {
     param([Parameter(Mandatory)][string]$Path)
     $full = [System.IO.Path]::GetFullPath($Path.Replace('/', '\'))
@@ -344,7 +354,8 @@ function Stop-RigCluster {
     return $result
 }
 
-# Deletes the rig folder of DataDir: the whole folder when it holds only rig entries, otherwise data and pgsql only.
+# Deletes the rig folder of DataDir: the whole folder when it holds only rig entries and log, output or stamp files,
+# otherwise data and pgsql only.
 # The caller has checked Get-RigPathRefusal and that no postmaster runs. Never throws: a failed delete comes back
 # with Failed set and the reason in Note (#10388).
 function Remove-RigFolder {
@@ -354,6 +365,10 @@ function Remove-RigFolder {
     $r = [pscustomobject]@{ Deleted = $false; Failed = $false; Note = '' }
     if (Test-Path -LiteralPath $rigFolder) {
         $extra = @(Get-ChildItem -LiteralPath $rigFolder -Force | Where-Object { $script:RigFolderEntries -notcontains $_.Name })
+        # Everything beside data and pgsql is a log, output or stamp file: nothing else would be lost, so the folder goes
+        # whole instead of staying as a shell of log files (#10395).
+        $onlyShellFiles = $extra.Count -gt 0 -and @($extra | Where-Object { $_.PSIsContainer -or -not (Test-RigShellFileName $_.Name) }).Count -eq 0
+        if ($onlyShellFiles) { $extra = @() }
         $targets = if ($extra.Count -eq 0) { @($rigFolder) } else { @($data, (Join-Path $rigFolder 'pgsql')) | Where-Object { Test-Path -LiteralPath $_ } }
         if ($extra.Count -gt 0) { $r.Note += "rig folder holds other files ($(($extra.Name | Select-Object -First 3) -join ', ')); removed data and pgsql only; " }
         foreach ($t in $targets) {
@@ -403,6 +418,79 @@ function Find-RigOrphanFolders {
                 Where-Object { $_.LastWriteTimeUtc -gt $cutoff } | Select-Object -First 1
             if ($young) { continue }
         }
+        [pscustomobject]@{ DataDir = $data; Folder = $folder; Refusal = $refusal }
+    }
+}
+
+# True when Folder is a shell of a rig folder (#10395): no data entry, only a pgsql subfolder and files matching
+# RigShellFilePatterns, and at least one pg.log or a pgsql folder, so an unrelated folder of log files is never one.
+# With Cutoff, also false when any file under it (pgsql included) is newer than that time.
+function Test-RigShellFolder {
+    param([Parameter(Mandatory)][string]$Folder, [Nullable[DateTime]]$Cutoff = $null)
+    $entries = @(Get-ChildItem -LiteralPath $Folder -Force -ErrorAction SilentlyContinue)
+    $anchor = $false
+    foreach ($e in $entries) {
+        if ($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $false }
+        if ($e.PSIsContainer) {
+            if ($e.Name -ne 'pgsql') { return $false }
+            $anchor = $true
+        }
+        elseif (-not (Test-RigShellFileName $e.Name)) { return $false }
+        elseif ($e.Name -eq 'pg.log') { $anchor = $true }
+    }
+    if (-not $anchor) { return $false }
+    if ($null -ne $Cutoff) {
+        $young = Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTimeUtc -gt $Cutoff } | Select-Object -First 1
+        if ($young) { return $false }
+    }
+    return $true
+}
+
+# True when a running process has its executable under <Folder>\pgsql (postgres, pg_ctl, psql, initdb or any other),
+# or when a process named like one of those four has a Path that cannot be read: it might be this folder's, so the
+# answer fails safe. A locked binary is what a failed earlier delete of pgsql leaves behind (#10395).
+function Test-RigPgsqlInUse {
+    param([Parameter(Mandatory)][string]$Folder)
+    $pgsql = Join-Path (ConvertTo-RigPath $Folder) 'pgsql'
+    if (-not (Test-Path -LiteralPath $pgsql)) { return $false }
+    $prefix = $pgsql + '\'
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        $path = $null
+        try { $path = $p.Path } catch { $path = $null }
+        if ($path) {
+            if ($path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        elseif (@('postgres', 'pg_ctl', 'psql', 'initdb') -contains $p.ProcessName) { return $true }
+    }
+    return $false
+}
+
+# Shells of rig folders that cleanup left behind (#10395): a folder one or two levels under a scan root that
+# Test-RigShellFolder accepts, that no readable registry line names and that no running postmaster in $Postmasters uses
+# (a data directory at or under it). A shell with a path refusal comes back with Refusal set. The rest must have no file
+# newer than MinAgeHours. DataDir is the folder's data path, for Get-RigPathRefusal and Remove-RigFolder.
+function Find-RigShellFolders {
+    param([object[]]$Postmasters = @(), [int]$MinAgeHours = 2)
+    $registered = @(Read-RigRegistry 3>$null | ForEach-Object { ConvertTo-RigPath $_.DataDir })
+    $running = @($Postmasters | Where-Object { $_.DataDir } | ForEach-Object { $_.DataDir })
+    $cutoff = [DateTime]::UtcNow.AddHours(-$MinAgeHours)
+    $candidates = foreach ($root in $script:RigOrphanScanRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($d1 in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+            if (Test-RigShellFolder -Folder $d1.FullName) { $d1.FullName; continue }
+            if ($d1.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+            foreach ($d2 in @(Get-ChildItem -LiteralPath $d1.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                if (Test-RigShellFolder -Folder $d2.FullName) { $d2.FullName }
+            }
+        }
+    }
+    foreach ($folder in @($candidates)) {
+        $data = ConvertTo-RigPath (Join-Path $folder 'data')
+        $prefix = (ConvertTo-RigPath $folder) + '\'
+        if (@(($registered + $running) | Where-Object { $_.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { continue }
+        $refusal = Get-RigPathRefusal $data
+        if (-not $refusal -and -not (Test-RigShellFolder -Folder $folder -Cutoff $cutoff)) { continue }
         [pscustomobject]@{ DataDir = $data; Folder = $folder; Refusal = $refusal }
     }
 }
