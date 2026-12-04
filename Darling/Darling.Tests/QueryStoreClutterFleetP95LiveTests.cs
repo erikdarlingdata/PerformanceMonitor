@@ -302,10 +302,12 @@ FROM
         var ct = TestContext.Current.CancellationToken;
         await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
         await SeedAsync(store, ct);
-        const int uncovered = -10419001;
-        await QueryStoreClutterRollupLiveTests.SeedServerAsync(store, uncovered, E.AddDays(-6), 6, 24, 8, false, ct, oddRows: true);
         var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, DayRetention, ct, TickNow, RawRetention);
         Assert.True(tick.HoursBuilt > 0, "the tick built no hour");
+
+        /* A server added after the tick: it has raw rows in the window and no built day or hour, so only raw serves it. */
+        const int uncovered = -10419001;
+        await QueryStoreClutterRollupLiveTests.SeedServerAsync(store, uncovered, E.AddDays(-6), 6, 24, 8, false, ct, oddRows: true);
 
         var servers = new[] { A, B, uncovered };
         var w = Windows[1];
