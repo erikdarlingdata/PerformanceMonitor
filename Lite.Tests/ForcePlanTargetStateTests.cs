@@ -540,8 +540,8 @@ public sealed class ForcePlanTargetStateTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(
             darlingSql.ReplaceLineEndings("\n"),
             lite.Replace("JOIN v_query_store_stats AS qs", "JOIN query_store_stats AS qs", StringComparison.Ordinal)
-                .Replace("JOIN v_plan_correction AS p", "JOIN plan_correction AS p", StringComparison.Ordinal)
-                .Replace("FROM v_plan_correction AS e", "FROM plan_correction AS e", StringComparison.Ordinal)
+                /* #10413: the expansion CTE names the view in five places and the enablement reads in two, all of them view names. */
+                .Replace("v_plan_correction", "plan_correction", StringComparison.Ordinal)
                 .ReplaceLineEndings("\n"));
 
         /* The VALUES rows: Postgres needs the casts, DuckDB does not; the ordinals are the same. */
@@ -554,9 +554,9 @@ public sealed class ForcePlanTargetStateTests : IClassFixture<SharedDuckDbFixtur
         Assert.Contains("}::bigint)\"", darling, StringComparison.Ordinal);
         Assert.Contains("VALUES ($3, $4, $5), ($6, $7, $8)", ForcePlanTargetStateReader.BuildSql(2), StringComparison.Ordinal);
 
-        /* All the scans (plan, recommendation, and the enablement probe and its fallback pass, #8570) are bounded by the bound $2, never now(). */
+        /* All the scans (plan, the three branches of the recommendation expansion #10413, and the enablement probe and its fallback pass, #8570) are bounded by the bound $2, never now(). */
         Assert.DoesNotContain("now()", lite, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(4, System.Text.RegularExpressions.Regex.Matches(lite, @"collection_time > \$2").Count);
+        Assert.Equal(7, System.Text.RegularExpressions.Regex.Matches(lite, @"collection_time > \$2").Count);
     }
 
     /* ------------------------------------------------------------------ 6. the DuckDB round trip */

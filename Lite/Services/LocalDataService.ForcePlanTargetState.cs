@@ -13,6 +13,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Analysis;
 
 namespace PerformanceMonitorLite.Services;
@@ -56,7 +57,7 @@ public static class ForcePlanTargetStateReader
     /// The statement's fixed head; <see cref="BuildSql"/> splices the <c>VALUES</c> rows in. $1 server_id,
     /// $2 lookback start (naive UTC); $3.. the targets, three per row.
     /// </summary>
-    public const string SqlTemplate = @"
+    public static readonly string SqlTemplate = @"
 WITH targets(database_name, query_id, plan_id) AS (
     VALUES {0}
 ),
@@ -99,6 +100,7 @@ other_forced AS (
     WHERE pl.rn = 1
     AND   pl.forced = 1
 ),
+" + PlanCorrectionExpansion.Cte("pc_expanded", "v_plan_correction", "$1", "$2") + @",
 apc_latest AS (
     SELECT
         p.database_name,
@@ -114,7 +116,7 @@ apc_latest AS (
         p.collection_time,
         ROW_NUMBER() OVER (PARTITION BY p.database_name, p.query_id ORDER BY p.collection_time DESC, p.score DESC) AS rn
     FROM target_queries AS tq
-    JOIN v_plan_correction AS p
+    JOIN pc_expanded AS p
       ON  p.server_id = $1
       AND p.database_name = tq.database_name
       AND p.query_id = tq.query_id
@@ -245,6 +247,17 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
 
     /// <summary>The two archived tables the statement reads, both over the same lookback on <c>collection_time</c>.</summary>
     internal static readonly string[] ArchivedTables = ["query_store_stats", "plan_correction"];
+
+    /// <summary>The windows a caller plans its archive reads over (#7256), one per <see cref="ArchivedTables"/> entry. The statement
+    /// reads <c>plan_correction</c> through <see cref="PlanCorrectionExpansion"/> (#10413), which looks a heartbeat's full ship up at
+    /// most <see cref="PlanCorrectionExpansion.CarryReach"/> before the lookback start, so that table's window starts that much
+    /// earlier. An archive that holds the full ship then keeps the read on the view, and the recommendation does not look gone.</summary>
+    internal static PerformanceMonitorLite.Database.ArchiveWindow[] ArchiveWindows(DateTime nowUtc)
+    {
+        var start = nowUtc - ForcePlanTargetState.Lookback;
+        return [.. ArchivedTables.Select(table => new PerformanceMonitorLite.Database.ArchiveWindow(
+            table, "collection_time", table == "plan_correction" ? PlanCorrectionExpansion.WidenedWindowStart(start) : start))];
+    }
 
     /// <summary>The same read for a caller that planned its archive reads first (#7256), with the read lock held: each table
     /// whose archive holds nothing in the lookback is read as the hot table.</summary>

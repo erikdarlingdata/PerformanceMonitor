@@ -1558,8 +1558,7 @@ AND   collection_time <= $2" : "");
         {
             /* #7256: a table whose archive holds nothing in the lookback is read as its hot table. */
             var nowUtc = DateTime.UtcNow;
-            var plan = await duckDb.PlanArchiveReadAsync(cancellationToken,
-                [.. ForcePlanTargetStateReader.ArchivedTables.Select(t => new ArchiveWindow(t, "collection_time", nowUtc - ForcePlanTargetState.Lookback))]);
+            var plan = await duckDb.PlanArchiveReadAsync(cancellationToken, ForcePlanTargetStateReader.ArchiveWindows(nowUtc));
             using var readLock = duckDb.AcquireReadLock(cancellationToken);
             using var connection = duckDb.CreateConnection();
             await connection.OpenAsync(cancellationToken);

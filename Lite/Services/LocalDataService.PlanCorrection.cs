@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -43,7 +44,10 @@ public partial class LocalDataService
         /* $4 is the row cap, so the optional database list starts at $5. */
         var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
 
-        command.CommandText = @"
+        /* #10413: an unchanged recommendation set is stored as one heartbeat row per database, so the grid reads the expansion, which
+           rebuilds the rows an every-run full ship would have stored. It reads the view outright, so the full ship a heartbeat
+           continues is found in the archive too. */
+        command.CommandText = "WITH " + PlanCorrectionExpansion.Cte("pc_expanded", "v_plan_correction", "$1", "$2", "$3") + @"
 SELECT
     collection_time,
     query_text,
@@ -72,7 +76,7 @@ SELECT
     revert_action_initiated_by,
     revert_action_initiated_time,
     implementation_script
-FROM v_plan_correction
+FROM pc_expanded
 WHERE server_id = $1
 AND   collection_time > $2
 AND   collection_time <= $3
@@ -143,7 +147,10 @@ LIMIT $4";
         /* #7216: the newest-snapshot lookup has no lower time bound, so through the v_ view it reads every archived row of
            plan_correction. The hot table holds the newest snapshot of any server still being collected; the view is read only when
            the hot table has no row to answer with: a server with no hot row at all (collection stopped and archival moved every row
-           out), which still shows the last values it had, or an asOfUtc older than every hot row, whose snapshot is in the archive. */
+           out), which still shows the last values it had, or an asOfUtc older than every hot row, whose snapshot is in the archive.
+           #10413: this read stays on the raw relation. It shows only the five enablement columns, and a heartbeat row carries its own
+           run's five, so the newest capture answers the same whether the run shipped in full or as a heartbeat, and it never needs
+           the full ship a heartbeat continues (which may be archived while the heartbeat is hot). */
         var planCorrectionRelation = await HotTableHasServerAsync(connection, "plan_correction", serverId, asOfUtc) ? "plan_correction" : "v_plan_correction";
         /* asOfUtc, when given, is $2 and bounds the newest-capture anchor, so a read as of a past instant never shows a capture
            taken after it; the optional database list follows it. */
