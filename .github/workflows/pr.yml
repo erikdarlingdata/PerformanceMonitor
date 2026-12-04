@@ -91,6 +91,7 @@ jobs:
       areas: ${{ steps.plan.outputs.areas }}
       darling_scope: ${{ steps.plan.outputs.darling_scope }}
       class_lists: ${{ steps.plan.outputs.class_lists }}
+      script_tests: ${{ steps.plan.outputs.script_tests }}
       build: ${{ steps.plan.outputs.build }}
       pg_old_targets: ${{ steps.plan.outputs.pg_old_targets }}
       pinned: ${{ steps.pinned.outputs.pinned }}
@@ -154,8 +155,12 @@ jobs:
 
       # #7734: the selected class lists go to the test legs as files, not as environment variables (a Windows variable holds
       # 32,767 characters, which stopped a selection at about 980 Darling classes). Written by the plan step; three days of retention.
+      # The folder also holds script-tests.txt, which a plan of every area has (no class list), so it goes up on script_tests too.
+      # script_tests is true for a changed file under .github/scripts/ or .github/workflows/ and for a dev push or the hourly run
+      # that plans every area, not for a pull request that plans every area for a product file: the tests take about 150 s on
+      # leg 1, which the leg packer does not count (#10424).
       - name: Upload the class lists
-        if: steps.plan.outputs.class_lists == 'true'
+        if: steps.plan.outputs.class_lists == 'true' || steps.plan.outputs.script_tests == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: ci-class-lists
@@ -255,9 +260,9 @@ jobs:
       # locked mode, when this step answers true: a restore input changed (a csproj, props, targets or solution file,
       # global.json, nuget.config or any packages.lock.json) or a file of the harness itself, or the run is one the exporter
       # rule above treats as untrusted or whole-tree. The rule is ci-select.py's harness_restore, which reads the same
-      # build-input names and suffixes as the slow-class skip, and ci-plan-test.py holds its rows. CI runs those rows only
-      # on a "CI scripts only" plan (script_tests, #7743): a change to the rule that also touches a file outside
-      # .github/scripts/ plans every area, which runs no Python check, so such a change needs the rows run by hand.
+      # build-input names and suffixes as the slow-class skip, and ci-plan-test.py holds its rows. CI runs those rows on every
+      # plan with a changed file under .github/scripts/ or .github/workflows/ (script_tests, #7743, #10424), with or without other
+      # files, and on a dev push or the hourly run that plans every area.
       - name: Decide whether the build job restores the WPF smoke harness
         id: harness_restore
         if: steps.skip.outputs.skip != 'true'
@@ -783,7 +788,7 @@ jobs:
       # out. The legs already run every Darling class (and for a Lite-only change the Guard and Lite-reads classes), with
       # the store. The step has its own timeout, so a hang still reaches the upload steps below.
       - name: Fetch the class lists
-        if: needs.plan.outputs.class_lists == 'true'
+        if: needs.plan.outputs.class_lists == 'true' || needs.plan.outputs.script_tests == 'true'
         uses: actions/download-artifact@v8
         with:
           name: ci-class-lists
@@ -797,6 +802,7 @@ jobs:
           LEG_COUNT: ${{ needs.plan.outputs.legs }}
           AREAS: ${{ needs.plan.outputs.areas }}
           CLASS_LISTS: ${{ needs.plan.outputs.class_lists }}
+          SCRIPT_TESTS: ${{ needs.plan.outputs.script_tests }}
           QUARANTINE: ${{ needs.plan.outputs.quarantine }}
         run: |
           $listArgs = @{}
@@ -805,6 +811,7 @@ jobs:
             if (Test-Path -LiteralPath ci-class-lists/darling-classes.txt) { $listArgs.OnlyDarlingClassesFile = 'ci-class-lists/darling-classes.txt' }
             if (Test-Path -LiteralPath ci-class-lists/lite-classes.txt) { $listArgs.OnlyLiteClassesFile = 'ci-class-lists/lite-classes.txt' }
           }
+          if ($env:SCRIPT_TESTS -eq 'true') { $listArgs.ScriptTestsFile = 'ci-class-lists/script-tests.txt' }
           ./.github/scripts/run-ci-leg.ps1 -Leg $env:LEG -LegCount $env:LEG_COUNT -Areas $env:AREAS @listArgs -NoTreeGuards
 
       - name: Stop PostgreSQL
