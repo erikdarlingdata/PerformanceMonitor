@@ -114,7 +114,7 @@ def load_collections(dirs):
     return result
 
 
-_SERIAL_DEF = re.compile(r"\[\s*CollectionDefinition\(\s*([^,)]+?)\s*,\s*DisableParallelization\s*=\s*true\b")
+_SERIAL_DEF = re.compile(r"\[\s*(?:Xunit\.)?CollectionDefinition\(\s*([^,)]+?)\s*,\s*DisableParallelization\s*=\s*true\b")
 
 
 def linked_texts():
@@ -131,9 +131,10 @@ def linked_texts():
 
 
 def serial_collection_names(tests_dir):
-    """Names of the collections declared `[CollectionDefinition(name, DisableParallelization = true)]` under
-    tests_dir, plus the declarations it could not resolve to a name. `name` is a string literal or a
-    `Holder.Member` constant, found as `const string Member = "..."` in a class Holder."""
+    """Names of the collections declared `[CollectionDefinition(name, DisableParallelization = true)]` (or
+    `[Xunit.CollectionDefinition(...)]`) under tests_dir, plus the declarations it could not resolve to a name.
+    `name` is a string literal, a `Holder.Member` constant, found as `const string Member = "..."` in a class
+    Holder, or a bare `Member` constant, found as `const string Member = "..."` in the class the attribute sits on."""
     texts = []
     for p in sorted(glob.glob(os.path.join(tests_dir, "**", "*.cs"), recursive=True)) if os.path.isdir(tests_dir) else []:
         try:
@@ -152,6 +153,11 @@ def serial_collection_names(tests_dir):
                 continue
             holder, _, member = expr.rpartition(".")
             found = None
+            if not holder:
+                # A bare `Name`: the constant of the class the attribute sits on, declared just below it.
+                mm = re.search(r"const\s+string\s+" + re.escape(member) + r'\s*=\s*"([^"]*)"', text[m.end():m.end() + 400])
+                if mm:
+                    found = mm.group(1)
             if holder:
                 pat = re.compile(r"\bclass\s+" + re.escape(holder.rpartition(".")[2]) + r"\b[\s\S]{0,400}?const\s+string\s+"
                                  + re.escape(member) + r'\s*=\s*"([^"]*)"')
@@ -589,9 +595,11 @@ def self_test():
                     '[CollectionDefinition("Par")]\npublic class C {}\n'
                     '[CollectionDefinition("Off", DisableParallelization = false)]\npublic class D {}\n'
                     'public static class Holder\n{\n    public const string Name = "from-const";\n}\n'
-                    '[CollectionDefinition(Missing.Name, DisableParallelization = true)]\npublic class E {}\n')
+                    '[CollectionDefinition(Missing.Name, DisableParallelization = true)]\npublic class E {}\n'
+                    '[Xunit.CollectionDefinition(Name, DisableParallelization = true)]\npublic class F\n{\n    public const string Name = "bare-const";\n}\n')
         cnames, unresolved = serial_collection_names(d)
-        ok(cnames == {"Lit", "from-const"} and unresolved == ["Missing.Name"], "serial collections: literal and constant resolved, parallel skipped, unknown reported")
+        ok(cnames == {"Lit", "from-const", "bare-const"} and unresolved == ["Missing.Name"],
+           "serial collections: literal, Holder.Member and bare constant resolved, Xunit-qualified attribute read, parallel skipped, unknown reported")
     # The real test sources: every DisableParallelization definition must resolve to a name, or the packer would
     # silently weigh that collection as parallel.
     if os.path.isdir(DEFAULT_TESTS_DIR):

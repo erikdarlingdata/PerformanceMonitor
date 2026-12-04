@@ -679,8 +679,11 @@ jobs:
     needs: [plan, build-darling, build-lite]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.legs != '0' }}
     runs-on: windows-latest
-    # The test step has 25 minutes; the rest is setup, the artifact fetch and the uploads.
-    timeout-minutes: 40
+    # The test step has 32 minutes (#10394): the 12 legs of a full run (a dev push) ran the step for 13.0 to 21.9 minutes
+    # on run 47231139726 and 12.5 to 21.6 on run 47236376945, up to 88% of the old 25. 21.9 is 68% of 32, under the 70%
+    # bar. The rest of the job (setup, the artifact fetch and the uploads) took 0.8 to 6.1 minutes on run 47236376945.
+    # 47 keeps the 15 minutes beside the step that the old 25 and 40 had, so a step timeout still reaches the uploads.
+    timeout-minutes: 47
     strategy:
       fail-fast: false
       matrix:
@@ -785,7 +788,7 @@ jobs:
           path: ci-class-lists
 
       - name: Run test leg ${{ matrix.leg }}
-        timeout-minutes: 25
+        timeout-minutes: 32
         shell: pwsh
         env:
           LEG: ${{ matrix.leg }}
