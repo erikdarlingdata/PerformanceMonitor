@@ -65,7 +65,10 @@ REFERENCE = re.compile(r"\b([A-Z][A-Za-z0-9_]{2,})\b(?=(?:\.([A-Z][A-Za-z0-9_]{2
 MAX_MEMBER_FILES = 5 # `Type.Member` of a partial type: the files that declare the member, when there are this few
 MAX_NAMED_PARTIALS = 12
 COLLECTION_ATTR = re.compile(r'\[\s*Collection\(\s*"([^"]+)"')
-LINE_COMMENT = re.compile(r"//[^\n]*")
+# A C# comment, matched in reading order so a `//` line holding `/*` is one line comment. String and char literals match first and
+# are kept, because a `"/*"` in a string would otherwise open a comment that swallows the rest of the file (#10401: that hid the
+# [Collection] of ViewerRecommendationsLivePostgresTests, 37000 characters later).
+COMMENT_OR_LITERAL = re.compile(r'@"(?:[^"]|"")*"|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'|/\*.*?\*/|//[^\n]*', re.S)
 # A xunit collection shares one fixture (the live-store tests share the store's schema setup). The fixture's set-up
 # runs once and a coverage run credits it to the one test that happened to start it, so most members never "visit"
 # the files it ran. A file that more than this share of a collection's classes visited was therefore run by the
@@ -539,11 +542,14 @@ def class_collections(text: str) -> dict[str, set[str]]:
     """{class: {xunit collection names}} for the classes declared in one source file: the [Collection("x")] attributes
     written between the previous member's end and the class declaration."""
     out: dict[str, set[str]] = {}
+    # A comment that says the class is NOT `[Collection("live-postgres")]` (the `/* #1776 own-store: ... */` marker, or a `//` or
+    # `///` line) is no membership (#10401). Comments are blanked over the whole file, keeping the offsets, before the window is cut:
+    # cut first, a 800 character window can start inside a block comment and keep its tail.
+    blanked = COMMENT_OR_LITERAL.sub(lambda c: c.group(0) if c.group(0)[0] in "@\"'" else re.sub(r"[^\n]", " ", c.group(0)), text)
     for m in CLASS_DECL.finditer(text):
-        window = text[max(0, m.start() - 800):m.start()]
+        window = blanked[max(0, m.start() - 800):m.start()]
         window = window[max(window.rfind("}"), window.rfind(";")) + 1:]
-        # A doc comment that says the class is NOT `[Collection("live-postgres")]` (an own-store class) is no membership (#10401).
-        out[m.group(1)] = set(COLLECTION_ATTR.findall(LINE_COMMENT.sub("", window)))
+        out[m.group(1)] = set(COLLECTION_ATTR.findall(window))
     return out
 
 

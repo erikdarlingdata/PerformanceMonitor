@@ -204,6 +204,20 @@ doc = '/// <summary>own-store: deliberately NOT <c>[Collection("live-postgres")]
 check("a collection named in a doc comment is not a membership", TM.class_collections(doc), {"OwnStoreLiveTests": set()})
 check("a collection attribute is", TM.class_collections('[Collection("live-postgres")] // the store\npublic class RealTests { }\n'),
       {"RealTests": {"live-postgres"}})
+# The own-store marker of about 350 test files is a block comment that names the collection it is not in (#10401).
+block = ('/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The tests mint their own scratch database;\n'
+         '   a shared one would race them. */\npublic sealed class BlockOwnStoreLiveTests { }\n')
+check("a collection named in a block comment is not a membership", TM.class_collections(block), {"BlockOwnStoreLiveTests": set()})
+# The 800 character window can start inside a long block comment, so the cut must come after the comment is blanked.
+long_block = '/* #1776 own-store: ' + "x" * 760 + ' NOT [Collection("live-postgres")] */\npublic sealed class LongBlockLiveTests { }\n'
+check("a block comment longer than the window is no membership", TM.class_collections(long_block), {"LongBlockLiveTests": set()})
+check("a block comment beside the attribute keeps the attribute",
+      TM.class_collections('/* the store */ [Collection("live-postgres")] /* shared */\npublic sealed class BesideLiveTests { }\n'),
+      {"BesideLiveTests": {"live-postgres"}})
+# A "/*" inside a string literal is no comment, so it must not hide the attribute of a class that follows it.
+in_string = ('static string Open = "/*";\n[Collection("live-postgres")]\npublic sealed class AfterStringLiveTests { }\n'
+             'static string Close = "*/";\n')
+check("a slash-star inside a string does not open a comment", TM.class_collections(in_string), {"AfterStringLiveTests": {"live-postgres"}})
 
 if failures:
     print("\n".join(failures))
