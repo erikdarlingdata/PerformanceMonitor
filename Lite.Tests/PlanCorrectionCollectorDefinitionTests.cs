@@ -198,9 +198,9 @@ public sealed class PlanCorrectionCollectorDefinitionTests
         Assert.Matches(@"\)\s+AS\s+PerformanceMonitorLite\s*OPTION\(RECOMPILE\);", text);
         Assert.Matches(@"ORDER\s+BY\s+r\.score\s+DESC,\s+r\.recommendation_name\s*OPTION\(RECOMPILE\);", text);
 
-        Assert.Equal(
-            2,
-            Regex.Matches(text, @"OPTION\(RECOMPILE\)").Count);
+        /* #10421: the Query Store key and staging statements carry their own hint now (CONTRIBUTING: a
+           statement added to a batch needs its own), so the body holds many more than these two and the
+           anchored matches above are the check. */
     }
 
     [Fact]
