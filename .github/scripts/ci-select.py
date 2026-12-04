@@ -963,8 +963,8 @@ def reads_classes(root: str = ROOT, suites: "tuple[str, ...]" = ("darling", "lit
     return out
 
 
-# #7734: a draft runs the test classes whose source names a changed product file, by path or by file name, so a pin that reads
-# the file as text (a path or file-name pin) fails on the draft's own run, not one round late when it is marked ready. A
+# #7734: the test classes whose source names a changed file, by path or by file name, so a pin that reads the file as text (a path
+# or file-name pin) is found. A draft ran them until #10387; ci-plan.py's quiet-file readers use them now. A
 # file name that more than NAME_COMMON_CLASSES test classes name (Program.cs and the like) is matched by path only: the
 # directory the file sits in and its name, both among the string literals of the class's file.
 NAME_COMMON_CLASSES = 100

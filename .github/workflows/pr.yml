@@ -1344,7 +1344,7 @@ jobs:
             want_repro=skipped; [ "${PLAN_RUN}" = "true" ] && [ "${PLAN_COMPACTION_REPRO}" = "true" ] && want_repro=success
             [ "${COMPACTION_REPRO_RESULT}" = "${want_repro}" ] || { state=failure; failed="${failed} compaction-repro (${COMPACTION_REPRO_RESULT})"; }
           fi
-          # #6656: a run that a newer push or ready-for-review replaced is cancelled, but cancelled() inside this job reports the
+          # #6656: a run that a newer push replaced is cancelled, but cancelled() inside this job reports the
           # job's own state, so the step cannot tell. Ask the API instead: when a newer run of this workflow exists for this pull
           # request, it sets CI result and this one posts no failure. A newer run is this pull request's when it comes from this
           # head repository (a fork's runs list no pull requests, so the repository is what tells two forks that both use
