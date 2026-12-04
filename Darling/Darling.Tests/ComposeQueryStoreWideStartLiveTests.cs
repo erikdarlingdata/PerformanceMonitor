@@ -33,7 +33,7 @@ public sealed class ComposeQueryStoreWideStartLiveTests
     private const int ServerId = -4689002;
     private const string ServerName = "qsiw-compose-start";
 
-    private static readonly DateTime S = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+    private static readonly DateTime S = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-6), DateTimeKind.Unspecified);
 
     private const string PanelJson =
         "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}";
