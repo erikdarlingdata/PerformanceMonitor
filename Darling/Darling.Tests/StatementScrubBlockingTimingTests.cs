@@ -139,20 +139,33 @@ public sealed class StatementScrubBlockingTimingTests
     /// normal class a run of a few quanta is descheduled by whatever else is runnable, so its wall time is a draw from the
     /// host's queue and not a rate: a 4 MB run is hit more often than a 1 MB run, so the fastest 4 MB run reads as growth,
     /// and a planted wait's runs are stretched unevenly, so the self-test's premise fails. At High the timed thread runs
-    /// when it is ready, ahead of every normal-class process, so a run's time is its own work.</summary>
+    /// when it is ready, ahead of every normal-class process, so a run's time is its own work. The scope does nothing off
+    /// Windows: the contention it answers is the Windows gate's, and on Linux a priority above normal is a negative nice that
+    /// needs a privilege the runner lacks (setting it throws) and applies per thread, so it would not reach the timed work.</summary>
     private sealed class RaisedPriority : IDisposable
     {
-        private readonly Process _process = Process.GetCurrentProcess();
+        private readonly Process? _process;
         private readonly ProcessPriorityClass _before;
 
         public RaisedPriority()
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            _process = Process.GetCurrentProcess();
             _before = _process.PriorityClass;
             _process.PriorityClass = ProcessPriorityClass.High;
         }
 
         public void Dispose()
         {
+            if (_process is null)
+            {
+                return;
+            }
+
             _process.PriorityClass = _before;
             _process.Dispose();
         }
