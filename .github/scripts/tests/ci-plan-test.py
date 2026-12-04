@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -529,6 +530,93 @@ check("shared: a const change in Collectors is FULL", "const" in (cs.shared_chan
 check("shared: a Collectors change with no diff is FULL", cs.shared_change_reason([COLL], None) is not None, True)
 check("shared: the Ui theme loader is a registration file",
       cs.shared_change_reason(["PerformanceMonitor.Ui/ThemeManager.cs"], plain) is not None, True)
+# --- #10402: a private const no code outside its type can read selects like any other edit ----------------------------
+def const_change(decl, source):
+    """shared_change_reason() over a diff that changes `decl` in COLL, with `source` as the file after the change (None: no source block)."""
+    diff = plain.replace("var a = 2;", decl).replace("var a = 1;", decl.replace("2", "1"))
+    if source is not None:
+        diff += "\n" + "\n".join([cs._SRC_MARK + "SOURCE " + COLL] + [cs._SRC_MARK + ln for ln in source.split("\n")] + [cs._SRC_MARK + "END"])
+    return cs.shared_change_reason([COLL], diff)
+
+PRIV = "private const int Limit = 2;"
+CLS = "class Foo {\n    %s\n    int M() { return Limit; }\n}\n"
+check("const: a plain private const selects by the map", const_change(PRIV, CLS % PRIV), None)
+check("const: a const with no modifier is private in a class", const_change("const int Limit = 2;", CLS % "const int Limit = 2;"), None)
+check("const: a private string const and a local const select by the map",
+      (const_change("private const string Limit = \"x\";", CLS % PRIV), const_change("        const int Limit = 2;", CLS % PRIV)), (None, None))
+check("const: a public const keeps the full suite", "not private" in (const_change("public const int Limit = 2;", CLS % PRIV) or ""), True)
+check("const: an internal const keeps the full suite", "not private" in (const_change("internal const int Limit = 2;", CLS % PRIV) or ""), True)
+check("const: a protected and a private protected const keep the full suite",
+      ["not private" in (const_change(f"{m} const int Limit = 2;", CLS % PRIV) or "") for m in ("protected", "private protected")], [True, True])
+check("const: a private const that changes from public keeps the full suite",
+      "not private" in (cs.shared_change_reason([COLL], plain.replace("var a = 1;", "public const int Limit = 1;").replace("var a = 2;", PRIV) + "\n" + cs._SRC_MARK + "SOURCE " + COLL + "\n" + cs._SRC_MARK + "class Foo {}\n" + cs._SRC_MARK + "END") or ""), True)
+check("const: a private const with no source block keeps the full suite", "source could not be read" in (const_change(PRIV, None) or ""), True)
+check("const: a partial type keeps the full suite", "partial type" in (const_change(PRIV, "partial class Foo {\n    %s\n}\n" % PRIV) or ""), True)
+check("const: a partial struct and a partial record keep the full suite",
+      ["partial type" in (const_change(PRIV, f"{k} {{\n    {PRIV}\n}}\n") or "") for k in ("partial struct Foo", "public sealed partial record Foo")], [True, True])
+check("const: the word partial in a comment or a string does not keep the full suite",
+      const_change(PRIV, '// partial class\nclass Foo {\n    %s\n    string s = "partial";\n}\n' % PRIV), None)
+check("const: a modifier-less const in a file with an interface keeps the full suite",
+      "interface" in (const_change("const int Limit = 2;", "interface IFoo { const int Limit = 2; }\n") or ""), True)
+check("const: an explicit private const in a file with an interface selects by the map",
+      const_change(PRIV, "interface IFoo { void M(); }\nclass Foo {\n    %s\n}\n" % PRIV), None)
+check("const: an attribute argument keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    [Range(0, Limit)] public int P { get; set; }\n}\n" % PRIV) or ""), True)
+check("const: a multi-line attribute argument keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    [Foo(\n        Name = \"x\",\n        Max = Limit)]\n    int P;\n}\n" % PRIV) or ""), True)
+check("const: a parameter attribute argument keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    void M([Range(1, Limit)] int a) { }\n}\n" % PRIV) or ""), True)
+check("const: a default parameter value keeps the full suite",
+      "default parameter" in (const_change(PRIV, "class Foo {\n    %s\n    void M(string s, int n = Limit) { }\n}\n" % PRIV) or ""), True)
+check("const: a default value in a generic-typed parameter keeps the full suite",
+      "default parameter" in (const_change(PRIV, "class Foo {\n    %s\n    void M(Dictionary<int, string> d, int n = Limit * 2) { }\n}\n" % PRIV) or ""), True)
+check("const: the initializer of a public const keeps the full suite",
+      "non-private const Other" in (const_change(PRIV, "class Foo {\n    %s\n    public const int Other = Limit + 1;\n}\n" % PRIV) or ""), True)
+check("const: the initializer of a const in an interpolated string keeps the full suite",
+      "non-private const Other" in (const_change(PRIV, "class Foo {\n    %s\n    internal const string Other = $\"n={Limit}\";\n}\n" % PRIV) or ""), True)
+check("const: a private const read through another private const that an attribute reads keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    private const int Twice = Limit * 2;\n    [Range(0, Twice)] int P;\n}\n" % PRIV) or ""), True)
+check("const: a private const read through another private const that a public const reads keeps the full suite",
+      "non-private const Pub" in (const_change(PRIV, "class Foo {\n    %s\n    const int Twice = Limit * 2;\n    public const int Pub = Twice;\n}\n" % PRIV) or ""), True)
+check("const: a second name in one declaration is followed too",
+      "attribute argument" in (const_change("private const int A = 1, Limit = 2;", "class Foo {\n    private const int A = 1, Limit = 2;\n    [Range(0, Limit)] int P;\n}\n") or ""), True)
+check("const: a comparison, a switch label, an indexer, an unrelated attribute and a string do not keep the full suite",
+      const_change(PRIV, 'class Foo {\n    %s\n    [Fact] [Obsolete("Limit")] int M(int[] a, int n = 3) {\n        if (n == Limit) return a[Limit];\n        switch (n) { case Limit: return 1; }\n        var x = new[] { Limit };\n        return n >= Limit ? 1 : 0;\n    }\n}\n' % PRIV), None)
+check("const: an enum member still keeps the full suite",
+      "enum" in (cs.shared_change_reason([COLL], "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -3,1 +3,1 @@ public enum Kind\n-    A = 1,\n+    A = 2,\n" % (COLL, COLL, COLL, COLL)) or ""), True)
+# End to end through git: symbol_diff_text() attaches the source of a shared file whose diff changes a const, from the
+# second rev of a range, and only for such a file.
+with tempfile.TemporaryDirectory() as groot:
+    def run_git(*args):
+        return subprocess.run(["git", "-C", groot, *args], capture_output=True, text=True, check=True).stdout
+    os.makedirs(os.path.join(groot, "PerformanceMonitor.Collectors"))
+    os.makedirs(os.path.join(groot, "PerformanceMonitor.Common"))
+    def put(rel, text):
+        with open(os.path.join(groot, rel), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    put(COLL, "class Foo {\n    private const int Limit = 1;\n    int M() { return Limit; }\n}\n")
+    put("PerformanceMonitor.Common/Bar.cs", "class Bar {\n    private const int Cap = 1;\n    [Range(0, Cap)] int P;\n}\n")
+    put("PerformanceMonitor.Common/Baz.cs", "class Baz {\n    int a = 1;\n}\n")
+    run_git("init", "-q")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+    put(COLL, "class Foo {\n    private const int Limit = 2;\n    int M() { return Limit; }\n}\n")
+    put("PerformanceMonitor.Common/Bar.cs", "class Bar {\n    private const int Cap = 2;\n    [Range(0, Cap)] int P;\n}\n")
+    put("PerformanceMonitor.Common/Baz.cs", "class Baz {\n    int a = 2;\n}\n")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "two")
+    text = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    check("const: the diff carries the source of the two files that change a const, not the third",
+          sorted(ln[len(cs._SRC_MARK) + 7:] for ln in text.split("\n") if ln.startswith(cs._SRC_MARK + "SOURCE ")),
+          ["PerformanceMonitor.Collectors/Foo.cs", "PerformanceMonitor.Common/Bar.cs"])
+    check("const: a private const that only its own type reads selects by the map",
+          cs.shared_change_reason([COLL], text), None)
+    check("const: a private const that an attribute argument reads keeps the full suite, from a real diff",
+          "attribute argument" in (cs.shared_change_reason(["PerformanceMonitor.Common/Bar.cs"], text) or ""), True)
+    check("const: the source block adds no changed symbol",
+          cs.changed_symbols(text), cs.changed_symbols(text.split(cs._SRC_MARK)[0]))
+    check("const: the same diff from the working tree carries the source too",
+          "SOURCE " + COLL in cs.symbol_diff_text(groot, "HEAD^1"), True)
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.

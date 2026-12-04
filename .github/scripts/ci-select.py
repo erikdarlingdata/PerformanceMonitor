@@ -1344,6 +1344,108 @@ REGISTRATION_FILES = {
 _CONST_DECL = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|static|new|unsafe)\s+)*const\s+\S+\s+\w+\s*=")
 _ENUM_DECL = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|new)\s+)*enum\s+\w+")
 _ENUM_HEADER = re.compile(r"\benum\b")
+# A `const` declaration line split into its modifiers and its first name (#10402).
+_CONST_MODS = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*((?:(?:public|private|protected|internal|static|new|unsafe)\s+)*)const\s+\S+\s+(\w+)\s*=")
+# The source of a shared-project file whose diff changes a const rides at the end of symbol_diff_text(), every line behind
+# this marker, so changed_symbols() and the section reader skip it (a line that starts with neither `+`, `-` nor `@@`).
+_SRC_MARK = "\x01"
+_PARTIAL_TYPE = re.compile(r"\bpartial\b")
+_INTERFACE_DECL = re.compile(r"\binterface\s+\w+")
+_CONST_STMT = re.compile(r"\bconst\s+[\w.<>\[\]?]+\s+([^;]*);")
+_NON_PRIVATE_WORD = re.compile(r"\b(?:public|internal|protected)\b")
+# A default parameter value: `(` or `,`, optional attributes and modifiers, a type, a name, `=` (not `==`, `=>`), then an
+# expression up to the next `,` or `)`. An assignment inside a call's parentheses matches too, which only keeps FULL.
+_DEFAULT_PARAM = r"[(,]\s*(?:\[[^\]]*\]\s*)*(?:(?:ref|out|in|params|this|scoped)\s+)*[\w<>\[\],.?\s]+?\s+\w+\s*=(?![=>])[^,)]*\b%s\b"
+
+
+def _split_top_level(text: str) -> "list[str]":
+    parts, depth, frm = [], 0, 0
+    for i, c in enumerate(text):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(text[frm:i])
+            frm = i + 1
+    parts.append(text[frm:])
+    return parts
+
+
+def _in_attribute(code: str, name: str) -> bool:
+    """Whether `name` is a word inside an attribute argument list of `code` (comments and literals blanked): a `[` that
+    does not follow an identifier, `]` or `)` is an attribute, a collection expression or a parameter attribute, and its
+    matching `]` closes it. A collection expression matches too, which only keeps FULL."""
+    word = re.compile(r"\b%s\b" % re.escape(name))
+    for m in re.finditer(r"\[", code):
+        i = m.start()
+        if i > 0 and (code[i - 1].isalnum() or code[i - 1] in "_])"):
+            continue
+        depth = 0
+        for j in range(i, len(code)):
+            if code[j] == "[":
+                depth += 1
+            elif code[j] == "]":
+                depth -= 1
+                if depth == 0:
+                    if word.search(code, i, j):
+                        return True
+                    break
+    return False
+
+
+def private_const_reason(f: str, const_lines: "list[str]", source: "str | None") -> "str | None":
+    """Why a diff that changes the const declarations `const_lines` of `f` still runs everything (#10402), or None when
+    every one is a private const whose value no code outside its own type can read. A const value is compiled into its
+    readers, and a reader in another type can only exist when the type is partial (another file of it) or the value
+    reaches it through metadata or a caller: an attribute argument, a default parameter value, or the initializer of a
+    const that is not private (the closure below follows the name through private consts). The type's own methods are in
+    the file the map covers. A modifier-less const is private in a class or a struct but public in an interface, so a
+    file that declares an interface keeps FULL for it. `source` is the file's text after the change (None keeps FULL)."""
+    names: set[str] = set()
+    explicit_private = True
+    for ln in const_lines:
+        m = _CONST_MODS.match(ln)
+        if m is None:
+            return f"{f} changes a const that is not read as private (keep-full): {ln.strip()[:80]}"
+        mods = m.group(1).split()
+        if any(w in ("public", "internal", "protected") for w in mods):
+            return f"{f} changes a const that is not private (a compiled value the map's edges cannot see): {ln.strip()[:80]}"
+        explicit_private = explicit_private and "private" in mods
+        names.add(m.group(2))
+        names.update(re.findall(r",\s*(\w+)\s*=", ln[m.end():]))
+    if source is None:
+        return f"{f} changes a const and its source could not be read (keep-full)"
+    code, _lits = cs_code_and_literals(source)
+    if _PARTIAL_TYPE.search(code):
+        return f"{f} changes a const in a file with a partial type (another file of the type may read it)"
+    has_interface = bool(_INTERFACE_DECL.search(code))
+    if not explicit_private and has_interface:
+        return f"{f} changes a const with no modifier in a file that declares an interface (it may be public)"
+    decls: list[tuple[str, str, bool]] = []
+    for m in _CONST_STMT.finditer(code):
+        prefix = code[code.rfind("\n", 0, m.start()) + 1:m.start()]
+        non_private = bool(_NON_PRIVATE_WORD.search(prefix)) or (has_interface and "private" not in prefix)
+        for seg in _split_top_level(m.group(1)):
+            if "=" in seg:
+                nm, expr = seg.split("=", 1)
+                decls.append((nm.strip(), expr, non_private))
+    grew = True
+    while grew:
+        grew = False
+        for nm, expr, non_private in decls:
+            if nm in names or not any(re.search(r"\b%s\b" % re.escape(n), expr) for n in names):
+                continue
+            if non_private:
+                return f"{f} changes a private const that the initializer of the non-private const {nm} reads"
+            names.add(nm)
+            grew = True
+    for n in sorted(names):
+        if _in_attribute(code, n):
+            return f"{f} changes a private const ({n}) that an attribute argument reads"
+        if re.search(_DEFAULT_PARAM % re.escape(n), code):
+            return f"{f} changes a private const ({n}) that a default parameter value reads"
+    return None
 
 
 def shared_change_reason(shared: list[str], diff_text: "str | None",
@@ -1364,9 +1466,19 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
     if diff_text is None:
         return f"{cs_files[0]} is in a shared project and its diff could not be read (keep-full)"
     sections: dict[str, list[str]] = {}
+    sources: dict[str, list[str]] = {}
     current: "list[str] | None" = None
     in_header = False
+    src: "list[str] | None" = None
     for line in diff_text.split("\n"):
+        if line.startswith(_SRC_MARK):
+            if line.startswith(_SRC_MARK + "SOURCE "):
+                src = sources.setdefault(line[len(_SRC_MARK) + 7:], [])
+            elif line == _SRC_MARK + "END":
+                src = None
+            elif src is not None:
+                src.append(line[len(_SRC_MARK):])
+            continue
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
             current = sections.setdefault(m.group(2), []) if m else None
@@ -1382,15 +1494,21 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
         lines = sections.get(f)
         if lines is None:
             return f"{f} is in a shared project and the diff does not hold it (keep-full)"
+        const_lines: list[str] = []
         for ln in lines:
             if ln.startswith("@@"):
                 header = ln.split("@@", 2)[2] if ln.count("@@") >= 2 else ""
                 if _ENUM_HEADER.search(header):
                     return f"{f} changes an enum member (a compiled value the map's edges cannot see)"
             elif _CONST_DECL.match(ln[1:]):
-                return f"{f} changes a const (a compiled value the map's edges cannot see): {ln[1:].strip()[:80]}"
+                const_lines.append(ln[1:])
             elif _ENUM_DECL.match(ln[1:]):
                 return f"{f} adds or removes an enum (a compiled value the map's edges cannot see)"
+        if const_lines:
+            # #10402: a private const that no code outside its type can read selects by the map's edges like any edit.
+            why = private_const_reason(f, const_lines, "\n".join(sources[f]) if f in sources else None)
+            if why:
+                return why
     return None
 
 
@@ -2151,7 +2269,38 @@ def symbol_diff_text(root: str, *revs: str) -> "str | None":
     if members is None or types is None:
         return None
     headers = [ln for ln in types.split("\n") if ln.startswith(("diff --git ", "--- ", "+++ ", "@@ "))]
-    return members + "\n" + "\n".join(headers)
+    return members + "\n" + "\n".join(headers) + _const_sources(root, members, revs)
+
+
+def _const_sources(root: str, members: str, revs: "tuple[str, ...]") -> str:
+    """The text, after the change, of each shared-project .cs file the diff gives a `const` line (#10402), behind
+    _SRC_MARK so every reader of the diff skips it: shared_change_reason() reads it to tell a private const no outside
+    code can read from one that may be read. The second rev of a range is the after side, the working tree for one
+    rev. A file that cannot be read adds no block, and its const keeps the full suite."""
+    paths: list[str] = []
+    path = ""
+    for ln in members.split("\n"):
+        m = re.match(r"diff --git a/(.+?) b/(.+)$", ln)
+        if m:
+            path = m.group(2)
+        elif (path.startswith(SHARED_PROJECT_DIRS) and path.endswith(".cs") and path not in paths
+              and ln[:1] in ("+", "-") and _CONST_DECL.match(ln[1:])):
+            paths.append(path)
+    out = ""
+    for p in paths:
+        if len(revs) >= 2:
+            text = _git(root, "show", f"{revs[1]}:{p}")
+        else:
+            try:
+                with open(os.path.join(root, p), encoding="utf-8", errors="replace", newline="") as fh:
+                    text = fh.read()
+            except OSError:
+                text = None
+        if text is None:
+            continue
+        body = text.replace("\r\n", "\n").split("\n")
+        out += f"\n{_SRC_MARK}SOURCE {p}\n" + "\n".join(_SRC_MARK + ln for ln in body) + f"\n{_SRC_MARK}END"
+    return out
 
 
 def symbol_diff(root: str, base: str, untracked: bool = True) -> "tuple[str, str, list[str]] | None":
