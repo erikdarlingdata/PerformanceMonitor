@@ -37,11 +37,30 @@ public partial class DuckDbFactCollector
     /// </summary>
     internal static readonly string PlanRegressionCostPairFullDedupeSql = BuildPlanRegressionCostSql(pair: true, overlapPass: false);
 
+    /// <summary>
+    /// <see cref="PlanRegressionCostPairSql"/> with its first step, the queries with two plans, taken from the keys a compare's key pass
+    /// read in the read's first hold (<see cref="PlanRegressionKeyPass"/>, #9994) instead of from an aggregate over the rows. The keys are
+    /// written into the statement where its <c>/*KEYS*/</c> marker is, each batch its own databases' keys. Every later step is the
+    /// statement's own, so a batch returns the rows <see cref="PlanRegressionCostPairSql"/> returns for those databases.
+    /// </summary>
+    internal static readonly string PlanRegressionCostPairKeyedSql = BuildPlanRegressionCostSql(pair: true, overlapPass: true, keyed: true);
+
     /// <summary>A row's test for window 0 of <see cref="PlanRegressionCostPairSql"/>.</summary>
     private const string PairFirstWindowSql = "last_execution_time >= $4 AND collection_time <= $5";
 
     /// <summary>A row's test for window 1 of <see cref="PlanRegressionCostPairSql"/>.</summary>
     private const string PairSecondWindowSql = "last_execution_time >= $6 AND collection_time <= $7";
+
+    /// <summary>
+    /// The two-window test of a query with two plans, over its rows: two distinct non-NULL plan hashes in either window. The two-window
+    /// statement's first step and the compare's key pass (<see cref="PlanRegressionKeyPass"/>) both apply it, so they keep the same queries.
+    /// </summary>
+    private const string PairTwoPlansSql =
+        "min(query_plan_hash) FILTER (WHERE " + PairFirstWindowSql + ") <> max(query_plan_hash) FILTER (WHERE " + PairFirstWindowSql + @")
+        OR min(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ") <> max(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ")";
+
+    /// <summary>The marker <see cref="PlanRegressionCostPairKeyedSql"/> holds where the batch's two-plan keys go.</summary>
+    private const string KeysMarker = "/*KEYS*/";
 
     /// <summary>
     /// The cost statement's text. <paramref name="pair"/> false is the one-window statement. True adds what the two-window statement
@@ -55,8 +74,12 @@ public partial class DuckDbFactCollector
     /// that row is what the aggregate returns for it, so the rows are the full aggregate's, column for column. False reads every row
     /// through the aggregate.
     /// </para>
+    /// <para>
+    /// <paramref name="keyed"/> (two-window statement only, #9994) reads the queries with two plans from the <c>/*KEYS*/</c> marker, the
+    /// keys the compare's key pass read (<see cref="PlanRegressionKeyPass"/>), and leaves every later step as it is.
+    /// </para>
     /// </summary>
-    private static string BuildPlanRegressionCostSql(bool pair, bool overlapPass = false)
+    private static string BuildPlanRegressionCostSql(bool pair, bool overlapPass = false, bool keyed = false)
     {
         string Pair(string text) => pair ? text : "";
         string Overlap(string text) => pair && overlapPass ? text : "";
@@ -77,13 +100,12 @@ public partial class DuckDbFactCollector
         /*DB*/";
         var repeatedKey = string.Join(" AND ", intervalKey.Split(", ").Select(c => $"q.{c} IS NOT DISTINCT FROM d.{c}"));
         var newest = QueryStoreIntervalNewestSql.NewestIntervalRowSql;
-        return @"
--- #9681: a query yields a regression row only when its rows hold two distinct non-NULL plan hashes, because `compared` needs
--- l.query_plan_hash <> b.query_plan_hash. So the per-interval dedup below, the largest share of the statement's CPU, only needs those
--- queries' rows. A query that passes here keeps all its rows, NULL-hash rows included, so every later step sees what it saw before.
--- min and max skip NULL, so they differ exactly when there are two non-NULL hashes.
-WITH multi_plan AS
-(
+        var multiPlan = pair && keyed
+            ? @"
+    -- #9994: the keys the compare's key pass read in the read's first hold, the queries this step keeps, one row each.
+    SELECT database_name, query_id, replica_role
+    FROM (" + KeysMarker + @") AS k(database_name, query_id, replica_role)"
+            : @"
     SELECT database_name, query_id, replica_role
     FROM /*QSS*/v_query_store_stats
     WHERE server_id = $1
@@ -95,9 +117,15 @@ WITH multi_plan AS
     GROUP BY database_name, query_id, replica_role
     HAVING " + (pair
             /* A query with two plans in either window keeps its rows. In the window where it has one, it yields no row, as in that window's own statement. */
-            ? "min(query_plan_hash) FILTER (WHERE " + PairFirstWindowSql + ") <> max(query_plan_hash) FILTER (WHERE " + PairFirstWindowSql + @")
-        OR min(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ") <> max(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ")"
-            : "min(query_plan_hash) <> max(query_plan_hash)") + @"
+            ? PairTwoPlansSql
+            : "min(query_plan_hash) <> max(query_plan_hash)");
+        return @"
+-- #9681: a query yields a regression row only when its rows hold two distinct non-NULL plan hashes, because `compared` needs
+-- l.query_plan_hash <> b.query_plan_hash. So the per-interval dedup below, the largest share of the statement's CPU, only needs those
+-- queries' rows. A query that passes here keeps all its rows, NULL-hash rows included, so every later step sees what it saw before.
+-- min and max skip NULL, so they differ exactly when there are two non-NULL hashes.
+WITH multi_plan AS
+(" + multiPlan + @"
 ),
 " + Overlap(@"overlap_keys AS
 (
@@ -505,15 +533,29 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// windows together, that returns the rows of <paramref name="first"/> and of <paramref name="second"/>, each marked with its window.
     /// The two windows share <paramref name="context"/>'s server and secondary-replica scope. <paramref name="sql"/> is the statement to run
     /// (a test runs <see cref="PlanRegressionCostPairFullDedupeSql"/> beside it); null is <see cref="PlanRegressionCostPairSql"/>.
+    /// <para>
+    /// With <paramref name="keys"/> the statement is <see cref="PlanRegressionCostPairKeyedSql"/>, its queries with two plans the keys the
+    /// key pass read for <paramref name="databases"/>, and null databases are the key pass's databases. A key pass with no database
+    /// runs no statement.
+    /// </para>
     /// </summary>
     internal static async Task<List<WindowedPlanRegression>> ReadRankedPlanRegressionPairAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
         PlanRegressionCostWindow both, PlanRegressionCostWindow first, PlanRegressionCostWindow second,
-        QueryStoreReducedSource? source = null, string? sql = null)
+        QueryStoreReducedSource? source = null, string? sql = null, PlanRegressionKeyPass? keys = null)
     {
         var rows = new List<WindowedPlanRegression>();
+        string? keysSql = null;
+        if (keys is not null)
+        {
+            databases ??= keys.Databases;
+            if (databases.Count == 0) return rows;
+            keysSql = keys.KeysSql(databases);
+        }
+
+        var filter = DatabaseFilter(databases);
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = sql ?? PlanRegressionCostPairSql;
+        cmd.CommandText = sql ?? (keys is null ? PlanRegressionCostPairSql : PlanRegressionCostPairKeyedSql);
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });
@@ -523,7 +565,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
+        cmd.CommandText = WriteDatabasesAndKeys(plan.Apply(cmd.CommandText), filter, keysSql);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         var windowColumn = reader.FieldCount - 1;
         while (await reader.ReadAsync(context.CancellationToken))
@@ -576,6 +618,149 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
     /// <summary>A database of the plan regression window and the rows it holds there, the measure of how long its read takes.</summary>
     internal readonly record struct PlanRegressionDatabase(string Name, long Rows);
+
+    /// <summary>The two markers of <see cref="PlanRegressionCostPairKeyedSql"/> written after every other rewrite, matched in one pass.</summary>
+    private static readonly System.Text.RegularExpressions.Regex s_dbOrKeysMarker =
+        new(@"/\*(?:DB|KEYS)\*/", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// <paramref name="sql"/> with its <c>/*DB*/</c> markers replaced by <paramref name="filter"/> and, when <paramref name="keysSql"/> is
+    /// set, its <c>/*KEYS*/</c> marker by the keys. The keys are collected text as the names are, so both go in in one pass over the text:
+    /// a database name that holds a marker is never read as one.
+    /// </summary>
+    private static string WriteDatabasesAndKeys(string sql, string filter, string? keysSql)
+    {
+        if (keysSql is null) return sql.Replace("/*DB*/", filter, StringComparison.Ordinal);
+        return s_dbOrKeysMarker.Replace(sql, m => m.Value == KeysMarker ? keysSql : filter);
+    }
+
+    /// <summary>A query of the key pass with two plans in a window: the key the two-window statement's first step keeps.</summary>
+    internal readonly record struct PlanRegressionKey(long QueryId, string? ReplicaRole);
+
+    /// <summary>
+    /// The queries with two plans in a compare's two windows, read once for the whole read (#9994), in its first hold, in place of the
+    /// database list. A regression row needs a query whose rows hold two distinct non-NULL plan hashes in its window, and the two-window
+    /// statement's first step keeps those queries (<see cref="PairTwoPlansSql"/>). That step groups every row of the batch's databases,
+    /// so a read in batches ran it once a hold. The key pass runs it once, over every database, under the first hold's source, and keeps
+    /// the keys in memory for this read only. Every hold's statement then reads its databases' keys from the text
+    /// (<see cref="PlanRegressionCostPairKeyedSql"/>), and a later hold reads no key again. Every comparison of the statement stays inside
+    /// one query of one database and replica, so a batch's keys are the keys its own first step keeps, and its rows are the same.
+    /// <para>
+    /// The pass lists only the databases that hold a key, each with every Regular row it holds in the window, the measure the list
+    /// prices a hold by. A database with no key cannot return a row, so it takes no hold, and a read whose databases hold none runs no
+    /// statement. A key with a NULL query_id matches no row of the statement's join, so it is not kept.
+    /// </para>
+    /// </summary>
+    internal sealed class PlanRegressionKeyPass
+    {
+        private readonly PlanRegressionCostWindow _first;
+        private readonly PlanRegressionCostWindow _second;
+        private readonly Dictionary<string, List<PlanRegressionKey>> _keys = new(StringComparer.Ordinal);
+        private List<string> _databases = [];
+
+        /// <summary>A key pass of the windows <paramref name="first"/> (window 0) and <paramref name="second"/> (window 1).</summary>
+        internal PlanRegressionKeyPass(PlanRegressionCostWindow first, PlanRegressionCostWindow second)
+        {
+            _first = first;
+            _second = second;
+        }
+
+        /// <summary>The databases the pass found a key in, by name.</summary>
+        internal IReadOnlyList<string> Databases => _databases;
+
+        /// <summary>How many times the pass ran its statement: once a read.</summary>
+        internal int Reads { get; private set; }
+
+        /// <summary>
+        /// Runs the pass on the caller's open connection, under the first hold's lock and <paramref name="source"/>, over
+        /// <paramref name="both"/>, and returns the databases that hold a key with their rows. $1 is the server, $2 and $3 the scan of
+        /// both windows, $4 to $7 the two windows as the statement has them, and the secondary-replica databases follow from $8.
+        /// </summary>
+        internal async Task<List<PlanRegressionDatabase>> ReadAsync(
+            DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, QueryStoreReducedSource? source)
+        {
+            Reads++;
+            _keys.Clear();
+            var databases = new List<PlanRegressionDatabase>();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"
+WITH query_keys AS
+(
+    SELECT
+        database_name,
+        query_id,
+        replica_role,
+        count(*) AS row_count,
+        coalesce(" + PairTwoPlansSql + @", false) AND query_id IS NOT NULL AS two_plans
+    FROM /*QSS*/v_query_store_stats
+    WHERE server_id = $1
+    AND   execution_type_desc = 'Regular'
+    AND   last_execution_time >= $2
+    AND   collection_time <= $3
+    AND   database_name IS NOT NULL
+    /*SEC*/
+    GROUP BY database_name, query_id, replica_role
+)
+SELECT 0 AS kind, database_name, query_id, replica_role, NULL::BIGINT AS row_count
+FROM query_keys
+WHERE two_plans
+UNION ALL
+SELECT 1, database_name, NULL, NULL, sum(row_count)::BIGINT
+FROM query_keys
+GROUP BY database_name
+HAVING bool_or(two_plans)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });
+            cmd.Parameters.Add(new DuckDBParameter { Value = _first.ScanStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = _first.ScanEnd });
+            cmd.Parameters.Add(new DuckDBParameter { Value = _second.ScanStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = _second.ScanEnd });
+            cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
+            if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+            cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", "", StringComparison.Ordinal);
+            using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-keys", context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                var name = reader.GetString(1);
+                if (Convert.ToInt32(reader.GetValue(0)) == 1)
+                {
+                    databases.Add(new PlanRegressionDatabase(name, Convert.ToInt64(reader.GetValue(4))));
+                    continue;
+                }
+
+                if (!_keys.TryGetValue(name, out var keys)) _keys[name] = keys = [];
+                keys.Add(new PlanRegressionKey(ToInt64(reader.GetValue(2)), reader.IsDBNull(3) ? null : reader.GetString(3)));
+            }
+
+            databases.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+            _databases = databases.ConvertAll(d => d.Name);
+            return databases;
+        }
+
+        /// <summary>
+        /// The keys of <paramref name="databases"/> as the rows of a query, for the statement's <c>/*KEYS*/</c> marker: a VALUES list,
+        /// each name a string constant (<see cref="SqlStringConstant"/>), or a query of no row when they hold none.
+        /// </summary>
+        internal string KeysSql(IReadOnlyList<string> databases)
+        {
+            var rows = new List<string>();
+            foreach (var database in databases)
+            {
+                if (!_keys.TryGetValue(database, out var keys)) continue;
+                var name = SqlStringConstant(database);
+                foreach (var key in keys)
+                {
+                    var role = key.ReplicaRole is null ? "NULL::VARCHAR" : SqlStringConstant(key.ReplicaRole) + "::VARCHAR";
+                    rows.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"({name}::VARCHAR, {key.QueryId}::BIGINT, {role})"));
+                }
+            }
+
+            return rows.Count == 0
+                ? "SELECT NULL::VARCHAR, NULL::BIGINT, NULL::VARCHAR WHERE false"
+                : "VALUES " + string.Join(", ", rows);
+        }
+    }
 
     /// <summary>
     /// The longest hold of the store's read lock one batch of databases aims for (#9353): a fifth of the 5 s the housekeeping writers wait.
@@ -840,6 +1025,37 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
     }
 
+    private static readonly AsyncLocal<Func<long, double>?> s_rowPrice = new();
+
+    /// <summary>
+    /// A test seam, per async flow: what one row costs, in microseconds, from the rows the key pass listed, when a keyed read's later
+    /// hold is sized at the row price (<see cref="PricedHoldRows"/>), in place of <see cref="PlanRegressionStatementRowMicroseconds"/>. A
+    /// test whose hold times stand for a store larger than its own scales the price the same way, without timing anything. Null for
+    /// the row price, as in production.
+    /// </summary>
+    internal static void SetRowPriceForTests(Func<long, double>? microsPerRow) => s_rowPrice.Value = microsPerRow;
+
+    /// <summary>
+    /// How many rows a later hold of a compare's keyed read takes at the row price (#9994): the rows whose statement, the path's fixed
+    /// cost a hold (<paramref name="holdFixedCost"/>) and <see cref="PlanRegressionStatementRowMicroseconds"/> a row, scaled by
+    /// <paramref name="priceFactor"/> (<see cref="PlanRegressionHoldPrice"/>), is priced inside <paramref name="target"/>: 840,000 for the
+    /// compare's 1.3 s target on the derived path at factor 1. Zero when even the fixed cost does not fit. The row price was measured
+    /// on the statement that groups every row for its two-plan queries, which the keyed statement does not, so it errs long here. A
+    /// later hold takes the more rows of this and of what the rate the hold before it measured allows
+    /// (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long)"/>): on a host whose fixed cost a hold is past the
+    /// constant, the rate alone sizes a hold of one database, and a read of a few million rows then pays that fixed cost once for each
+    /// database. The rest is still set against the writers' configured park tail at the rate the hold measured
+    /// (<see cref="RemainderCeilingEstimate"/>), and a database is never split.
+    /// </summary>
+    internal static long PricedHoldRows(TimeSpan target, TimeSpan holdFixedCost, double priceFactor, long listedRows = 0)
+    {
+        var rowMicros = s_rowPrice.Value?.Invoke(listedRows) ?? PlanRegressionStatementRowMicroseconds;
+        var room = target.TotalMicroseconds / Math.Max(1.0, priceFactor) - Math.Max(0, holdFixedCost.TotalMicroseconds);
+        if (!(room > 0) || !(rowMicros > 0)) return 0;
+        var rows = room / rowMicros;
+        return rows >= long.MaxValue ? long.MaxValue : (long)rows;
+    }
+
     /// <summary>
     /// Whether what is left of a read after its first hold goes in one final hold (#9994): its rows are within
     /// <see cref="PlanRegressionOneHoldTolerance"/> times what <paramref name="budget"/> says one target can read. Without it a
@@ -1049,12 +1265,19 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// figures (<see cref="DescribeRemainder"/>). A hold that runs past the target logs its estimate and its actual time
     /// (<see cref="DescribeHoldPastTarget"/>).
     /// </para>
+    /// <para>
+    /// With <paramref name="keyPass"/> (#9994, a compare's read) the first hold runs the key pass in place of the list
+    /// (<see cref="PlanRegressionKeyPass"/>): it lists only the databases that hold a query with two plans, so a database with none
+    /// takes no hold, and the statements read their queries from its keys. Each later hold takes the more rows of what the rate the
+    /// hold before it measured allows and of the row price (<see cref="PricedHoldRows"/>), never below the next database. The first
+    /// hold's pricing, the one-hold limit, and the rule that sets the rest against the writers' configured park tail are the same.
+    /// </para>
     /// </summary>
     internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
         Func<DuckDBConnection, IReadOnlyList<string>?, QueryStoreReducedSource?, Task<List<T>>> readOne, Action? betweenReads, ISet<string>? onlyDatabases,
         TimeSpan? holdTarget, PlanRegressionCostWindow? window, IReadOnlyList<QueryStoreReducedSource.Window>? reducedWindows,
-        bool firstBatchInListHold = false)
+        bool firstBatchInListHold = false, PlanRegressionKeyPass? keyPass = null)
     {
         var time = default(PlanRegressionStatementTime);
         var rows = new List<T>();
@@ -1094,6 +1317,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             held = s_holdTime.Value?.Invoke(rowsRead, listedRows) ?? held;
             var lowest = lowestHoldFixedCost < holdFixedCost ? lowestHoldFixedCost : holdFixedCost;
             budget = NextBatchRows(rowsRead, held, target, holdFixedCost, lowest, pending.Count > 0 ? pending[0].Rows : 0);
+            /* #9994: a keyed read's later hold reads no key again, so it is sized at the row price as well, and takes the more rows of
+               the two. */
+            if (keyPass is not null) budget = Math.Max(budget, PricedHoldRows(target, holdFixedCost, firstPriceFactor, listedRows));
             foldBudget = 0;
             if (pending.Count == 0) return;
 
@@ -1191,7 +1417,10 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                     connection, duckDb, plan, context.ServerId, reducedWindows,
                     async source =>
                     {
-                        Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
+                        /* #9994: a keyed read lists the databases its key pass found a two-plan query in, and keeps the keys. */
+                        Listed(keyPass is null
+                            ? await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source)
+                            : await keyPass.ReadAsync(connection, context, plan, window ?? PlanRegressionCostWindow.Exact(context), source));
                         /* The statement reads Regular runs only, as the list does: a list with no database is a window with no row the
                            statement could return, so no statement runs (the failures read beside it reads non-Regular rows, and has its own). */
                         if (listedRows == 0) return new List<T>();
@@ -1377,7 +1606,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// #9994: reads the cost statement's rows for two windows of one server in one scan and keeps each window's rows under its own key, so
     /// the two fact passes that follow (a compare's baseline and comparison) are answered from the keep and the archive is read once, not
     /// once per window. Each window's kept rows are the rows its own statement returns (<see cref="PlanRegressionCostPairSql"/>). The scan
-    /// lists the databases and reads as many as <see cref="PlanRegressionComparePairHoldTarget"/> is expected to allow under one hold,
+    /// reads the queries with two plans once, in its first hold (<see cref="PlanRegressionKeyPass"/>), lists the databases that hold one,
+    /// and reads as many as <see cref="PlanRegressionComparePairHoldTarget"/> is expected to allow under one hold,
     /// with one <see cref="QueryStoreReducedSource"/>: every database, as one statement, when they all fit. The databases that do not
     /// fit are read in batches, each under a hold of its own that aims for the same target.
     /// Returns false, and reads nothing, when the keep already holds either window (the other then costs one statement on its own),
@@ -1517,6 +1747,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal int ComparePairReadGateHoldersForTests => s_pairReadGates.TryGetValue(_duckDb, out var gate) ? 1 - gate.CurrentCount : 0;
 
+    /// <summary>A test seam: how many times the last compare's read of both windows ran its key pass (#9994), whatever its holds.</summary>
+    internal int KeyPassReadsForTests { get; private set; }
+
     private async Task<bool> ReadPlanRegressionCostForBothCoreAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap)
     {
         Task<TimeSpan>? failuresRead = null;
@@ -1572,16 +1805,19 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             ComparePairReadInFlightForTests?.Invoke();
+            /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
+            var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
             var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
                 _duckDb, first, plan,
                 (connection, databases, source) =>
                 {
                     InPlanRegressionComparePairHoldForTests?.Invoke();
-                    return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source);
+                    return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source, keys: keyPass);
                 },
                 AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
                 [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
-                firstBatchInListHold: true);
+                firstBatchInListHold: true, keyPass: keyPass);
+            KeyPassReadsForTests = keyPass.Reads;
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);

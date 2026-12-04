@@ -186,8 +186,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
         await SeedAsync("Aborted", "FailDb1", 1, 7, lastExecution: FirstEnd.AddHours(-1), collected: FirstEnd.AddHours(1));
         await SeedAsync("Exception", "FailDb1", 2, 5, lastExecution: SecondEnd.AddHours(-2), collected: FirstEnd.AddHours(1));
-        /* A Regular run, so the two-window cost read has a database to hold the store for. */
-        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        /* A Regular query with two plans, so the two-window cost read has a database to hold the store for. */
+        await SeedTwoPlansAsync();
 
         var own = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
         var firstOwn = Assert.Single(await own.CollectFactsAsync(Window(FirstEnd)), f => f.Key == "PLAN_REGRESSION");
@@ -219,8 +219,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     {
         await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
         await SeedAsync("Exception", "FailDb1", 2, 5, lastExecution: SecondEnd.AddHours(-2), collected: FirstEnd.AddHours(1));
-        /* A Regular run, so the two-window cost read has a database to hold the store for. */
-        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        /* A Regular query with two plans, so the two-window cost read has a database to hold the store for. */
+        await SeedTwoPlansAsync();
 
         using var holds = WatchPlanRegressionHolds();
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
@@ -302,7 +302,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     public async Task ACostReadThatFaultsAfterThePassTokenFired_LetsTheFailuresReadsAbandonmentThrough_NeverReturnsFalse()
     {
         await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
-        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        await SeedTwoPlansAsync();
 
         using var pass = new System.Threading.CancellationTokenSource();
         var (first, second) = WindowsUnder(pass.Token);
@@ -356,7 +356,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     public async Task ACallWhoseTokenFires_EndsWithoutWaitingForTheFailuresReadBesideIt_WhichKeepsTheGateUntilItLetsGoOfItsHold()
     {
         await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
-        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        await SeedTwoPlansAsync();
 
         using var pass = new System.Threading.CancellationTokenSource();
         var (first, second) = WindowsUnder(pass.Token);
@@ -424,7 +424,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     public async Task ACostReadThatFailsWithItsOwnFault_EndsOnlyWhenTheFailuresReadBesideItHasEnded()
     {
         await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
-        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        await SeedTwoPlansAsync();
 
         var first = Window(FirstEnd);
         var second = Window(SecondEnd);
@@ -457,7 +457,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     public async Task ACostReadThatEndsNormally_LetsTheFailuresReadsAbandonmentThrough_NeverReturnsTrue()
     {
         await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
-        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        await SeedTwoPlansAsync();
 
         using var pass = new System.Threading.CancellationTokenSource();
         var (first, second) = WindowsUnder(pass.Token);
@@ -475,13 +475,13 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
     }
 
-    /// <summary>Failures in both windows and in one of them, and a Regular run so the two-window cost read has a database to hold the store for.</summary>
+    /// <summary>Failures in both windows and in one of them, and a Regular query with two plans so the two-window cost read has a database to hold the store for.</summary>
     private async Task SeedTheCompareAsync()
     {
         await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
         await SeedAsync("Aborted", "FailDb1", 1, 7, lastExecution: FirstEnd.AddHours(-1), collected: FirstEnd.AddHours(1));
         await SeedAsync("Exception", "FailDb1", 2, 5, lastExecution: SecondEnd.AddHours(-2), collected: FirstEnd.AddHours(1));
-        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        await SeedTwoPlansAsync();
     }
 
     /// <summary>The PLAN_REGRESSION fact of each window as the window's own pass builds it, each from a read of its own.</summary>
@@ -832,7 +832,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     /// <summary>
     /// One compare's read of both windows, on a keep of its own, whose first hold counts as having spent <paramref name="spent"/> when its
     /// statement started and as having ended <paramref name="actual"/> after the lock was taken, so its statement took
-    /// <paramref name="actual"/> less <paramref name="spent"/> against a price of about 250 ms for the one row the compare lists.
+    /// <paramref name="actual"/> less <paramref name="spent"/> against a price of about 250 ms for the two rows the compare lists.
     /// </summary>
     private async Task<bool> CompareWhoseFirstHoldRanAsync(TimeSpan spent, TimeSpan actual, Action? inTheHold = null, System.Threading.CancellationToken pass = default)
     {
@@ -854,8 +854,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     private static readonly TimeSpan OverrunSpent = TimeSpan.FromMilliseconds(1300);
     private static readonly TimeSpan OverrunActual = TimeSpan.FromMilliseconds(2050);
 
-    /// <summary>What the compare's one listed row makes of an overrun: its statement's time over the time the row price gives it.</summary>
-    private static readonly double OverrunRatio = (OverrunActual - OverrunSpent) / DuckDbFactCollector.EstimatedStatement(1);
+    /// <summary>What the compare's two listed rows make of an overrun: its statement's time over the time the row price gives it.</summary>
+    private static readonly double OverrunRatio = (OverrunActual - OverrunSpent) / DuckDbFactCollector.EstimatedStatement(2);
 
     /// <summary>
     /// The wiring from a compare's hold to the store's price. A hold that ended past 1.5 times its target, its statement taking three
@@ -1127,8 +1127,21 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
     }
 
-    /// <summary>One interval of one query and outcome, one snapshot. Its first execution is 30 minutes before its last.</summary>
-    private async Task SeedAsync(string type, string database, long queryId, long executions, DateTime lastExecution, DateTime collected, long? interval = null)
+    /// <summary>
+    /// Query 9 of FailDb1 run in both windows under two plans of the same cost, two Regular rows: a query with two plans is what the
+    /// compare's key pass lists a database for, so the two-window cost read holds the store for its statement, and it is no regression.
+    /// </summary>
+    private async Task SeedTwoPlansAsync()
+    {
+        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2), plan: 91);
+    }
+
+    /// <summary>
+    /// One interval of one query and outcome, one snapshot. Its first execution is 30 minutes before its last. Its plan is
+    /// <paramref name="plan"/>, with a hash of its own, or the query's one plan when that is null.
+    /// </summary>
+    private async Task SeedAsync(string type, string database, long queryId, long executions, DateTime lastExecution, DateTime collected, long? interval = null, long? plan = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         if (_seedConn is null)
@@ -1153,13 +1166,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1000, 2000, $13, fals
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
         cmd.Parameters.Add(new DuckDBParameter { Value = database });
         cmd.Parameters.Add(new DuckDBParameter { Value = queryId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = queryId * 10 });
+        cmd.Parameters.Add(new DuckDBParameter { Value = plan ?? queryId * 10 });
         cmd.Parameters.Add(new DuckDBParameter { Value = type });
         cmd.Parameters.Add(new DuckDBParameter { Value = lastExecution.AddMinutes(-30) });
         cmd.Parameters.Add(new DuckDBParameter { Value = lastExecution });
         cmd.Parameters.Add(new DuckDBParameter { Value = "0xQH" + queryId });
         cmd.Parameters.Add(new DuckDBParameter { Value = executions });
-        cmd.Parameters.Add(new DuckDBParameter { Value = "0xPH" + queryId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = "0xPH" + queryId + (plan is null ? "" : "_" + plan) });
         cmd.Parameters.Add(new DuckDBParameter { Value = interval ?? _nextInterval++ });
         await cmd.ExecuteNonQueryAsync();
     }

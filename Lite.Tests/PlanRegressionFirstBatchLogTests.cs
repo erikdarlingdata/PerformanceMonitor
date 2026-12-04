@@ -59,10 +59,11 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
     private static string Ts(DateTime t) => $"TIMESTAMP '{t:yyyy-MM-dd HH:mm:ss}'";
 
     /// <summary>
-    /// One Regular run of one database, last executed half an hour before <paramref name="anchor"/> and collected a minute later: inside
-    /// both windows' scans and after neither window's end, so the cost read's database list names one database with one row.
+    /// Two Regular runs of one query of one database under two plans, last executed half an hour before <paramref name="anchor"/> and
+    /// collected a minute later: inside both windows' scans and after neither window's end. The query has two plans, so the cost read's
+    /// key pass lists its database, with its two rows.
     /// </summary>
-    private void SeedOneListedRow(DateTime anchor)
+    private void SeedTwoListedRows(DateTime anchor)
     {
         global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
         var lastExecution = anchor.AddMinutes(-30);
@@ -71,22 +72,25 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
         connection.Open();
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+        foreach (var (id, plan) in new[] { (1, 11), (2, 12) })
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
      avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount)
-VALUES (1, {Ts(lastExecution.AddMinutes(1))}, {ServerId}, '{ServerName}', 'ListedDb', 1, 11, 'Regular', {Ts(lastExecution.AddHours(-1))}, {Ts(lastExecution)},
-     'SELECT 1 FROM dbo.t1', '0xQ1', 30, 20000.0, 40000.0, '0xCHEAP1', false, 0, 1, {Ts(lastExecution.AddHours(-1))}, 10)";
-        cmd.ExecuteNonQuery();
+VALUES ({id}, {Ts(lastExecution.AddMinutes(1))}, {ServerId}, '{ServerName}', 'ListedDb', 1, {plan}, 'Regular', {Ts(lastExecution.AddHours(-1))}, {Ts(lastExecution)},
+     'SELECT 1 FROM dbo.t1', '0xQ1', 30, 20000.0, 40000.0, '0xPLAN{plan}', false, 0, 1, {Ts(lastExecution.AddHours(-1))}, 10)";
+            cmd.ExecuteNonQuery();
+        }
     }
 
-    /// <summary>The line of a two-window read over the store, which holds one listed row when <paramref name="oneListedRow"/> and none otherwise.</summary>
-    private async Task<string> ReadLineAsync(bool oneListedRow)
+    /// <summary>The line of a two-window read over the store, which holds two listed rows when <paramref name="listedRows"/> and none otherwise.</summary>
+    private async Task<string> ReadLineAsync(bool listedRows)
     {
         ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
         AppLogger.DrainBufferedLines();
         var anchor = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-1), DateTimeKind.Unspecified);
-        if (oneListedRow) SeedOneListedRow(anchor);
+        if (listedRows) SeedTwoListedRows(anchor);
 
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
         Assert.True(await collector.ReadPlanRegressionCostForBothAsync(Window(anchor.AddHours(-24)), Window(anchor)));
@@ -99,9 +103,9 @@ VALUES (1, {Ts(lastExecution.AddMinutes(1))}, {ServerId}, '{ServerName}', 'Liste
     [Fact]
     public async Task ALine_NamesTheListedRowsTheCostPerRowAndTheEstimatedAndActualHold()
     {
-        var line = await ReadLineAsync(oneListedRow: true);
+        var line = await ReadLineAsync(listedRows: true);
 
-        Assert.Contains("first hold priced from 1 listed rows at ", line, StringComparison.Ordinal);
+        Assert.Contains("first hold priced from 2 listed rows at ", line, StringComparison.Ordinal);
         Assert.Contains("first hold priced from ", line, StringComparison.Ordinal);
         Assert.Contains(" listed rows at ", line, StringComparison.Ordinal);
         Assert.Contains($"{DuckDbFactCollector.PlanRegressionStatementRowMicroseconds:0.00} microseconds a row plus {(long)DuckDbFactCollector.PlanRegressionStatementFixedCost.TotalMilliseconds} ms", line, StringComparison.Ordinal);
@@ -117,7 +121,7 @@ VALUES (1, {Ts(lastExecution.AddMinutes(1))}, {ServerId}, '{ServerName}', 'Liste
     [Fact]
     public async Task ALineOfAReadWithNoListedRow_CarriesNoFirstHoldAccount_BecauseNoHoldWasPriced()
     {
-        var line = await ReadLineAsync(oneListedRow: false);
+        var line = await ReadLineAsync(listedRows: false);
 
         Assert.Contains(" ms for 0 and 0 rows (read lock wait ", line, StringComparison.Ordinal);
         Assert.Contains("longest single read lock hold ", line, StringComparison.Ordinal);
