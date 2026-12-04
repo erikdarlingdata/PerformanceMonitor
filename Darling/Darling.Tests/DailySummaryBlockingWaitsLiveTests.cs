@@ -84,7 +84,7 @@ INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major
 VALUES ($1, $2, $2, TRUE, 16, now()::timestamp, now()::timestamp)
 ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerName);
 
-            var day = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-3), DateTimeKind.Unspecified);
+            var day = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
             await PlantWaitAsync(connection, day.AddHours(2), blocked: 52, blocker: 51, reports: 9, "master", dmv, ct);
             await PlantWaitAsync(connection, day.AddHours(3), blocked: 53, blocker: 51, reports: 6, "GP", dmv, ct);
 
@@ -188,7 +188,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         {
             await SeedServerAsync(connection, ct);
 
-            var day = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-3), DateTimeKind.Unspecified);
+            var day = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
             await ExecAsync(connection, "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status) VALUES ($1,$2,$3,'wait_stats',$4,'SUCCESS')",
                 ct, CollectionIdGenerator.Next(), ServerId, ServerName, day.AddHours(1));
             await PlantWaitAsync(connection, day.AddHours(2), blocked: 52, blocker: 51, reports: 130, "master", dmv: false, ct, spacingMs: 50);
@@ -236,7 +236,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         try
         {
             await SeedServerAsync(connection, ct);
-            var day = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-3), DateTimeKind.Unspecified);
+            var day = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
             await PlantWaitAsync(connection, day.AddHours(2), blocked: 52, blocker: 51, reports: 9, "master", dmv: false, ct);
             await PlantWaitAsync(connection, day.AddHours(2).AddMinutes(10), blocked: 53, blocker: 51, reports: 4, "master", dmv: true, ct);
             await PlantWaitAsync(connection, day.AddHours(5), blocked: 54, blocker: 51, reports: 6, "master", dmv: true, ct);
@@ -273,7 +273,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         try
         {
             await SeedServerAsync(connection, ct);
-            var blipDay = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-3), DateTimeKind.Unspecified);
+            var blipDay = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
             var runDay = blipDay.AddDays(1);
             var gapDay = blipDay.AddDays(-1);
 
@@ -322,7 +322,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         try
         {
             await SeedServerAsync(connection, ct);
-            var earlier = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-4), DateTimeKind.Unspecified);
+            var earlier = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-4), DateTimeKind.Unspecified);
             var later = earlier.AddDays(1);
             await PlantSnapshotAsync(connection, later.AddMinutes(-2), rows: 2, eachMs: 30_000, ct);
             await PlantSnapshotAsync(connection, later.AddMinutes(-1), rows: 2, eachMs: 30_000, ct);
@@ -362,7 +362,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         try
         {
             await SeedServerAsync(connection, ct);
-            var dmvOnly = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-3), DateTimeKind.Unspecified);
+            var dmvOnly = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
             var both = dmvOnly.AddDays(1);
             await PlantSnapshotAsync(connection, dmvOnly.AddHours(3), rows: 2, eachMs: 30_000, ct);
             await PlantWaitAsync(connection, both.AddHours(2), blocked: 52, blocker: 51, reports: 9, "master", dmv: false, ct);
@@ -407,7 +407,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         try
         {
             await SeedServerAsync(connection, ct);
-            var start = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-3), DateTimeKind.Unspecified);
+            var start = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
             var end = start.AddHours(24);
             await PlantSnapshotAsync(connection, start.AddHours(22), rows: 2, eachMs: 30_000, ct);
 

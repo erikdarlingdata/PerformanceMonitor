@@ -317,10 +317,12 @@ public sealed class DailySummaryNotCarriedLiveTests
            NOTHING — the control, a day the server genuinely had no rows for. D2: 5 hashes, the day the daily
            rollup will SKIP. D3: 7 hashes. D4: 2 hashes, raw only — past the rollup's ceiling, the #3698 tail.
            The hourly is refreshed over D0..D3; the daily over D0 and over D3 and never over D2. */
-        var recent0 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-10), DateTimeKind.Unspecified);
-        var old0 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-100), DateTimeKind.Unspecified);
-        Assert.True(DateTime.UtcNow - old0 > RetentionTierRouter.HourlyMaxAge, "the old cluster must route to the daily tier by age");
-        Assert.True(DateTime.UtcNow - recent0.AddDays(5) > TimescaleSupport.DailyRefreshStartSpan, "the recent cluster must sit below the daily policy's window");
+        /* #10403: one instant for the seed days, the age asserts and the repair's horizon, so a run just after midnight UTC reads the same days. */
+        var now = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc);
+        var recent0 = DateTime.SpecifyKind(now.Date.AddDays(-10), DateTimeKind.Unspecified);
+        var old0 = DateTime.SpecifyKind(now.Date.AddDays(-100), DateTimeKind.Unspecified);
+        Assert.True(now - old0 > RetentionTierRouter.HourlyMaxAge, "the old cluster must route to the daily tier by age");
+        Assert.True(now - recent0.AddDays(5) > TimescaleSupport.DailyRefreshStartSpan, "the recent cluster must sit below the daily policy's window");
 
         foreach (var (serverId, serverName, d0) in new[] { (RecentServerId, RecentServerName, recent0), (OldServerId, OldServerName, old0) })
         {
@@ -443,7 +445,7 @@ public sealed class DailySummaryNotCarriedLiveTests
            holds the day and the successor daily never materialized it — and closes it. The old cluster is past
            the scan horizon and stands. The stitch-aware calendar read then prints 5 where it printed NULL. */
         var log = new CapturingTestLogger();
-        var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, log, DateTime.UtcNow, ct);
+        var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, log, now, ct);
         Assert.Equal(0, summary.Failures);
         Assert.Contains($"{successorDaily} had 1 bucket(s) in [{R(2):O}, {R(3):O})", log.Joined, StringComparison.Ordinal);
 
@@ -500,7 +502,7 @@ public sealed class DailySummaryNotCarriedLiveTests
         var hourly = TimescaleSupport.QueryStatsHourlyView;
         var successor = TimescaleSupport.QueryStatsIntervalHourlyView;
         var daily = TimescaleSupport.QueryStatsDailyView;
-        var b = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+        var b = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-6), DateTimeKind.Unspecified);
         DateTime D(int n) => b.AddDays(n);
         var id = 0L;
 
