@@ -447,7 +447,7 @@ public static class DailySummarySql
     /// open day: 252 ms warm to 432 ms, 2,080 heap fetches to a bitmap heap scan over 39,228 heap blocks). This shape reads the
     /// pairs with no interval column, as the count did before, and takes away the restart-only pairs: a pair is restart-only when
     /// the day holds a restart row for the hash (<c>sample_interval_seconds = 0</c>, read through the partial index
-    /// <c>idx_query_stats_restart_rows_time</c>, about 1,600 rows a day across 42 servers) and no credited row for it under the same
+    /// <c>idx_query_stats_server_restart_rows_time</c>, one server's range of it, about 1,600 rows a day across 42 servers) and no credited row for it under the same
     /// <paramref name="rowPredicate"/>. The credited probe seeks <c>idx_query_stats_server_hash_time</c> by hash and day. A NULL
     /// interval counts as credited, as before. <paramref name="rowPredicate"/> is written once and used in all three reads, and its
     /// columns are unqualified so each read binds them to its own table. It must hold <c>server_id = $1</c>.</para>

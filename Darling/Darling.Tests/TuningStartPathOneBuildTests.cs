@@ -31,7 +31,7 @@ public sealed class TuningStartPathOneBuildTests
     private static readonly string[] Deferred =
     {
         PgTableTuning.LegacyRowIndexName,
-        PgTableTuning.QueryStatsRestartRowIndexName,
+        PgTableTuning.QueryStatsServerRestartRowIndexName,
         PgTableTuning.ProcedureStatsRestartRowIndexName,
         PgTableTuning.ProcedureStatsServerRestartRowIndexName,
     };
@@ -430,7 +430,7 @@ public sealed class TuningStartPathOneBuildTests
         await PgMigrations.MigrateAsync(body, ct);
         await TuningStartPasses.ConvergeAsync(body, ct);
         await SeedStatsRowsAsync(body, ct);
-        await Exec(body, "DROP INDEX collect." + PgTableTuning.QueryStatsRestartRowIndexName, ct);
+        await Exec(body, "DROP INDEX collect." + PgTableTuning.QueryStatsServerRestartRowIndexName, ct);
         await Exec(body, "ALTER TABLE collect.query_stats RESET (autovacuum_vacuum_insert_scale_factor, autovacuum_vacuum_insert_threshold)", ct);
         Assert.False(await InsertTuningAppliedAsync(body, ct));
 
@@ -465,7 +465,7 @@ public sealed class TuningStartPathOneBuildTests
                 && l.Contains("collect.query_stats", StringComparison.Ordinal)
                 && l.Contains("Could not tell whether", StringComparison.Ordinal));
             Assert.Contains(busy.Lines, l => l.StartsWith("Information:", StringComparison.Ordinal)
-                && l.Contains(PgTableTuning.QueryStatsRestartRowIndexName, StringComparison.Ordinal)
+                && l.Contains(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal)
                 && l.Contains("table was busy", StringComparison.Ordinal));
         }
         finally
@@ -478,7 +478,7 @@ public sealed class TuningStartPathOneBuildTests
         await restart.OpenAsync(ct);
         var later = new CapturingTestLogger();
         await PgTableTuning.ApplyAsync(restart, later, ct);
-        Assert.True(await IndexExistsAsync(restart, PgTableTuning.QueryStatsRestartRowIndexName, ct), later.Joined);
+        Assert.True(await IndexExistsAsync(restart, PgTableTuning.QueryStatsServerRestartRowIndexName, ct), later.Joined);
         Assert.True(await InsertTuningAppliedAsync(restart, ct), later.Joined);
     }
 
@@ -490,14 +490,100 @@ public sealed class TuningStartPathOneBuildTests
         return (bool)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
+    /// <summary>
+    /// #10440: a store upgraded from a build with the time-led restart-row index. The start builds the server-led index and then drops
+    /// the old one. The setup leaves the store with only the time-led index whichever build's start converged it.
+    /// </summary>
+    [Fact]
+    public async Task AStartThatBuildsTheServerLedRestartRowIndex_DropsTheTimeLedOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(ct);
+        var body = store.Body;
+        await Exec(body, "DROP INDEX IF EXISTS collect." + PgTableTuning.QueryStatsServerRestartRowIndexName, ct);
+        await CreateTimeLedRestartRowIndexAsync(body, ct);
+
+        var start = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, start, ct);
+
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.QueryStatsServerRestartRowIndexName, ct), start.Joined);
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.QueryStatsRestartRowIndexName, ct), start.Joined);
+        Assert.Equal(0, start.CountAtLevel(LogLevel.Warning));
+    }
+
+    /// <summary>
+    /// #10440: a start whose earlier build uses the whole shared build time defers the server-led index, so the time-led index stays
+    /// and the table is never left with neither, the hourly pass leaves it too, and the next start builds the new index and drops the old.
+    /// </summary>
+    [Fact]
+    public async Task AStartThatDefersTheServerLedRestartRowIndex_KeepsTheTimeLedOne_AndTheNextStartReplacesIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(ct);
+        var body = store.Body;
+        await store.DropAsync(ct, PgTableTuning.LegacyRowIndexName, PgTableTuning.QueryStatsServerRestartRowIndexName);
+        await CreateTimeLedRestartRowIndexAsync(body, ct);
+
+        var start1 = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, start1, hourly: false, new TuningStartPasses.BuildClock(secondsPerBuild: 300), 300, ct);
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.LegacyRowIndexName, ct), start1.Joined);
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.QueryStatsServerRestartRowIndexName, ct), start1.Joined);
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.QueryStatsRestartRowIndexName, ct), start1.Joined);
+        Assert.Single(start1.Lines, l => l.Contains(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal)
+            && l.Contains("built at the next start", StringComparison.Ordinal));
+
+        var hourly = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, hourly, hourly: true, ct);
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.QueryStatsServerRestartRowIndexName, ct), hourly.Joined);
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.QueryStatsRestartRowIndexName, ct), hourly.Joined);
+
+        var start2 = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, start2, ct);
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.QueryStatsServerRestartRowIndexName, ct), start2.Joined);
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.QueryStatsRestartRowIndexName, ct), start2.Joined);
+        Assert.Equal(0, start2.CountAtLevel(LogLevel.Warning));
+    }
+
+    /// <summary>
+    /// #10440: a store that holds both restart-row indexes (an older build's start re-created the time-led one beside the server-led
+    /// one) ends a start with only the server-led one, the same index it had.
+    /// </summary>
+    [Fact]
+    public async Task AStoreWithBothRestartRowIndexes_EndsAStartWithOnlyTheServerLedOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(ct);
+        var body = store.Body;
+        var before = await IndexOidAsync(body, PgTableTuning.QueryStatsServerRestartRowIndexName, ct);
+        await CreateTimeLedRestartRowIndexAsync(body, ct);
+
+        var start = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, start, ct);
+
+        Assert.Equal(before, await IndexOidAsync(body, PgTableTuning.QueryStatsServerRestartRowIndexName, ct));
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.QueryStatsRestartRowIndexName, ct), start.Joined);
+        Assert.Equal(0, start.CountAtLevel(LogLevel.Warning));
+    }
+
+    /// <summary>The time-led restart-row index as the builds before #10440 create it.</summary>
+    private static Task CreateTimeLedRestartRowIndexAsync(NpgsqlConnection body, CancellationToken ct) =>
+        Exec(body, "CREATE INDEX IF NOT EXISTS " + PgTableTuning.QueryStatsRestartRowIndexName + " ON collect.query_stats (collection_time) WHERE sample_interval_seconds = 0", ct);
+
+    private static async Task<uint> IndexOidAsync(NpgsqlConnection c, string name, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("SELECT to_regclass('collect.' || $1)::oid", c);
+        cmd.Parameters.AddWithValue(name);
+        return (uint)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
     /// <summary>The first-missing index in list order is the earliest start-path index, so the legacy-row index goes before the restart-row ones.</summary>
     [Fact]
     public void TheLegacyRowIndex_IsListedBeforeTheRestartRowIndexes_AndAllFourShareTheBudget()
     {
         var order = PgTableTuning.Statements.Select((s, i) => (s, i)).ToList();
         int At(string name) => order.First(o => o.s.Contains(name + " ON", StringComparison.Ordinal)).i;
-        Assert.True(At(PgTableTuning.LegacyRowIndexName) < At(PgTableTuning.QueryStatsRestartRowIndexName));
-        Assert.True(At(PgTableTuning.QueryStatsRestartRowIndexName) < At(PgTableTuning.ProcedureStatsRestartRowIndexName));
+        Assert.True(At(PgTableTuning.LegacyRowIndexName) < At(PgTableTuning.QueryStatsServerRestartRowIndexName));
+        Assert.True(At(PgTableTuning.QueryStatsServerRestartRowIndexName) < At(PgTableTuning.ProcedureStatsRestartRowIndexName));
         foreach (var name in Deferred)
         {
             Assert.True(PgTableTuning.SharesStartBuildBudget(name), name);
