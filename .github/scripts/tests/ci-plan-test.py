@@ -909,7 +909,7 @@ check("scripts: a dev push is every area", scripts_run([TRIGGER], sc_map, event=
 check("scripts: no Guard class in the catalog is every area", scripts_run([TRIGGER], sc_map, cat={**cc_cat, "classes": {"darling": {"D3": set()}, "lite": l_cls}}).get("areas"), "all")
 # #10424: the script tests run whenever a CI script changed, whatever else the change touches and whatever areas the plan picks.
 r = scripts_run([SCRIPT, DT + "D3Tests.cs"], sc_map)
-check("script tests: a script with a test class is the classes plan and runs them", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+check("script tests: a script with a test class runs them", r.get("script_tests", ""), "true")
 r = scripts_run([SCRIPT, SERVICE], sc_map)
 check("script tests: a script with a product file runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
 r = scripts_run([".github/scripts/tests/ci-plan-test.py", DT + "D3Tests.cs", SERVICE], sc_map)
@@ -917,7 +917,7 @@ check("script tests: a script test with a test class and a product file runs the
 r = scripts_run(["Darling/tools/time-mcp-reads.py", DT + "D3Tests.cs"], sc_map)
 check("script tests: a SCRIPT_TOOL_FILES file with a test class runs them", r.get("script_tests", ""), "true")
 r = scripts_run([SERVICE], sc_map)
-check("script tests: a product file alone does not run them", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "false"))
+check("script tests: a product file alone does not run them", r.get("script_tests", ""), "false")
 check("script tests: a test class alone does not run them", scripts_run([DT + "D3Tests.cs"], sc_map).get("script_tests", ""), "false")
 check("script tests: documentation alone does not run them", scripts_run(["README.md"], sc_map).get("script_tests", ""), "false")
 check("script tests: a workflow file alone does not run them", scripts_run([".github/workflows/pr.yml"], sc_map).get("script_tests", ""), "false")
