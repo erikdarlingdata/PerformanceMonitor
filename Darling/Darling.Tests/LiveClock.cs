@@ -50,6 +50,20 @@ internal static class LiveClock
     }
 
     /// <summary>
+    /// <see cref="Now"/> for a seed the product reads back through its own clock (#10422): the earlier of the test clock and the real
+    /// clock, so a row stamped from it is never in the product's future (a read of "the last N hours" ends at the real clock and leaves
+    /// a later row out). A window of hours back from it still falls inside that read's N hours. One call is one instant: take the
+    /// hour and the date from the result, never from two reads of the clock.
+    /// </summary>
+    public static DateTime NowNotAfterReal()
+    {
+        var testNow = Now();
+        var realNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        realNow = new DateTime(realNow.Ticks - (realNow.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
+        return testNow < realNow ? testNow : realNow;
+    }
+
+    /// <summary>
     /// A fixed point inside one raw chunk: 22:00 UTC on the previous UTC day. Four hours before it is 18:00 the same day,
     /// so a window of up to four hours never crosses a 24, 12 or 6 hour chunk boundary, whatever hour the test runs.
     /// </summary>

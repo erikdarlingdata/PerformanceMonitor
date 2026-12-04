@@ -40,8 +40,8 @@ public sealed class QueryStoreIntervalWideBelowFloorLiveTests
     private const string ServerName = "qsiw-below-floor";
     private const int TestTop = 50;
 
-    /* Relative to the wall clock so the tool tests' hours_back window (168 h back from now) covers the seed. */
-    internal static readonly DateTime S = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+    /* Relative to the clock so the tool tests' hours_back window (168 h back from now) covers the seed. #10422: LiveClock.Now(), a day start with whole-day offsets, so a run across 00:00 UTC does not move the seed day (an override at or after the real clock keeps it inside that window). */
+    internal static readonly DateTime S = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-6), DateTimeKind.Unspecified);
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
