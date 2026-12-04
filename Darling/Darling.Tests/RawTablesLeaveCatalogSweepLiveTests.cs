@@ -88,9 +88,15 @@ public sealed class RawTablesLeaveCatalogSweepLiveTests
         await arm.ExecuteScalarAsync();
     }
 
+    /// <summary>#10403: the one instant every seed and refresh window in this class hangs off. The rows were seeded at SQL now() while the windows came from
+    /// DateTime.UtcNow, so a run near an hour boundary put the two a bucket apart, and the seed's bucket phase moved with the hour the run started.
+    /// This is 21:30 UTC on the previous UTC day: mid-hour, behind both the test clock and the real clock, and older than every horizon the sweep reads
+    /// from its own clock, so the answer is the same at any hour.</summary>
+    private static DateTime SeedAnchor() => LiveClock.AnchoredEndNotAfterNow().AddMinutes(-30);
+
     /// <summary>Ten days back through one day back, one row per hour — old enough to clear a 1-day custom
     /// retention, matching <see cref="RawPurgeTriggerLiveTests"/>'s seed shape.</summary>
-    private static async Task SeedRawAsync(NpgsqlConnection connection)
+    private static async Task SeedRawAsync(NpgsqlConnection connection, DateTime anchor)
     {
         await using var seed = new NpgsqlCommand(@"
 INSERT INTO collect.query_stats
@@ -98,7 +104,7 @@ INSERT INTO collect.query_stats
      delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
 SELECT
     -1,
-    now() - (n || ' hours')::interval,
+    $1::timestamp - (n || ' hours')::interval,
     1,
     'probe-4427-sweep',
     'ProbeDb',
@@ -106,6 +112,7 @@ SELECT
     decode(md5('sweep-4427-h-' || n), 'hex'),
     1, 1, 1, 30
 FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeoutSeconds };
+        seed.Parameters.AddWithValue(DateTime.SpecifyKind(anchor, DateTimeKind.Unspecified));
         await seed.ExecuteNonQueryAsync();
     }
 
@@ -170,13 +177,14 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
         try
         {
             await ArmRawJobAsync(connection, Raw);
-            await SeedRawAsync(connection);
+            var anchor = SeedAnchor();
+            await SeedRawAsync(connection, anchor);
 
-            var seedFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var seedTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var seedFrom = TimescaleSupport.AlignDown(anchor.AddDays(-11), TimeSpan.FromHours(1));
+            var seedTo = TimescaleSupport.AlignDown(anchor, TimeSpan.FromHours(1));
             /* The interior hole: a day-wide window well inside the covered span, nowhere near either edge. */
-            var holeStart = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-6), TimeSpan.FromHours(1));
-            var holeEnd = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-5), TimeSpan.FromHours(1));
+            var holeStart = TimescaleSupport.AlignDown(anchor.AddDays(-6), TimeSpan.FromHours(1));
+            var holeEnd = TimescaleSupport.AlignDown(anchor.AddDays(-5), TimeSpan.FromHours(1));
 
             await RefreshSuccessorsWithInteriorHoleAsync(connection, seedFrom, seedTo, holeStart, holeEnd);
 
@@ -313,12 +321,13 @@ FROM generate_series(2, 20) AS n", connection) { CommandTimeout = SetupTimeoutSe
         try
         {
             await ArmRawJobAsync(connection, Raw);
-            await SeedRawAsync(connection);
+            var anchor = SeedAnchor();
+            await SeedRawAsync(connection, anchor);
 
-            var seedFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var seedTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
-            var holeStart = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-6), TimeSpan.FromHours(1));
-            var holeEnd = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-5), TimeSpan.FromHours(1));
+            var seedFrom = TimescaleSupport.AlignDown(anchor.AddDays(-11), TimeSpan.FromHours(1));
+            var seedTo = TimescaleSupport.AlignDown(anchor, TimeSpan.FromHours(1));
+            var holeStart = TimescaleSupport.AlignDown(anchor.AddDays(-6), TimeSpan.FromHours(1));
+            var holeEnd = TimescaleSupport.AlignDown(anchor.AddDays(-5), TimeSpan.FromHours(1));
 
             await RefreshSuccessorsWithInteriorHoleAsync(connection, seedFrom, seedTo, holeStart, holeEnd);
 
@@ -388,12 +397,13 @@ FROM generate_series(2, 20) AS n", connection) { CommandTimeout = SetupTimeoutSe
         try
         {
             await ArmRawJobAsync(connection, Raw);
-            await SeedRawAsync(connection);
+            var anchor = SeedAnchor();
+            await SeedRawAsync(connection, anchor);
 
-            var seedFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var seedTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
-            var holeStart = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-6), TimeSpan.FromHours(1));
-            var holeEnd = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-5), TimeSpan.FromHours(1));
+            var seedFrom = TimescaleSupport.AlignDown(anchor.AddDays(-11), TimeSpan.FromHours(1));
+            var seedTo = TimescaleSupport.AlignDown(anchor, TimeSpan.FromHours(1));
+            var holeStart = TimescaleSupport.AlignDown(anchor.AddDays(-6), TimeSpan.FromHours(1));
+            var holeEnd = TimescaleSupport.AlignDown(anchor.AddDays(-5), TimeSpan.FromHours(1));
 
             await RefreshSuccessorsWithInteriorHoleAsync(connection, seedFrom, seedTo, holeStart, holeEnd);
 

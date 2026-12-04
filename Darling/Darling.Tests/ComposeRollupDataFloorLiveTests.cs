@@ -57,7 +57,9 @@ public sealed class ComposeRollupDataFloorLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, OldServerId, OldServerName, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, NewServerId, NewServerName, ct);
 
-        var today = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+        /* #10403: one instant for the seed and for the read's now, so a run across 00:00 UTC cannot move the window by a day. */
+        var now = LiveClock.Now();
+        var today = now.Date;
         await InsertDailyAsync(connection, OldServerId, OldServerName, today.AddDays(-20), today.AddDays(-1), ct);
         await InsertDailyAsync(connection, NewServerId, NewServerName, today.AddDays(-10), today.AddDays(-1), ct);
 
@@ -79,7 +81,7 @@ public sealed class ComposeRollupDataFloorLiveTests
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
-        var newServer = await RunAsync(dataSource, NewServerName, ct);
+        var newServer = await RunAsync(dataSource, NewServerName, now, ct);
         Assert.True(newServer.Error is null, $"compose run failed: {newServer.Error}");
         var sql = (string)newServer.Payload!["sql"]!;
         Assert.Contains("_hourly", sql, StringComparison.Ordinal);
@@ -91,7 +93,7 @@ public sealed class ComposeRollupDataFloorLiveTests
         Assert.DoesNotContain(today.AddDays(-3).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), notice, StringComparison.Ordinal);
 
         /* The old server's hourly rows cover the whole window: no notice. */
-        var oldServer = await RunAsync(dataSource, OldServerName, ct);
+        var oldServer = await RunAsync(dataSource, OldServerName, now, ct);
         Assert.True(oldServer.Error is null, $"compose run failed: {oldServer.Error}");
         Assert.Contains("_hourly", (string)oldServer.Payload!["sql"]!, StringComparison.Ordinal);
         Assert.Null(oldServer.Payload["notice"]);
@@ -133,7 +135,9 @@ public sealed class ComposeRollupDataFloorLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, StitchedDeepServerId, StitchedDeepServerName, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, StitchedScopedServerId, StitchedScopedServerName, ct);
 
-        var today = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+        /* #10403: one instant for the seed and for the read's now, so a run across 00:00 UTC cannot move the window by a day. */
+        var now = LiveClock.Now();
+        var today = now.Date;
         await InsertDailyAsync(connection, StitchedDeepServerId, StitchedDeepServerName, today.AddDays(-20), today.AddDays(-1), ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
@@ -145,7 +149,7 @@ public sealed class ComposeRollupDataFloorLiveTests
 
         /* The first run measures the store's coverage and caches it per data source: the boundary is the successor's
            first bucket, 8 days back. The deep server's superseded hourly covers the whole window, so it has no notice. */
-        var deep = await RunAsync(dataSource, StitchedDeepServerName, ct);
+        var deep = await RunAsync(dataSource, StitchedDeepServerName, now, ct);
         Assert.True(deep.Error is null, $"compose run failed: {deep.Error}");
         Assert.Contains("UNION ALL", (string)deep.Payload!["sql"]!, StringComparison.Ordinal);
         Assert.Null(deep.Payload["notice"]);
@@ -157,7 +161,7 @@ public sealed class ComposeRollupDataFloorLiveTests
         var olderBucket = today.AddDays(-19).AddHours(10);
         Assert.Equal(olderBucket, await FirstBucketAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, StitchedScopedServerId, ct));
 
-        var scoped = await RunAsync(dataSource, StitchedScopedServerName, ct);
+        var scoped = await RunAsync(dataSource, StitchedScopedServerName, now, ct);
         Assert.True(scoped.Error is null, $"compose run failed: {scoped.Error}");
         var sql = (string)scoped.Payload!["sql"]!;
         Assert.Contains("UNION ALL", sql, StringComparison.Ordinal);
@@ -194,7 +198,7 @@ public sealed class ComposeRollupDataFloorLiveTests
         return (DateTime)(await first.ExecuteScalarAsync(ct))!;
     }
 
-    private static Task<ComposeRunOutcome> RunAsync(NpgsqlDataSource dataSource, string server, CancellationToken ct)
+    private static Task<ComposeRunOutcome> RunAsync(NpgsqlDataSource dataSource, string server, DateTime now, CancellationToken ct)
     {
         var body = new JsonObject
         {
@@ -204,7 +208,7 @@ public sealed class ComposeRollupDataFloorLiveTests
             ["hours"] = 14 * 24,
         };
 
-        return DarlingWebEndpoints.RunComposedPanelAsync(dataSource, body, ct);
+        return DarlingWebEndpoints.RunComposedPanelAsync(dataSource, body, ct, nowUtc: now);
     }
 
     /// <summary>One query_stats row a day at 10:05, from <paramref name="firstDay"/> to <paramref name="lastDay"/>.</summary>
