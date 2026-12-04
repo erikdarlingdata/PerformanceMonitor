@@ -170,22 +170,27 @@ public sealed partial class ViewerDataService
                statements, or a store whose column is newer than that) it reads as before. The probe reads query_stats, which every reader
                can see; the schema version table is owner-only. Both times are naive UTC.
                On a field store the two reads over procedure_stats were 10.15 s of an 11.35 s cold statement, to keep nothing for 25 ad hoc
-               handles. */
+               handles.
+               #10434: the probe is the newest such row by idx_query_stats_time (server_id, collection_time), read backward from the window
+               start, so it stops at the first row it finds. As an EXISTS it was planned for any matching row, which the planner took as a
+               sequential scan of the chunk holding the hour: it read every server's rows from the chunk's start to the first match, 12,911
+               pages in a lab store and more on a store with more servers. */
             WITH handles AS MATERIALIZED (
                 SELECT DISTINCT sql_handle
                 FROM ranked
                 WHERE sql_handle IS NOT NULL
                 AND   sql_handle <> ''
                 AND   host_object_name IS NULL
-                AND   NOT EXISTS
-                      (
-                          SELECT 1
+                AND   (
+                          SELECT q.collection_time
                           FROM query_stats AS q
                           WHERE q.server_id = $1
                           AND   q.collection_time >= $2 - interval '1 hour'
                           AND   q.collection_time < $2
                           AND   q.host_object_name IS NOT NULL
-                      )
+                          ORDER BY q.collection_time DESC
+                          LIMIT 1
+                      ) IS NULL
             ),
             recent AS MATERIALIZED (
                 SELECT
@@ -536,9 +541,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #9164: <see cref="TopQueriesSql"/> with its ranking pass (pass 1) read from the hourly host rollup. The statement's second pass, the
-    /// wide row of the winners, still reads the window from raw by the winners' hashes, so every column of the page is the raw statement's. Only
-    /// the question "which groups win" changes, and it has to come out the same, so the ranking sums every raw row exactly once: the whole hours
+    /// #9164: <see cref="TopQueriesSql"/> with its ranking pass (pass 1) read from the hourly host rollup, and (#10434) its second pass, the
+    /// wide row of the winners, read from the same units (<see cref="TopQueriesHostHourlyRankedSql"/>), so every column of the page is the
+    /// raw statement's answer. The winners have to come out the same, so the ranking sums every raw row exactly once: the whole hours
     /// <c>[$8, $9)</c> from the rollup (its sums count the interval-honest rows), the zero-interval rows of those hours from raw (restart rows
     /// are rare, and raw's sum counts them), and the two edges, <c>(start, $8)</c> and <c>[$9, end]</c>, from raw. Binds $1 to $7 as
     /// <see cref="TopQueriesSql"/> does, then $8 the first whole hour and $9 the end of the last. A property, not a field, so it never reads
@@ -601,7 +606,92 @@ public sealed partial class ViewerDataService
                 LIMIT $6
             ),
             """ + "\n        ";
-        return head + raw[tailAt..];
+        const string latestTextMarker = "latest_text AS MATERIALIZED (";
+        var latestTextAt = raw.IndexOf(latestTextMarker, StringComparison.Ordinal);
+        if (latestTextAt < tailAt || latestTextAt != raw.LastIndexOf(latestTextMarker, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("The raw top-queries statement no longer carries its latest_text step exactly once, after its ranked step.");
+        }
+
+        return head + TopQueriesHostHourlyRankedSql() + raw[latestTextAt..];
+    }
+
+    /// <summary>
+    /// #10434: the ranked step (pass 2, the winners' wide row) of <see cref="TopQueriesHostHourlySql"/>, built from units the way pass 1 ranks:
+    /// the whole hours <c>[$8, $9)</c> from the hourly host rollup, and from raw only what the rollup leaves out of the raw statement's
+    /// answer, the two edges <c>(start, $8)</c> and <c>[$9, end]</c> and the zero-interval rows of the whole hours. The raw statement reads
+    /// every row of the winners over the window instead, by the winners' hashes in index order, which cold read about as many pages as
+    /// the raw ranking pass itself. A rollup row holds the interval-honest rows' sums, minimums and maximums and the observations (newest
+    /// execution, peak CPU rate, newest text) over every row; the raw units aggregate every row (<see cref="QueryStatsHostHourly.EveryRowAggregate"/>),
+    /// as the raw statement does, so the zero-interval rows the rollup's sums and bounds leave out come back in. The units fold with the
+    /// build's own rule (<see cref="QueryStatsHostHourly.FoldOver"/>): sums add, minimums and maximums combine, the text key takes the newest.
+    /// The rollup has no plan flag, so <c>has_query_plan</c> is one probe per winner on idx_query_stats_server_hash_time over the window,
+    /// the raw statement's <c>bool_or</c> over the same rows. The columns are the raw ranked step's, by name, for the steps after it.
+    /// </summary>
+    private static string TopQueriesHostHourlyRankedSql()
+    {
+        var wide = QueryStatsHostHourly.ValueColumns.Where(c => c.Name is not ("raw_rows" or "digests")).ToArray();
+        var unitColumns = string.Join(", ", wide.Select(c => c.Name));
+        var rawColumns = string.Join(",\n                    ", wide.Select(c => $"{QueryStatsHostHourly.EveryRowAggregate(c)} AS {c.Name}"));
+        var foldedColumns = string.Join(",\n                    ", wide.Select(c => $"{QueryStatsHostHourly.FoldOver(c, "u.")} AS {c.Name}"));
+        return $"""
+            ranked AS MATERIALIZED (
+                SELECT
+                    g.*,
+                    CASE WHEN g.query_hash IS NULL
+                         THEN EXISTS (SELECT 1 FROM query_stats AS p
+                                      WHERE p.server_id = $1 AND p.query_hash IS NULL AND p.collection_time > $2 AND p.collection_time <= $3
+                                      AND p.database_name IS NOT DISTINCT FROM g.database_name AND p.host_object_name IS NOT DISTINCT FROM g.host_object_name
+                                      AND (p.query_plan_xml IS NOT NULL OR p.query_plan_digest IS NOT NULL OR p.query_plan_xml_bytes IS NOT NULL))
+                         ELSE EXISTS (SELECT 1 FROM query_stats AS p
+                                      WHERE p.server_id = $1 AND p.query_hash = g.query_hash AND p.collection_time > $2 AND p.collection_time <= $3
+                                      AND p.database_name IS NOT DISTINCT FROM g.database_name AND p.host_object_name IS NOT DISTINCT FROM g.host_object_name
+                                      AND (p.query_plan_xml IS NOT NULL OR p.query_plan_digest IS NOT NULL OR p.query_plan_xml_bytes IS NOT NULL))
+                    END AS has_query_plan
+                FROM
+                (
+                    SELECT
+                        u.database_name,
+                        u.query_hash,
+                        u.host_object_name,
+                        {foldedColumns}
+                    FROM
+                    (
+                        SELECT database_name, query_hash, host_object_name, {unitColumns}
+                        FROM collect.query_stats_host_hourly
+                        WHERE server_id = $1
+                        AND   bucket >= $8
+                        AND   bucket < $9
+                        AND   ($5::text[] IS NULL OR database_name = ANY($5))
+                        UNION ALL
+                        SELECT database_name, query_hash, host_object_name,
+                        {rawColumns}
+                        FROM query_stats
+                        WHERE server_id = $1
+                        AND   ((collection_time > $2 AND collection_time < $8) OR (collection_time >= $9 AND collection_time <= $3))
+                        AND   ($5::text[] IS NULL OR database_name = ANY($5))
+                        GROUP BY database_name, query_hash, host_object_name
+                        UNION ALL
+                        SELECT database_name, query_hash, host_object_name,
+                        {rawColumns}
+                        FROM query_stats
+                        WHERE server_id = $1
+                        AND   collection_time >= $8
+                        AND   collection_time < $9
+                        AND   sample_interval_seconds = 0
+                        AND   ($5::text[] IS NULL OR database_name = ANY($5))
+                        GROUP BY database_name, query_hash, host_object_name
+                    ) AS u
+                    JOIN winners AS w
+                        ON  COALESCE(u.query_hash, '') = COALESCE(w.win_query_hash, '')
+                        AND u.database_name IS NOT DISTINCT FROM w.win_database_name
+                        AND u.query_hash IS NOT DISTINCT FROM w.win_query_hash
+                        AND u.host_object_name IS NOT DISTINCT FROM w.win_host_object_name
+                    GROUP BY u.database_name, u.query_hash, u.host_object_name
+                ) AS g
+            ),
+
+            """;
     }
 
     /// <summary>Grid cell preview cap for query/SQL text (single line).</summary>
@@ -1268,14 +1358,25 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
     {
         var (rollups, coverage, tier) = await ResolveQueryStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
-        if (tier == RetentionTier.Hourly
-            && IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.QueryStatsIoHourlyView, startUtc))
+        if (IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.QueryStatsIoHourlyView, startUtc))
         {
             var fromClause = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsIoHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
             var ceiling = coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsIoHourlyView, startUtc);
-            if (SlicerWholeHours(startUtc, endUtc, ceiling) is { } whole)
+            if (tier == RetentionTier.Hourly && SlicerWholeHours(startUtc, endUtc, ceiling) is { } whole)
             {
                 return await ReadQueryStatsSlicerHourlyAsync(fromClause, serverId, startUtc, endUtc, whole, databaseNames, cancellationToken);
+            }
+
+            /* #10434: a window the raw tier answers (a one-day pick) reads its whole hours from the rollup too, once it holds
+               RankedFromRollupMinWholeHours of them, the route #10177 gave the procedure slicer: a one-day strip read every raw row of
+               the server in the window, which cold took seconds. The whole hours start after the first hour boundary past the start
+               (ProcSlicerWholeHours), because the raw read leaves out a row stamped on the start itself. */
+            if (tier != RetentionTier.Hourly
+                && SlicerBuckets.MinutesFor(startUtc, endUtc) == SlicerHourlyMinutes
+                && ProcSlicerWholeHours(startUtc, endUtc, ceiling) is { } rawTierWhole
+                && (rawTierWhole.End - rawTierWhole.Start).TotalHours >= RankedFromRollupMinWholeHours)
+            {
+                return await ReadQueryStatsSlicerHourlyAsync(fromClause, serverId, startUtc, endUtc, rawTierWhole, databaseNames, cancellationToken);
             }
         }
 

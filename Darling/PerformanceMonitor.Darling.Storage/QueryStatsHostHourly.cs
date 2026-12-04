@@ -218,15 +218,42 @@ WHERE server_id = ANY($1::integer[])
     /// partial of a text none of whose rows carries a text or a digest, as <c>MAX</c> does. An aggregate of any other shape has no fold
     /// here and stops the type from loading, so a new column cannot be built wrong in silence.
     /// </summary>
-    private static string Fold((string Name, string Type, string Aggregate) column) => column switch
+    private static string Fold((string Name, string Type, string Aggregate) column) => FoldOver(column, "p.");
+
+    /// <summary>
+    /// <see cref="Fold"/>'s rule over partial rows under the alias <paramref name="alias"/> (with its dot): how rows of the rollup's shape
+    /// add up to one row per key. #10434: the Viewer's host hourly grid folds its pass 2 units (rollup rows and raw rows of the same shape) with it.
+    /// </summary>
+    public static string FoldOver((string Name, string Type, string Aggregate) column, string alias) => column switch
     {
-        { Name: "digests" } => "array_agg(p.query_text_digest ORDER BY p.query_text_digest) FILTER (WHERE p.raw_rows > 0 AND p.query_text_digest IS NOT NULL)",
-        _ when column.Aggregate.StartsWith("COUNT(", StringComparison.Ordinal) || column.Aggregate.StartsWith("CAST(SUM(", StringComparison.Ordinal) => $"CAST(SUM(p.{column.Name}) AS bigint)",
-        _ when column.Aggregate.StartsWith("MIN(", StringComparison.Ordinal) => $"MIN(p.{column.Name})",
-        _ when column.Aggregate.StartsWith("MAX(", StringComparison.Ordinal) => $"MAX(p.{column.Name})",
-        _ when column.Aggregate.StartsWith(ByteaMaxSql.Before, StringComparison.Ordinal) => ByteaMaxSql.Of($"p.{column.Name}"),
+        { Name: "digests" } => $"array_agg({alias}query_text_digest ORDER BY {alias}query_text_digest) FILTER (WHERE {alias}raw_rows > 0 AND {alias}query_text_digest IS NOT NULL)",
+        _ when column.Aggregate.StartsWith("COUNT(", StringComparison.Ordinal) || column.Aggregate.StartsWith("CAST(SUM(", StringComparison.Ordinal) => $"CAST(SUM({alias}{column.Name}) AS bigint)",
+        _ when column.Aggregate.StartsWith("MIN(", StringComparison.Ordinal) => $"MIN({alias}{column.Name})",
+        _ when column.Aggregate.StartsWith("MAX(", StringComparison.Ordinal) => $"MAX({alias}{column.Name})",
+        _ when column.Aggregate.StartsWith(ByteaMaxSql.Before, StringComparison.Ordinal) => ByteaMaxSql.Of($"{alias}{column.Name}"),
         _ => throw new InvalidOperationException($"The host hourly build has no fold for the aggregate of {column.Name}."),
     };
+
+    /// <summary>
+    /// A value column's aggregate over every raw row, the interval-honest filter taken off: what the Viewer's raw grid computes for the
+    /// column, which sums and bounds the zero-interval rows too (#10434). The observations (newest execution, peak CPU rate, newest text)
+    /// carry no filter and come back unchanged. <c>raw_rows</c> and <c>digests</c> describe the build, not the grid, and have none.
+    /// </summary>
+    public static string EveryRowAggregate((string Name, string Type, string Aggregate) column)
+    {
+        if (column.Name is "raw_rows" or "digests")
+        {
+            throw new InvalidOperationException($"The host hourly column {column.Name} has no every-row aggregate.");
+        }
+
+        var aggregate = column.Aggregate.Replace($" FILTER (WHERE {Honest})", "", StringComparison.Ordinal);
+        if (aggregate.Contains(Honest, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"The host hourly column {column.Name} still filters on the interval after its filter was taken off.");
+        }
+
+        return aggregate;
+    }
 
     /// <summary>
     /// Fills one hour of the rollup for a set of servers from raw, in one read of the hour. $1 server ids, $2 hour. The rows of the hour
