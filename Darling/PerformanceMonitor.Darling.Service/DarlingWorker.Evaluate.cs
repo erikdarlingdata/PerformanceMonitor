@@ -3165,25 +3165,31 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The PostgreSQL "Blocking Detected" context (#7083): one self-contained detail item per root blocker (the first
     /// ten, like the SQL Server builder, then a "+N more" line), each carrying the database, the worst victim's
-    /// statement, the blocker's statement and the victim's wait, so the detail text names them. <c>Incidents</c> keeps
-    /// every root, which is what the per-fingerprint cooldown and the delivery filter key on.
+    /// statement, the blocker's statement and the victim's wait, so the detail text names them. <c>Incidents</c> holds the
+    /// shown roots only, as the SQL Server card's do (<see cref="AlertContextBuilders.BuildBlockingContext"/>) and as the
+    /// Long-Running Query card's do (<see cref="AddPgLongRunningSessionItems"/>), because the per-fingerprint cooldown
+    /// and the delivery filter key on them (#10448). A root beyond the tenth has no detail item, so an incident for it
+    /// would approve a card on its own while the filter drops the held-back shown roots, leaving a card that names
+    /// nothing but "+N more". The "Blocking chain n of N" headings and the "+N more" line count every root, and the
+    /// alert's headline value is the root count the caller passes to the engine, not <c>Incidents.Count</c>.
     /// </summary>
     internal static AlertContext BuildPgBlockingContext(IReadOnlyList<DarlingPgBlockingReader.PgBlockingChainRow> worstPerRoot)
     {
         const int maxShown = 10;
-        var incidents = worstPerRoot.Select(BuildPgBlockingIncident).ToList();
-        var context = new AlertContext { Incidents = incidents };
-        for (var n = 0; n < incidents.Count && n < maxShown; n++)
+        var total = worstPerRoot.Count;
+        var shown = worstPerRoot.Take(maxShown).Select(BuildPgBlockingIncident).ToList();
+        var context = new AlertContext { Incidents = shown };
+        for (var n = 0; n < shown.Count; n++)
         {
             context.Details.Add(AlertIncidentRenderer.BuildItem(
-                incidents[n],
-                incidents.Count == 1 ? "Blocking chain" : $"Blocking chain {n + 1} of {incidents.Count}",
+                shown[n],
+                total == 1 ? "Blocking chain" : $"Blocking chain {n + 1} of {total}",
                 includeDetailFields: true));
         }
 
-        if (incidents.Count > maxShown)
+        if (total > maxShown)
         {
-            var more = incidents.Count - maxShown;
+            var more = total - maxShown;
             context.Details.Add(new AlertDetailItem
             {
                 Heading = $"+{more} more distinct blocking {(more == 1 ? "chain" : "chains")}",
