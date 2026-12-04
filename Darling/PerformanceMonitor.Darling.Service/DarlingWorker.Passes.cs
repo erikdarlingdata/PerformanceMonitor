@@ -500,6 +500,79 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// The procedure plan locator's first catch-up launch (#10442): from the sweep loop's first pass, which runs after the collectors start, the
+    /// shape #5578 gave the module map's refresh. It raises the collectors-started signal and launches
+    /// <see cref="ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync"/>, which waits on that signal, so no collector waits on its walk of
+    /// procedure_stats. Once per start: a run that is cut or fails, or a locator write lost later, is launched again by the hourly pass
+    /// (<see cref="TryRelaunchProcedurePlanLocatorCatchUp"/>).
+    /// </summary>
+    internal bool TryStartProcedurePlanLocatorCatchUp(CancellationToken stoppingToken) => StartProcedurePlanLocatorCatchUp(relaunch: false, stoppingToken);
+
+    /// <summary>
+    /// The hourly pass's relaunch of the procedure plan locator's catch-up (#10442): only after the first launch, only while
+    /// <see cref="ProcedurePlanLocator.NeedsCatchUp"/> (the read's and the hourly mark's own predicate) and only when no run is in flight. A run
+    /// cut by its 300 s budget, or one that failed, resumes from the last committed slice with a fresh budget, so a store whose first full walk
+    /// takes more than one budget finishes it an hour at a time instead of waiting for a restart; after a lost locator write, the run heals it.
+    /// </summary>
+    internal bool TryRelaunchProcedurePlanLocatorCatchUp(CancellationToken stoppingToken) => StartProcedurePlanLocatorCatchUp(relaunch: true, stoppingToken);
+
+    /// <summary>
+    /// One launcher for both: one run at a time, never after the shutdown drain has taken the task, and never on a stopping token. The check
+    /// and the launch are one step under the gate, so two callers can never start two runs. A stop cancels the run through the tracked task's
+    /// token, and the shutdown drain waits for it.
+    /// </summary>
+    private bool StartProcedurePlanLocatorCatchUp(bool relaunch, CancellationToken stoppingToken)
+    {
+        if (_postgres is not { } postgres)
+        {
+            return false;
+        }
+
+        lock (_procedurePlanLocatorGate)
+        {
+            var previous = _procedurePlanLocatorCatchUp;
+            if (_procedurePlanLocatorDrained || stoppingToken.IsCancellationRequested || previous is { IsCompleted: false })
+            {
+                return false;
+            }
+
+            if (relaunch ? previous is null || !ProcedurePlanLocator.NeedsCatchUp : previous is not null)
+            {
+                return false;
+            }
+
+            _collectorsStarted.TrySetResult();
+            _procedurePlanLocatorCatchUp = RunTrackedTickAsync(
+                "procedure plan locator catch-up",
+                token => ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync(
+                    _collectorsStarted.Task,
+                    async open => await postgres.OpenConnectionAsync(StoreSessionNames.ProcedurePlanLocator, open),
+                    _logger,
+                    clock: null,
+                    token),
+                stoppingToken);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The shutdown drain's half of the gate: adds the run in flight, if any, to <paramref name="inFlight"/>, and after this no launch starts,
+    /// so every run there is sits in the list the drain awaits.
+    /// </summary>
+    internal void CloseProcedurePlanLocatorCatchUpInto(List<Task> inFlight)
+    {
+        ArgumentNullException.ThrowIfNull(inFlight);
+        lock (_procedurePlanLocatorGate)
+        {
+            _procedurePlanLocatorDrained = true;
+            if (_procedurePlanLocatorCatchUp is { IsCompleted: false } running)
+            {
+                inFlight.Add(running);
+            }
+        }
+    }
+
+    /// <summary>
     /// The catch-up launcher of the <c>query_stats</c> hourly builders (#9993): one tracked background run at a time, started by the launch loop
     /// once the hourly store-maintenance tick has ended with one of the two builders still behind. It never starts while that tick runs, so the
     /// tick's own tenants never wait on it, and it is its own task, so the store self-metrics tick does not wait on it either. The run starts no

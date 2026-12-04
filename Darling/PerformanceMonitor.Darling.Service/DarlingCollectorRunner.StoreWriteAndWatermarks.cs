@@ -933,6 +933,19 @@ public sealed partial class DarlingCollectorRunner
                         _logger, server.StorageName);
                 }
 
+                /* #10442: the batch's handles into the procedure plan locator, on THIS transaction behind its own savepoint, after the totals.
+                   A fault rolls back to the savepoint and is logged, and the batch commits either way: the plan read walks procedure_stats
+                   until the catch-up the next hourly pass launches (ProcedurePlanLocator.CatchUpAsync) heals the lost write. The lost write is
+                   counted after the commit below. A batch of 0 rows writes nothing. */
+                var locatorWritten = 0;
+                if (totalsBatch)
+                {
+                    locatorWritten = await ProcedurePlanLocator.TryWriteBatchAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rowsWritten, ServiceCommandDeadlines.CollectionSweepSeconds,
+                        _logger, server.StorageName, cancellationToken);
+                }
+
                 /* #3953: after the COPY and the dimension flush, in the unstamped region (#3095): a fault here is not
                    the COPY's and is never re-attempted. The apply cannot fail the batch: it rolls back to its own
                    savepoint and records the batch for replay, so raw commits either way. */
@@ -987,7 +1000,20 @@ public sealed partial class DarlingCollectorRunner
                 }
 
                 commitSent = true;
-                await transaction.CommitAsync(cancellationToken);
+                try
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                finally
+                {
+                    /* #10442: a lost locator write counts after the commit attempt, so a catch-up that started before the commit, whose walk
+                       could not see the batch's rows, does not heal it. It counts whether the commit returns or throws: a commit that throws
+                       may still have committed on the server, and a commit that really failed only costs one more catch-up walk. */
+                    if (locatorWritten < 0)
+                    {
+                        ProcedurePlanLocator.CountLostWrite();
+                    }
+                }
             }
 
             /* Last statement: reaching it means the commit was acknowledged. Any exit before it leaves the write's

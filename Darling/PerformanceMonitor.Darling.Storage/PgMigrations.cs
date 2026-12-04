@@ -4212,6 +4212,11 @@ END $$;";
            moves. The service writes the CPU and I/O Overview baselines into it once a day and the Viewer reads today's row before it computes. An older build
            neither reads nor writes it. */
         new Migration(OverviewBaselineEntries.Version, "overview-baseline-entries", OverviewBaselineEntries.CreateSql),
+        /* V335 (#10442): collect.procedure_plan_locator, one row per (server, sql_handle) naming the newest procedure_stats row with a plan, and its
+           one-row state table with a NULL mark. Two new plain tables, so no row moves. The plan read by sql_handle walks procedure_stats while the mark
+           is NULL, and the start path's catch-up fills the locator and sets the mark (ProcedurePlanLocator). An older build neither reads nor writes
+           them: see the rollback list. */
+        new Migration(ProcedurePlanLocator.RungVersion, "procedure-plan-locator", ProcedurePlanLocator.CreateSql),
     };
 
     /// <summary>

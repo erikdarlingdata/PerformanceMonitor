@@ -113,6 +113,8 @@ plan_regression_block,derived,derived,per-block plan regression sums
 plan_regression_block_built,internal,no,which blocks are built
 plan_regression_daily,derived,derived,per-day plan regression summary
 plan_regression_daily_built,internal,no,which days are built
+procedure_plan_locator,derived,derived,newest plan row per server and sql_handle
+procedure_plan_locator_state,internal,no,locator catch-up mark
 procedure_stats,collected,yes,
 procedure_stats_daily,derived,derived,rollup view
 procedure_stats_hour_ledger,internal,no,hours already folded into the rollup
