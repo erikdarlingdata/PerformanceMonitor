@@ -330,7 +330,7 @@ public static class PgTableTuning
     private static readonly HashSet<string> s_startBuildBudget = new(StringComparer.Ordinal)
     {
         LegacyRowIndexName,
-        QueryStatsRestartRowIndexName,
+        QueryStatsServerRestartRowIndexName,
         ProcedureStatsRestartRowIndexName,
         ProcedureStatsServerRestartRowIndexName,
         ProcedureStatsNameIndex.IndexName,
@@ -456,15 +456,26 @@ public static class PgTableTuning
     public const string LegacyRowIndexName = "idx_query_store_stats_server_time_null_start";
 
     /// <summary>
-    /// The partial index over the restart rows of <c>collect.query_stats</c>:
-    /// <c>(collection_time) WHERE sample_interval_seconds = 0</c>. It serves
-    /// <see cref="IntervalRollupRestartRows.QueryStatsRestartRowsSql"/>. The statement that builds it carries the
-    /// whole account (what it holds, why it builds at start, what the build costs); the procedure_stats twin,
-    /// <see cref="ProcedureStatsRestartRowIndexName"/>, is the same shape on the other table.
+    /// #10440: the partial index over the restart rows of <c>collect.query_stats</c>, led by the server:
+    /// <c>(server_id, collection_time) WHERE sample_interval_seconds = 0</c>. It serves the one-server restart reads
+    /// (DailySummarySql's credited pairs, the Top Queries grid) and the cross-server one,
+    /// <see cref="IntervalRollupRestartRows.QueryStatsRestartRowsSql"/>. The statement that builds it carries the whole account
+    /// (what it holds, why it builds at start, what the build costs).
+    /// </summary>
+    public const string QueryStatsServerRestartRowIndexName = "idx_query_stats_server_restart_rows_time";
+
+    /// <summary>
+    /// #10440: the time-led restart-row index on <c>collect.query_stats</c>, <c>(collection_time) WHERE sample_interval_seconds = 0</c>,
+    /// which <see cref="QueryStatsServerRestartRowIndexName"/> replaces. The start path drops it once the replacement exists and is valid
+    /// (<see cref="s_replacedBy"/>), so a store whose replacement build has not finished keeps it.
     /// </summary>
     public const string QueryStatsRestartRowIndexName = "idx_query_stats_restart_rows_time";
 
-    /// <summary>The restart-row partial index on <c>collect.procedure_stats</c>, built and read like <see cref="QueryStatsRestartRowIndexName"/>.</summary>
+    /// <summary>
+    /// The partial index over the restart rows of <c>collect.procedure_stats</c>: <c>(collection_time) WHERE
+    /// sample_interval_seconds = 0</c>. It serves <see cref="IntervalRollupRestartRows.ProcedureStatsRestartRowsSql"/>, and its
+    /// statement carries the account.
+    /// </summary>
     public const string ProcedureStatsRestartRowIndexName = "idx_procedure_stats_restart_rows_time";
 
     /// <summary>
@@ -517,13 +528,14 @@ public static class PgTableTuning
     public const string CollectionLogHourlyCoverIndexName = "idx_collection_log_hourly_server_hour_cover";
 
     /// <summary>
-    /// #9171: an index that a covering one replaces, mapped to the replacement. The drop of the old index runs only when the
+    /// #9171, #10440: an index that another one replaces, mapped to the replacement. The drop of the old index runs only when the
     /// replacement exists and is valid, so a build that gave up (lock timeout, a start that built another index first) never
     /// leaves the table with neither.
     /// </summary>
     private static readonly Dictionary<string, string> s_replacedBy = new(StringComparer.Ordinal)
     {
         [DatabaseStatesNarrowIndexName] = DatabaseStatesNameCoverIndexName,
+        [QueryStatsRestartRowIndexName] = QueryStatsServerRestartRowIndexName,
     };
 
     /// <summary>
@@ -758,8 +770,21 @@ public static class PgTableTuning
            serially, cold (#5021). At that rate the serial scans take about 60 s and 33 s, so the first-start builds
            are roughly 60-100 s and 33-56 s, one statement each: at least 3x headroom inside the 300 s
            SetupTimeoutSeconds per statement. A build that runs out of time is abandoned and retried at the next
-           start; the hourly pass never builds it. RestartRowIndexLiveTests holds the plan and the definitions. */
-        "CREATE INDEX IF NOT EXISTS " + QueryStatsRestartRowIndexName + " ON collect.query_stats (collection_time) WHERE sample_interval_seconds = 0",
+           start; the hourly pass never builds it. RestartRowIndexLiveTests holds the plan and the definitions.
+
+           #10440: on query_stats the index is led by the server. The one-server restart reads (DailySummarySql's credited pairs, the
+           Top Queries grid) fetched every server's restart rows of the window through an index on the time alone, to keep one
+           server's. The cross-server read (IntervalRollupRestartRows) reads the same rows through this index: it holds only restart
+           rows, and chunk exclusion bounds the scan to the window's chunks, so without btree skip scan (before PostgreSQL 18) it
+           reads as many pages as through the time-led index. The time-led index it replaces
+           is dropped on the next line once this one is valid (s_replacedBy), so a start whose build ran out of the shared build time
+           keeps the old index and the next start builds this one and drops the old. Measured on PostgreSQL 18 and 16 with TimescaleDB
+           2.32.1 (11 servers, 5.2 M rows in 6 hour chunks, 3.9 GB of heap, cold, median of 3): the grid's read 5,326 -> 1,836 ms,
+           the Daily Summary's credited pairs 4,885 -> 989 ms on 18 and 4,898 -> 931 ms on 16, the cross-server read 4,126 -> 4,227 ms
+           on 16 with the same pages read, rows equal on every read. It indexes the same rows as the old one, so it costs the same writes.
+           The build took 15.2 s over 3.9 GB of heap (an insert waits for all of it), about 93 s at 24 GB of uncompressed heap. */
+        "CREATE INDEX IF NOT EXISTS " + QueryStatsServerRestartRowIndexName + " ON collect.query_stats (server_id, collection_time) WHERE sample_interval_seconds = 0",
+        GuardedDrop(QueryStatsRestartRowIndexName),
         "CREATE INDEX IF NOT EXISTS " + ProcedureStatsRestartRowIndexName + " ON collect.procedure_stats (collection_time) WHERE sample_interval_seconds = 0",
         /* #10177: the Top Procedures grid's ranking pass adds one server's zero-interval rows of the whole hours to the hourly rollup
            (the rollup leaves them out). The restart-row index above has no server_id, so on a store of many servers the planner
