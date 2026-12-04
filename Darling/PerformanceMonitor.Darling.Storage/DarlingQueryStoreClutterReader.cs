@@ -916,9 +916,10 @@ public static class DarlingQueryStoreClutterReader
     /// #9478: <see cref="GetPlanChurnAsync"/>'s <c>plans_per_query_p95</c> per (server, database) over every database, from the narrow
     /// statements above, for the fleet median. It drops the same dropped databases, but reads only the key columns of each source and runs no
     /// collections statement, so on a large store it reads less and stays inside the caller's token. Each server's statement resolves its own
-    /// route (<see cref="ResolveClutterRouteAsync"/> over that server alone) and reads only that server's rows, so the rows are the same as on one
-    /// shared route, since a rollup route and a raw read give a server the same rows. A shared route is the range every server
-    /// holds, so one server the rollups do not cover (added mid-window, or with no Query Store rows) sent the whole fleet to raw reads (#10419).
+    /// route (<see cref="ResolveClutterRouteAsync"/> over that server alone) and reads only that server's rows. The rows are those of one shared
+    /// route wherever raw still holds the window. A covered server also keeps the rollup days whose raw rows retention already dropped (#9287),
+    /// as its own per-server read does. A shared route is the range every server holds, so one server the rollups do not cover (added
+    /// mid-window, or with no Query Store rows) sent the whole fleet to raw reads, and past raw retention every server lost those days (#10419).
     /// The narrow rows carry no last sighting, so a database created after the newest
     /// <c>database_states</c> snapshot is not kept by it here and joins the median at the next snapshot. The per-server read keeps that rule.
     /// </summary>
