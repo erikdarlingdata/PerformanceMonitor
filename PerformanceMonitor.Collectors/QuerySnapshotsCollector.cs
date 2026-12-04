@@ -161,12 +161,12 @@ DECLARE @cdc_readable bit = 0;
 
 /* #10383: tempdb's file-level user-object reserved pages, read once for the whole statement. It caps the user-object
    part of each request's tempdb_current_mb below (see SessionUserDeallocWithDeferred). */
-DECLARE @tempdb_user_object_pages bigint =
-(
-    SELECT
-        SUM(CONVERT(bigint, dsu.user_object_reserved_page_count))
-    FROM tempdb.sys.dm_db_file_space_usage AS dsu
-);
+DECLARE @tempdb_user_object_pages bigint = NULL;
+
+SELECT
+    @tempdb_user_object_pages = SUM(CONVERT(bigint, dsu.user_object_reserved_page_count))
+FROM tempdb.sys.dm_db_file_space_usage AS dsu
+OPTION(RECOMPILE);
 
 BEGIN TRY
     /* Existence pre-guard, not just the TRY/CATCH: msdb.dbo.cdc_jobs is created lazily on first CDC
@@ -501,7 +501,8 @@ DECLARE @tempdb_user_object_pages bigint = NULL;
 BEGIN TRY
     SELECT
         @tempdb_user_object_pages = SUM(CONVERT(bigint, dsu.user_object_reserved_page_count))
-    FROM tempdb.sys.dm_db_file_space_usage AS dsu;
+    FROM tempdb.sys.dm_db_file_space_usage AS dsu
+    OPTION(RECOMPILE);
 END TRY
 BEGIN CATCH
     SET @tempdb_user_object_pages = NULL;
