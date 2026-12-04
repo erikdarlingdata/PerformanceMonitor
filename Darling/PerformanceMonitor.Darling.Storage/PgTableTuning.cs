@@ -777,8 +777,10 @@ public static class PgTableTuning
            #10440: on query_stats the index is led by the server. The one-server restart reads (DailySummarySql's credited pairs, the
            Top Queries grid) fetched every server's restart rows of the window through an index on the time alone, to keep one
            server's. The cross-server read (IntervalRollupRestartRows) reads the same rows through this index: it holds only restart
-           rows, and chunk exclusion bounds the scan to the window's chunks, so without btree skip scan (before PostgreSQL 18) it
-           reads as many pages as through the time-led index. The time-led index it replaces
+           rows, and chunk exclusion bounds the scan to the window's chunks, so it fetches the same heap pages as through the time-led
+           index. Without btree skip scan (before PostgreSQL 18) it reads all of each window chunk's index where the time-led one read
+           only the window's range, so a window that starts or ends inside a chunk reads more index pages, few, since the index holds
+           only restart rows. The time-led index it replaces
            is dropped on the next line once this one is valid (s_replacedBy), so a start whose build ran out of the shared build time
            keeps the old index and the next start builds this one and drops the old. Measured on PostgreSQL 18 and 16 with TimescaleDB
            2.32.1 (11 servers, 5.2 M rows in 6 hour chunks, 3.9 GB of heap, cold, median of 3): the grid's read 5,326 -> 1,836 ms,
@@ -791,8 +793,10 @@ public static class PgTableTuning
            server's zero-interval rows of the whole hours to the hourly rollup (the rollup leaves them out), and reads them as a range
            of one server's rows. With an index on the time alone beside this one the planner takes that one for the read: every
            server's restart rows, to keep one server's few. The cross-server read (IntervalRollupRestartRows) reads its rows through
-           this index too: it holds only restart rows, and chunk exclusion bounds the scan to the window's chunks, so without btree
-           skip scan (before PostgreSQL 18) it reads the same pages as through an index on the time alone. The time-led index this one
+           this index too: it holds only restart rows, and chunk exclusion bounds the scan to the window's chunks, so it fetches the
+           same heap pages as through an index on the time alone. Without btree skip scan (before PostgreSQL 18) it reads all of each
+           window chunk's index where the time-led one read only the window's range, so a window that starts or ends inside a chunk
+           reads more index pages, few, since the index holds only restart rows. The time-led index this one
            replaces is dropped on the next line once this one is valid (s_replacedBy), so a start whose build ran out of the shared
            build time keeps the old index, and the next start builds this one and drops the old. Measured on PostgreSQL 18 and 16 with
            TimescaleDB 2.32.1 (11 servers, 6.8 M rows in 6 hour chunks, 4.1 GB of heap, cold, median of 3), the grid's ranking pass
