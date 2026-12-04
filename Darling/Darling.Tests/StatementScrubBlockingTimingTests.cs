@@ -111,21 +111,64 @@ public sealed class StatementScrubBlockingTimingTests
     /// to have reached before the rate verdict counts: a pair reads 3.0 at 2 and 2.5 at 1, where the check passes.</summary>
     private const double QuadraticMinimumAchievedGrowth = 2;
 
+    /// <summary>How many times an unloaded run's own rate the load test adds to each loaded run, per megabyte. The load is a
+    /// busy-wait on the clock and both runs of a pair carry the same load, so what moves a pair's ratio is a disturbance of
+    /// one run over that run's length. The load is most of that length, so a larger multiple spreads a disturbance over a
+    /// longer run, and one that lands in the wait ends it early and costs the run nothing.</summary>
+    private const double LoadOverUnloadedRate = 10;
+
     /// <summary>The most the load test counts an unloaded run's rate at when it sizes a pair's load, so an unloaded run that a
-    /// stall slowed cannot become a long busy-wait: the load adds at most three times this per megabyte to the 24 MB the
-    /// nine loaded runs read, about 15 s in all. The fastest unloaded run at 0.4 s/MB or more (three times this cap, over the
-    /// 1.5 the fastest loaded run must reach beyond the limit) leaves the load too small to exercise the check, and the test
-    /// says so.</summary>
-    private const double LoadSizingRateCapSecondsPerMegabyte = 0.2;
+    /// stall slowed cannot become a long busy-wait: the load adds at most <see cref="LoadOverUnloadedRate"/> times this per
+    /// megabyte (0.6 s) to the 24 MB the nine loaded runs read, about 15 s in all. The fastest unloaded run at 0.4 s/MB or
+    /// more (the 0.6 of the most load, over the 1.5 the fastest loaded run must reach beyond the limit) leaves the load too
+    /// small to exercise the check, and the test says so.</summary>
+    private const double LoadSizingRateCapSecondsPerMegabyte = 0.06;
 
     /// <summary>One timed read and write of a buffer: the seconds it took, its size, its output, whether the context it read
     /// under started the product's own statement filter session, and the values the statement filter left unjudged
     /// (budget spent) and the matches that timed out in it (both 0 on a clean run).</summary>
     private sealed record TimedRun(
         double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer, bool DefaultSession = true,
-        long Unjudged = 0, long TimedOut = 0)
+        long Unjudged = 0, long TimedOut = 0, double CpuSeconds = 0, double GcPauseSeconds = 0)
     {
         public double SecondsPerMegabyte => Seconds / Megabytes;
+    }
+
+    /// <summary>Holds this process at High priority class for the life of the scope and restores the class after (#10412).
+    /// The timing collection runs alone, so the only programs that compete with a timed run are others on the host. At the
+    /// normal class a run of a few quanta is descheduled by whatever else is runnable, so its wall time is a draw from the
+    /// host's queue and not a rate: a 4 MB run is hit more often than a 1 MB run, so the fastest 4 MB run reads as growth,
+    /// and a planted wait's runs are stretched unevenly, so the self-test's premise fails. At High the timed thread runs
+    /// when it is ready, ahead of every normal-class process, so a run's time is its own work. The scope does nothing off
+    /// Windows: the contention it answers is the Windows gate's, and on Linux a priority above normal is a negative nice that
+    /// needs a privilege the runner lacks (setting it throws) and applies per thread, so it would not reach the timed work.</summary>
+    private sealed class RaisedPriority : IDisposable
+    {
+        private readonly Process? _process;
+        private readonly ProcessPriorityClass _before;
+
+        public RaisedPriority()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            _process = Process.GetCurrentProcess();
+            _before = _process.PriorityClass;
+            _process.PriorityClass = ProcessPriorityClass.High;
+        }
+
+        public void Dispose()
+        {
+            if (_process is null)
+            {
+                return;
+            }
+
+            _process.PriorityClass = _before;
+            _process.Dispose();
+        }
     }
 
     /// <summary>The context a timed run reads under: the collectors' own, with no session factory, so each read starts the
@@ -146,12 +189,17 @@ public sealed class StatementScrubBlockingTimingTests
         var (reader, count, size) = StatementCollectionCensusTests.BprInput(bytes);
         var context = ClockContext();
         GC.Collect();
+        var cpuBefore = Environment.CpuUsage.TotalTime;
+        var pausedBefore = GC.GetTotalPauseDuration();
         var watch = Stopwatch.StartNew();
         var (_, writer) = await StatementCollectionCensusTests.RunBprAsync(context, reader, afterRow, cancellation);
         var seconds = watch.Elapsed.TotalSeconds;
+        var cpu = (Environment.CpuUsage.TotalTime - cpuBefore).TotalSeconds;
+        var paused = (GC.GetTotalPauseDuration() - pausedBefore).TotalSeconds;
         return new TimedRun(
             seconds, size / 1_000_000.0, count, writer, StatementCollectionCensusTests.StartsTheDefaultSession(context),
-            Measured(context, CollectorContext.StatementScrubUnjudgedMeasurement), Measured(context, CollectorContext.StatementScrubTimeoutsMeasurement));
+            Measured(context, CollectorContext.StatementScrubUnjudgedMeasurement), Measured(context, CollectorContext.StatementScrubTimeoutsMeasurement),
+            cpu, paused);
     }
 
     /// <summary>The deadlock-graph twin of <see cref="TimeBprAsync"/>.</summary>
@@ -311,6 +359,12 @@ public sealed class StatementScrubBlockingTimingTests
 
     private static string Join(IEnumerable<double> values, string format) => string.Join(", ", values.Select(v => F(v, format)));
 
+    /// <summary>Each run's wall time, the process's processor time over it and the time the collector paused it for, in
+    /// seconds: a run whose wall time outran its processor time was waiting off the processor, and one whose pause time did
+    /// was waiting on the collector.</summary>
+    private static string Spent(IEnumerable<TimedRun> runs) =>
+        string.Join(" ", runs.Select(r => $"{F(r.Seconds, "F3")}/{F(r.CpuSeconds, "F3")}/{F(r.GcPauseSeconds, "F3")}"));
+
     /// <summary>The message for a buffer whose big runs are not linear against their base runs, or null.</summary>
     private static string? RateFailure(string label, IReadOnlyList<TimedRun> baselines, IReadOnlyList<TimedRun> bigs)
     {
@@ -351,6 +405,7 @@ public sealed class StatementScrubBlockingTimingTests
     [Fact]
     public async Task ABlockingRingBufferOfAboutFourMegabytes_IsReadJudgedAndWrittenInTimeLinearInItsSize()
     {
+        using var priority = new RaisedPriority();
         await WarmedUpAsync();
         await LoneRunAsync(ReportsAsync, StatementCollectionCensusTests.SmallBytes, "the reports warm-up");
         await LoneRunAsync(GraphsAsync, StatementCollectionCensusTests.SmallBytes, "the graphs warm-up");
@@ -649,24 +704,25 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.True(delayToken.IsCancellationRequested, "the backstop's delay was still live after its run ended");
     }
 
-    /// <summary>The load the load test sizes from an unloaded run is three times that run's rate per megabyte, the floor when
-    /// the rate is under it and the cap when a stall pushed the rate past it, spread over the run's rows.</summary>
+    /// <summary>The load the load test sizes from an unloaded run is <see cref="LoadOverUnloadedRate"/> times that run's rate
+    /// per megabyte, the floor when the rate is under it and the cap when a stall pushed the rate past it, spread over the
+    /// run's rows.</summary>
     [Fact]
-    public void TheLoadSizedFromAnUnloadedRun_NeverExceedsThreeTimesTheCap()
+    public void TheLoadSizedFromAnUnloadedRun_NeverExceedsTheMultipleOfTheCap()
     {
-        Assert.Equal(3 * 0.05, LoadPerRow(Synthetic(0.05, 1)), 9);
-        Assert.Equal(3 * BaselineFloorSecondsPerMegabyte, LoadPerRow(Synthetic(0.005, 1)), 9);
-        Assert.Equal(3 * LoadSizingRateCapSecondsPerMegabyte, LoadPerRow(Synthetic(5.0, 1)), 9);
+        Assert.Equal(LoadOverUnloadedRate * 0.05, LoadPerRow(Synthetic(0.05, 1)), 9);
+        Assert.Equal(LoadOverUnloadedRate * BaselineFloorSecondsPerMegabyte, LoadPerRow(Synthetic(0.005, 1)), 9);
+        Assert.Equal(LoadOverUnloadedRate * LoadSizingRateCapSecondsPerMegabyte, LoadPerRow(Synthetic(5.0, 1)), 9);
     }
 
-    /// <summary>The wait per row times the run's rows is the whole run's load: three times the rate per megabyte times the
-    /// megabytes, whatever the row count, so a run of 640 rows and 1.6 MB waits 0.24 s in all and not 640 times that.</summary>
+    /// <summary>The wait per row times the run's rows is the whole run's load: the multiple of the rate per megabyte times
+    /// the megabytes, whatever the row count, so a run of 640 rows and 1.6 MB waits that much in all and not 640 times it.</summary>
     [Fact]
-    public void TheLoadSizedFromAnUnloadedRun_SpreadsThreeTimesTheRateOverTheRunsRows()
+    public void TheLoadSizedFromAnUnloadedRun_SpreadsTheMultipleOfTheRateOverTheRunsRows()
     {
         var run = new TimedRun(0.08, 1.6, 640, new StatementScrubRecordingWriter());
 
-        Assert.Equal(3 * 0.05 * 1.6, LoadPerRow(run) * 640, 9);
+        Assert.Equal(LoadOverUnloadedRate * 0.05 * 1.6, LoadPerRow(run) * 640, 9);
     }
 
     // ---- the quadratic self-test's premise ------------------------------------------------------------------------
@@ -951,12 +1007,12 @@ public sealed class StatementScrubBlockingTimingTests
     // ---- the statistic on real runs ------------------------------------------------------------------------------
 
     /// <summary>The wait after each row of the load the load test applies to a pair, from the unloaded run the pair is sized
-    /// from: three times that run's rate per megabyte, never under the floor and never over
+    /// from: <see cref="LoadOverUnloadedRate"/> times that run's rate per megabyte, never under the floor and never over
     /// <see cref="LoadSizingRateCapSecondsPerMegabyte"/>, spread over its rows.</summary>
     private static double LoadPerRow(TimedRun unloaded)
     {
         var rate = Math.Min(Math.Max(unloaded.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte), LoadSizingRateCapSecondsPerMegabyte);
-        return 3 * rate * unloaded.Megabytes / unloaded.Count;
+        return LoadOverUnloadedRate * rate * unloaded.Megabytes / unloaded.Count;
     }
 
     /// <summary>Busy-waits <paramref name="seconds"/>: a stand-in for another process taking the processor.</summary>
@@ -971,7 +1027,7 @@ public sealed class StatementScrubBlockingTimingTests
     /// <summary>
     /// A linear collector passes the rate check under a load that starts after the first base run and stays. The load is a
     /// delay after every row written by every run but the first base run. Each pair's delay is sized from the unloaded run
-    /// it pairs with, at three times that run's rate (or the floor, if larger, and never past
+    /// it pairs with, at <see cref="LoadOverUnloadedRate"/> times that run's rate (or the floor, if larger, and never past
     /// <see cref="LoadSizingRateCapSecondsPerMegabyte"/>) per megabyte, so both runs of the pair carry the same delay per
     /// megabyte at both sizes: the first pair's from the first base run, every later pair's from a fresh unloaded run of the
     /// base size measured just before the pair. A host that slows after the first run slows the load with it, and a stall on
@@ -982,12 +1038,14 @@ public sealed class StatementScrubBlockingTimingTests
     [Fact]
     public async Task ALinearCollectorUnderALoadThatStartsAfterTheFirstBaseline_PassesTheRateCheck()
     {
+        using var priority = new RaisedPriority();
         await WarmedUpAsync();
         await LoneRunAsync(ReportsAsync, StatementCollectionCensusTests.SmallBytes, "the reports warm-up");
 
         var calls = 0;
         var loadPerRow = 0.0;
         var unloaded = new List<TimedRun>();
+        var loads = new List<double>();
         async Task<TimedRun> Time(int bytes, CancellationToken cancellation)
         {
             var startsAPair = calls++ % 2 == 0;
@@ -996,6 +1054,7 @@ public sealed class StatementScrubBlockingTimingTests
                 var clean = await TimeBprAsync(bytes, null, cancellation);
                 unloaded.Add(clean);
                 loadPerRow = LoadPerRow(clean);
+                loads.Add(loadPerRow);
                 return clean;
             }
 
@@ -1004,6 +1063,7 @@ public sealed class StatementScrubBlockingTimingTests
                 var fresh = await TimeBprAsync(StatementCollectionCensusTests.SmallBytes, null, cancellation);
                 unloaded.Add(fresh);
                 loadPerRow = LoadPerRow(fresh);
+                loads.Add(loadPerRow);
             }
 
             var seconds = loadPerRow;
@@ -1014,15 +1074,21 @@ public sealed class StatementScrubBlockingTimingTests
 
         var loadOverUnloaded = reports.Bigs.Min(r => r.SecondsPerMegabyte)
             / Math.Max(unloaded.Min(r => r.SecondsPerMegabyte), BaselineFloorSecondsPerMegabyte);
-        TestContext.Current.SendDiagnosticMessage(
-            $"time under a load that starts after the first baseline (the fastest loaded run is x{F(loadOverUnloaded, "F2")} the fastest of {unloaded.Count} unloaded runs): "
-            + Describe("reports", reports.Baselines, reports.Bigs));
+        var described =
+            $"time under a load that starts after the first baseline (the fastest loaded run is x{F(loadOverUnloaded, "F2")} the fastest of {unloaded.Count} unloaded runs, "
+            + $"unloaded {Join(unloaded.Select(r => r.SecondsPerMegabyte), "F3")} s/MB): "
+            + Describe("reports", reports.Baselines, reports.Bigs)
+            + $"; load per row {Join(loads, "F6")} s; "
+            + $"{F(reports.Baselines[0].Megabytes, "F2")} MB runs wall/cpu/gc pause s {Spent(reports.Baselines)}; {F(reports.Bigs[0].Megabytes, "F2")} MB runs {Spent(reports.Bigs)}";
+        TestContext.Current.SendDiagnosticMessage(described);
 
         // The load is as large as the test says against the fastest unloaded run: the veto, not the load's size, is what keeps the check green.
+        // Each message carries the whole diagnostic line: Assert.Null cuts the failure it is handed to about fifty characters.
         Assert.True(
             loadOverUnloaded > RateGrowthLimit,
-            $"the load reached only x{F(loadOverUnloaded, "F2")} the fastest unloaded run, so this test does not exercise the check");
-        Assert.Null(RateFailure("reports", reports.Baselines, reports.Bigs));
+            $"the load reached only x{F(loadOverUnloaded, "F2")} the fastest unloaded run, so this test does not exercise the check. {described}");
+        var failure = RateFailure("reports", reports.Baselines, reports.Bigs);
+        Assert.True(failure is null, $"{failure}. {described}");
     }
 
     /// <summary>A wait after each row written that grows with the rows written so far: row k waits k times
@@ -1131,6 +1197,7 @@ public sealed class StatementScrubBlockingTimingTests
     [Fact]
     public async Task ACollectorWhoseWorkGrowsWithTheSquareOfItsRows_FailsTheRateCheck()
     {
+        using var priority = new RaisedPriority();
         await WarmedUpAsync();
         await LoneRunAsync(ReportsAsync, Quarter, "the reports warm-up");
 
