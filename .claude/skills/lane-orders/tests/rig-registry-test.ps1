@@ -47,9 +47,17 @@ try {
     function Set-TestRegistry { param([string[]]$Lines) [System.IO.File]::WriteAllText($registry, (($Lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false)) }
     function Get-StrayFiles { @(Get-ChildItem -LiteralPath $scratch -Force | Where-Object { $_.Name -ne 'registry.tsv' }) }
 
+    # Read-RigRegistry with its warnings captured in $w (stream 3) instead of printed.
+    $w = @()
+    function Read-Captured {
+        $all = @(Read-RigRegistry 3>&1)
+        $script:w = @($all | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        return @($all | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })
+    }
+
     Write-Host 'Read-RigRegistry skips a NUL line and warns'
     Set-TestRegistry @($nulLine, $good)
-    $rows = @(Read-RigRegistry -WarningVariable w -WarningAction SilentlyContinue)
+    $rows = @(Read-Captured)
     Assert-That ($rows.Count -eq 1) 'one entry returned'
     Assert-That ($rows.Count -eq 1 -and $rows[0].DataDir -eq $goodDir) 'it is the valid entry'
     $warn = ($w | ForEach-Object { [string]$_ }) -join "`n"
@@ -58,24 +66,24 @@ try {
 
     Write-Host 'Read-RigRegistry skips a line with too few fields'
     Set-TestRegistry @($good, $fewFields)
-    $rows = @(Read-RigRegistry -WarningVariable w -WarningAction SilentlyContinue)
+    $rows = @(Read-Captured)
     Assert-That ($rows.Count -eq 1 -and $rows[0].DataDir -eq $goodDir) 'only the valid entry returned'
     Assert-That ((($w | ForEach-Object { [string]$_ }) -join "`n") -match 'line 2\b') 'the warning names line 2'
 
     Write-Host 'Read-RigRegistry skips an empty data directory and a NUL in one'
     Set-TestRegistry @($emptyDir, $good, $nulDir)
-    $rows = @(Read-RigRegistry -WarningVariable w -WarningAction SilentlyContinue)
+    $rows = @(Read-Captured)
     Assert-That ($rows.Count -eq 1 -and $rows[0].DataDir -eq $goodDir) 'only the valid entry returned'
     Assert-That (@($w).Count -eq 2) 'two warnings'
 
     Write-Host 'A clean registry reads without a warning'
     Set-TestRegistry @($good)
-    $rows = @(Read-RigRegistry -WarningVariable w -WarningAction SilentlyContinue)
+    $rows = @(Read-Captured)
     Assert-That ($rows.Count -eq 1 -and @($w).Count -eq 0) 'one entry, no warning'
 
     Write-Host 'A registry of NULs only reads as empty and warns'
     Set-TestRegistry @($nulLine)
-    $rows = @(Read-RigRegistry -WarningVariable w -WarningAction SilentlyContinue)
+    $rows = @(Read-Captured)
     Assert-That ($rows.Count -eq 0 -and @($w).Count -eq 1) 'no entries, one warning'
 
     Write-Host 'A stale temp file is deleted by the next write'
