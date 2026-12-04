@@ -334,8 +334,8 @@ try {
         if (Get-Command Find-RigShellFolders -ErrorAction SilentlyContinue) {
             $allFound = @(Find-RigShellFolders -Postmasters @($fakePostmaster) 3>$null)
             # An old finder returns no Kind: every result there is a shell.
-            $found = @($allFound | Where-Object { $_.Kind -ne 'near' } | ForEach-Object { $_.Folder })
-            $nearFound = @($allFound | Where-Object { $_.Kind -eq 'near' })
+            $found = @($allFound | Where-Object { -not $_.PSObject.Properties['Kind'] -or $_.Kind -ne 'near' } | ForEach-Object { $_.Folder })
+            $nearFound = @($allFound | Where-Object { $_.PSObject.Properties['Kind'] -and $_.Kind -eq 'near' })
         }
         else { Assert-That $false 'Find-RigShellFolders exists in these scripts' }
         $nearByFolder = @{}
