@@ -934,8 +934,9 @@ public sealed partial class DarlingCollectorRunner
                 }
 
                 /* #10442: the batch's handles into the procedure plan locator, on THIS transaction behind its own savepoint, after the totals.
-                   A fault rolls back to the savepoint and is logged, and the batch commits either way: the next start's catch-up
-                   (ProcedurePlanLocator.CatchUpAsync) heals a lost write. A batch of 0 rows writes nothing. */
+                   A fault rolls back to the savepoint and is logged, and the batch commits either way: the plan read walks procedure_stats
+                   until the catch-up the next hourly pass launches (ProcedurePlanLocator.CatchUpAsync) heals the lost write. A batch of 0 rows
+                   writes nothing. */
                 if (totalsBatch)
                 {
                     await ProcedurePlanLocator.TryWriteBatchAsync(
