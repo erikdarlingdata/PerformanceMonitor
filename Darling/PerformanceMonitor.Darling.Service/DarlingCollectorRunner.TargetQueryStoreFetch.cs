@@ -464,12 +464,7 @@ AND   collection_time = (SELECT MAX(m.collection_time)
             }
 
             var alwaysPlans = new HashSet<long>();
-            using (var correction = new NpgsqlCommand(@"
-SELECT regressed_plan_id, last_good_plan_id
-FROM collect.plan_correction
-WHERE server_id = $1
-AND   database_name = $2
-AND   collection_time >= $3", storeConnection))
+            using (var correction = new NpgsqlCommand(AlwaysFetchPlanCorrectionSql, storeConnection))
             {
                 correction.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
                 correction.Parameters.Add(new NpgsqlParameter<int> { TypedValue = server.ServerId });
@@ -499,6 +494,17 @@ AND   collection_time >= $3", storeConnection))
             return null;
         }
     }
+
+    /// <summary>
+    /// The plan ids the Query Store fetch always keeps because plan correction names them: the regressed and last good plan of every
+    /// recommendation in the look-back. $1 server_id, $2 database, $3 look-back start (naive UTC).
+    /// </summary>
+    internal const string AlwaysFetchPlanCorrectionSql = @"
+SELECT regressed_plan_id, last_good_plan_id
+FROM collect.plan_correction
+WHERE server_id = $1
+AND   database_name = $2
+AND   collection_time >= $3";
 
     /// <summary>#6211: the stored-hour read from the wide table: one bounded range (server, database, interval ids, partition-pruning floor on <c>first_execution_time</c>).</summary>
     internal const string StoredHourWideSql = @"
