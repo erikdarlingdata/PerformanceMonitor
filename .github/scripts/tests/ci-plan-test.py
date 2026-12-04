@@ -744,6 +744,14 @@ check("scripts: a script of the run itself is a trigger too",
 check("scripts: a test file is no trigger", scripts_run([".github/scripts/tests/ci-plan-test.py"], sc_map).get("legs", ""), "1")
 check("scripts: documentation beside the script", scripts_run(["README.md", TRIGGER], sc_map).get("areas", ""), "classes")
 check("scripts: a draft gets the same plan", scripts_run([TRIGGER], sc_map, draft=True).get("self_test_darling", ""), "D3")
+# #10405: the MCP read timer is a tool outside .github/scripts whose test is a Python test, so a change to it runs the script tests.
+TOOL = "Darling/tools/time-mcp-reads.py"
+r = scripts_run([TOOL])
+check("scripts: the MCP read timer alone runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+r = scripts_run([TOOL, ".github/scripts/tests/time-mcp-reads-test.py"])
+check("scripts: the MCP read timer with its test runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+r = scripts_run([TOOL, SERVICE])
+check("scripts: the MCP read timer with a product file is every area", (r.get("areas", ""), r.get("script_tests", "")), ("all", "false"))
 fetched = []
 scripts_run([SCRIPT], fetched=fetched)
 scripts_run([SERVICE], fetched=fetched)
