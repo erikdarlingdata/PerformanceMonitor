@@ -583,7 +583,15 @@ internal static class DarlingStoredPlanReader
         inline.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         inline.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(seen, DateTimeKind.Unspecified) });
         inline.Parameters.Add(new NpgsqlParameter<string> { TypedValue = sqlHandle });
-        return (true, await inline.ExecuteScalarAsync(cancellationToken) as string);
+        await using var inlineReader = await inline.ExecuteReaderAsync(cancellationToken);
+        if (!await inlineReader.ReadAsync(cancellationToken))
+        {
+            return (true, null);
+        }
+
+        return (true, PayloadDimensions.ResolveContent(
+            inlineReader.IsDBNull(0) ? null : inlineReader.GetString(0),
+            inlineReader.IsDBNull(1) ? null : inlineReader.GetFieldValue<byte[]>(1)));
     }
 
     /// <summary>

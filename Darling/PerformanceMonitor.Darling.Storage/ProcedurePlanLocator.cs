@@ -165,14 +165,20 @@ WHERE l.server_id = $1
 AND   l.sql_handle = $2
 """;
 
-    /// <summary>The inline plan a NULL-digest row names. <c>$1</c> server id, <c>$2</c> collection_time, <c>$3</c> sql_handle.</summary>
+    /// <summary>
+    /// The plan of the row a NULL-digest locator row names. <c>$1</c> server id, <c>$2</c> collection_time, <c>$3</c> sql_handle. It takes that
+    /// collection's newest row for the handle that carries a plan, inline or through its <c>query_plan_dim</c> digest, the same row the locator's
+    /// write chose, and answers its inline text, else the dimension's text or compressed content.
+    /// </summary>
     public const string InlinePlanSql = """
-SELECT p.query_plan_xml
+SELECT COALESCE(p.query_plan_xml, d.query_plan_xml), d.query_plan_gz
 FROM collect.procedure_stats AS p
+LEFT JOIN collect.query_plan_dim AS d
+  ON d.digest = p.query_plan_digest
 WHERE p.server_id = $1
 AND   p.collection_time = $2
 AND   p.sql_handle = $3
-AND   p.query_plan_xml IS NOT NULL
+AND   (COALESCE(p.query_plan_xml, d.query_plan_xml) IS NOT NULL OR d.query_plan_gz IS NOT NULL)
 ORDER BY p.collection_id DESC
 LIMIT 1
 """;
