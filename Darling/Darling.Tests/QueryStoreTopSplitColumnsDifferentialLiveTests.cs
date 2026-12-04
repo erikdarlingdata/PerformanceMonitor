@@ -81,14 +81,12 @@ ANALYZE {wide};"), connection) { CommandTimeout = 120 };
     private static object?[] Parameters(DateTime windowStart, DateTime windowEnd, string[]? databases, string? outcome, string? module) =>
         [QueryStoreTopSplitLiveTests.ServerId, DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified), DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified), 500, databases, outcome, module, TopFill.FirstCandidates(500)];
 
-    [Fact]
-    public async Task TheNarrowSplitHead_ReturnsTheRowsOfTheStarHead_ForEveryFilter()
+    private static async Task RunAsync(Func<NpgsqlConnection, DateTime, CancellationToken, Task> body)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10417 live test.");
         var ct = TestContext.Current.CancellationToken;
         var end = LiveClock.AnchoredEnd();
-        var start = end.AddHours(-24);
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         var bodySucceeded = false;
         try
@@ -102,21 +100,7 @@ ANALYZE {wide};"), connection) { CommandTimeout = 120 };
                 await analyze.ExecuteNonQueryAsync(ct);
             }
 
-            var oldSql = OldSql();
-            var newSql = DarlingDataReader.QueryStoreTopTableSplitSql;
-
-            var oneDatabase = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end, ["db"], null, null), cancellationToken: ct);
-            var allDatabases = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end, null, null, null), cancellationToken: ct);
-            var aborted = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end, ["db"], "Aborted", null), cancellationToken: ct);
-            var module = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end, null, null, "dbo.p_main"), cancellationToken: ct);
-            var empty = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start.AddDays(-30), start.AddDays(-29), ["db"], null, null), cancellationToken: ct);
-
-            /* Non-vacuous: the window holds the seed's rows, the second database adds one, the filters pick their own, the far window returns only the candidate-count row the statement always ends with. */
-            Assert.True(oneDatabase > QueryStoreTopSplitLiveTests.WindowRows, $"one database: {oneDatabase}");
-            Assert.True(allDatabases > oneDatabase, $"all databases {allDatabases} against one {oneDatabase}");
-            Assert.Equal(1, aborted);
-            Assert.Equal(2, module);
-            Assert.Equal(1, empty);
+            await body(connection, end, ct);
             bodySucceeded = true;
         }
         finally
@@ -124,4 +108,73 @@ ANALYZE {wide};"), connection) { CommandTimeout = 120 };
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
     }
+
+    [Fact]
+    public Task TheNarrowSplitHead_ReturnsTheRowsOfTheStarHead_ForEveryFilter() => RunAsync(async (connection, end, ct) =>
+    {
+        var start = end.AddHours(-24);
+        var oldSql = OldSql();
+        var newSql = DarlingDataReader.QueryStoreTopTableSplitSql;
+
+        var oneDatabase = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end, ["db"], null, null), cancellationToken: ct);
+        var allDatabases = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end, null, null, null), cancellationToken: ct);
+        var aborted = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end, ["db"], "Aborted", null), cancellationToken: ct);
+        var module = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end, null, null, "dbo.p_main"), cancellationToken: ct);
+        var empty = await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start.AddDays(-30), start.AddDays(-29), ["db"], null, null), cancellationToken: ct);
+
+        /* Non-vacuous: the window holds the seed's rows, the second database adds one, the filters pick their own, the far window returns only the candidate-count row the statement always ends with. */
+        Assert.True(oneDatabase > QueryStoreTopSplitLiveTests.WindowRows, $"one database: {oneDatabase}");
+        Assert.True(allDatabases > oneDatabase, $"all databases {allDatabases} against one {oneDatabase}");
+        Assert.Equal(1, aborted);
+        Assert.Equal(2, module);
+        Assert.Equal(1, empty);
+    });
+
+    /// <summary>The self-statement slot (<c>/*SELFKEY:deduped*/</c>) is a comment until WithRankedKeyTest fills it, and then reads database_name and query_id of <c>deduped</c>: the narrow list has to carry both.</summary>
+    [Fact]
+    public Task TheNarrowSplitHead_ReturnsTheRowsOfTheStarHead_WithTheSelfKeyTestInPlace() => RunAsync(async (connection, end, ct) =>
+    {
+        var start = end.AddHours(-24);
+        var parameters = Parameters(start, end, null, null, null);
+        var before = await StoreQueryDifferential.AssertSameRowsAsync(connection, OldSql(), DarlingDataReader.QueryStoreTopTableSplitSql, parameters, cancellationToken: ct);
+        await using (var key = new NpgsqlCommand($"INSERT INTO {QueryStoreSelfKeys.TableName} (server_id, database_name, query_id) VALUES ({QueryStoreTopSplitLiveTests.ServerId}, 'db', 1), ({QueryStoreTopSplitLiveTests.ServerId}, 'other', 1)", connection))
+        {
+            await key.ExecuteNonQueryAsync(ct);
+        }
+
+        var after = await StoreQueryDifferential.AssertSameRowsAsync(
+            connection, QueryStoreSelfStatement.WithRankedKeyTest(OldSql()), QueryStoreSelfStatement.WithRankedKeyTest(DarlingDataReader.QueryStoreTopTableSplitSql), parameters, cancellationToken: ct);
+
+        /* Non-vacuous: the two keys name two ranked rows, which the key test removes from both statements. */
+        Assert.Equal(before - 2, after);
+    });
+
+    /// <summary>The tag token (<c>/*TAG:hash:query_hash*/</c>) is a comment until Apply turns it into the map test over the query_hash of <c>deduped</c>: the narrow list has to carry it.</summary>
+    [Fact]
+    public Task TheNarrowSplitHead_ReturnsTheRowsOfTheStarHead_WithATagFilterApplied() => RunAsync(async (connection, end, ct) =>
+    {
+        await DarlingMcpTestData.RegisterServerAsync(connection, QueryStoreTopSplitLiveTests.ServerId, "a10417-tag", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config.query_tags (name) VALUES ('T10417')");
+        await DarlingMcpTestData.ExecAsync(
+            connection, ct,
+            "INSERT INTO config.query_tag_map (server_id, key_kind, key, tag_id, source) SELECT $1, 'hash', '0xc1', id, 'rule' FROM config.query_tags WHERE name = 'T10417'",
+            QueryStoreTopSplitLiveTests.ServerId);
+        int tagId;
+        await using (var read = new NpgsqlCommand("SELECT id FROM config.query_tags WHERE name = 'T10417'", connection))
+        {
+            tagId = (int)(await read.ExecuteScalarAsync(ct))!;
+        }
+
+        var filter = new QueryTagFilter([tagId], false, false, "T10417");
+        var start = end.AddHours(-24);
+        var rows = await StoreQueryDifferential.AssertSameRowsAsync(
+            connection,
+            QueryTagReadJoin.Apply(OldSql(), QueryStoreTopSplitLiveTests.ServerId, filter),
+            QueryTagReadJoin.Apply(DarlingDataReader.QueryStoreTopTableSplitSql, QueryStoreTopSplitLiveTests.ServerId, filter),
+            Parameters(start, end, null, null, null),
+            cancellationToken: ct);
+
+        /* Non-vacuous: the three runtime-stats rows of query 90001 carry hash 0xc1, and nothing else is tagged. */
+        Assert.Equal(3, rows);
+    });
 }

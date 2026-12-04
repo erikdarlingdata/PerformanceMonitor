@@ -3419,11 +3419,9 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: the columns <c>ranked</c>
-    /// (<see cref="QueryStoreTopRankedHead"/>, with the self-statement slot, <see cref="QueryStoreSelfStatement.WithRankedKeyTest"/>) reads from
-    /// <c>deduped</c>, and the literal <c>rn</c> of <see cref="QueryStoreTopTablePrefix"/>. It was <c>*</c> (#10417): a one-database call
-    /// carried every column of every row of the window, including the query text, through the UNION ALL and the CTE for a tail that reads
-    /// sixteen of them. In a lab ranking the narrow list was the one shape that beat <c>*</c> cold and warm, with the rows equal. The WHERE of
-    /// each arm reads its own columns whatever this list holds.</summary>
+    /// (<see cref="QueryStoreTopRankedHead"/>, with the self-statement and tag slots) reads from <c>deduped</c>, and the literal <c>rn</c> of
+    /// <see cref="QueryStoreTopTablePrefix"/> (#10417). Naming them keeps the query text and the other wide columns out of the UNION ALL and the
+    /// CTE. The WHERE of each arm reads its own columns whatever this list holds.</summary>
     private const string QueryStoreTopTableSplitSelect =
         "database_name, query_id, plan_id, query_hash, execution_type_desc, module_name, replica_role, execution_count, avg_duration_us, "
         + "avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, avg_rowcount, last_execution_time, query_plan_hash, 1 AS rn";
