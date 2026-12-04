@@ -1961,7 +1961,8 @@ LIMIT 1", connection);
             await ExecAsync(connection, "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 1", ct);
 
             var logger = new CapturingTestLogger();
-            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, logger, Reached, ct));
+            var outcome = await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, logger, Reached, ct);
+            Assert.True(outcome == QueryStoreDailyCopyOutcome.Done, $"the copy ended {outcome}, the connection is {connection.State}: {logger.Joined}");
             Assert.Equal(System.Data.ConnectionState.Open, connection.State);
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             Assert.Equal(legacyDays, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct));
