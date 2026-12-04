@@ -337,6 +337,10 @@ ORDER BY collection_time, database_name, recommendation_name NULLS FIRST";
             using var hot = connection.CreateCommand();
             hot.CommandText = "SELECT COUNT(*) FROM plan_correction";
             Assert.Equal(0L, Convert.ToInt64(await hot.ExecuteScalarAsync(TestContext.Current.CancellationToken)));
+            /* The two rows of the full ship are in the archive, read through the union view. */
+            using var archived = connection.CreateCommand();
+            archived.CommandText = "SELECT COUNT(*) FROM v_plan_correction";
+            Assert.Equal(2L, Convert.ToInt64(await archived.ExecuteScalarAsync(TestContext.Current.CancellationToken)));
         }
 
         await HeartbeatAsync(carried, t.AddMinutes(30), DbA, "OFF", t);
