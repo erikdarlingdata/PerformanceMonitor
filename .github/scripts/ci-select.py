@@ -1349,7 +1349,7 @@ _CONST_MODS = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*((?:(?:public|private|protected
 # The source of a shared-project file whose diff changes a const rides at the end of symbol_diff_text(), every line behind
 # this marker, so changed_symbols() and the section reader skip it (a line that starts with neither `+`, `-` nor `@@`).
 _SRC_MARK = "\x01"
-_PARTIAL_TYPE = re.compile(r"\bpartial\b")
+_PARTIAL_TYPE = re.compile(r"\bpartial\s+(?:class|struct|interface|record)\b")
 _INTERFACE_DECL = re.compile(r"\binterface\s+\w+")
 _CONST_STMT = re.compile(r"\bconst\s+[\w.<>\[\]?]+\s+([^;]*);")
 _NON_PRIVATE_WORD = re.compile(r"\b(?:public|internal|protected)\b")

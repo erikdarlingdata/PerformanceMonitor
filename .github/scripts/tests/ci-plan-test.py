@@ -554,8 +554,8 @@ check("const: a private const with no source block keeps the full suite", "sourc
 check("const: a partial type keeps the full suite", "partial type" in (const_change(PRIV, "partial class Foo {\n    %s\n}\n" % PRIV) or ""), True)
 check("const: a partial struct and a partial record keep the full suite",
       ["partial type" in (const_change(PRIV, f"{k} {{\n    {PRIV}\n}}\n") or "") for k in ("partial struct Foo", "public sealed partial record Foo")], [True, True])
-check("const: the word partial in a comment or a string does not keep the full suite",
-      const_change(PRIV, '// partial class\nclass Foo {\n    %s\n    string s = "partial";\n}\n' % PRIV), None)
+check("const: the word partial in a comment, a string or an initializer does not keep the full suite",
+      const_change(PRIV, '// partial class\nclass Foo {\n    %s\n    string s = "partial class";\n    object o = new { partial = IsPartial, other = 1 };\n}\n' % PRIV), None)
 check("const: a modifier-less const in a file with an interface keeps the full suite",
       "interface" in (const_change("const int Limit = 2;", "interface IFoo { const int Limit = 2; }\n") or ""), True)
 check("const: an explicit private const in a file with an interface selects by the map",
