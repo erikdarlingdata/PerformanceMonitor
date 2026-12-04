@@ -162,11 +162,46 @@ public static class DarlingPgStatementReader
     /// ranks under two databases: both rows carry the same text. Under the aggregate the store is joined only for
     /// <c>own_entries</c>, the small column the <c>$5</c> service-statement filter reads before the cap; the text
     /// itself is never carried per sample.</para>
+    /// <para>#10418: rank first. <c>grp</c> groups the window's rows on the stored <c>delta_total_exec_time_ms</c> alone (four narrow
+    /// columns, no <c>LAG</c>), applies HAVING and the <c>$5</c> service filter, and <c>top</c> keeps the first <c>$4</c> keys with the
+    /// window total over every kept key. <c>in_window</c> and <c>seed</c> then read only those keys, through a semi-join on
+    /// <c>(queryid, database_id)</c> with <c>IS NOT DISTINCT FROM</c>, so the seven <c>LAG</c> differences and the ordered name aggregate
+    /// run over the ranked keys' samples and not every sample of the server. The seed still matches its window series with plain
+    /// equality, as before, so a NULL <c>database_id</c> series has no seed row, in this read and in the one it replaces. Rows tied
+    /// on the rank at the cap are kept or dropped arbitrarily, as they were: the statement never had a tie-break.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap — a PARAMETER, bound to the caller's limit by
     /// the page read and to <see cref="PgTopQueriesGridRowCap"/> by the unpaged one.</para>
     /// </summary>
     public const string PgTopQueriesSql = $"""
-        WITH in_window AS (
+        /* #10418: rank first. The rank reads only the stored delta_total_exec_time_ms, which needs no LAG, so the group pass and the cap run
+           over four narrow columns of the window's rows, and the keys that survive the cap (top, one row per kept key, with the window total
+           over every kept key before the cap) are all the seed, the seven LAG differences and the database-name aggregate below ever read.
+           Before this, every stored sample of the server in the window was differenced and sorted to rank 25 keys. HAVING and the $5 service
+           filter sit here, before the cap, as they did on the final aggregate. */
+        WITH grp AS (
+            SELECT
+                differenced.queryid AS queryid,
+                differenced.database_id AS database_id,
+                SUM(differenced.delta_total_exec_time_ms) AS total_ms
+            FROM (SELECT queryid, database_id, user_id, delta_total_exec_time_ms
+                  FROM pg_statement_stats
+                  WHERE server_id = $1
+                  AND   collection_time > $2
+                  AND   collection_time <= $3) AS differenced
+            LEFT JOIN collect.pg_statement_text AS t
+                   ON  t.server_id = $1
+                   AND t.queryid = differenced.queryid
+            GROUP BY differenced.queryid, differenced.database_id
+            HAVING SUM(differenced.delta_total_exec_time_ms) > 0
+            AND   ($5 OR NOT {IsServiceStatementSql})
+        ),
+        top AS (
+            SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms
+            FROM grp
+            ORDER BY total_ms DESC
+            LIMIT $4
+        ),
+        in_window AS (
             SELECT
                 queryid,
                 database_id,
@@ -188,10 +223,12 @@ public static class DarlingPgStatementReader
                 temp_blks_read,
                 temp_blks_written,
                 wal_bytes
-            FROM pg_statement_stats
+            FROM pg_statement_stats AS p
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            /* #10418: only the ranked keys. A semi-join with IS NOT DISTINCT FROM, so a NULL database_id key keeps its rows. */
+            AND   EXISTS (SELECT 1 FROM top AS k WHERE k.queryid = p.queryid AND k.database_id IS NOT DISTINCT FROM p.database_id)
         ),
         /* #7909: each series' latest stored row before the window, the baseline the first in-window sample's block and
            WAL increments are taken against. The collector stores a row only for a pass with new calls, and
@@ -228,6 +265,7 @@ public static class DarlingPgStatementReader
             WHERE p.server_id = $1
             AND   p.collection_time <= $2
             AND   p.collection_time >= $2 - {SeedLookbackSql}
+            AND   EXISTS (SELECT 1 FROM top AS k WHERE k.queryid = p.queryid AND k.database_id IS NOT DISTINCT FROM p.database_id)
             AND   EXISTS (SELECT 1
                           FROM in_window AS w
                           WHERE w.queryid = p.queryid
@@ -310,9 +348,9 @@ public static class DarlingPgStatementReader
                0 when it did and the window holds no interval. */
             {WalBytesWindowSql} AS wal_bytes,
             CAST(MAX(max_exec_peakmem_bytes) AS bigint) AS max_exec_peakmem_bytes,
-            /* #3541 A7: the WINDOW's total, not the page's - see the remarks. Window aggregate over the
-               grouped rows, so it is evaluated before LIMIT and is the same on every row. */
-            CAST(SUM(SUM(delta_total_exec_time_ms)) OVER () AS bigint) AS window_total_exec_time_ms,
+            /* #3541 A7: the WINDOW's total, not the page's - see the remarks. Computed in top (#10418), a window aggregate over
+               the grouped rows before its LIMIT, so it is the same on every row. */
+            (SELECT window_total_exec_time_ms FROM top LIMIT 1) AS window_total_exec_time_ms,
             /* #7567: the service's own statement, decided per (user_id, database_id) ENTRY against the list the text fetch
                stored, over the entries that carried time in the window. Every one must be the service's, so a queryid the
                application also runs under another login is not flagged. */
@@ -323,8 +361,9 @@ public static class DarlingPgStatementReader
             (array_agg(differenced.database_name ORDER BY differenced.collection_time DESC)
                 FILTER (WHERE differenced.database_name IS NOT NULL))[1] AS database_name
         FROM differenced
-        /* #8054: joined here for own_entries alone, the small column the $5 filter in HAVING reads before the cap. The text
-           column is not referenced under the aggregate, so a stored statement's text is never fetched per sample. */
+        /* #8054: joined here for own_entries alone, the small column is_service_statement reads. The $5 filter and the cap now run in
+           grp and top (#10418), which join it the same way. The text column is not referenced under the aggregate, so a stored
+           statement's text is never fetched per sample. */
         LEFT JOIN collect.pg_statement_text AS t
                ON  t.server_id = $1
                AND t.queryid = differenced.queryid
@@ -332,8 +371,6 @@ public static class DarlingPgStatementReader
         WHERE differenced.collection_time > $2
         GROUP BY differenced.queryid, database_id
         HAVING SUM(delta_total_exec_time_ms) > 0
-        /* $5 = include the service's own statements. Change Watch passes false, so the sampler cannot take one of its top-N slots (#7567). */
-        AND   ($5 OR NOT {IsServiceStatementSql})
         ORDER BY SUM(delta_total_exec_time_ms) DESC
         LIMIT $4
         )
