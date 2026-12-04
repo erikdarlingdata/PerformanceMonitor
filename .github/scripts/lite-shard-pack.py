@@ -131,9 +131,10 @@ def linked_texts():
 
 
 def serial_collection_names(tests_dir):
-    """Names of the collections declared `[CollectionDefinition(name, DisableParallelization = true)]` under
-    tests_dir, plus the declarations it could not resolve to a name. `name` is a string literal or a
-    `Holder.Member` constant, found as `const string Member = "..."` in a class Holder."""
+    """Names of the collections declared `[CollectionDefinition(name, DisableParallelization = true)]` (or
+    `[Xunit.CollectionDefinition(...)]`) under tests_dir, plus the declarations it could not resolve to a name.
+    `name` is a string literal, a `Holder.Member` constant, found as `const string Member = "..."` in a class
+    Holder, or a bare `Member` constant, found as `const string Member = "..."` in the class the attribute sits on."""
     texts = []
     for p in sorted(glob.glob(os.path.join(tests_dir, "**", "*.cs"), recursive=True)) if os.path.isdir(tests_dir) else []:
         try:
