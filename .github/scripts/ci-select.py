@@ -2609,15 +2609,23 @@ _PASS_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[PASS\]\s*$")
 _RUNNER_BANNER = re.compile(r"^xUnit\.net v3 In-Process Runner\b")
 _SUMMARY_HEADER = re.compile(r"^=== TEST EXECUTION SUMMARY ===\s*$")
 _SUMMARY_LINE = re.compile(r"^\s+\S+\s+Total:\s*\d+,\s*Errors:\s*(?P<errors>\d+),\s*Failed:\s*(?P<failed>\d+),")
-# A quarantine entry names one test exactly: dotted identifiers (a nested class joins with `+`). A wildcard, a space or a
-# runner switch is never a name, because the name becomes `-method- <name>` on a pull request's runner command line.
-_TEST_NAME = re.compile(r"[A-Za-z_]\w*(?:[.+][A-Za-z_]\w*)+", re.ASCII)
+# A quarantine entry names one test exactly: dotted identifiers (a nested class joins with `+`) and at least four of them,
+# `Namespace.Namespace.Class.Method`. A wildcard, a space or a runner switch is never a name, because the name becomes
+# `-method- <name>` on a pull request's runner command line, and a class-only name (`Lite.Tests.OwnTests`) would be reported as
+# honored while that filter matches no method (#10406).
+_TEST_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*(?:\+[A-Za-z_]\w*)*){3,}", re.ASCII)
+# The exit code of the xUnit.net v3 in-process runner (the test executables CI runs) when tests failed and nothing else went
+# wrong. Real failed CI legs print `Total: 4257, Errors: 0, Failed: 3` and then `failed with exit code 1` (so it is not a count
+# of failed tests), and a native crash exits with a negative Windows status instead (crash-dumps.ps1). Any other code is not a
+# plain test failure (#10406).
+RUNNER_TEST_FAILURE_EXIT = 1
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def parse_quarantine(text: str) -> "tuple[list[dict], list[str]]":
     """(entries, malformed lines) of the quarantine file's text. A line is `<test> | <dev run id> | <UTC time> | #<issue>`:
-    the test is `Namespace.Class.Method` as the runner prints it (arguments of a theory case left off, no wildcard),
+    the test is `Namespace.Class.Method` as the runner prints it (at least four dotted names, arguments of a theory case left
+    off, no wildcard),
     the run is a CI run that failed it (informational), the time is ISO 8601 UTC and the issue is the bug filed for the
     test. Blank lines and lines starting with `#` are comments. A malformed line is reported and never honored."""
     entries: list[dict] = []
@@ -2764,15 +2772,21 @@ def quarantine_args(path: str, suite: str) -> list[str]:
 
 
 def quarantine_verdict(decided: "dict | None", suite: str, log_text: str, chunks: int,
-                       failed_chunks: "list[int]") -> "tuple[bool, list[str]]":
-    """(tolerated, summary lines) for a dev run's shard whose runner exited non-zero in the chunks `failed_chunks` (1 based,
-    #10400). tolerated is True only when the run is a dev run and EVERY failed chunk failed on honored quarantined tests of
-    this suite alone, which are then reported and do not fail the run. Each failed chunk is judged by itself, from its own
-    host's log segment: it must hold a summary with no errors, and a Failed count that equals its `[FAIL]` lines (a count the
-    lines do not explain is a failure the log does not name), and every named test must be an honored entry. A chunk that
-    exited non-zero with a clean summary is therefore never tolerated, whatever another chunk failed on. Every doubt fails
-    closed: no decision, a pull request run, no failed chunk, a chunk number outside the shard, or a log that does not hold
-    one host segment per chunk (a chunk whose host died before it printed anything, so the segments no longer line up)."""
+                       failed_chunks: "dict[int, int]") -> "tuple[bool, list[str]]":
+    """(tolerated, summary lines) for a dev run's shard whose runner exited non-zero in the chunks of `failed_chunks` (chunk
+    number, 1 based, to the runner's exit code; #10400). tolerated is True only when the run is a dev run and EVERY chunk is
+    clean or failed on honored quarantined tests of this suite alone, which are then reported and do not fail the run. Every
+    chunk is judged by itself, from its own host's log segment:
+
+    * a chunk the caller did not name must hold a summary with `Failed: 0` and `Errors: 0` (#10406: a chunk left out of the
+      list that failed on a test no entry covers must not give a green verdict);
+    * a named chunk must have exited with RUNNER_TEST_FAILURE_EXIT, so a host that printed a clean quarantined-failure summary
+      and then crashed natively is not tolerated (#10406), and its summary must hold no errors, a Failed count that equals its
+      `[FAIL]` lines (a count the lines do not explain is a failure the log does not name), and honored tests only.
+
+    Every doubt fails closed: no decision, a pull request run, no failed chunk, a chunk number outside the shard, or a log that
+    does not hold one host segment per chunk (a chunk whose host died before it printed anything, so the segments no longer
+    line up)."""
     names = _honored_names(decided, suite)
     if not decided or decided.get("mode") != "dev" or not names or not failed_chunks:
         return False, []
@@ -2780,9 +2794,15 @@ def quarantine_verdict(decided: "dict | None", suite: str, log_text: str, chunks
     if len(segments) != chunks or any(not 1 <= n <= chunks for n in failed_chunks):
         return False, []
     failed: "set[str]" = set()
-    for n in sorted(set(failed_chunks)):
+    for n in range(1, chunks + 1):
         j = judge_segment(segments[n - 1])
-        if j is None or j["errors"] or j["failed"] < 1 or len(j["names"]) != j["failed"] or not set(j["names"]) <= names:
+        if j is None or j["errors"]:
+            return False, []
+        if n not in failed_chunks:
+            if j["failed"]:
+                return False, []
+            continue
+        if failed_chunks[n] != RUNNER_TEST_FAILURE_EXIT or j["failed"] < 1 or len(j["names"]) != j["failed"] or not set(j["names"]) <= names:
             return False, []
         failed |= set(j["names"])
     issues = {h["name"]: h.get("issue", "") for h in decided["honored"] if isinstance(h, dict)}
@@ -2942,7 +2962,7 @@ def main(argv: list[str]) -> int:
     qv.add_argument("--suite", required=True, choices=("darling", "lite"))
     qv.add_argument("--log", required=True, help="the shard's runner log")
     qv.add_argument("--chunks", required=True, type=int, help="how many runner invocations the shard made")
-    qv.add_argument("--failed-chunks", required=True, help="the chunk numbers (1 based) whose runner exited non-zero, comma separated")
+    qv.add_argument("--failed-chunks", required=True, help="`chunk:exit code` pairs (chunk numbers 1 based) for the chunks whose runner exited non-zero, comma separated, as in 1:1,3:1; a bare number is no pair and tolerates nothing")
 
     sc = sub.add_parser("shadow-check", help="classes that failed but a map selection would not have run (workflow step)")
     sc.add_argument("--selection", help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
@@ -3091,9 +3111,9 @@ def main(argv: list[str]) -> int:
         except OSError:
             log_text = ""
         try:
-            failed_chunks = [int(x) for x in args.failed_chunks.split(",") if x.strip()]
+            failed_chunks = dict(tuple(int(y) for y in x.split(":")) for x in args.failed_chunks.split(",") if x.strip())
         except ValueError:
-            failed_chunks = []
+            failed_chunks = {}
         tolerated, lines = quarantine_verdict(_decided(args.quarantine), args.suite, log_text, args.chunks, failed_chunks)
         print("\n".join(lines))
         return 0 if tolerated else 1

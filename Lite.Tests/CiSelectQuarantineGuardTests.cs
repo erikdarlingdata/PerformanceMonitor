@@ -233,9 +233,15 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
         return Write("runner-" + Guid.NewGuid().ToString("N") + ".log", [.. lines]);
     }
 
+    // The runner's exit code for a plain test failure (xUnit.net v3 in-process runner, as real failed CI legs print it).
+    private const int TestFailureExit = 1;
+
     private (int ExitCode, string Output) Verdict(string decision, string log, int chunks, params int[] failedChunks) =>
+        VerdictWithExits(decision, log, chunks, [.. failedChunks.Select(n => (n, TestFailureExit))]);
+
+    private (int ExitCode, string Output) VerdictWithExits(string decision, string log, int chunks, params (int Chunk, int Exit)[] failed) =>
         Python("quarantine-verdict", "--quarantine", decision, "--suite", "lite", "--log", log, "--chunks", chunks.ToString(CultureInfo.InvariantCulture),
-            "--failed-chunks", string.Join(',', failedChunks));
+            "--failed-chunks", string.Join(',', failed.Select(f => f.Chunk.ToString(CultureInfo.InvariantCulture) + ":" + f.Exit.ToString(CultureInfo.InvariantCulture))));
 
     private string DevDecision(params string[] lines)
     {
@@ -285,13 +291,13 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
             "   Darling.Tests  Total: 1699, Errors: 0, Failed: 1, Skipped: 2, Not Run: 0, Time: 521.384s");
         var decision = DevDecision(Line(failing, Now.AddHours(-1)));
 
-        var (exit, output) = Python("quarantine-verdict", "--quarantine", decision, "--suite", "darling", "--log", log, "--chunks", "1", "--failed-chunks", "1");
+        var (exit, output) = Python("quarantine-verdict", "--quarantine", decision, "--suite", "darling", "--log", log, "--chunks", "1", "--failed-chunks", "1:1");
 
         Assert.Equal(0, exit);
         Assert.Contains(failing, output, StringComparison.Ordinal);
         // The same real log with a different test quarantined: the failure is not an honored entry, so the run stays red.
         var other = DevDecision(Line("Darling.Tests.SomeOtherTests.Runs", Now.AddHours(-1)));
-        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", other, "--suite", "darling", "--log", log, "--chunks", "1", "--failed-chunks", "1").ExitCode);
+        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", other, "--suite", "darling", "--log", log, "--chunks", "1", "--failed-chunks", "1:1").ExitCode);
     }
 
     [Fact]
@@ -309,10 +315,51 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
         // A runner summary that reports errors.
         Assert.Equal(1, Verdict(decision, Log(Host([Test], errors: 1)), 1, 1).ExitCode);
         // The other suite's entry says nothing about a Lite failure, a missing decision tolerates nothing, and so does no failed chunk.
-        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", decision, "--suite", "darling", "--log", Log(Host([Test])), "--chunks", "1", "--failed-chunks", "1").ExitCode);
+        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", decision, "--suite", "darling", "--log", Log(Host([Test])), "--chunks", "1", "--failed-chunks", "1:1").ExitCode);
         Assert.Equal(1, Verdict(Path.Combine(_dir, "no-decision.json"), Log(Host([Test])), 1, 1).ExitCode);
         Assert.Equal(1, Verdict(decision, Log(Host([Test])), 1).ExitCode);
         Assert.Equal(1, Verdict(decision, Log(Host([Test])), 1, 2).ExitCode);
+    }
+
+    [Fact]
+    public void EveryChunk_IsJudged_NotOnlyTheOnesTheCallerNamed()
+    {
+        // #10406 review: chunk 2 holds a real failure but the caller named only chunk 1, so the verdict must still be red.
+        var decision = DevDecision(Line(Test, Now.AddHours(-1)));
+
+        Assert.Equal(1, Verdict(decision, Log(Host([Test]), Host(["Lite.Tests.Real.Broken"])), 2, 1).ExitCode);
+        // An unnamed chunk that never summarized, or whose summary reports errors, is not known to be clean.
+        Assert.Equal(1, Verdict(decision, Log(Host([Test]), Host(summary: false)), 2, 1).ExitCode);
+        Assert.Equal(1, Verdict(decision, Log(Host([Test]), Host(errors: 1)), 2, 1).ExitCode);
+        // Even a quarantined failure in an unnamed chunk is a failure its exit code did not report, so it is not excused.
+        Assert.Equal(1, Verdict(decision, Log(Host([Test]), Host([Test])), 2, 1).ExitCode);
+        // A clean unnamed chunk, before or after the failed one, is the tolerated case.
+        Assert.Equal(0, Verdict(decision, Log(Host(), Host([Test]), Host()), 3, 2).ExitCode);
+    }
+
+    [Fact]
+    public void AChunkThatExitedWithAnythingButThePlainTestFailureCode_IsNeverTolerated()
+    {
+        // #10406 review: a host that printed a clean summary naming a quarantined test and then crashed natively on shutdown.
+        var decision = DevDecision(Line(Test, Now.AddHours(-1)));
+        var log = Log(Host([Test]), Host());
+
+        Assert.Equal(0, VerdictWithExits(decision, log, 2, (1, TestFailureExit)).ExitCode);
+        Assert.Equal(1, VerdictWithExits(decision, log, 2, (1, -1073741819)).ExitCode);
+        Assert.Equal(1, VerdictWithExits(decision, log, 2, (1, 134)).ExitCode);
+        Assert.Equal(1, VerdictWithExits(decision, log, 2, (1, 2)).ExitCode);
+        // Another chunk's plain failure code does not excuse a crashed one.
+        var both = Log(Host([Test]), Host([Test]));
+        Assert.Equal(1, VerdictWithExits(decision, both, 2, (1, TestFailureExit), (2, -1073741819)).ExitCode);
+        Assert.Equal(0, VerdictWithExits(decision, both, 2, (1, TestFailureExit), (2, TestFailureExit)).ExitCode);
+    }
+
+    [Fact]
+    public void ABareChunkNumber_IsNotAPair_AndToleratesNothing()
+    {
+        var decision = DevDecision(Line(Test, Now.AddHours(-1)));
+
+        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", decision, "--suite", "lite", "--log", Log(Host([Test])), "--chunks", "1", "--failed-chunks", "1").ExitCode);
     }
 
     [Fact]
@@ -371,14 +418,32 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
             Line("Lite.Tests.OwnTests.*", Now.AddHours(-1)),
             Line("Lite.Tests.OwnTests.Ru?s", Now.AddHours(-1)),
             Line("Lite.Tests.OwnTests.Runs -class Lite.Tests.Other", Now.AddHours(-1)),
-            Line("Lite.Tests", Now.AddHours(-1)),
+            Line("Other.Tests.OwnTests.Runs", Now.AddHours(-1)),
             Line(nested, Now.AddHours(-1)));
         var (honored, ignored, outPath) = Decide(file, Selection(null));
 
         Assert.Equal([nested], honored);
         Assert.Equal(4, ignored.Keys.Count(k => k.Contains(" | ", StringComparison.Ordinal)));
-        Assert.Contains("does not start with", ignored["Lite.Tests"], StringComparison.Ordinal);
+        Assert.Contains("does not start with", ignored["Other.Tests.OwnTests.Runs"], StringComparison.Ordinal);
         Assert.Equal(["-method-", nested], Python("quarantine-args", "--quarantine", outPath, "--suite", "lite").Output
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToArray());
+    }
+
+    [Fact]
+    public void AClassOnlyName_IsMalformed_AndNeverHonored()
+    {
+        // #10406 review: the runner's -method filter needs the method, so `Lite.Tests.OwnTests` would be honored and match nothing.
+        const string method = "Lite.Tests.OwnTests.Runs";
+        var file = Write("q.txt",
+            Line("Lite.Tests.OwnTests", Now.AddHours(-1)),
+            Line("Lite.Tests", Now.AddHours(-1)),
+            Line("Lite.Tests.OuterTests+InnerTests", Now.AddHours(-1)),
+            Line(method, Now.AddHours(-1)));
+        var (honored, ignored, outPath) = Decide(file, Selection(null));
+
+        Assert.Equal([method], honored);
+        Assert.Equal(3, ignored.Keys.Count(k => k.Contains(" | ", StringComparison.Ordinal)));
+        Assert.Equal(["-method-", method], Python("quarantine-args", "--quarantine", outPath, "--suite", "lite").Output
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToArray());
     }
 

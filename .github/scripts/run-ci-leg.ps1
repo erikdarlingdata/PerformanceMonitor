@@ -354,14 +354,14 @@ if ($runLite) {
         }
         $quarantineArgs = @(Get-QuarantineArgs $quarantineFile 'lite')
         $failedChunks = 0
-        $failedNumbers = [System.Collections.Generic.List[int]]::new()
+        $failedNumbers = [System.Collections.Generic.List[string]]::new()
         $n = 0
         foreach ($chunk in $chunks) {
             $n++
             $chunkArgs = foreach ($class in $chunk) { '-class'; $class }
             Write-Host "lite shard $shard chunk $n of $($chunks.Count): $($chunk.Count) classes"
             & $liteExe @chunkArgs @quarantineArgs -xml "TestResults/lite-timing-$shard-$n-a$RunAttempt.xml" -longRunning 300 | Tee-Object -FilePath "TestResults/lite-runner-$shard.log" -Append
-            if ($LASTEXITCODE -ne 0) { $failedChunks++; $failedNumbers.Add($n); Write-Host "lite shard $shard chunk $n failed with exit code $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) { $failedChunks++; $failedNumbers.Add("${n}:$LASTEXITCODE"); Write-Host "lite shard $shard chunk $n failed with exit code $LASTEXITCODE" }
             Write-CrashMarker "lite shard $shard chunk $n" $LASTEXITCODE
         }
         if ($failedChunks -gt 0 -and (Resolve-QuarantinedFailure $quarantineFile 'lite' "TestResults/lite-runner-$shard.log" $chunks.Count $failedNumbers.ToArray())) { $failedChunks = 0 }
