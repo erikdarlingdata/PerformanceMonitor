@@ -5,7 +5,9 @@ Every GitHub read (the run, its newer runs, its jobs, a job's log) and the one w
 talks to GitHub. The two real runner-fault logs are lines copied verbatim from the failed job of run 46923247353 (the test step's
 own pwsh died, then `start-test-pg.ps1 -Mode Stop` died, then hashFiles could not run) and of run 47211334069 (the step before
 `start-test-pg.ps1 -Mode Stop` died). The stub records every call, so a check can also say which reads a decision must not make."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -232,7 +234,8 @@ def run_main(stub, payload, extra=None):
     with tempfile.TemporaryDirectory() as tmp:
         summary = os.path.join(tmp, "summary.md")
         argv = ["--event", event_file(tmp, payload), "--repo", REPO, "--summary", summary] + (extra or [])
-        code = rr.main(argv, fetch=stub.fetch, fetch_log=stub.fetch_log, rerun=stub.rerun)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = rr.main(argv, fetch=stub.fetch, fetch_log=stub.fetch_log, rerun=stub.rerun)
         text = open(summary, encoding="utf-8").read() if os.path.exists(summary) else ""
     return code, text
 
