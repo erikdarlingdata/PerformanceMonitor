@@ -456,13 +456,16 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
            instance start time) so the first read after a service restart skips by raw timestamp, not by a guess at the held record.
            A MAX() over its rows cannot recover it: a raw timestamp is not a stored column. Staged with the run, generic wiring, no host code.
 
-           THIRTEEN since #8865. database_protection declares its per-instance marker and its remembered CHECKDB keys. Darling-only, so Lite's runner never loads it. */
+           THIRTEEN since #8865. database_protection declares its per-instance marker and its remembered CHECKDB keys. Darling-only, so Lite's runner never loads it.
+
+           FOURTEEN since #10413. plan_correction declares the prefix of its per-database fingerprint key (pcfp:<database>), which both hosts
+           load and persist, staged with the run. */
         var declaring = CollectorCatalog.All
             .Where(c => c.StateKeys.Count > 0)
             .Select(c => c.Name)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
-        Assert.Equal(new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "system_health_events", "wait_stats" }, declaring);
+        Assert.Equal(new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "plan_correction", "system_health_events", "wait_stats" }, declaring);
     }
 
     [Fact]

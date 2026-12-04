@@ -148,9 +148,14 @@ public sealed class CollectorStateContractTests
 
            THIRTEEN since #8865. database_protection remembers the newest CHECKDB seen per database (checkdb:<database>) and the error log
            archive markers: a replica's CHECKDB leaves no trace in the database, only a line in that instance's own error log, and an
-           archive read once is never read again, so what it found must outlive the cycle. Change-only, no host code. */
+           archive read once is never read again, so what it found must outlive the cycle. Change-only, no host code.
+
+           FOURTEEN since #10413. plan_correction remembers, per database (pcfp:<database>), the fingerprint of the recommendation set it
+           last shipped in full and when, so a run whose set did not change ships one enablement row instead of the whole set. A MAX() over
+           its rows cannot recover a hash. Staged per database and saved only after that database's rows are written; no host code beyond
+           the shared prune trigger. */
         Assert.Equal(
-            new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "system_health_events", "wait_stats" },
+            new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "plan_correction", "system_health_events", "wait_stats" },
             CollectorCatalog.All
                 .Where(c => c.StateKeys.Count > 0)
                 .Select(c => c.Name)
