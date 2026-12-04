@@ -219,11 +219,35 @@ VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0
             null, null, batched ? TimeSpan.FromTicks(1) : null, both,
             [new QueryStoreReducedSource.Window(first.ScanStart, first.ScanEnd), new QueryStoreReducedSource.Window(second.ScanStart, second.ScanEnd)]);
 
+        /* #9994: the compare's read, its key pass in the first hold and its statements reading their queries of two plans from the
+           keys, returns the full read's rows too, in one hold or a hold a database. */
+        var keyPass = new DuckDbFactCollector.PlanRegressionKeyPass(first, second);
+        List<DuckDbFactCollector.WindowedPlanRegression> keyed;
+        DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(TimeSpan.Zero);
+        try
+        {
+            (keyed, _) = await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
+                store, context, plan,
+                (connection, databases, source) => DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(
+                    connection, context, plan, databases, both, first, second, source, keys: keyPass),
+                null, null, batched ? TimeSpan.Zero : TimeSpan.FromHours(1), both,
+                [new QueryStoreReducedSource.Window(first.ScanStart, first.ScanEnd), new QueryStoreReducedSource.Window(second.ScanStart, second.ScanEnd)],
+                firstBatchInListHold: true, keyPass: keyPass);
+        }
+        finally
+        {
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRemainderCeilingForTests(null);
+        }
+
         static List<DuckDbFactCollector.WindowedPlanRegression> Cut(IEnumerable<DuckDbFactCollector.WindowedPlanRegression> rows) =>
             rows.GroupBy(r => r.Window).OrderBy(g => g.Key)
                 .SelectMany(g => DuckDbFactCollector.InRankOrder(g, r => r.Row.Key).Take(DuckDbFactCollector.PlanRegressionCandidateLimit))
                 .ToList();
 
+        Assert.Equal(Cut(full), Cut(keyed));
+        Assert.Equal(1, keyPass.Reads);
         return (Cut(full), Cut(reduced));
     }
 

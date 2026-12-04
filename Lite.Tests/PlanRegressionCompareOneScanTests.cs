@@ -351,11 +351,18 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     /// The lab's 6,062,585 listed rows, which a host at <paramref name="microsPerRow"/> a row reads in that many microseconds each past
     /// <paramref name="fixedCost"/> a hold: a hold's time over this store's rows, scaled to the lab's (#10330).
     /// </summary>
-    private static Func<long, long, TimeSpan> LabScaledHost(TimeSpan fixedCost, double microsPerRow) =>
-        (rows, listed) => fixedCost + TimeSpan.FromMicroseconds(rows * microsPerRow * 6_062_585.0 / Math.Max(1, listed));
+    private static Func<long, long, TimeSpan> LabScaledHost(TimeSpan fixedCost, double microsPerRow, double labRows = 6_062_585.0) =>
+        (rows, listed) => fixedCost + TimeSpan.FromMicroseconds(rows * microsPerRow * labRows / Math.Max(1, listed));
+
+    /// <summary>
+    /// The row price a later hold of a compare's keyed read is sized at (#9994), scaled to <paramref name="labRows"/> listed rows as
+    /// <see cref="LabScaledHost"/> scales a hold's time: each row the key pass listed stands for the lab's rows over the listed rows.
+    /// </summary>
+    private static Func<long, double> LabScaledRowPrice(double labRows = 6_062_585.0) =>
+        listed => DuckDbFactCollector.PlanRegressionStatementRowMicroseconds * labRows / Math.Max(1, listed);
 
     [Theory]
-    [InlineData(250, 2.0, 13, 3)]
+    [InlineData(250, 2.0, 9, 5)]
     [InlineData(950, 2.5, 36, 1)]
     public async Task APairReadOnASlowHost_TakesNoHoldEstimatedPastTheParkTail_AndSplits_AtTheProductionFixedCost(
         int fixedMs, double microsPerRow, int expectedHolds, int secondHoldDatabases)
@@ -363,15 +370,17 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         /* #10330: forty databases of equal rows, the lab's count, and a host whose rows cost the slow-host lab regime's rate scaled to
            the lab's rows: 2 us a row on the derived path and 2.5 us with every derived file removed, at each path's own fixed cost a hold.
            The first hold has spent its one-hold limit when its statement starts, so it reads the smallest database alone. What is left
-           is estimated past the writers' park tail at the rate that hold measured, so the read splits, each next hold sized from that
-           rate less the fixed cost for the production target (3 databases derived, 1 raw), until what is left is estimated inside the
-           tail. Every hold, at the rate it measured, ends inside the tail. */
+           is estimated past the writers' park tail at the rate that hold measured, so the read splits. #9994: each next hold takes the
+           more of what that rate less the fixed cost allows for the production target and of the row price scaled to the lab's rows
+           (5 databases derived, where the rate allows 3, and 1 raw), until what is left is estimated inside the tail. Every hold, at the
+           rate it measured, ends inside the tail. */
         Seed(Regresses.InBoth, queries: 40, databases: 40);
         var fixedCost = TimeSpan.FromMilliseconds(fixedMs);
         var host = LabScaledHost(fixedCost, microsPerRow);
         var longest = TimeSpan.Zero;
         /* Each hold's rows, as it is reported and as the next hold is sized from it: two entries a hold. */
         var holdRows = new List<long>();
+        DuckDbFactCollector.SetRowPriceForTests(LabScaledRowPrice());
         DuckDbFactCollector.SetHoldFixedCostForTests(fixedCost);
         DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
         DuckDbFactCollector.SetHoldTimeForTests((rows, listed) =>
@@ -398,6 +407,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             DuckDbFactCollector.SetFirstHoldSpentForTests(null);
             DuckDbFactCollector.SetHoldTimeForTests(null);
             DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRowPriceForTests(null);
         }
 
         Assert.Equal(expectedHolds, holds);
@@ -421,6 +431,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
            once, so it gets the lock where the first hold ends and the next hold waits for it. */
         Seed(Regresses.InBoth, queries: 20, databases: 3);
         DuckDbFactCollector.SetHoldFixedCostForTests(null);
+        DuckDbFactCollector.SetRowPriceForTests(LabScaledRowPrice());
         DuckDbFactCollector.SetHoldTimeForTests(LabScaledHost(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost, 2.0));
         DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
         var budget = TimeSpan.FromSeconds(5);
@@ -454,6 +465,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         {
             DuckDbFactCollector.SetFirstHoldSpentForTests(null);
             DuckDbFactCollector.SetHoldTimeForTests(null);
+            DuckDbFactCollector.SetRowPriceForTests(null);
         }
 
         Assert.NotNull(writer);
@@ -471,6 +483,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
            writer parks for follows the holds as it does in production. What is left after a hold goes in one final hold only when it is
            estimated inside the configured 1 s tail, whatever the holds before it have done to the adaptive tail: the first hold reads one
            database (294 ms), the second 14 (865 ms), the third 23 (1,261 ms), and the two left, estimated at 382 ms, go in a fourth. The
+           measured rate sizes every later hold, as it allows more rows than the row price scaled to the lab's rows (5 databases). The
            store's reads note no wall-clock hold, so the tail follows the given times only. */
         _duckDb.NotesNoMeasuredReadHoldForTests = true;
         Seed(Regresses.InBoth, queries: 40, databases: 40);
@@ -478,6 +491,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         var host = LabScaledHost(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost, 0.29);
         var holdTimes = new List<TimeSpan>();
         var holds = 0;
+        DuckDbFactCollector.SetRowPriceForTests(LabScaledRowPrice());
         DuckDbFactCollector.SetHoldFixedCostForTests(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost);
         DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
         DuckDbFactCollector.SetHoldTimeForTests((rows, listed) =>
@@ -503,6 +517,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             DuckDbFactCollector.SetFirstHoldSpentForTests(null);
             DuckDbFactCollector.SetHoldTimeForTests(null);
             DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRowPriceForTests(null);
         }
 
         /* Two times a hold: as it is reported and as the next hold is sized from it. */
@@ -524,8 +539,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     /// reads (#10330). The first hold has spent its one-hold limit when its statement starts, so it reads one database alone. The store's
     /// reads note no wall-clock hold: each hold's time is noted as a read hold when the next hold starts, after the read has set what is
     /// left against its ceiling, as a real hold's is when it lets its lock go. <paramref name="otherReadersHold"/>, when given, is noted
-    /// before the read, as another reader's recent hold. Returns each hold's time, the park tail a housekeeping writer reads while each
-    /// hold runs, and the hold lines.
+    /// before the read, as another reader's recent hold. The row price is scaled to the lab's rows (#9994), under what the given times
+    /// allow, so the times size the holds. Returns each hold's time, the park tail a housekeeping writer reads while each hold runs, and
+    /// the hold lines.
     /// </summary>
     private async Task<(List<TimeSpan> HoldTimes, List<TimeSpan> Tails, List<string> Lines)> ReadAtGivenHoldTimes(
         int databases, Func<int, double, TimeSpan> holdTime, TimeSpan? otherReadersHold = null)
@@ -536,6 +552,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         if (otherReadersHold is { } other) _duckDb.RecordReadHold(other);
         var holdTimes = new List<TimeSpan>();
         var tails = new List<TimeSpan>();
+        DuckDbFactCollector.SetRowPriceForTests(LabScaledRowPrice());
         DuckDbFactCollector.SetHoldFixedCostForTests(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost);
         DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
         DuckDbFactCollector.SetHoldTimeForTests((rows, listed) =>
@@ -564,6 +581,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             DuckDbFactCollector.SetFirstHoldSpentForTests(null);
             DuckDbFactCollector.SetHoldTimeForTests(null);
             DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRowPriceForTests(null);
         }
 
         Assert.Equal(tails.Count, holdTimes.Count);
@@ -649,10 +667,12 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         /* #10330: eighty databases on a host whose fixed cost of a hold is 200 ms, under the derived path's 250 ms, and whose rows cost
            2 us each, 55 ms a database. The first hold reads one database in 255 ms, 5 ms past the constant, which as the statement's rate
            would price the 79 left at under 1 s and read them in one hold of about 4.5 s. Priced at no less than a quarter of the whole
-           hold's rate they are estimated past the 4 s cap on the tail, so the read splits, and no hold it takes is past that cap. */
+           hold's rate they are estimated past the 4 s cap on the tail, so the read splits, and no hold it takes is past that cap. #9994:
+           a later hold takes the more of what that rate and the row price scaled to the store's 2.2 million rows allow, 30 databases. */
         Seed(Regresses.InBoth, queries: 80, databases: 80);
         var hostFixedCost = TimeSpan.FromMilliseconds(200);
         var longest = TimeSpan.Zero;
+        DuckDbFactCollector.SetRowPriceForTests(LabScaledRowPrice(2_200_000.0));
         DuckDbFactCollector.SetHoldFixedCostForTests(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost);
         DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
         DuckDbFactCollector.SetHoldTimeForTests((rows, listed) =>
@@ -678,6 +698,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             DuckDbFactCollector.SetFirstHoldSpentForTests(null);
             DuckDbFactCollector.SetHoldTimeForTests(null);
             DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRowPriceForTests(null);
         }
 
         Assert.True(holds > 2, $"the read took {holds} holds");
