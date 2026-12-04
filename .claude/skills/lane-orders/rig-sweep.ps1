@@ -15,7 +15,8 @@
   postmaster whose data directory is not registered is listed with its PID and data directory, and left running.
   A rig folder under an allowed root (one or two levels down) whose data subfolder holds PG_VERSION, that no readable
   registry line names, that no running postmaster uses and whose newest file is over 2 hours old is an orphan (its line
-  was lost): the sweep deletes it the same way, counts it as "orphaned", and counts a failed delete as refused.
+  was lost): the sweep deletes it the same way, counts it as "orphaned", and counts a failed delete as refused. It keeps
+  the folder when its postmaster.pid names a live postgres process, and counts a folder gone before the delete as "already gone".
   Run it at every wave boundary.
 .EXAMPLE
   pwsh -NoProfile -File C:\GitHub\PerformanceMonitor\.claude\skills\lane-orders\rig-sweep.ps1
@@ -113,10 +114,22 @@ foreach ($o in @(Find-RigOrphanFolders -Postmasters @(Get-PostmasterProcesses)))
                 Write-Host "keep     $($o.Folder) (postmaster PID $livePid runs on it)"
                 return 'kept'
             }
+            # A cluster started with a relative -D (not by rig-start) passes Find-RigPostmaster, because its command line
+            # does not hold the absolute path, and an idle cluster can go 2 hours with no file write. Its postmaster.pid
+            # names a live postgres, so keep the folder. A reused PID that is another postgres keeps it too: fails safe.
+            $pidFilePid = Get-RigPidFilePid $o.DataDir
+            if ($pidFilePid -gt 0 -and (Get-Process -Id $pidFilePid -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'postgres')) {
+                Write-Host "keep     $($o.Folder) (postmaster.pid names live postgres PID $pidFilePid)"
+                return 'kept'
+            }
             $del = Remove-RigFolder -DataDir $o.DataDir
             if ($del.Failed) {
                 Write-Host "REFUSED  $($o.Folder) (orphan rig folder): $($del.Note.Trim())"
                 return 'refused'
+            }
+            if (-not $del.Deleted) {
+                Write-Host "gone     $($o.Folder) (orphan rig folder removed by someone else since the scan)"
+                return 'gone'
             }
             Write-Host ("orphan   {0} (no registry line, no postmaster, no file newer than 2 hours): deleted. {1}" -f $o.Folder, $del.Note).Trim()
             return 'orphaned'
@@ -129,6 +142,7 @@ foreach ($o in @(Find-RigOrphanFolders -Postmasters @(Get-PostmasterProcesses)))
     switch ($outcome) {
         'orphaned' { $orphaned++ }
         'refused'  { $refused++ }
+        'gone'     { $gone++ }
     }
 }
 

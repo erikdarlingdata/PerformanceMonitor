@@ -249,6 +249,30 @@ try {
         else {
             Write-Host "SKIP  the outside-the-allowed-roots case: the scratch folder '$outsideRoot' is under an allowed root"
         }
+
+        # The locked re-check also reads data\postmaster.pid (a cluster started with a relative -D passes the command line
+        # check) and keeps the folder only when that PID is a live postgres. This process is pwsh, so the folder goes.
+        Write-Host 'rig-sweep.ps1 still deletes an old orphan whose postmaster.pid names a live process that is not postgres'
+        $pidOrphan = New-FakeOrphan -Parent $scanRoot -Old
+        $pidFile = Join-Path $pidOrphan 'data\postmaster.pid'
+        Set-Content -LiteralPath $pidFile -Value @("$PID", (Join-Path $pidOrphan 'data'))
+        $when = [DateTime]::UtcNow.AddHours(-3)
+        (Get-Item -LiteralPath $pidFile).LastWriteTimeUtc = $when
+        (Get-Item -LiteralPath (Join-Path $pidOrphan 'data')).LastWriteTimeUtc = $when
+        (Get-Item -LiteralPath $pidOrphan).LastWriteTimeUtc = $when
+        Assert-That ((Get-RigPidFilePid (Join-Path $pidOrphan 'data')) -eq $PID) 'the fake postmaster.pid names this process'
+        Set-TestRegistry @($nulLine)
+        $out = & $pwshPath -NoProfile -File (Join-Path $ScriptsDir 'rig-sweep.ps1') 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        Assert-That ($code -eq 0) "rig-sweep exits 0 (got $code)"
+        Assert-That (-not (Test-Path -LiteralPath $pidOrphan)) 'the orphan whose postmaster.pid names a non-postgres process is deleted'
+        Assert-That ($out -notmatch 'postmaster\.pid names live postgres') 'the sweep does not report a pid-file keep for it'
+
+        # The sweep counts a folder that vanished between the scan and the lock as already gone, and relies on
+        # Remove-RigFolder reporting neither Deleted nor Failed for it.
+        Write-Host 'Remove-RigFolder reports neither Deleted nor Failed for a folder that is already gone'
+        $vanished = Remove-RigFolder -DataDir (Join-Path $scanRoot 'vanished-folder\data')
+        Assert-That (-not $vanished.Deleted -and -not $vanished.Failed) 'a folder that is already gone is neither deleted nor failed'
     }
 }
 finally {
