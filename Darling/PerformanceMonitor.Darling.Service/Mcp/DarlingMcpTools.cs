@@ -636,7 +636,7 @@ public sealed class DarlingMcpTools
                the words analyze_server uses and says which window left it out, and families_left_out lists it. Null and
                absent when every read finished, so such a reply keeps its bytes. */
             var timeBudgetCaveat = FamilyTimeBudget.DescribeComparison(familyCuts);
-            if (familyCuts.Any)
+            if (familyCuts.Any || familyCuts.BaselinesLeftOut.Count > 0)
             {
                 /* The call ends under the slow-read threshold by design, so the scope is marked and the record keeps it
                    with its statements. The web read of this tool runs this same method, so this is the one reply path. */
@@ -779,7 +779,8 @@ public sealed class DarlingMcpTools
                 /* #3538 A3: what a verdict can and cannot carry, stated on every payload because the tool's
                    description is not in front of the reader when the numbers are. */
                 reading = "Each row is banded by how far its VALUE moved on this server's own scale (band_source says which rule; band_rules states them), not by the severity formula's slope. One window against one window cannot show that a change caused anything: a same-hour-yesterday comparison at N=1 vs N=1 is a difference, not an experiment. Count families, not rows, to count causes.",
-                band_rules = ComparisonBanding.BandRulesPayload,
+                /* #10454: a baseline read the call's budget stopped is named here, and its keys are banded absolute. */
+                band_rules = ComparisonBanding.BandRulesPayloadFor(familyCuts.BaselinesLeftOut, familyCuts.Budget, McpHelpers.JsonOptions),
                 baseline = new
                 {
                     start = baselineStart.ToString("o"),
