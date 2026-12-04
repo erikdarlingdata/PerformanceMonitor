@@ -3717,7 +3717,8 @@ internal static partial class DarlingDataReader
     /// <c>IS NOT DISTINCT FROM</c> on every key column. That operator cannot be hashed, so the first test repeats the query id match
     /// as an equality the planner can hash on. It is implied by the query id's own test and drops no row.</para>
     /// <para><c>parts</c> is <c>NOT MATERIALIZED</c> because it is read twice: materialized, every part row would be written to a
-    /// work file before the first step. <c>ranked</c> has no ORDER BY or LIMIT of its own: it holds at most the limit's keys, and the
+    /// work file before the first step. A call with a module is the exception (#10416, <see cref="QueryStoreTopModuleParts"/>): the module's
+    /// rows are few, so it materializes <c>parts</c> filtered to them and reads the arms once. <c>ranked</c> has no ORDER BY or LIMIT of its own: it holds at most the limit's keys, and the
     /// tail orders them.</para>
     /// </summary>
     internal const string QueryStoreTopDailyRankedSql = """
@@ -4181,6 +4182,13 @@ internal static partial class DarlingDataReader
 
             /* #7736: the monitor's own statements leave ranked before its candidate limit, once the key backfill has run. */
             topSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, topSql, cancellationToken);
+
+            /* #10416: with a module, the arms of the daily and the hourly edge forms are read once, into the module's rows, not once per rank step.
+               Last, so it sees the statement every other edit has finished. A call without a module keeps its statement. */
+            if (moduleName is not null)
+            {
+                topSql = QueryStoreTopModuleParts.Apply(topSql);
+            }
 
             /* #5313: the same candidate limit as the raw read, bound LAST ($8 on the interval table read, $10 on the
                daily read, after its two dates). #5815: one run at TopFill's final limit; each fill round used to
