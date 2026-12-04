@@ -54,6 +54,7 @@ TOOLS = [
     tool("get_store_query_history", {"type": "object", "properties": {"query_id": {"type": "string"}, "hours_back": {"type": "integer"}}}),
     tool("analyze_server", hours_schema({"as_of": {"type": "string"}})),
     tool("get_streamed"),
+    tool("get_echo"),
 ]
 SERVERS = [{"server_name": "alpha", "status": "Online", "engine_kind": "sqlserver"},
            {"server_name": "beta", "status": "Online", "engine_kind": "sqlserver"},
@@ -113,6 +114,10 @@ def make_server(tools, require_token=True):
                 if name == "get_unclassified":
                     payload = {"status": "empty"}
                 result = {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": False}
+                if name == "get_echo":
+                    # a server or proxy that reflects the request headers into its error text
+                    result = {"content": [{"type": "text", "text": "bad request, headers: Authorization: " + self.headers["Authorization"]}],
+                              "isError": True}
                 if name == "get_streamed":
                     body = "event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}) + "\n\n"
                     self._send(200, body, "text/event-stream")
@@ -198,6 +203,11 @@ with tempfile.TemporaryDirectory() as out:
     # an event-stream reply is read
     streamed = [c for c in calls if c["tool"] == "get_streamed"]
     check("event stream reply parsed", [c["outcome"] for c in streamed], ["ok"])
+
+    # a server that echoes the token back in an error: the call is recorded as a tool error, with the token masked
+    echo = [c for c in calls if c["tool"] == "get_echo"]
+    check("echoing tool is a tool error", [c["outcome"] for c in echo], ["tool_error"])
+    check("echoed token is masked in the record", all("***" in (c["detail"] or "") for c in echo), True)
 
     # the Markdown ranks the slowest first and marks the call over the bar
     md = open(glob.glob(os.path.join(out, "*.md"))[0], encoding="utf-8").read()
