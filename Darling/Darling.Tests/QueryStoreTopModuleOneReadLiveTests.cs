@@ -58,7 +58,7 @@ INSERT INTO collect.query_store_top_daily
  last_execution_time_max, query_plan_hash_max)
 SELECT 1, DATE '2026-01-10', 'db1', 20000 + q, 20000 + q, 'hot' || q, 'Regular', NULL, 'dbo.hot', 1,
        3, 1, 1, 1, 1, 1, 1,
-       (q % 97) * 1000000000 + q, q, q * 2, q * 3, q * 4, q * 5, TIMESTAMP '2026-01-10 12:00:00', 'hot'
+       (q % 97) * 1000000000::bigint + q, q, q * 2, q * 3, q * 4, q * 5, TIMESTAMP '2026-01-10 12:00:00', 'hot'
 FROM generate_series(1, 700) AS q;
 
 INSERT INTO collect.query_store_top_daily
