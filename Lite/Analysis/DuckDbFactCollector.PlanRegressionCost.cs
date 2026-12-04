@@ -1044,7 +1044,8 @@ HAVING bool_or(two_plans)";
     /// later hold takes the more rows of this and of what the rate the hold before it measured allows
     /// (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long)"/>): on a host whose fixed cost a hold is past the
     /// constant, the rate alone sizes a hold of one database, and a read of a few million rows then pays that fixed cost once for each
-    /// database. The rest is still set against the writers' configured park tail at the rate the hold measured
+    /// database. The rows this lifts a hold to are never more than that rate fits inside the one-hold ceiling
+    /// (<see cref="CeilingHoldRows"/>). The rest is still set against the writers' configured park tail at the rate the hold measured
     /// (<see cref="RemainderCeilingEstimate"/>), and a database is never split.
     /// </summary>
     internal static long PricedHoldRows(TimeSpan target, TimeSpan holdFixedCost, double priceFactor, long listedRows = 0)
@@ -1053,6 +1054,22 @@ HAVING bool_or(two_plans)";
         var room = target.TotalMicroseconds / Math.Max(1.0, priceFactor) - Math.Max(0, holdFixedCost.TotalMicroseconds);
         if (!(room > 0) || !(rowMicros > 0)) return 0;
         var rows = room / rowMicros;
+        return rows >= long.MaxValue ? long.MaxValue : (long)rows;
+    }
+
+    /// <summary>
+    /// How many rows a later hold of a compare's keyed read may take at the rate the hold before it measured (#9994): the rows that rate
+    /// (<see cref="StatementMicrosPerRow"/>, over <paramref name="rowsRead"/> rows in <paramref name="held"/>) fits inside
+    /// <see cref="PlanRegressionOneHoldCeiling"/> less <paramref name="holdFixedCost"/>. It bounds the row price's lift
+    /// (<see cref="PricedHoldRows"/>), so a host whose rows cost more than the price takes no hold its own rate puts past the ceiling.
+    /// None when the hold read no row, and every row when its time says nothing of a row's.
+    /// </summary>
+    internal static long CeilingHoldRows(long rowsRead, TimeSpan held, TimeSpan holdFixedCost)
+    {
+        if (rowsRead <= 0) return 0;
+        var microsPerRow = StatementMicrosPerRow(rowsRead, held, holdFixedCost);
+        if (!(microsPerRow > 0)) return long.MaxValue;
+        var rows = Math.Max(0, (PlanRegressionOneHoldCeiling - holdFixedCost).TotalMicroseconds) / microsPerRow;
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
     }
 
@@ -1318,8 +1335,15 @@ HAVING bool_or(two_plans)";
             var lowest = lowestHoldFixedCost < holdFixedCost ? lowestHoldFixedCost : holdFixedCost;
             budget = NextBatchRows(rowsRead, held, target, holdFixedCost, lowest, pending.Count > 0 ? pending[0].Rows : 0);
             /* #9994: a keyed read's later hold reads no key again, so it is sized at the row price as well, and takes the more rows of
-               the two. */
-            if (keyPass is not null) budget = Math.Max(budget, PricedHoldRows(target, holdFixedCost, firstPriceFactor, listedRows));
+               the two. The first hold's measured time includes its key pass, so the rate it gives errs high, and the row price lifts
+               the hold back to what its statement alone is priced at. The lift never passes the rows the measured rate fits inside the
+               one-hold ceiling, at either end of the path's fixed cost, so on a host whose rows cost more than the price the row price
+               never lifts a hold past the ceiling. A hold still takes at least the next database. */
+            if (keyPass is not null)
+            {
+                var ceilingRows = Math.Min(CeilingHoldRows(rowsRead, held, holdFixedCost), CeilingHoldRows(rowsRead, held, lowest));
+                budget = Math.Max(budget, Math.Min(PricedHoldRows(target, holdFixedCost, firstPriceFactor, listedRows), ceilingRows));
+            }
             foldBudget = 0;
             if (pending.Count == 0) return;
 

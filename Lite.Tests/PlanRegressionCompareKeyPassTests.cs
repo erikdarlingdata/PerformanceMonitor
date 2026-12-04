@@ -363,8 +363,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     /// <summary>
     /// The holds after the first are sized at the row price when the rate the hold before measured allows less: seven databases of
     /// eight rows, a row price of <see cref="DuckDbFactCollector.PlanRegressionStatementRowMicroseconds"/>, and a target that prices
-    /// <paramref name="databasesAHold"/> databases and four rows more. Every hold counts as 10 s, so the measured rate allows the next
-    /// database alone, and a hold has no fixed cost. The first hold has spent its one-hold limit when its statement starts, so it reads
+    /// <paramref name="databasesAHold"/> databases and four rows more. Every hold counts as 1 ms, so the measured rate allows the next
+    /// database alone inside the target and thousands of rows inside the one-hold ceiling, and a hold has no fixed cost. The first hold has spent its one-hold limit when its statement starts, so it reads
     /// the smallest database alone, and the remainder is never set inside the park tail, so the six left go
     /// <paramref name="databasesAHold"/> a hold.
     /// </summary>
@@ -390,7 +390,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         DuckDbFactCollector.SetHoldTimeForTests((_, listed) =>
         {
             lock (listedSeen) listedSeen.Add(listed);
-            return TimeSpan.FromSeconds(10);
+            return TimeSpan.FromMilliseconds(1);
         });
 
         try
@@ -412,6 +412,67 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         /* The key pass listed the seven databases' 56 rows, which the row price is read from. */
         Assert.NotEmpty(listedSeen);
         Assert.All(listedSeen, listed => Assert.Equal(56, listed));
+        Assert.Equal(1, paired.KeyPassReadsForTests);
+    }
+
+    /// <summary>
+    /// On a host whose rows cost more than the row price, the holds after the first take the databases the measured rate fits inside
+    /// the one-hold ceiling, not the row price's count: seven databases of eight rows, a row price of 1 us that fits every database
+    /// in one hold at the compare's target, and a host whose every row costs 200 ms with no fixed cost a hold. The first hold has spent
+    /// its one-hold limit when its statement starts, so it reads the smallest database alone, and the remainder is never set inside
+    /// the park tail. The measured rate alone allows one database a hold at the target, and the ceiling allows the databases whose
+    /// rows it fits at that rate.
+    /// </summary>
+    [Fact]
+    public async Task TheHoldsAfterTheFirst_TakeNoMoreThanTheMeasuredRateFitsInsideTheCeiling_WhenTheRowPriceAllowsMore()
+    {
+        const double HostMicrosPerRow = 200_000;
+        const int RowsADatabase = 8;
+        var statements = new List<string>();
+        for (var q = 1; q <= 7; q++)
+            statements.AddRange(Query("Db" + q, q, Shape.InBoth, 300_000));
+        Execute(statements);
+        var holds = 0;
+        var heldAfterTheFirst = new List<TimeSpan>();
+        var price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+        var paired = Counted(_duckDb, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, () => Interlocked.Increment(ref holds));
+        DuckDbFactCollector.SetRowPriceForTests(_ => 1.0);
+        DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
+        DuckDbFactCollector.SetHoldTimeForTests((rows, _) =>
+        {
+            var held = TimeSpan.FromMicroseconds(rows * HostMicrosPerRow);
+            /* Each hold's time is asked for when it is reported and again when the next hold is sized. The first hold reads one database. */
+            if (rows > RowsADatabase)
+            {
+                lock (heldAfterTheFirst) heldAfterTheFirst.Add(held);
+            }
+            return held;
+        });
+
+        try
+        {
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetRowPriceForTests(null);
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRemainderCeilingForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
+        }
+
+        /* The ceiling fits more than one database at the host's rate and fewer than the six the row price fits, so neither the measured
+           rate alone nor the row price alone gives the count. */
+        var databasesAHold = (int)(DuckDbFactCollector.PlanRegressionOneHoldCeiling.TotalMicroseconds / HostMicrosPerRow) / RowsADatabase;
+        Assert.InRange(databasesAHold, 2, 5);
+        Assert.Equal(1 + (6 + databasesAHold - 1) / databasesAHold, holds);
+        Assert.NotEmpty(heldAfterTheFirst);
+        Assert.All(heldAfterTheFirst, held => Assert.True(held <= DuckDbFactCollector.PlanRegressionOneHoldCeiling, $"a hold took {held} at the host's rate"));
+        Assert.Equal(1.0, price.Factor);
         Assert.Equal(1, paired.KeyPassReadsForTests);
     }
 
