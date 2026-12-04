@@ -366,13 +366,12 @@ public sealed class IncidentDeliveryFilterTests
         /* The held-back incident's own item stays off the card. Its key is named by the footer (#10433), so the
            rule is read off the item's involved object, not the key. */
         Assert.All(bodies, body => Assert.DoesNotContain("SalesDb.dbo.Orders", body, StringComparison.Ordinal));
-        Assert.All(bodies, body => Assert.Contains(Stale, body, StringComparison.Ordinal));
-        Assert.All(bodies, body => Assert.Contains(Footer, body, StringComparison.Ordinal));
+        Assert.All(bodies, body => Assert.Contains(Footer + ": " + Stale, body, StringComparison.Ordinal));
 
         var message = Assert.Single(smtp.Messages);
         Assert.Contains(Fresh, message, StringComparison.Ordinal);
         Assert.DoesNotContain("SalesDb.dbo.Orders", message, StringComparison.Ordinal);
-        Assert.Contains(Footer, message, StringComparison.Ordinal);
+        Assert.Contains(Footer + ": " + Stale, message, StringComparison.Ordinal);
 
         /* And the row is whole: both fingerprints in the flat detail AND in the context JSON, which are two
            separately-written columns read by different consumers. */
@@ -382,6 +381,45 @@ public sealed class IncidentDeliveryFilterTests
         Assert.Contains(Stale, record.ContextJson!, StringComparison.Ordinal);
         Assert.Contains(Fresh, record.ContextJson!, StringComparison.Ordinal);
         Assert.DoesNotContain(Footer, record.DetailText!, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10433: the Long-Running Query card's headline on the wire. With one query held back by its cooldown, the Teams,
+    /// Slack and generic bodies and the email each carry the delivered value (the sessions on the card), and none carries
+    /// the engine's full count. A send path that passed the engine's value on instead of the filter's would print
+    /// <c>2 queries, longest 40m</c> here. PagerDuty's endpoint is the hardcoded Events v2 URL and cannot be pointed at the
+    /// capturing endpoint, so its body is not read here.
+    /// </summary>
+    [Fact]
+    public async Task ALongRunningQueryCard_WithOneQueryHeldBack_SendsTheDeliveredValueOnEveryChannel()
+    {
+        using var endpoint = new CapturingWebhookEndpoint();
+        using var smtp = new CapturingSmtpEndpoint();
+
+        var context = AlertContextBuilders.BuildLongRunningQueryContext("PROD01", new List<LongRunningQueryInfo>
+        {
+            new() { SessionId = 71, ElapsedSeconds = 40 * 60, DatabaseName = "Sales", QueryText = "held_back_query", QueryHash = "0x9AAF0129E4E9AD07" },
+            new() { SessionId = 72, ElapsedSeconds = 35 * 60, DatabaseName = "Sales", QueryText = "kept_query", QueryHash = "0x1111111111111111" }
+        })!;
+        var history = new SeedingHistoryStore(context.Incidents![0].DedupKey, DateTime.UtcNow - TimeSpan.FromMinutes(1));
+        var deliverer = BuildDeliverer(endpoint, smtp, history);
+
+        await deliverer.DeliverAsync(
+            new AlertOutcome(
+                "7", "PROD01", "Long-Running Query", "2 queries, longest 40m", "30m",
+                context, AlertContextBuilders.ContextToDetailText(context),
+                NumericCurrentValue: 40, NumericThresholdValue: 30, Muted: false, Severity: null),
+            TestContext.Current.CancellationToken);
+
+        const string Delivered = "1 query on this card (2 running over threshold), longest 35m";
+        var message = Assert.Single(smtp.Messages);
+        Assert.Equal(3, endpoint.Bodies.Count);
+        foreach (var vehicle in endpoint.Bodies.Append(message))
+        {
+            Assert.Contains(Delivered, vehicle, StringComparison.Ordinal);
+            Assert.DoesNotContain("2 queries, longest 40m", vehicle, StringComparison.Ordinal);
+            Assert.DoesNotContain("held_back_query", vehicle, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>
@@ -441,6 +479,7 @@ public sealed class IncidentDeliveryFilterTests
         Assert.Equal(3, endpoint.Bodies.Count);
         Assert.All(endpoint.Bodies, body => Assert.Contains("SET HADR RESUME", body, StringComparison.Ordinal));
         Assert.All(endpoint.Bodies, body => Assert.DoesNotContain("SalesDb.dbo.Orders", body, StringComparison.Ordinal));
+        Assert.All(endpoint.Bodies, body => Assert.Contains(Footer + ": " + Stale, body, StringComparison.Ordinal));
         Assert.Contains("SET HADR RESUME", Assert.Single(smtp.Messages), StringComparison.Ordinal);
     }
 

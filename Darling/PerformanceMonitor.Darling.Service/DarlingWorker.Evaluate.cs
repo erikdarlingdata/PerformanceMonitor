@@ -2080,12 +2080,7 @@ public sealed partial class DarlingWorker
                     /* #5642, ruling 6: the capture these rows were read from, counted once at fire time. The
                        same label the SQL Server twin uses for its snapshot. */
                     "query snapshot", AlertSampleAge.Newest(rows.Select(r => r.NewestSampleUtc ?? default)), now);
-                var sessionItems = BuildPgLongRunningSessionItems(shown, dataDetailMode);
-                longRunningContext!.Details.InsertRange(0, sessionItems);
-                /* #10433: the headline counts every session over threshold. When the delivery filter holds an incident
-                   back it drops that session's block, and asks for the headline over the blocks it kept. */
-                longRunningContext.CurrentValueForDelivery = AlertContextBuilders.LongRunningQueryDeliveredValue(
-                    sessionItems.Select((item, i) => (item, shown[i].QueryDurationMs / 1000)).ToList(), rows.Count);
+                AddPgLongRunningSessionItems(longRunningContext!, shown, dataDetailMode, rows.Count);
 
                 var mute = JudgeMute(new AlertMuteContext
                 {
@@ -2195,6 +2190,22 @@ public sealed partial class DarlingWorker
             (double)PgLongRunningSampleMaxCycles * Math.Max(1, collectorIntervalMinutes), PgLongRunningSampleFloorMinutes));
 
     /// <summary>
+    /// Puts the session items (<see cref="BuildPgLongRunningSessionItems"/>) first on the Long-Running Query card and sets
+    /// the card's delivered headline (#10433). The engine's headline counts every session over threshold
+    /// (<paramref name="overThreshold"/>). When the delivery filter holds an incident back it drops that session's item and
+    /// asks the headline function for the value over the items it kept.
+    /// </summary>
+    internal static void AddPgLongRunningSessionItems(
+        AlertContext context,
+        IReadOnlyList<DarlingPgSessionStatesReader.LongRunningSessionRow> shown,
+        McpDataDetail mode,
+        int overThreshold)
+    {
+        context.Details.InsertRange(0, BuildPgLongRunningSessionItems(shown, mode));
+        context.CurrentValueForDelivery = AlertContextBuilders.LongRunningQueryDeliveredValue(overThreshold);
+    }
+
+    /// <summary>
     /// The Long-Running Query card's session items (#8970): one per session shown, in the SQL Server card's layout
     /// (<see cref="AlertContextBuilders.BuildLongRunningQueryContext"/>): a heading with the session and its
     /// duration, then the database (when named), the program (<c>application_name</c>, when set) and the
@@ -2219,6 +2230,7 @@ public sealed partial class DarlingWorker
                 /* #10433: the session's own incident (BuildPgLongRunningQueryIncident keys on the backend id), so the
                    delivery filter drops this block with the incident when its cooldown holds it back. */
                 OwnerDedupKey = session.BackendId.ToString(CultureInfo.InvariantCulture),
+                ElapsedSeconds = seconds, /* #10433: the delivered headline reads it off the delivered items */
             };
 
             if (!string.IsNullOrEmpty(session.DatabaseName))

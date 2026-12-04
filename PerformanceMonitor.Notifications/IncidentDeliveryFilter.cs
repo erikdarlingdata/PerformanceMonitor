@@ -166,6 +166,9 @@ public static class IncidentDeliveryFilter
         }
 
         var suppressedCount = incidents.Count - kept.Count;
+        /* #10433: the footer's number counts the distinct held-back keys, the same set it lists, so two held-back
+           incidents that share one key read "1 other incident ... : <key>". suppressedCount stays what the Render
+           reports: incidents held back, for callers that log it. */
 
         /* #3330: the attachment for the incidents this card KEEPS, resolved through the same rule
            PerEventNotification.NewContext uses. The alert-level AttachmentXml is the first graph in the
@@ -218,8 +221,8 @@ public static class IncidentDeliveryFilter
                  string.Format(
                      CultureInfo.InvariantCulture,
                      "{0} other {1} still open (already reported): {2}",
-                     suppressedCount,
-                     suppressedCount == 1 ? "incident" : "incidents",
+                     suppressedKeyOrder.Count,
+                     suppressedKeyOrder.Count == 1 ? "incident" : "incidents",
                      NameKeys(suppressedKeyOrder)))
             }
         });

@@ -349,11 +349,20 @@ public class AlertDetailItem
     /// <summary>
     /// #10433: the Dedup Key of the incident this item is per-fingerprint data of (a Long-Running Query session, a
     /// blocking chain, a failed job), or null for an item that describes the whole alert. <see cref="IncidentDeliveryFilter"/>
-    /// drops an owned item with its incident when that incident is held back by its cooldown, so a card no longer shows
-    /// the session block of a query the reader was already told about. Not rendered and not persisted: it is a link for the
-    /// filter, and the incident's own item still carries the Dedup Key fact.
+    /// drops an owned item with its incident when that incident is held back by its cooldown, so a card shows the
+    /// session block only of a query the reader has not been told about. Not rendered and not persisted: it is a link for
+    /// the filter, and the incident's own item still carries the Dedup Key fact.
     /// </summary>
     public string? OwnerDedupKey { get; set; }
+
+    /// <summary>
+    /// #10433: how long the session this item describes has been running, in seconds, or null for an item that is not a
+    /// Long-Running Query session block. The card's delivered headline counts the delivered items that carry it and takes
+    /// the longest of them. It travels on the item itself, so <see cref="ShallowCopy"/> keeps it when the statement filter
+    /// rewrites the item's text (a copy is not the builder's original object, so a reference match would miss it). Not
+    /// rendered and not persisted, like <see cref="OwnerDedupKey"/>.
+    /// </summary>
+    public long? ElapsedSeconds { get; set; }
 
     /// <summary>
     /// The same content as <see cref="Fields"/>, regrouped by the record it came from (#3644) — populated

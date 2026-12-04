@@ -1002,7 +1002,6 @@ public static class AlertContextBuilders
 
         var context = new AlertContext();
         var shown = queries.GetRange(0, Math.Min(LongRunningQueryDisplayCap, queries.Count));
-        var sessionItems = new List<(AlertDetailItem Item, long ElapsedSeconds)>(shown.Count);
         foreach (var q in shown)
         {
             var item = new AlertDetailItem
@@ -1011,7 +1010,8 @@ public static class AlertContextBuilders
                 Fields = new(),
                 /* #10433: the session belongs to its query's incident, so a card that holds the incident back (still
                    inside its cooldown) drops this block with it. Null for an unknown hash: no incident, never held. */
-                OwnerDedupKey = LongRunningQueryIncident(serverName, q)?.DedupKey
+                OwnerDedupKey = LongRunningQueryIncident(serverName, q)?.DedupKey,
+                ElapsedSeconds = q.ElapsedSeconds /* #10433: the delivered headline reads it off the delivered items */
             };
 
             if (!string.IsNullOrEmpty(q.DatabaseName))
@@ -1043,12 +1043,11 @@ public static class AlertContextBuilders
                 item.Fields.Add(("Blocked By", $"Session #{q.BlockingSessionId.Value}"));
 
             context.Details.Add(item);
-            sessionItems.Add((item, q.ElapsedSeconds));
         }
 
         /* #10433: the headline counts every session over threshold, which includes the ones a held-back incident
            owns. When the delivery filter drops some session blocks it asks for the headline over the blocks it kept. */
-        context.CurrentValueForDelivery = LongRunningQueryDeliveredValue(sessionItems, queries.Count);
+        context.CurrentValueForDelivery = LongRunningQueryDeliveredValue(queries.Count);
 
         /* #1140: dedup key = query_hash (stable across literals/plans). Null hash -> no incident. */
         AlertIncidentRenderer.Apply(context, Decorate(LongRunningQueryIncidents(serverName, shown).ToList(), decorateIncidents));
@@ -1061,19 +1060,18 @@ public static class AlertContextBuilders
         string.Create(CultureInfo.InvariantCulture,
             $"{count} {(count == 1 ? "query" : "queries")}, longest {longestMinutes}m");
 
-    /// <summary>#10433: the <see cref="AlertContext.CurrentValueForDelivery"/> of a Long-Running Query card, over the
-    /// session items the card builds (each with its elapsed seconds) and the count of every session over threshold. It
-    /// counts the session items the delivery filter kept and takes the longest from them. Null when none was kept.</summary>
-    public static Func<IReadOnlyCollection<AlertDetailItem>, string?> LongRunningQueryDeliveredValue(
-        IReadOnlyList<(AlertDetailItem Item, long ElapsedSeconds)> sessionItems, int overThreshold) =>
+    /// <summary>#10433: the <see cref="AlertContext.CurrentValueForDelivery"/> of a Long-Running Query card, given the
+    /// count of every session over threshold. It counts the delivered items that carry
+    /// <see cref="AlertDetailItem.ElapsedSeconds"/> and takes the longest from them. It matches no item by identity, so it
+    /// still counts a session the statement filter copied to rewrite. Null when no session is delivered.</summary>
+    public static Func<IReadOnlyCollection<AlertDetailItem>, string?> LongRunningQueryDeliveredValue(int overThreshold) =>
         delivered =>
         {
-            var kept = new HashSet<AlertDetailItem>(delivered);
             var count = 0;
             long longestSeconds = 0;
-            foreach (var (sessionItem, elapsedSeconds) in sessionItems)
+            foreach (var item in delivered)
             {
-                if (!kept.Contains(sessionItem)) continue;
+                if (item.ElapsedSeconds is not { } elapsedSeconds) continue;
                 count++;
                 if (elapsedSeconds > longestSeconds) longestSeconds = elapsedSeconds;
             }
@@ -1081,11 +1079,12 @@ public static class AlertContextBuilders
             return count == 0 ? null : FormatLongRunningQueryDeliveredValue(count, overThreshold, longestSeconds / 60);
         };
 
-    /// <summary>#10433: the value when some sessions are held back: <c>1 new query (2 running over threshold), longest
-    /// 35m</c>, the longest taken from the sessions the card delivers.</summary>
+    /// <summary>#10433: the value when some sessions are held back: <c>1 query on this card (2 running over threshold),
+    /// longest 35m</c>. It counts the session blocks the card carries, not fresh incidents (a session with no query hash has no
+    /// incident and is always kept), and the longest is taken from those blocks.</summary>
     public static string FormatLongRunningQueryDeliveredValue(int delivered, int overThreshold, long longestMinutes) =>
         string.Create(CultureInfo.InvariantCulture,
-            $"{delivered} new {(delivered == 1 ? "query" : "queries")} ({overThreshold} running over threshold), longest {longestMinutes}m");
+            $"{delivered} {(delivered == 1 ? "query" : "queries")} on this card ({overThreshold} running over threshold), longest {longestMinutes}m");
 
     /// <summary>The <c>Excluded Count</c> label on the Long-Running Query card's knob item (#3653 A5, Q5) — the
     /// one field a reader of the card or of <c>get_alert_history</c>'s <c>context_json</c> looks up to see the

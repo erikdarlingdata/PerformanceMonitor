@@ -10,17 +10,20 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #10433: a Long-Running Query card delivered while the first query's incident was still inside its cooldown dropped
-/// that incident's detail item but kept the whole session block, counted the session in its current value, and named
-/// no key in the "Still Open" footer. These drive the delivery filter over the contexts the builders produce and read
-/// what the email, Teams and Slack builders print. This is the Lite suite, which runs the same
-/// builders and filter as the service (<c>Darling.Tests.LongRunningCardHeldBackTests</c> is the twin, and adds the PostgreSQL card).
+/// #10433: a Long-Running Query card delivered while one query's incident is inside its cooldown carries only the other
+/// queries' session blocks, counts only those in its current value, and names the held-back key in the "Still Open"
+/// footer. The other per-fingerprint cards (blocking, file growth, volume free space, PVS pressure, jobs) drop a held-back
+/// incident's item the same way. The delivered value counts the session items that arrive, including one the statement
+/// filter copied to redact. These drive the delivery filter over the contexts the builders produce and read what the
+/// email, Teams and Slack builders print. This is the Lite suite, which runs the same builders and filter as the service
+/// (<c>Darling.Tests.LongRunningCardHeldBackTests</c> is the twin, and adds the PostgreSQL card).
 /// </summary>
 public sealed class LongRunningCardHeldBackTests
 {
@@ -55,7 +58,7 @@ public sealed class LongRunningCardHeldBackTests
 
         Assert.DoesNotContain(render.Context!.Details, d => d.Heading.StartsWith("Session #71", StringComparison.Ordinal));
         Assert.Contains(render.Context.Details, d => d.Heading == "Session #72: 35m 0s");
-        Assert.Equal("1 new query (2 running over threshold), longest 35m", render.CurrentValue);
+        Assert.Equal("1 query on this card (2 running over threshold), longest 35m", render.CurrentValue);
 
         var footer = Assert.Single(render.Context.Details, d => d.Heading == IncidentDeliveryFilter.OtherIncidentsHeading);
         Assert.Contains(footer.Fields, f => f.Value == "1 other incident still open (already reported): " + keyA);
@@ -75,7 +78,7 @@ public sealed class LongRunningCardHeldBackTests
             Assert.DoesNotContain("held_back_first_query", vehicle, StringComparison.Ordinal);
             Assert.DoesNotContain("Session #71", vehicle, StringComparison.Ordinal);
             Assert.Contains(keyA, vehicle, StringComparison.Ordinal);
-            Assert.Contains("1 new query (2 running over threshold)", vehicle, StringComparison.Ordinal);
+            Assert.Contains("1 query on this card (2 running over threshold)", vehicle, StringComparison.Ordinal);
         }
     }
 
@@ -94,7 +97,7 @@ public sealed class LongRunningCardHeldBackTests
         var render = IncidentDeliveryFilter.ForDelivery(
             context, null, new[] { context.Incidents![1].DedupKey, context.Incidents[2].DedupKey });
 
-        Assert.Equal("2 new queries (4 running over threshold), longest 35m", render.CurrentValue);
+        Assert.Equal("2 queries on this card (4 running over threshold), longest 35m", render.CurrentValue);
     }
 
     [Fact]
@@ -152,5 +155,118 @@ public sealed class LongRunningCardHeldBackTests
         Assert.DoesNotContain(render.Context!.Details, d => d.Heading == "NightlyBackup");
         Assert.Contains(render.Context.Details, d => d.Heading == "IndexRebuild");
         Assert.Null(render.CurrentValue);
+    }
+
+    /// <summary>A budget already spent when the filter first looks at it: the filter withholds every text it judges, so each
+    /// session item it touches comes back as a copy (the same shape a redacted statement produces).</summary>
+    private static SensitiveStatements.JudgeBudget SpentBudget()
+    {
+        var budget = new SensitiveStatements.JudgeBudget(SensitiveStatements.ReadBudget);
+        budget.AddElapsed(TimeSpan.FromHours(1));
+        Assert.True(budget.Spent);
+        return budget;
+    }
+
+    [Fact]
+    public void ARedactedSession_IsStillCountedInTheDeliveredValue_BecauseTheStatementFilterCopiesItBeforeDelivery()
+    {
+        var context = AlertContextBuilders.BuildLongRunningQueryContext(Server, new List<LongRunningQueryInfo>
+        {
+            Lrq(71, 40 * 60, "0x9AAF0129E4E9AD07", "held_back_first_query"),
+            Lrq(72, 35 * 60, "0x1111111111111111", "kept_second_query")
+        })!;
+        var keptOriginal = context.Details.Single(d => d.Heading.StartsWith("Session #72", StringComparison.Ordinal));
+
+        var filtered = AlertStatementFilter.ApplyCore(context, SpentBudget())!;
+
+        /* The premise: the filter delivered a copy of the kept session, not the builder's own object. */
+        Assert.NotSame(context, filtered);
+        Assert.DoesNotContain(filtered.Details, d => ReferenceEquals(d, keptOriginal));
+
+        var render = IncidentDeliveryFilter.ForDelivery(filtered, null, new[] { context.Incidents![1].DedupKey });
+
+        Assert.Equal("1 query on this card (2 running over threshold), longest 35m", render.CurrentValue);
+    }
+
+    public static TheoryData<string> PerFingerprintCards => new() { "blocking", "file growth", "volume free space", "PVS pressure", "anomalous job" };
+
+    private static AlertContext TwoIncidentCard(string card) => card switch
+    {
+        "blocking" => AlertContextBuilders.BuildBlockingContext(Server, new List<BlockedProcessAlertRow>
+        {
+            BlockedRow("DbA", "dbo.A", "UPDATE A SET x = 1"),
+            BlockedRow("DbB", "dbo.B", "UPDATE B SET x = 1")
+        }, Array.Empty<string>())!,
+        "file growth" => AlertContextBuilders.BuildFileGrowthContext(Server, new List<DatabaseFileGrowthInfo>
+        {
+            new() { DatabaseName = "DbA", FileName = "a_data", TotalSizeMb = 100, GrowthMb = 50, GrowthWindowMinutes = 60 },
+            new() { DatabaseName = "DbB", FileName = "b_data", TotalSizeMb = 100, GrowthMb = 50, GrowthWindowMinutes = 60 }
+        })!,
+        "volume free space" => AlertContextBuilders.BuildVolumeFreeSpaceContext(Server, new List<VolumeFreeSpaceInfo>
+        {
+            new() { MountPoint = "C:", TotalMb = 1000, FreeMb = 10 },
+            new() { MountPoint = "D:", TotalMb = 1000, FreeMb = 10 }
+        })!,
+        "PVS pressure" => AlertContextBuilders.BuildPvsPressureContext(Server, new List<PvsPressureInfo>
+        {
+            new() { DatabaseName = "DbA", PvsSizeMb = 500, DatabaseDataSizeMb = 1000 },
+            new() { DatabaseName = "DbB", PvsSizeMb = 500, DatabaseDataSizeMb = 1000 }
+        })!,
+        "anomalous job" => AlertContextBuilders.BuildAnomalousJobContext(Server, new List<AnomalousJobInfo>
+        {
+            new() { JobName = "NightlyBackup", JobId = "1", CurrentDurationSeconds = 600, AvgDurationSeconds = 60, P95DurationSeconds = 90, StartTime = DateTime.UtcNow },
+            new() { JobName = "IndexRebuild", JobId = "2", CurrentDurationSeconds = 600, AvgDurationSeconds = 60, P95DurationSeconds = 90, StartTime = DateTime.UtcNow }
+        })!,
+        _ => throw new ArgumentOutOfRangeException(nameof(card))
+    };
+
+    private static BlockedProcessAlertRow BlockedRow(string database, string contentiousObject, string blockedSql) => new()
+    {
+        EventTime = new DateTime(2026, 7, 1, 11, 55, 0),
+        DatabaseName = database,
+        BlockedSpid = 55,
+        BlockingSpid = 155,
+        WaitTimeMs = 20000,
+        LockMode = "X",
+        BlockedSqlText = blockedSql,
+        BlockingSqlText = "BEGIN TRAN " + blockedSql,
+        ContentiousObject = database + "." + contentiousObject,
+        Source = BlockedProcessAlertRow.XeReportSource
+    };
+
+    [Theory]
+    [MemberData(nameof(PerFingerprintCards))]
+    public void APerFingerprintCard_DropsTheHeldBackIncidentsItem_AndKeepsTheOthers(string card)
+    {
+        var context = TwoIncidentCard(card);
+        Assert.Equal(2, context.Incidents!.Count);
+        var heldBackKey = context.Incidents[0].DedupKey;
+        var keptKey = context.Incidents[1].DedupKey;
+        Assert.Contains(context.Details, d => d.OwnerDedupKey == heldBackKey);
+        Assert.Contains(context.Details, d => d.OwnerDedupKey == keptKey);
+
+        var render = IncidentDeliveryFilter.ForDelivery(context, null, new[] { keptKey });
+
+        Assert.DoesNotContain(render.Context!.Details, d => d.OwnerDedupKey == heldBackKey);
+        Assert.Contains(render.Context.Details, d => d.OwnerDedupKey == keptKey);
+    }
+
+    [Fact]
+    public void TwoHeldBackIncidentsSharingOneKey_ReadAsOneIncident_InTheFooter()
+    {
+        var context = new AlertContext();
+        AlertIncidentRenderer.Apply(context, new List<AlertIncident>
+        {
+            new("same-key", new[] { "Db.dbo.A" }),
+            new("same-key", new[] { "Db.dbo.B" }),
+            new("fresh", new[] { "Db.dbo.Fresh" })
+        });
+
+        var render = IncidentDeliveryFilter.ForDelivery(context, null, new[] { "fresh" });
+
+        var footer = Assert.Single(render.Context!.Details, d => d.Heading == IncidentDeliveryFilter.OtherIncidentsHeading);
+        Assert.Contains(footer.Fields, f => f.Value == "1 other incident still open (already reported): same-key");
+        /* The count callers log stays the incidents held back. */
+        Assert.Equal(2, render.SuppressedIncidentCount);
     }
 }
