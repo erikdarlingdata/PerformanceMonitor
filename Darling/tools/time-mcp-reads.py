@@ -24,6 +24,8 @@ It calls one tool at a time, with a per-call wall-clock deadline and a pause bet
 After a timeout it sends the server an MCP cancel for that request and waits --cooldown seconds before the next call, because the
 server may still be running the abandoned query. It stops after 3 failed calls in a row, at any 503, at any redirect, at the first
 401, 403 or 429, and when --max-minutes pass.
+It keeps one connection open and reuses it for every call (#10450), so a call's time holds no connect. It opens a new connection only
+when the server closed the old one or a call failed, and the run summary gives the reconnects and their connect time.
 Each call is made twice in a row, the first call and the repeat. For a cold first call restart the store service (and Lite) just
 before the run. The script does not try to clear any cache.
 
@@ -159,7 +161,8 @@ class HttpStatus(Exception):
 
 
 class McpClient:
-    """Plain http.client: it follows no redirect and uses no proxy, so the Authorization header goes only to the host in --url."""
+    """Plain http.client: it follows no redirect and uses no proxy, so the Authorization header goes only to the host in --url.
+    It keeps one connection open and reuses it for every call (#10450)."""
 
     def __init__(self, url, token, timeout):
         parts = urllib.parse.urlsplit(url)
@@ -171,11 +174,44 @@ class McpClient:
         self.timeout = timeout
         self.session = None
         self._id = 0
+        self._conn = None
+        self.connects = 0  # connections opened, the first one included
+        self.connect_ms_total = 0.0
+        self.reconnect_ms = 0.0  # the connect time of every connection after the first
+
+    def close(self):
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            conn.close()
+
+    def _connect(self, limit):
+        """Opens the one connection. Its time goes to connect_ms_total and, after the first connect, to reconnect_ms: run_call leaves
+        it out of a call's ms (#10450), so a slow connect on the route never reads as a slow tool."""
+        factory = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
+        started = time.perf_counter()
+        first = self.connects == 0
+        self.connects += 1
+        try:
+            conn = factory(self.host, self.port, timeout=limit)
+            try:
+                conn.connect()
+            except BaseException:
+                conn.close()
+                raise
+            self._conn = conn
+        finally:
+            ms = (time.perf_counter() - started) * 1000
+            self.connect_ms_total += ms
+            if not first:
+                self.reconnect_ms += ms
 
     def _post(self, payload, timeout=None):
         """One POST with a wall-clock deadline. The socket timeout is set to the time left before every read, and the deadline is
         checked after every chunk, so a server that keeps sending (an event stream with keepalive lines) cannot keep the call alive
-        the way it keeps a plain socket idle timeout from ever firing."""
+        the way it keeps a plain socket idle timeout from ever firing.
+        The connection is kept for the next call (HTTP/1.1 keep-alive, #10450) and closed after any exception, after a reply that
+        says close, and at the end of the run. A reused socket the server had dropped fails before any byte of the reply: that
+        one case is sent again on a fresh connection. A timeout or a partial reply is never sent again."""
         limit = timeout or self.timeout
         deadline = time.monotonic() + limit
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
@@ -183,8 +219,7 @@ class McpClient:
             headers["Authorization"] = "Bearer " + self.token
         if self.session:
             headers["Mcp-Session-Id"] = self.session
-        factory = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
-        conn = factory(self.host, self.port, timeout=limit)
+        body = json.dumps(payload).encode("utf-8")
 
         def left(sock):
             remaining = deadline - time.monotonic()
@@ -192,11 +227,32 @@ class McpClient:
                 raise socket.timeout("per-call deadline")
             sock.settimeout(remaining)
 
+        while True:
+            reused = self._conn is not None
+            if not reused:
+                # the stale-socket retry connects too: it gets the time left, not the whole limit, or the call runs to twice its deadline
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout("per-call deadline")
+                self._connect(max(remaining, 0.05))
+            conn = self._conn
+            try:
+                if reused:
+                    left(conn.sock)  # the previous call's last read left a timeout that may be a few ms: this call's send gets its own time left
+                conn.request("POST", self.path, body=body, headers=headers)
+                sock = conn.sock  # kept: a reply that closes the connection hands it to the response and clears conn.sock
+                left(sock)
+                response = conn.getresponse()
+            except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):  # RemoteDisconnected is a ConnectionResetError
+                self.close()
+                if reused:
+                    continue  # the server dropped the idle connection: nothing of the reply came, so one fresh connection is safe
+                raise
+            except BaseException:
+                self.close()
+                raise
+            break
         try:
-            conn.request("POST", self.path, body=json.dumps(payload).encode("utf-8"), headers=headers)
-            sock = conn.sock  # kept: a reply that closes the connection hands it to the response and clears conn.sock
-            left(sock)
-            response = conn.getresponse()
             chunks = []
             while not response.isclosed():  # closed once the body is read, and then the socket is gone too
                 left(sock)
@@ -205,8 +261,11 @@ class McpClient:
                     break
                 chunks.append(chunk)
             code, reply_headers = response.status, response.headers
-        finally:
-            conn.close()
+        except BaseException:
+            self.close()
+            raise
+        if code >= 300 or response.will_close or not response.isclosed() or conn.sock is None:
+            self.close()
         if code >= 300:
             raise HttpStatus(code)
         return code, reply_headers, b"".join(chunks)
@@ -348,14 +407,20 @@ def count_rows(payload):
 
 
 def run_call(client, name, arguments):
-    """One timed call. The clock covers the request and the whole response body. No transport error text is kept: a library's
+    """One timed call. The clock covers the request and the whole response body, and not a connect the call had to make. No transport error text is kept: a library's
     message can carry the request it failed on, so a failed transport records its class name only."""
     record = {"ms": None, "outcome": None, "status": None, "rows": None, "bytes": None, "detail": None}
     payload = None
     started = time.perf_counter()
+    connect_before = client.connect_ms_total
+
+    def elapsed_ms():
+        # a connect this call paid for is counted in the run summary and not in the call's ms (#10450)
+        return round(max((time.perf_counter() - started) * 1000 - (client.connect_ms_total - connect_before), 0), 1)
+
     try:
         message, size = client.request("tools/call", {"name": name, "arguments": arguments})
-        record["ms"] = round((time.perf_counter() - started) * 1000, 1)
+        record["ms"] = elapsed_ms()
         record["bytes"] = size
         if message is None:
             record["outcome"] = "no_response"
@@ -386,17 +451,17 @@ def run_call(client, name, arguments):
                 record["outcome"] = "ok"
             record["rows"] = count_rows(payload)
     except HttpStatus as ex:
-        record["ms"] = round((time.perf_counter() - started) * 1000, 1)
+        record["ms"] = elapsed_ms()
         if ex.code in (400, 404) and client.session:
             record["outcome"] = "session_lost"
             record["detail"] = "HTTP %d on a call after the session was set up" % ex.code
         else:
             record["outcome"] = "http_%d" % ex.code
     except ValueError:
-        record["ms"] = round((time.perf_counter() - started) * 1000, 1)
+        record["ms"] = elapsed_ms()
         record["outcome"] = "bad_response"
     except (http.client.HTTPException, OSError) as ex:
-        record["ms"] = round((time.perf_counter() - started) * 1000, 1)
+        record["ms"] = elapsed_ms()
         if isinstance(ex, socket.timeout):
             record["outcome"] = "timeout"
             client.cancel_last()
@@ -618,6 +683,8 @@ def write_outputs(run, args, tools, skipped, started):
         "target": args.target, "url": clean_url(args.url), "bar_ms": BAR_MS, "started_utc": started.isoformat(),
         "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(), "timeout_seconds": args.timeout,
         "cooldown_seconds": args.cooldown, "max_minutes": args.max_minutes,
+        "connections": {"connects": run.client.connects, "reconnects": max(run.client.connects - 1, 0),
+                        "reconnect_ms": round(run.client.reconnect_ms, 1)},
         "aborted": run.aborted, "tools_listed": len(tools), "calls": run.calls, "not_timed": run.not_timed, "notes": run.notes, "skipped": skipped,
     }
     with open(base + ".json", "w", encoding="utf-8", newline="\n") as fh:
@@ -632,6 +699,8 @@ def write_outputs(run, args, tools, skipped, started):
              "%d calls timed (%d not applicable to the server's engine), %d over the %d ms bar. %d tools listed, %d skipped as not "
              "read-only, %d not timed." % (len(run.calls), not_applicable, len(over), BAR_MS, len(tools), len(skipped), len(run.not_timed)),
              ""]
+    lines += ["One connection is kept and reused (#10450): %d opened, %d reconnects costing %.0f ms of connect time, which no call's ms includes."
+              % (run.client.connects, max(run.client.connects - 1, 0), run.client.reconnect_ms), ""]
     if run.aborted:
         lines += ["**Run stopped early:** " + cell(run.aborted), ""]
     lines += ["| Rank | Tool | Server | Arguments | First ms | Repeat ms | Outcome | Rows | Bytes | Over 5 s |", "|---|---|---|---|---|---|---|---|---|---|"]
@@ -710,6 +779,13 @@ def main(argv=None):
             "localhost", "127.0.0.1", "::1"):
         say("Warning: the URL is plain http, so the token travels in clear text. Use https.")
     client = McpClient(args.url, args.token, args.timeout)
+    try:
+        return run_main(args, client)
+    finally:
+        client.close()
+
+
+def run_main(args, client):
     started = datetime.datetime.now(datetime.timezone.utc)
     try:
         client.initialize()
@@ -784,6 +860,7 @@ def main(argv=None):
     over = sum(1 for c in run.calls if c["over_bar"])
     say("%d calls timed, %d over %d ms, %d not timed, %d skipped. Wrote %s.json and %s.md" % (
         len(run.calls), over, BAR_MS, len(run.not_timed), len(skipped), base, base))
+    say("%d reconnects costing %.0f ms of connect time, counted in no call's ms." % (max(client.connects - 1, 0), client.reconnect_ms))
     if run.aborted:
         say("The run stopped early: " + run.aborted)
     return 3 if run.aborted else 0

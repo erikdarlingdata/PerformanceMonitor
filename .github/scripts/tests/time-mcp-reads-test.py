@@ -108,13 +108,22 @@ def serve(httpd):
     threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": POLL}, daemon=True).start()
 
 
-def make_server(tools, token=TOKEN, behave=None, session_id=None):
+def make_server(tools, token=TOKEN, behave=None, session_id=None, keepalive=False):
     """behave: tool name -> function(handler, message id, arguments, call number for that tool) that sends the reply and returns True.
-    session_id: when given, the reply to initialize carries it as Mcp-Session-Id, as a server that keeps sessions does."""
-    state = {"calls": [], "ids": [], "notes": [], "tokens_seen": set(), "requests": 0}
+    session_id: when given, the reply to initialize carries it as Mcp-Session-Id, as a server that keeps sessions does.
+    keepalive: speak HTTP/1.1, so a connection stays open after a reply (#10450). Only for replies that carry a Content-Length.
+    state["connections"] counts the TCP connections the server accepted."""
+    state = {"calls": [], "ids": [], "notes": [], "tokens_seen": set(), "requests": 0, "connections": 0}
     count = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        if keepalive:
+            protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            state["connections"] += 1
+            super().setup()
+
         def log_message(self, *a):
             pass
 
@@ -784,6 +793,177 @@ with tempfile.TemporaryDirectory() as out:
     check("no session, 404: every tool is called", [c[0] for c in state["calls"]], names4)
     check("no session, 404: recorded as an HTTP answer", {c["outcome"] for c in document(out)["calls"]}, {"http_404"})
     httpd.shutdown()
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# One connection for the whole run (#10450): the calls reuse it, a server that closes it or drops it is met with a new one, and a
+# call's ms never holds a connect. The fake server speaks HTTP/1.1 here so a connection can stay open.
+# ---------------------------------------------------------------------------------------------------------------------------------
+def reply_ok(handler, mid, extra=None):
+    payload = {"status": "ok", "rows": [{"n": 1}]}
+    handler._send(200, json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(payload)}],
+                                                                           "isError": False}}), extra=extra)
+
+
+def closes_after_reply(handler, mid, arguments, n):
+    # the reply says Connection: close, so the client must not send its next request on this socket
+    reply_ok(handler, mid, {"Connection": "close"})
+    return True
+
+
+def drops_after_reply(handler, mid, arguments, n):
+    # a normal keep-alive reply, then the server closes the idle connection without saying so: the client's next request meets a dead socket
+    reply_ok(handler, mid)
+    handler.close_connection = True
+    return True
+
+
+call_order = [n for n in names4 for _ in (1, 2)]  # each tool is called twice in a row, the first call and the repeat
+
+with tempfile.TemporaryDirectory() as out:
+    httpd, state = make_server([tool(n) for n in names4], keepalive=True)
+    proc = run_script(url_of(httpd), out)
+    check("reuse: exit", proc.returncode, 0)
+    check("reuse: every call is made", [c[0] for c in state["calls"]], call_order)
+    check("reuse: the server saw one TCP connection", state["connections"], 1)
+    doc = document(out)
+    check("reuse: the summary shows one connect and no reconnect", doc.get("connections", {}).get("connects"), 1)
+    check("reuse: no reconnect", doc.get("connections", {}).get("reconnects"), 0)
+    check("reuse: no reconnect time", doc.get("connections", {}).get("reconnect_ms"), 0)
+    check("reuse: every call answered", {c["outcome"] for c in doc["calls"]}, {"ok"})
+    httpd.shutdown()
+
+with tempfile.TemporaryDirectory() as out:
+    httpd, state = make_server([tool(n) for n in names4], keepalive=True, behave={names4[1]: closes_after_reply})
+    proc = run_script(url_of(httpd), out)
+    check("server close: exit", proc.returncode, 0)
+    check("server close: every call is made once", [c[0] for c in state["calls"]], call_order)
+    # the first call of the second tool closes the connection and so does its repeat: the repeat and the third tool each reconnect
+    check("server close: one new connection after each close", state["connections"], 3)
+    doc = document(out)
+    check("server close: the summary counts the reconnects", doc.get("connections", {}).get("reconnects"), 2)
+    check("server close: every call answered", {c["outcome"] for c in doc["calls"]}, {"ok"})
+    httpd.shutdown()
+
+with tempfile.TemporaryDirectory() as out:
+    httpd, state = make_server([tool(n) for n in names4], keepalive=True, behave={names4[1]: drops_after_reply})
+    proc = run_script(url_of(httpd), out)
+    check("stale socket: exit", proc.returncode, 0)
+    # a request that met the dead socket never reached the server, and the retry is the only one that did: no call is made twice
+    check("stale socket: every call is made once", [c[0] for c in state["calls"]], call_order)
+    check("stale socket: one new connection after each drop", state["connections"], 3)
+    doc = document(out)
+    check("stale socket: the summary counts the reconnects", doc.get("connections", {}).get("reconnects"), 2)
+    check("stale socket: every call answered", {c["outcome"] for c in doc["calls"]}, {"ok"})
+    httpd.shutdown()
+
+import socket
+
+DEADLINE = 0.5
+httpd, state = make_server([tool("get_a"), tool("get_slow_read")], keepalive=True)
+client = module.McpClient(url_of(httpd), TOKEN, DEADLINE)
+try:
+    client.initialize()
+    client.request("tools/call", {"name": "get_a", "arguments": {}})
+    check("deadline on a reused connection: the first calls shared one connection", state["connections"], 1)
+    began, timed_out = time.monotonic(), False
+    try:
+        client.request("tools/call", {"name": "get_slow_read", "arguments": {}})
+    except socket.timeout:
+        timed_out = True
+    waited = time.monotonic() - began
+    check("deadline on a reused connection: the slow call timed out", timed_out, True)
+    check("deadline on a reused connection: it timed out at the deadline", DEADLINE * 0.8 <= waited <= DEADLINE * 3, True)
+    check("deadline on a reused connection: the slow call went out on the reused connection", state["connections"], 1)
+    message, _ = client.request("tools/call", {"name": "get_a", "arguments": {}})
+    check("deadline on a reused connection: the next call succeeds", bool(message and "result" in message), True)
+    check("deadline on a reused connection: it used a new connection", state["connections"], 2)
+    check("deadline on a reused connection: the client counts one reconnect", client.connects, 2)
+finally:
+    client.close()
+    httpd.shutdown()
+
+# A slow connect is counted on its own: the call that paid for it records the time of the request and the reply only.
+SLOW_CONNECT = 0.3
+
+
+class SlowConnect(http.client.HTTPConnection):
+    def connect(self):
+        time.sleep(SLOW_CONNECT)
+        super().connect()
+
+
+httpd, state = make_server([tool("get_a")], keepalive=True)
+client = module.McpClient(url_of(httpd), TOKEN, 5)
+module.http = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=SlowConnect, HTTPSConnection=http.client.HTTPSConnection))
+try:
+    first, _ = module.run_call(client, "get_a", {})
+    check("connect time: the first call answered", first["outcome"], "ok")
+    check("connect time: the first call's ms holds no connect", first["ms"] < SLOW_CONNECT * 1000 * 0.5, True)
+    check("connect time: the first connect is not a reconnect", client.reconnect_ms, 0.0)
+    client.close()  # the next call has no connection and so reconnects
+    again, _ = module.run_call(client, "get_a", {})
+    check("connect time: the call after a reconnect answered", again["outcome"], "ok")
+    check("connect time: the reconnecting call's ms holds no connect", again["ms"] < SLOW_CONNECT * 1000 * 0.5, True)
+    check("connect time: the reconnect's connect time is counted on its own", client.reconnect_ms >= SLOW_CONNECT * 1000 * 0.9, True)
+    reused, _ = module.run_call(client, "get_a", {})
+    check("connect time: a reused call connects nothing", (reused["outcome"], client.connects), ("ok", 2))
+finally:
+    module.http = real_module_http
+    client.close()
+    httpd.shutdown()
+
+# The stale-socket retry connects inside the same per-call deadline (#10453): the connect gets the time left, not the whole limit.
+RETRY_DEADLINE = 1.0
+DROP_AFTER = 0.5  # how long the server holds the request before it closes the connection with no reply
+SLACK = 0.05  # the script's floor on a connect timeout (max(remaining, 0.05)), and so the most the timeout may exceed the time left
+hold_connect = threading.Event()  # set once the first connections are made: the next connect records its timeout and fails at once
+connect_timeouts = []  # the timeout each held connect was given
+
+
+class HeldConnect(http.client.HTTPConnection):
+    def connect(self):
+        if hold_connect.is_set():
+            # a route that never completes the connect: record the timeout the retry gave it and fail now, so the check reads the
+            # value and not the wall clock
+            connect_timeouts.append(self.timeout)
+            raise socket.timeout("connect timed out")
+        super().connect()
+
+
+def drops_unanswered(handler, mid, arguments, n):
+    # the request reaches the server, which holds it and then closes the connection without a byte of reply: the client reads a stale socket
+    handler.server.release.wait(DROP_AFTER)
+    handler.close_connection = True
+    return True
+
+
+httpd, state = make_server([tool("get_a"), tool("get_drop")], keepalive=True, behave={"get_drop": drops_unanswered})
+client = module.McpClient(url_of(httpd), TOKEN, RETRY_DEADLINE)
+module.http = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=HeldConnect, HTTPSConnection=http.client.HTTPSConnection))
+try:
+    client.initialize()
+    client.request("tools/call", {"name": "get_a", "arguments": {}})
+    check("retry deadline: the first calls shared one connection", state["connections"], 1)
+    hold_connect.set()
+    began, timed_out = time.monotonic(), False
+    try:
+        client.request("tools/call", {"name": "get_drop", "arguments": {}})
+    except socket.timeout:
+        timed_out = True
+    waited = time.monotonic() - began
+    check("retry deadline: the retry connect timed out", timed_out, True)
+    check("retry deadline: the retry made one connect", len(connect_timeouts), 1)
+    given = connect_timeouts[0] if connect_timeouts else None
+    # the request was held DROP_AFTER before the drop, so the retry's connect may have at most what is left of the deadline
+    check("retry deadline: the retry connect got the time left, not the whole limit",
+          given is not None and given <= RETRY_DEADLINE - DROP_AFTER + SLACK and given < RETRY_DEADLINE, True)
+    check("retry deadline: the dropped request was held first", waited >= DROP_AFTER, True)
+finally:
+    module.http = real_module_http
+    hold_connect.clear()
+    client.close()
+    httpd.shutdown()
+
 
 print("time-mcp-reads-test: deadline %g s, timeouts at %s ms (allowed %g to %g), slowest answered call %s ms, cooldown run %s s "
       "(at least %g)" % (TIMEOUT, timings.get("timeouts_ms"), TIMEOUT * 1000 * 0.9, TIMEOUT * 1000 * 1.75, timings.get("slowest_answered_ms"),
