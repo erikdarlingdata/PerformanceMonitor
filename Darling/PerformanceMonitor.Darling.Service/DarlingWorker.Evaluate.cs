@@ -2032,12 +2032,12 @@ public sealed partial class DarlingWorker
                    the page and never decides it: a failed lookup costs that session its Query line and nothing
                    else. Each lookup is its own counted read, with its own clock, so a fault here records this
                    lookup's elapsed and not the capture read's. */
-                var shown = rows.Take(AlertContextBuilders.LongRunningQueryDisplayCap).ToList();
+                var sessions = rows.ToList();
                 if (dataDetailMode != McpDataDetail.MetadataOnly)
                 {
-                    for (var i = 0; i < shown.Count; i++)
+                    for (var i = 0; i < Math.Min(AlertContextBuilders.LongRunningQueryDisplayCap, sessions.Count); i++)
                     {
-                        if (shown[i].QueryId is not { } shownQueryId)
+                        if (sessions[i].QueryId is not { } shownQueryId)
                         {
                             continue;
                         }
@@ -2047,7 +2047,7 @@ public sealed partial class DarlingWorker
                         {
                             var statementText = await DarlingPgSessionStatesReader.GetStatementTextAsync(
                                 _postgres, runtime.ServerId, shownQueryId, cancellationToken);
-                            shown[i] = shown[i] with { StatementText = statementText };
+                            sessions[i] = sessions[i] with { StatementText = statementText };
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                         {
@@ -2068,7 +2068,6 @@ public sealed partial class DarlingWorker
                 var longRunningContext = AlertSampleAge.Stamp(
                     new AlertContext
                     {
-                        Incidents = rows.Select(BuildPgLongRunningQueryIncident).ToList(),
                         /* #3743: the knob's receipt, the SQL Server twin's item verbatim (same builder, same
                            labels) and under the same rule — only when the knob is SET; a cleared knob has no
                            footnote. #3742: the database list's receipt beside it, the twin's second item, only
@@ -2080,7 +2079,7 @@ public sealed partial class DarlingWorker
                     /* #5642, ruling 6: the capture these rows were read from, counted once at fire time. The
                        same label the SQL Server twin uses for its snapshot. */
                     "query snapshot", AlertSampleAge.Newest(rows.Select(r => r.NewestSampleUtc ?? default)), now);
-                AddPgLongRunningSessionItems(longRunningContext!, shown, dataDetailMode, rows.Count);
+                AddPgLongRunningSessionItems(longRunningContext!, sessions, dataDetailMode);
 
                 var mute = JudgeMute(new AlertMuteContext
                 {
@@ -2190,19 +2189,26 @@ public sealed partial class DarlingWorker
             (double)PgLongRunningSampleMaxCycles * Math.Max(1, collectorIntervalMinutes), PgLongRunningSampleFloorMinutes));
 
     /// <summary>
-    /// Puts the session items (<see cref="BuildPgLongRunningSessionItems"/>) first on the Long-Running Query card and sets
-    /// the card's delivered headline (#10433). The engine's headline counts every session over threshold
-    /// (<paramref name="overThreshold"/>). When the delivery filter holds an incident back it drops that session's item and
-    /// asks the headline function for the value over the items it kept.
+    /// Puts the session items (<see cref="BuildPgLongRunningSessionItems"/>) first on the Long-Running Query card, sets
+    /// the card's incidents and sets the card's delivered headline (#10433). The card shows the first
+    /// <see cref="AlertContextBuilders.LongRunningQueryDisplayCap"/> of <paramref name="sessions"/> (the SQL Server card's
+    /// cap) and its incidents come from those same sessions (#10448), as the SQL Server card's do
+    /// (<see cref="AlertContextBuilders.BuildLongRunningQueryContext"/>). An incident for a session the card does not show
+    /// would fire a card that names no session: the delivery filter holds back the shown sessions that are inside their
+    /// cooldown, so a fourth session would leave the card with no session block and a headline taken from a held-back one.
+    /// The engine's headline counts every session over threshold (all of <paramref name="sessions"/>). When the delivery
+    /// filter holds an incident back it drops that session's item and asks the headline function for the value over the
+    /// items it kept.
     /// </summary>
     internal static void AddPgLongRunningSessionItems(
         AlertContext context,
-        IReadOnlyList<DarlingPgSessionStatesReader.LongRunningSessionRow> shown,
-        McpDataDetail mode,
-        int overThreshold)
+        IReadOnlyList<DarlingPgSessionStatesReader.LongRunningSessionRow> sessions,
+        McpDataDetail mode)
     {
+        var shown = sessions.Take(AlertContextBuilders.LongRunningQueryDisplayCap).ToList();
+        context.Incidents = shown.Select(BuildPgLongRunningQueryIncident).ToList();
         context.Details.InsertRange(0, BuildPgLongRunningSessionItems(shown, mode));
-        context.CurrentValueForDelivery = AlertContextBuilders.LongRunningQueryDeliveredValue(overThreshold);
+        context.CurrentValueForDelivery = AlertContextBuilders.LongRunningQueryDeliveredValue(sessions.Count);
     }
 
     /// <summary>

@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -299,7 +300,7 @@ public sealed class LongRunningCardHeldBackTests
             Incidents = new[] { first, second }.Select(DarlingWorker.BuildPgLongRunningQueryIncident).ToList()
         };
 
-        DarlingWorker.AddPgLongRunningSessionItems(context, new[] { first, second }, McpDataDetail.Full, overThreshold: 2);
+        DarlingWorker.AddPgLongRunningSessionItems(context, new[] { first, second }, McpDataDetail.Full);
 
         var direct = IncidentDeliveryFilter.ForDelivery(context, null, new[] { "1002" });
         Assert.Equal("1 query on this card (2 running over threshold), longest 35m", direct.CurrentValue);
@@ -307,5 +308,69 @@ public sealed class LongRunningCardHeldBackTests
         var filtered = AlertStatementFilter.ApplyCore(context, SpentBudget())!;
         var viaFilter = IncidentDeliveryFilter.ForDelivery(filtered, null, new[] { "1002" });
         Assert.Equal("1 query on this card (2 running over threshold), longest 35m", viaFilter.CurrentValue);
+    }
+
+    private static DarlingPgSessionStatesReader.LongRunningSessionRow PgSession(long backendId, int pid, int minutes) =>
+        new(backendId, pid, "sales", "appuser", "myapp", "SELECT", minutes * 60_000L);
+
+    private static AlertContext PgLongRunningCard(params DarlingPgSessionStatesReader.LongRunningSessionRow[] sessions)
+    {
+        var context = new AlertContext();
+        DarlingWorker.AddPgLongRunningSessionItems(context, sessions, McpDataDetail.Full);
+        return context;
+    }
+
+    /// <summary>#10448: four sessions over threshold, the three on the card already delivered and inside their cooldown, and a
+    /// fourth newly over. The fourth is beyond the card's display cap, so no session block could name it. It used to be an
+    /// incident anyway: the cooldown approved a card for it, the delivery filter dropped the three held-back blocks, and the
+    /// card went out with no session block and the held-back longest session's duration as its headline.</summary>
+    [Fact]
+    public async Task ThePostgreSqlCard_NeverFiresForAFourthSession_ItDoesNotShow_WhenTheShownThreeAreInCooldown()
+    {
+        var cooldown = new IncidentCooldown("pg-lrq-10448", null);
+        var window = TimeSpan.FromMinutes(30);
+
+        var earlier = PgLongRunningCard(PgSession(1001, 100, 40), PgSession(1002, 101, 35), PgSession(1003, 102, 31));
+        var first = await cooldown.EvaluateAsync("pg1", "Long-Running Query", earlier.Incidents, window);
+        Assert.True(first.ShouldSend);
+        cooldown.Stamp(first);
+
+        var now = PgLongRunningCard(
+            PgSession(1001, 100, 45), PgSession(1002, 101, 40), PgSession(1003, 102, 36), PgSession(1004, 103, 31));
+        var decision = await cooldown.EvaluateAsync("pg1", "Long-Running Query", now.Incidents, window);
+
+        Assert.False(decision.ShouldSend);
+
+        /* The card a delivery would build, were one approved, never holds an incident that no session block names. */
+        var render = IncidentDeliveryFilter.ForDelivery(now, null, decision.DeliverableDedupKeys);
+        foreach (var key in decision.DeliverableDedupKeys ?? Array.Empty<string>())
+        {
+            Assert.Contains(render.Context!.Details, d => d.OwnerDedupKey == key);
+        }
+    }
+
+    /// <summary>#10448: the third session is newly over threshold while the top two are inside their cooldown. It is on the card,
+    /// so the card fires for it, shows its block, and the headline is taken from it.</summary>
+    [Fact]
+    public async Task ThePostgreSqlCard_FiresForANewShownSession_AndShowsIt_WhenTheOthersAreInCooldown()
+    {
+        var cooldown = new IncidentCooldown("pg-lrq-10448-shown", null);
+        var window = TimeSpan.FromMinutes(30);
+
+        var earlier = PgLongRunningCard(PgSession(1001, 100, 40), PgSession(1002, 101, 35));
+        var first = await cooldown.EvaluateAsync("pg1", "Long-Running Query", earlier.Incidents, window);
+        cooldown.Stamp(first);
+
+        var now = PgLongRunningCard(
+            PgSession(1001, 100, 45), PgSession(1002, 101, 40), PgSession(1003, 102, 31), PgSession(1004, 103, 30));
+        var decision = await cooldown.EvaluateAsync("pg1", "Long-Running Query", now.Incidents, window);
+        Assert.True(decision.ShouldSend);
+        Assert.Equal(new[] { "1003" }, decision.DeliverableDedupKeys);
+
+        var render = IncidentDeliveryFilter.ForDelivery(now, null, decision.DeliverableDedupKeys);
+
+        Assert.Contains(render.Context!.Details, d => d.Heading.StartsWith("Session pid 102:", StringComparison.Ordinal));
+        Assert.DoesNotContain(render.Context.Details, d => d.Heading.StartsWith("Session pid 100:", StringComparison.Ordinal));
+        Assert.Equal("1 query on this card (4 running over threshold), longest 31m", render.CurrentValue);
     }
 }
