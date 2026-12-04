@@ -398,6 +398,10 @@ public sealed class LongRunningCardHeldBackTests
         QueryTextMayBeTruncated: false,
         ChainMayBeTruncated: false);
 
+    /// <summary>A blocking chain item names its incident by the Dedup Key fact, which is how the delivery filter matches it.</summary>
+    private static bool NamesKey(AlertDetailItem item, string key) =>
+        item.Fields.Any(f => f.Label == AlertIncidentRenderer.DedupKeyFactName && f.Value == key);
+
     private static List<DarlingPgBlockingReader.PgBlockingChainRow> PgRoots(int count) =>
         Enumerable.Range(1, count).Select(i => PgRoot(i)).ToList();
 
@@ -428,7 +432,7 @@ public sealed class LongRunningCardHeldBackTests
         var render = IncidentDeliveryFilter.ForDelivery(now, null, forced.DeliverableDedupKeys);
         foreach (var incident in now.Incidents!)
         {
-            Assert.Contains(render.Context!.Details, d => d.OwnerDedupKey == incident.DedupKey);
+            Assert.Contains(render.Context!.Details, d => NamesKey(d, incident.DedupKey));
         }
     }
 
@@ -454,8 +458,8 @@ public sealed class LongRunningCardHeldBackTests
 
         var render = IncidentDeliveryFilter.ForDelivery(now, null, decision.DeliverableDedupKeys);
 
-        Assert.Contains(render.Context!.Details, d => d.Heading == "Blocking chain 3 of 12" && d.OwnerDedupKey == "3");
-        Assert.DoesNotContain(render.Context.Details, d => d.OwnerDedupKey == "1" || d.OwnerDedupKey == "2");
+        Assert.Contains(render.Context!.Details, d => d.Heading == "Blocking chain 3 of 12" && NamesKey(d, "3"));
+        Assert.DoesNotContain(render.Context.Details, d => NamesKey(d, "1") || NamesKey(d, "2"));
         Assert.Contains(render.Context.Details, d => d.Heading == "+2 more distinct blocking chains");
 
         /* The headline is the outcome's count of every root, which the filter does not override. */
