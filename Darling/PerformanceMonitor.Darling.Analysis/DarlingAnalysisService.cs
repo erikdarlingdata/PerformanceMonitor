@@ -1373,35 +1373,41 @@ public sealed class DarlingAnalysisService
                     comparisonStart, deadline, cancellationToken);
 
             List<Fact> baselineFacts, comparisonFacts;
+            ComparisonFamilyCuts familyCuts;
+            IReadOnlyList<DispersionLookup>? lookups = null;
             try
             {
                 (baselineFacts, comparisonFacts) = await CollectBothWindowsAsync(engine, baselineContext, comparisonContext);
+
+                /* #10096: ahead of scoring, because a fact's amplifiers read the other facts of its window: a family present
+                   on one side only would move the severities of that side's other facts too. */
+                familyCuts = LeaveOutOfBothWindows(baselineContext, baselineFacts, comparisonContext, comparisonFacts);
+
+                _scorer.ScoreAll(baselineFacts);
+                _scorer.ScoreAll(comparisonFacts);
+
+                /* A caller that stops between the two collections and the baseline lookups reads no baseline. */
+                cancellationToken.ThrowIfCancellationRequested();
+                if (besideLookups is not null)
+                    lookups = await besideLookups;
             }
             catch (Exception) when (besideLookups is not null)
             {
-                /* The lookups are awaited before the collection's own exception goes on, so none is left unobserved. */
+                /* Every throw from the collection to the lookups' own await waits for the lookups before it goes on, so
+                   none is left unobserved. */
                 await ObserveAsync(besideLookups);
                 throw;
             }
 
-            /* #10096: ahead of scoring, because a fact's amplifiers read the other facts of its window: a family present
-               on one side only would move the severities of that side's other facts too. */
-            var familyCuts = LeaveOutOfBothWindows(baselineContext, baselineFacts, comparisonContext, comparisonFacts);
-
-            _scorer.ScoreAll(baselineFacts);
-            _scorer.ScoreAll(comparisonFacts);
-
-            /* A caller that stops between the two collections and the baseline lookups reads no baseline. */
-            cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyDictionary<string, BaselineBucket> dispersion;
-            if (besideLookups is null)
+            if (lookups is null)
             {
                 dispersion = await LookUpDispersionAsync(engine, serverId, serverName, baselineFacts, comparisonFacts, comparisonStart, cancellationToken);
             }
             else
             {
                 var (kept, leftOut) = KeepNeededDispersion(
-                    await besideLookups, ComparisonBanding.DispersionMetricsFor(baselineFacts, comparisonFacts), serverName);
+                    lookups, ComparisonBanding.DispersionMetricsFor(baselineFacts, comparisonFacts), serverName, _logger);
                 dispersion = kept;
                 if (leftOut.Count > 0)
                     familyCuts = familyCuts with { BaselinesLeftOut = leftOut, Budget = familyCuts.Budget ?? familyBudget };
@@ -1552,29 +1558,36 @@ public sealed class DarlingAnalysisService
 
     /// <summary>
     /// #10454: the buckets of <paramref name="needed"/> (<see cref="ComparisonBanding.DispersionMetricsFor"/>) out of the
-    /// lookups, and the needed metrics the deadline left out, in ordinal order. A lookup of a metric no fact needs is
-    /// dropped whatever its outcome. A failed lookup of a needed metric empties the map, as
-    /// <see cref="LookUpDispersionAsync"/> does, and every key takes the absolute rule.
+    /// lookups, and the needed metrics left out, in ordinal order. A needed metric is left out when the deadline stopped its
+    /// read, or when no lookup was started for it, so a key whose metric the call did not read is named, never banded
+    /// absolute unnamed. A lookup of a metric no fact needs is dropped whatever its outcome. A failed lookup of a needed
+    /// metric empties the map and the left-out list, as <see cref="LookUpDispersionAsync"/> does, and every key takes the
+    /// absolute rule.
     /// </summary>
-    private (IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlyList<string> LeftOut) KeepNeededDispersion(
-        IReadOnlyList<DispersionLookup> lookups, IReadOnlyList<string> needed, string serverName)
+    internal static (IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlyList<string> LeftOut) KeepNeededDispersion(
+        IReadOnlyList<DispersionLookup> lookups, IReadOnlyList<string> needed, string serverName, ILogger? logger)
     {
-        var neededSet = new HashSet<string>(needed, StringComparer.Ordinal);
+        var byMetric = new Dictionary<string, DispersionLookup>(StringComparer.Ordinal);
+        foreach (var lookup in lookups)
+            byMetric[lookup.Metric] = lookup;
+
+        var neededInOrder = needed.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        var fault = neededInOrder.Select(metric => byMetric.GetValueOrDefault(metric)?.Fault).FirstOrDefault(f => f is not null);
+        if (fault is not null)
+        {
+            logger?.LogWarning("[DarlingAnalysisService] Baseline dispersion lookup failed for {Server}; compare_analysis bands every key by the absolute rule: {Message}",
+                serverName, fault);
+            return (new Dictionary<string, BaselineBucket>(StringComparer.Ordinal), []);
+        }
+
         var dispersion = new Dictionary<string, BaselineBucket>(StringComparer.Ordinal);
         var leftOut = new List<string>();
-        foreach (var lookup in lookups.Where(l => neededSet.Contains(l.Metric)).OrderBy(l => l.Metric, StringComparer.Ordinal))
+        foreach (var metric in neededInOrder)
         {
-            if (lookup.Fault is not null)
-            {
-                _logger?.LogWarning("[DarlingAnalysisService] Baseline dispersion lookup failed for {Server}; compare_analysis bands every key by the absolute rule: {Message}",
-                    serverName, lookup.Fault);
-                return (new Dictionary<string, BaselineBucket>(StringComparer.Ordinal), []);
-            }
-
-            if (lookup.LeftOut)
-                leftOut.Add(lookup.Metric);
+            if (!byMetric.TryGetValue(metric, out var lookup) || lookup.LeftOut)
+                leftOut.Add(metric);
             else if (lookup.Bucket is not null)
-                dispersion[lookup.Metric] = lookup.Bucket;
+                dispersion[metric] = lookup.Bucket;
         }
         return (dispersion, leftOut);
     }

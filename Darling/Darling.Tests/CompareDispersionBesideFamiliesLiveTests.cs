@@ -41,8 +41,6 @@ public sealed class CompareDispersionBesideFamiliesLiveTests
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan Generous = TimeSpan.FromMinutes(10);
 
-    private static readonly string[] SqlServerMetrics = [MetricNames.Cpu, MetricNames.IoLatency, MetricNames.IoWriteLatency, MetricNames.SessionCount];
-
     /// <summary>The metrics whose raw series the store holds, and the keys measured in them.</summary>
     private static readonly string[] SeededMetrics = [MetricNames.Cpu, MetricNames.IoLatency, MetricNames.IoWriteLatency];
     private static readonly string[] SeededKeys = ["CPU_SQL_PERCENT", "IO_READ_LATENCY_MS", "IO_WRITE_LATENCY_MS"];
@@ -190,16 +188,24 @@ public sealed class CompareDispersionBesideFamiliesLiveTests
     }
 
     [Fact]
-    public void TheMetricsStartedForEachEngine_AreEveryMetricBaselinedMetricForNamesThere()
+    public void EveryBaselinedKey_MapsToItsMetric_IsItsEnginesKey_AndItsMetricIsStartedForThatEngineOnly()
     {
-        Assert.Equal(SqlServerMetrics.Order(StringComparer.Ordinal), ComparisonBanding.BaselinedMetricsFor(postgresTarget: false));
-        Assert.Equal(
-            new[]
-            {
-                MetricNames.PgTps, MetricNames.PgSessionCount, MetricNames.PgDeadlockRate, MetricNames.PgCpu,
-                MetricNames.PgIoReadLatency, MetricNames.PgReplayLagBytes, MetricNames.PgWalBytesPerSec
-            }.Order(StringComparer.Ordinal),
-            ComparisonBanding.BaselinedMetricsFor(postgresTarget: true));
+        Assert.NotEmpty(ComparisonBanding.BaselinedKeys);
+        foreach (var row in ComparisonBanding.BaselinedKeys)
+        {
+            Assert.Equal(row.Metric, ComparisonBanding.BaselinedMetricFor(row.Key));
+            Assert.Equal(PgTargetFactKeys.IsPgKey(row.Key), row.PostgresTarget);
+            Assert.Contains(row.Metric, ComparisonBanding.BaselinedMetricsFor(row.PostgresTarget));
+            Assert.DoesNotContain(row.Metric, ComparisonBanding.BaselinedMetricsFor(!row.PostgresTarget));
+        }
+
+        foreach (var postgresTarget in new[] { false, true })
+        {
+            var started = ComparisonBanding.BaselinedMetricsFor(postgresTarget);
+            Assert.Equal(started.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), started);
+            Assert.All(started, metric => Assert.Contains(ComparisonBanding.BaselinedKeys,
+                row => row.PostgresTarget == postgresTarget && row.Metric == metric));
+        }
     }
 
     [Fact]

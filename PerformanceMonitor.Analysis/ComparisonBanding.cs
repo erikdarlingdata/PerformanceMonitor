@@ -212,22 +212,41 @@ public static class ComparisonBanding
     /// reasons the SQL Server ones do: the wait profile is per-type shares against an all-types baseline, and no
     /// bucket exists for the buffer, checkpoint, vacuum, temp or config readings.</para>
     /// </summary>
-    public static string? BaselinedMetricFor(string key) => key switch
+    public static string? BaselinedMetricFor(string key) =>
+        BaselinedKeyTable.MetricByKey.GetValueOrDefault(key);
+
+    /// <summary>#10454: one fact key that has a baseline, the baseline metric it is banded against, and the engine whose key it is.</summary>
+    public sealed record BaselinedKey(string Key, string Metric, bool PostgresTarget);
+
+    /// <summary>
+    /// #10454: every fact key that has a baseline, the one table <see cref=BaselinedMetricFor/> and
+    /// <see cref=BaselinedMetricsFor/> both read, so a key mapped to a metric is also a key whose metric an on-demand
+    /// comparison looks up.
+    /// </summary>
+    public static IReadOnlyList<BaselinedKey> BaselinedKeys => BaselinedKeyTable.Rows;
+
+    /// <summary>The table behind <see cref=BaselinedKeys/>, in its own type so it is built on first use whatever the order of this class's other static fields.</summary>
+    private static class BaselinedKeyTable
     {
-        "CPU_SQL_PERCENT" => MetricNames.Cpu,
-        "CPU_SPIKE" => MetricNames.Cpu,
-        "IO_READ_LATENCY_MS" => MetricNames.IoLatency,
-        "IO_WRITE_LATENCY_MS" => MetricNames.IoWriteLatency,
-        "SESSION_STATS" => MetricNames.SessionCount,
-        PgTargetFactKeys.Tps => MetricNames.PgTps,
-        PgTargetFactKeys.ConnectionSaturation => MetricNames.PgSessionCount,
-        PgTargetFactKeys.DeadlockRate => MetricNames.PgDeadlockRate,
-        PgTargetFactKeys.CpuPercent => MetricNames.PgCpu,
-        PgTargetFactKeys.IoReadLatencyMs => MetricNames.PgIoReadLatency,
-        PgTargetFactKeys.ReplicationLag => MetricNames.PgReplayLagBytes,
-        PgTargetFactKeys.WalVolumeShift => MetricNames.PgWalBytesPerSec,
-        _ => null
-    };
+        internal static readonly BaselinedKey[] Rows =
+        [
+            new("CPU_SQL_PERCENT", MetricNames.Cpu, PostgresTarget: false),
+            new("CPU_SPIKE", MetricNames.Cpu, PostgresTarget: false),
+            new("IO_READ_LATENCY_MS", MetricNames.IoLatency, PostgresTarget: false),
+            new("IO_WRITE_LATENCY_MS", MetricNames.IoWriteLatency, PostgresTarget: false),
+            new("SESSION_STATS", MetricNames.SessionCount, PostgresTarget: false),
+            new(PgTargetFactKeys.Tps, MetricNames.PgTps, PostgresTarget: true),
+            new(PgTargetFactKeys.ConnectionSaturation, MetricNames.PgSessionCount, PostgresTarget: true),
+            new(PgTargetFactKeys.DeadlockRate, MetricNames.PgDeadlockRate, PostgresTarget: true),
+            new(PgTargetFactKeys.CpuPercent, MetricNames.PgCpu, PostgresTarget: true),
+            new(PgTargetFactKeys.IoReadLatencyMs, MetricNames.PgIoReadLatency, PostgresTarget: true),
+            new(PgTargetFactKeys.ReplicationLag, MetricNames.PgReplayLagBytes, PostgresTarget: true),
+            new(PgTargetFactKeys.WalVolumeShift, MetricNames.PgWalBytesPerSec, PostgresTarget: true)
+        ];
+
+        internal static readonly Dictionary<string, string> MetricByKey =
+            Rows.ToDictionary(r => r.Key, r => r.Metric, StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// The metadata key the PostgreSQL sessions collector (<c>PgTargetFactCollector.Sessions.cs</c>) and its
@@ -304,27 +323,15 @@ public static class ComparisonBanding
             .OrderBy(m => m, StringComparer.Ordinal)
             .ToList();
 
-    /// <summary>The fact keys <see cref="BaselinedMetricFor"/> maps on a SQL Server target.</summary>
-    private static readonly string[] SqlServerBaselinedKeys =
-        ["CPU_SQL_PERCENT", "CPU_SPIKE", "IO_READ_LATENCY_MS", "IO_WRITE_LATENCY_MS", "SESSION_STATS"];
-
-    /// <summary>The fact keys <see cref="BaselinedMetricFor"/> maps on a PostgreSQL target.</summary>
-    private static readonly string[] PostgresBaselinedKeys =
-    [
-        PgTargetFactKeys.Tps, PgTargetFactKeys.ConnectionSaturation, PgTargetFactKeys.DeadlockRate, PgTargetFactKeys.CpuPercent,
-        PgTargetFactKeys.IoReadLatencyMs, PgTargetFactKeys.ReplicationLag, PgTargetFactKeys.WalVolumeShift
-    ];
-
     /// <summary>
-    /// #10454: every baseline metric <see cref="BaselinedMetricFor"/> names for one engine, distinct and in ordinal order:
-    /// four on a SQL Server target, seven on a PostgreSQL target. An on-demand comparison starts these lookups before its
-    /// facts exist, so it reads the metrics a key of the engine can be measured in, and <see cref="DispersionMetricsFor"/>
-    /// later picks the ones the facts need.
+    /// #10454: every baseline metric <see cref="BaselinedKeys"/> names for one engine, distinct and in ordinal order. An
+    /// on-demand comparison starts these lookups before its facts exist, so it reads the metrics a key of the engine can be
+    /// measured in, and <see cref="DispersionMetricsFor"/> later picks the ones the facts need.
     /// </summary>
     public static IReadOnlyList<string> BaselinedMetricsFor(bool postgresTarget) =>
-        (postgresTarget ? PostgresBaselinedKeys : SqlServerBaselinedKeys)
-            .Select(BaselinedMetricFor)
-            .OfType<string>()
+        BaselinedKeyTable.Rows
+            .Where(r => r.PostgresTarget == postgresTarget)
+            .Select(r => r.Metric)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(m => m, StringComparer.Ordinal)
             .ToList();
