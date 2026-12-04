@@ -22,8 +22,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #4605: the restart-row partial indexes on <c>collect.query_stats</c> and <c>collect.procedure_stats</c>
-/// (<see cref="PgTableTuning.QueryStatsRestartRowIndexName"/>, <see cref="PgTableTuning.ProcedureStatsRestartRowIndexName"/>)
+/// #4605, #10440: the restart-row partial indexes on <c>collect.query_stats</c> and <c>collect.procedure_stats</c>
+/// (<see cref="PgTableTuning.QueryStatsServerRestartRowIndexName"/>, <see cref="PgTableTuning.ProcedureStatsRestartRowIndexName"/>)
 /// exist after the start-path tuning pass, hold only the restart rows, are read by
 /// <see cref="IntervalRollupRestartRows"/> on an uncompressed chunk, and the pass is idempotent. Own scratch
 /// database per test.
@@ -49,8 +49,9 @@ public sealed class RestartRowIndexLiveTests
 
         await TuningStartPasses.ConvergeAsync(connection, ct);
 
-        await AssertIndexAsync(connection, PgTableTuning.QueryStatsRestartRowIndexName, "collect.query_stats", ct);
-        await AssertIndexAsync(connection, PgTableTuning.ProcedureStatsRestartRowIndexName, "collect.procedure_stats", ct);
+        await AssertIndexAsync(connection, PgTableTuning.QueryStatsServerRestartRowIndexName, "collect.query_stats", "(server_id, collection_time)", ct);
+        await AssertIndexAsync(connection, PgTableTuning.ProcedureStatsRestartRowIndexName, "collect.procedure_stats", "(collection_time)", ct);
+        Assert.Equal(true, await ScalarAsync(connection, "SELECT to_regclass('collect." + PgTableTuning.QueryStatsRestartRowIndexName + "') IS NULL", ct));
 
         var oidsBefore = await IndexOidsAsync(connection, ct);
         var second = await PgTableTuning.ApplyAsync(connection, NullLogger.Instance, ct);
@@ -108,7 +109,7 @@ public sealed class RestartRowIndexLiveTests
         await Exec(connection, "ANALYZE collect.procedure_stats", ct);
 
         var expected = RowsPerTable / RestartEvery;
-        await AssertReaderAsync(connection, IntervalRollupRestartRows.QueryStatsRestartRowsSql, PgTableTuning.QueryStatsRestartRowIndexName, windowStart, utcNow, expected, ct);
+        await AssertReaderAsync(connection, IntervalRollupRestartRows.QueryStatsRestartRowsSql, PgTableTuning.QueryStatsServerRestartRowIndexName, windowStart, utcNow, expected, ct);
         await AssertReaderAsync(connection, IntervalRollupRestartRows.ProcedureStatsRestartRowsSql, PgTableTuning.ProcedureStatsRestartRowIndexName, windowStart, utcNow, expected, ct);
 
         /* The end is exclusive: a window ending at the newest restart row's own time drops it. */
@@ -127,7 +128,7 @@ public sealed class RestartRowIndexLiveTests
         }
     }
 
-    private static async Task AssertIndexAsync(NpgsqlConnection connection, string name, string table, CancellationToken ct)
+    private static async Task AssertIndexAsync(NpgsqlConnection connection, string name, string table, string key, CancellationToken ct)
     {
         await using var def = new NpgsqlCommand(
             "SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
@@ -138,7 +139,7 @@ public sealed class RestartRowIndexLiveTests
         Assert.True(reader.GetBoolean(0), name + " should be valid");
         var text = reader.GetString(1);
         Assert.Contains("ON " + table, text, StringComparison.Ordinal);
-        Assert.Contains("(collection_time)", text, StringComparison.Ordinal);
+        Assert.Contains("btree " + key, text, StringComparison.Ordinal);
         Assert.Contains("WHERE (sample_interval_seconds = 0)", text, StringComparison.Ordinal);
     }
 
@@ -148,7 +149,7 @@ public sealed class RestartRowIndexLiveTests
         await using var cmd = new NpgsqlCommand(
             "SELECT c.oid::oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             + "WHERE n.nspname = 'collect' AND c.relname IN ($1, $2) ORDER BY c.relname", connection);
-        cmd.Parameters.AddWithValue(PgTableTuning.QueryStatsRestartRowIndexName);
+        cmd.Parameters.AddWithValue(PgTableTuning.QueryStatsServerRestartRowIndexName);
         cmd.Parameters.AddWithValue(PgTableTuning.ProcedureStatsRestartRowIndexName);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
