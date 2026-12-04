@@ -342,6 +342,10 @@ ORDER BY collection_time, database_name, recommendation_name NULLS FIRST";
         await HeartbeatAsync(carried, t.AddMinutes(30), DbA, "OFF", t);
         await HeartbeatAsync(carried, t.AddMinutes(35), DbA, "OFF", t);
 
+        /* The union view holds the full ship in Parquet, so the expansion finds it for both heartbeats. */
+        var expanded = await ExpandedAsync(carried, t.AddMinutes(20), t.AddMinutes(40));
+        Assert.Equal(2 * 2, expanded.Count(r => r.Contains("PlanRegression_", StringComparison.Ordinal)));
+
         AssertStatesAgree(await TargetStatesAsync(full), await TargetStatesAsync(carried));
     }
 }
