@@ -166,17 +166,17 @@ public sealed partial class StatementCollectionCensusTests
         Assert.Same(plain, rows[0].LiveQueryPlan);
     }
 
-    /// <summary>A reader shaped like plan correction's 38 columns (ordinals 0-37); only the statement text (14) and
-    /// the implementation script (37) are set.</summary>
+    /// <summary>A reader shaped like plan correction's 40 columns (ordinals 0-37, then #10413's fingerprint and unchanged flag);
+    /// only the statement text (14) and the implementation script (37) are set.</summary>
     private static DataTableReader PlanCorrectionReader(string? queryText, string? script)
     {
         var table = new DataTable("plan_correction");
-        for (var i = 0; i < 38; i++)
+        for (var i = 0; i < 40; i++)
         {
             table.Columns.Add("c" + i, typeof(object));
         }
 
-        var values = new object?[38];
+        var values = new object?[40];
         for (var i = 0; i < values.Length; i++)
         {
             values[i] = DBNull.Value;
