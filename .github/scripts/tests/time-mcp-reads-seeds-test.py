@@ -39,7 +39,8 @@ TOOLS = [
     tool("get_active_queries", SRV_HB), tool("get_blocking", SRV_HB), tool("get_deadlocks", SRV_HB),
     tool("get_plan_xml", {"query_hash": S, **SRV, "database_name": S}, ["query_hash"]),
     tool("list_custom_views"), tool("get_custom_view", {"view_id": I}, ["view_id"]),
-    tool("list_custom_alert_rules"), tool("list_investigation_requests", {**SRV}), tool("get_investigation_reports", SRV_HB),
+    tool("list_custom_alert_rules"), tool("list_query_tag_rules"),
+    tool("list_investigation_requests", {**SRV}), tool("get_investigation_reports", SRV_HB),
     tool("get_query_trend", {"query_hash": S, "database_name": S, **SRV_HB}, ["query_hash", "database_name"]),
     tool("analyze_query_store_plan", {"database_name": S, "query_id": I, "plan_id": I, **SRV}, ["database_name", "query_id"]),
     # seeded tools
@@ -83,29 +84,46 @@ TOOLS = [
 ]
 WRITE_NAMES_IN_LIST = {"kill_session", "create_custom_view"}
 
-PLAN = "<ShowPlanXML><Plan/></ShowPlanXML>"
+
+def tools_with_write_hint(name):
+    """TOOLS with one tool's hint saying write."""
+    return [dict(t, annotations=WRITE) if t["name"] == name else t for t in TOOLS]
+
+
+PLAN = "<ShowPlanXML><Plan NodeId='0' StatementText='SELECT 1'/></ShowPlanXML>"
 VIEW_DEF = {"panels": [{"source": "wait_stats", "measure": "wait_ms"}]}
 RULE_DEF = {"metric": "cpu", "predicate": {">": 90}}
 TEMPLATE_DEF = {"metric": "sql-cpu", "predicate": {">": 80}}
+PG_TEMPLATE_DEF = {"metric": "pg-dead-tuples", "predicate": {">": 10}}
 EMPTY = {"status": "empty"}
-
-
-PG_MODE = False  # True: the size reads answer not_collected, as on a PostgreSQL target, and the pg_ reads hold the rows
 NOT_COLLECTED = {"status": "not_collected", "database_name": None}
+ALERT_RULE_ID = 3
+TAG_RULE_ID = 8
+
+
+def fleet(*servers):
+    return [{"server_name": n, "engine_kind": e, "status": "Enabled"} for n, e in servers]
+
+
+# srvC has an empty plan cache, so get_query_trend takes its hash and database from the Query Store row.
+SQL_FLEET = fleet(("srvA", "sqlserver"), ("srvB", "sqlserver"), ("srvC", "sqlserver"))
+DEFAULT_MODE = {"pg_payloads": False, "servers": SQL_FLEET, "tags": True, "tools": TOOLS}
+MODE = dict(DEFAULT_MODE)  # pg_payloads True: the size reads answer not_collected, as on a PostgreSQL target
 
 
 def payload(name, args):
     srv = args.get("server_name")
-    if PG_MODE and name in ("get_table_index_sizes", "get_database_sizes"):
+    if MODE["pg_payloads"] and name in ("get_table_index_sizes", "get_database_sizes"):
         return NOT_COLLECTED
     if name == "get_pg_column_stats":
         return {"columns": [{"database_name": "pgdb", "schema_name": "public", "table_name": "ab"},
                             {"database_name": "pgdb", "schema_name": "public", "table_name": "cart", "column_name": "id"}]}
     if name == "get_pg_top_queries":
-        return {"queries": [{"queryid": "1", "database_name": "rdsadmin"}, {"queryid": "2", "database_name": "pgdb"}]}
+        # The system and cloud admin databases, and the placeholder for a database whose name is not collected, come first.
+        skipped = ["rdsadmin", "postgres", "template0", "template1", "cloudsqladmin", "azure_maintenance", "azure_sys", "database 16384"]
+        return {"queries": [{"queryid": str(i), "database_name": d} for i, d in enumerate(skipped + ["pgdb"])]}
     if name == "list_servers":
-        return {"servers": [{"server_name": "srvA", "engine_kind": "sqlserver", "status": "Enabled"},
-                            {"server_name": "srvB", "engine_kind": "sqlserver", "status": "Enabled"}]}
+        return {"servers": MODE["servers"]}
     if name == "get_wait_stats":
         return {"wait_types": [{"wait_type": "CXPACKET"}, {"wait_type": "LCK_M_S"}]}
     if name == "get_perfmon_stats":
@@ -116,12 +134,12 @@ def payload(name, args):
     if name == "get_database_sizes":
         return {"server": srv, "database_name": "echo", "databases": [{"database_name": "DbX", "total_size_mb": 5}]}
     if name == "get_top_queries_by_cpu":
-        return {"queries": [{"query_hash": "0xABC", "database_name": "DbX", "sql_handle": "0x01"}]}
+        return EMPTY if srv == "srvC" else {"queries": [{"query_hash": "0xABC", "database_name": "DbX", "sql_handle": "0x01"}]}
     if name == "get_query_store_top":
-        # srvA: rows in every window. srvB: nothing in 24 h and under, rows only at 168 h, so the kept answer must be the one with rows.
+        # srvB: nothing in 24 h and under, rows only at 168 h, so the kept answer must be the one with rows.
         if srv == "srvB" and args.get("hours_back") != 168:
             return EMPTY
-        return {"rows": [{"database_name": "DbX", "query_id": "12", "plan_id": 99, "query_hash": "0xQS"}]}
+        return {"rows": [{"database_name": "DbQ", "query_id": "12", "plan_id": 99, "query_hash": "0xQS"}]}
     if name == "get_active_queries":
         return EMPTY if srv == "srvB" else {"snapshots": [{"collection_time": "2026-01-01T00:00:00Z", "session_id": 55, "request_id": 0}]}
     if name == "get_blocking":
@@ -135,13 +153,15 @@ def payload(name, args):
     if name == "get_custom_view":
         return {"id": 7, "name": "v", "definition": VIEW_DEF, "version": 1}
     if name == "list_custom_alert_rules":
-        return [{"id": 3, "name": "r"}]
+        return [{"id": ALERT_RULE_ID, "name": "r"}]
+    if name == "list_query_tag_rules":
+        return [{"id": TAG_RULE_ID, "name": "qr"}]
     if name == "get_custom_alert_rule":
-        return {"id": 3, "name": "r", "definition": RULE_DEF, "version": 1}
+        return {"id": ALERT_RULE_ID, "name": "r", "definition": RULE_DEF, "version": 1}
     if name == "list_custom_alert_templates":
-        return {"templates": [{"key": "pg-dead", "definition": {"metric": "pg"}}, {"key": "sql-cpu", "definition": TEMPLATE_DEF}]}
+        return {"templates": [{"key": "pg-dead", "definition": PG_TEMPLATE_DEF}, {"key": "sql-cpu", "definition": TEMPLATE_DEF}]}
     if name == "list_query_tags":
-        return {"status": "ok", "tags": [{"tag_id": 4, "name": "t"}]}
+        return {"status": "ok", "tags": [{"tag_id": 4, "name": "t"}]} if MODE["tags"] else EMPTY
     if name == "list_investigation_requests":
         return {"status": "ok", "requests": [{"request_id": "11111111-2222-3333-4444-555555555555", "state": "open"}]}
     return EMPTY
@@ -164,7 +184,7 @@ class FakeClient:
         pass
 
     def list_tools(self):
-        return TOOLS
+        return MODE["tools"]
 
     def cancel_last(self):
         pass
@@ -174,30 +194,43 @@ class FakeClient:
             return {"result": {}}, 2
         name, args = params["name"], params["arguments"]
         FakeClient.calls.append((name, dict(args)))
+        if name == "analyze_plan_xml":
+            # An error that quotes the start of its input, as a parser error can.
+            text = "cannot read the plan near " + PLAN[:40]
+            return {"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [{"type": "text", "text": text}]}}, len(text)
         text = PLAN if name == "get_plan_xml" else json.dumps(payload(name, args))
         return {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}}, len(text)
 
 
-def run_main(extra=()):
+def run_main(extra=(), **mode):
+    """One run of the script against the fake: (exit code, output JSON, stdout, calls)."""
     FakeClient.calls = []
     tmr.McpClient = FakeClient
-    out = tempfile.mkdtemp(prefix="tmr-test-")
+    MODE.update(DEFAULT_MODE)
+    MODE.update(mode)
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        code = tmr.main(["--url", "http://localhost:1/", "--out-dir", out, "--pause", "0", "--allow-served-writes", *extra])
     doc = None
-    for f in os.listdir(out):
-        if f.endswith(".json"):
-            with open(os.path.join(out, f), encoding="utf-8") as fh:
-                doc = json.load(fh)
-    return code, doc, buf.getvalue()
+    try:
+        with tempfile.TemporaryDirectory(prefix="tmr-test-") as out:
+            with contextlib.redirect_stdout(buf):
+                code = tmr.main(["--url", "http://localhost:1/", "--out-dir", out, "--pause", "0", "--allow-served-writes", *extra])
+            for f in os.listdir(out):
+                if f.endswith(".json"):
+                    with open(os.path.join(out, f), encoding="utf-8") as fh:
+                        doc = json.load(fh)
+    finally:
+        MODE.update(DEFAULT_MODE)
+    return code, doc, buf.getvalue(), list(FakeClient.calls)
 
 
-class SeededRun(unittest.TestCase):
+class RunCase(unittest.TestCase):
+    """One run per class. A subclass sets extra (script options) and mode (the fake's answers)."""
+    extra = ()
+    mode = {}
+
     @classmethod
     def setUpClass(cls):
-        cls.code, cls.doc, cls.stdout = run_main()
-        cls.calls = list(FakeClient.calls)
+        cls.code, cls.doc, cls.stdout, cls.calls = run_main(cls.extra, **cls.mode)
 
     def args_of(self, name):
         """Distinct argument sets the tool was called with (the repeat call is the same set)."""
@@ -207,11 +240,22 @@ class SeededRun(unittest.TestCase):
                 seen.append(a)
         return seen
 
+    def called(self):
+        return {n for n, _ in self.calls}
+
     def assertCalled(self, name, expected):
         got = self.args_of(name)
         for e in expected:
             self.assertIn(e, got, "%s was not called with %r; calls: %r" % (name, e, got))
 
+    def rows_of(self, name):
+        return [c for c in self.doc["calls"] if c["tool"] == name]
+
+    def not_timed(self, name):
+        return [n for n in self.doc["not_timed"] if n["tool"] == name]
+
+
+class SeededRun(RunCase):
     def test_run_finished(self):
         self.assertEqual(self.code, 0, self.stdout)
         self.assertIsNone(self.doc["aborted"])
@@ -219,7 +263,6 @@ class SeededRun(unittest.TestCase):
     def test_find_queries_by_text(self):
         self.assertCalled("find_queries_by_text", [
             {"pattern": "SELECT", "server_name": s} for s in ("srvA", "srvB")] + [
-            {"pattern": "T1", "database_name": "DbX", "server_name": s} for s in ()] + [
             {"pattern": "Orders", "database_name": "DbX", "server_name": s} for s in ("srvA", "srvB")] + [{"pattern": "Orders"}])
 
     def test_wait_trend(self):
@@ -229,10 +272,11 @@ class SeededRun(unittest.TestCase):
     def test_server_trend(self):
         metrics = ["total_waits", "cpu_scheduler", "memory_clerks", "plan_cache", "latch", "spinlock", "session_stats",
                    "collector_duration", "tempdb_file_io", "tempdb_size", "file_io_throughput"]
-        want = [{"metric": m, "server_name": s, "hours_back": 24} for s in ("srvA", "srvB") for m in metrics]
-        want += [{"metric": "total_waits", "server_name": s, "hours_back": 168} for s in ("srvA", "srvB")]
+        servers = ("srvA", "srvB", "srvC")
+        want = [{"metric": m, "server_name": s, "hours_back": 24} for s in servers for m in metrics]
+        want += [{"metric": "total_waits", "server_name": s, "hours_back": 168} for s in servers]
         self.assertCalled("get_server_trend", want)
-        self.assertEqual(len(self.args_of("get_server_trend")), 24)
+        self.assertEqual(len(self.args_of("get_server_trend")), 36)
 
     def test_perfmon_trend(self):
         self.assertCalled("get_perfmon_trend", [{"counter_name": c, "server_name": s, "hours_back": h}
@@ -255,24 +299,46 @@ class SeededRun(unittest.TestCase):
                                                     for s in ("srvA", "srvB")])
         self.assertCalled("get_query_repro_script", [
             {"kind": "query_hash", "query_hash": "0xABC", "server_name": s} for s in ("srvA", "srvB")] + [
-            {"kind": "query_store", "query_id": 12, "database_name": "DbX", "server_name": s} for s in ("srvA", "srvB")])
+            {"kind": "query_store", "query_id": 12, "database_name": "DbQ", "server_name": s} for s in ("srvA", "srvB")])
 
     def test_plan_xml_from_get_plan_xml(self):
         self.assertCalled("analyze_plan_xml", [{"plan_xml": PLAN}])
-        row = [c for c in self.doc["calls"] if c["tool"] == "analyze_plan_xml"][0]
-        self.assertNotIn(PLAN, json.dumps(row["arguments"]))  # the output carries a stand-in, not the XML
+        row = self.rows_of("analyze_plan_xml")[0]
         self.assertIn("seed", row)
+        self.assertEqual(row["outcome"], "tool_error")
+        # Neither the arguments nor the error detail (which quotes the plan's start) carry the plan text: both are stand-ins.
+        self.assertNotIn(PLAN[:24], json.dumps(row))
+        self.assertIn("showplan XML from get_plan_xml", row["arguments"]["plan_xml"])
+        self.assertIn("so it is not kept", row["detail"])
 
     def test_custom_views_rules_investigations(self):
         self.assertCalled("validate_custom_view", [{"definition": json.dumps(VIEW_DEF)}])
         self.assertCalled("run_custom_view_panel", [{"spec": json.dumps({"panel": VIEW_DEF["panels"][0], "hours": 24})}])
-        self.assertCalled("get_custom_alert_rule", [{"rule_id": 3}])
-        # The alert dry runs take the first template for the store's engine (SQL Server here, so not the pg- one).
+        self.assertCalled("get_custom_alert_rule", [{"rule_id": ALERT_RULE_ID}])
+        # The alert dry runs take the first template for an engine the store holds: SQL Server only here, so never the pg- one.
         self.assertCalled("validate_custom_alert_rule", [{"definition": json.dumps(TEMPLATE_DEF)}])
         self.assertCalled("test_custom_alert_rule", [{"definition": json.dumps(TEMPLATE_DEF)}])
-        self.assertCalled("backtest_custom_alert_rule", [{"definition": json.dumps(TEMPLATE_DEF), "hours": 24, "servers": "srvA"},
-                                                          {"definition": json.dumps(TEMPLATE_DEF), "hours": 24, "servers": "srvB"}])
+        self.assertCalled("backtest_custom_alert_rule", [{"definition": json.dumps(TEMPLATE_DEF), "hours": 24, "servers": s}
+                                                          for s in ("srvA", "srvB", "srvC")])
+        for name in ("validate_custom_alert_rule", "test_custom_alert_rule", "backtest_custom_alert_rule"):
+            self.assertFalse([a for a in self.args_of(name) if a.get("definition") == json.dumps(PG_TEMPLATE_DEF)], name)
         self.assertCalled("get_investigation_evidence", [{"request_id": "11111111-2222-3333-4444-555555555555"}])
+
+    def test_saved_views_are_stand_ins_in_the_output(self):
+        for name in ("validate_custom_view", "run_custom_view_panel"):
+            rows = self.rows_of(name)
+            self.assertTrue(rows, name)
+            for row in rows:
+                self.assertNotIn("wait_stats", json.dumps(row["arguments"]), name)
+                self.assertIn("saved view 7", json.dumps(row["arguments"]), name)
+
+    def test_saved_rules_keep_their_own_ids(self):
+        # A custom alert rule id reaches only the alert rule readers, and a query tag rule id only test_query_tag_rule.
+        self.assertCalled("test_custom_alert_rule", [{"rule_id": ALERT_RULE_ID}])
+        self.assertCalled("test_query_tag_rule", [{"rule_id": TAG_RULE_ID}])
+        for name in ("get_custom_alert_rule", "test_custom_alert_rule"):
+            self.assertFalse([a for a in self.args_of(name) if a.get("rule_id") == TAG_RULE_ID], name)
+        self.assertFalse([a for a in self.args_of("test_query_tag_rule") if a.get("rule_id") == ALERT_RULE_ID])
 
     def test_window_and_database_seeds(self):
         self.assertCalled("compare_analysis", [{"server_name": "srvA", "hours_back": 24, "baseline_hours_back": 48},
@@ -294,24 +360,23 @@ class SeededRun(unittest.TestCase):
                                                       "victim_process_id": "process1", "database_name": "DbX", "server_name": "srvA"}])
         for tool_name in ("get_active_query_plan_xml", "get_blocking_plan_xml", "get_deadlock_plan_xml"):
             self.assertFalse([a for a in self.args_of(tool_name) if a.get("server_name") == "srvB"], tool_name)
-            rows = [n for n in self.doc["not_timed"] if n["tool"] == tool_name and n["server"] == "srvB"]
+            rows = [n for n in self.not_timed(tool_name) if n["server"] == "srvB"]
             self.assertEqual([r["reason"] for r in rows], ["no row to key from"], tool_name)
-            self.assertFalse([n for n in self.doc["not_timed"] if n["tool"] == tool_name and n["server"] == "srvA"])
+            self.assertFalse([n for n in self.not_timed(tool_name) if n["server"] == "srvA"])
 
     def test_window_tools(self):
         for s in ("srvA", "srvB"):
             self.assertIn({"area": "tempdb", "server_name": s, "hours_back": 24}, self.args_of("find_hotspots"))
         windows = self.args_of("analyze_window")
-        self.assertEqual(sorted(a["server_name"] for a in windows), ["srvA", "srvB"])
+        self.assertEqual(sorted(a["server_name"] for a in windows), ["srvA", "srvB", "srvC"])
         for a in windows:
             self.assertEqual(set(a), {"area", "server_name", "start_utc", "end_utc"})  # no hours_back: the schema has none
             self.assertEqual(a["area"], "tempdb")
             self.assertLess(a["start_utc"], a["end_utc"])
 
     def test_writes_never_called(self):
-        called = {n for n, _ in self.calls}
-        self.assertFalse(called & WRITE_NAMES_IN_LIST)
-        self.assertFalse(called & {"get_command_result", "get_compiles_after_evict"})
+        self.assertFalse(self.called() & WRITE_NAMES_IN_LIST)
+        self.assertFalse(self.called() & {"get_command_result", "get_compiles_after_evict"})
         skipped = {s["tool"]: s["reason"] for s in self.doc["skipped"]}
         for name in WRITE_NAMES_IN_LIST:
             self.assertIn(name, skipped)
@@ -320,7 +385,7 @@ class SeededRun(unittest.TestCase):
         skipped = {s["tool"]: s["reason"] for s in self.doc["skipped"]}
         for name in ("get_command_result", "get_compiles_after_evict"):
             self.assertEqual(skipped.get(name), "keys off a server action or an evict, which a read-only run never makes")
-            self.assertFalse([n for n in self.doc["not_timed"] if n["tool"] == name])
+            self.assertFalse(self.not_timed(name))
 
     def test_seeded_tools_run_after_their_sources(self):
         seeded = set(tmr.SEEDS)
@@ -342,33 +407,26 @@ class SeededRun(unittest.TestCase):
         self.assertEqual(timed, set(tmr.SEEDS))
 
     def test_get_query_trend_pairs_hash_with_its_database(self):
-        self.assertCalled("get_query_trend", [{"query_hash": "0xABC", "database_name": "DbX", "server_name": s, "hours_back": h}
-                                              for s in ("srvA", "srvB") for h in (1, 4, 24, 168)])
+        # The plan cache row and the Query Store row name different databases: each hash goes with its own row's database, and a
+        # server with an empty plan cache (srvC) takes both from its Query Store row.
+        want = [{"query_hash": "0xABC", "database_name": "DbX", "server_name": s, "hours_back": h} for s in ("srvA", "srvB") for h in (1, 4, 24, 168)]
+        want += [{"query_hash": "0xQS", "database_name": "DbQ", "server_name": "srvC", "hours_back": h} for h in (1, 4, 24, 168)]
+        self.assertCalled("get_query_trend", want)
+        self.assertEqual(len(self.args_of("get_query_trend")), len(want))
 
     def test_query_store_source_with_rows_only_in_the_long_window(self):
         # srvB answers get_query_store_top empty for 1/4/24 h and with rows for 168 h: the tools keyed to it must still be filled.
-        self.assertIn({"database_name": "DbX", "query_id": 12, "plan_id": 99, "server_name": "srvB"}, self.args_of("analyze_query_store_plan"))
+        self.assertIn({"database_name": "DbQ", "query_id": 12, "plan_id": 99, "server_name": "srvB"}, self.args_of("analyze_query_store_plan"))
 
 
-class PostgresFallbacks(unittest.TestCase):
-    """get_table_index_sizes and get_database_sizes answer not_collected on PostgreSQL, so the seeds fall back to the pg_ reads."""
+class PostgresFleet(RunCase):
+    """Every server is PostgreSQL by engine_kind, and get_table_index_sizes and get_database_sizes answer not_collected, as on a
+    PostgreSQL target, so the table and database seeds fall back to the pg_ reads."""
+    mode = {"pg_payloads": True, "servers": fleet(("srvA", "postgresql"), ("srvB", "postgresql"))}
 
-    @classmethod
-    def setUpClass(cls):
-        global PG_MODE
-        PG_MODE = True
-        try:
-            cls.code, cls.doc, cls.stdout = run_main()
-            cls.calls = list(FakeClient.calls)
-        finally:
-            PG_MODE = False
-
-    def args_of(self, name):
-        seen = []
-        for n, a in self.calls:
-            if n == name and a not in seen:
-                seen.append(a)
-        return seen
+    def test_run_finished(self):
+        self.assertEqual(self.code, 0, self.stdout)
+        self.assertIsNone(self.doc["aborted"])
 
     def test_table_and_database_seeds_from_pg_reads(self):
         self.assertIn({"server_name": "srvA", "name_contains": "cart"}, self.args_of("find_schema_objects"))
@@ -377,20 +435,110 @@ class PostgresFallbacks(unittest.TestCase):
         self.assertIn({"server_name": "srvA", "database_name": "pgdb", "days_back": 1}, self.args_of("get_object_usage"))
         self.assertIn({"server_name": "srvA", "database_name": "pgdb"}, self.args_of("get_object_usage"))
         self.assertIn({"field": "database", "pattern": "pgdb", "tag_id": 4}, self.args_of("test_query_tag_rule"))
+        self.assertIn({"database_name": "pgdb"}, self.args_of("find_database"))
+
+    def test_system_and_unnamed_databases_are_passed_over(self):
+        skipped = {"rdsadmin", "postgres", "template0", "template1", "cloudsqladmin", "azure_maintenance", "azure_sys", "database 16384"}
+        for n, a in self.calls:
+            self.assertFalse({a.get("database_name"), a.get("pattern")} & skipped, (n, a))
+
+    def test_templates_are_the_postgresql_ones(self):
+        self.assertEqual(self.args_of("validate_custom_alert_rule"), [{"definition": json.dumps(PG_TEMPLATE_DEF)}])
+        self.assertIn({"definition": json.dumps(PG_TEMPLATE_DEF)}, self.args_of("test_custom_alert_rule"))
+        self.assertEqual(sorted((a["servers"], a["definition"]) for a in self.args_of("backtest_custom_alert_rule")),
+                         [(s, json.dumps(PG_TEMPLATE_DEF)) for s in ("srvA", "srvB")])
 
     def test_text_tag_drafts(self):
         self.assertIn({"field": "text_tag"}, self.args_of("test_query_tag_rule"))
         self.assertIn({"field": "text_tag", "window_hours": 24}, self.args_of("test_query_tag_rule"))
 
 
+class MixedFleet(RunCase):
+    """A store with one SQL Server and one PostgreSQL server: each engine gets its own template."""
+    mode = {"servers": fleet(("srvA", "sqlserver"), ("pgA", "postgresql"))}
+
+    def test_fleet_dry_runs_time_one_template_per_engine(self):
+        for name in ("validate_custom_alert_rule", "test_custom_alert_rule"):
+            self.assertCalled(name, [{"definition": json.dumps(TEMPLATE_DEF)}, {"definition": json.dumps(PG_TEMPLATE_DEF)}])
+        labels = sorted(r["seed"] for r in self.rows_of("validate_custom_alert_rule"))
+        self.assertEqual(len(labels), 2)
+        self.assertIn("engine=postgresql", labels[0])
+        self.assertIn("engine=sqlserver", labels[1])
+
+    def test_backtest_takes_its_own_servers_engine(self):
+        self.assertEqual(sorted((a["servers"], a["definition"]) for a in self.args_of("backtest_custom_alert_rule")),
+                         [("pgA", json.dumps(PG_TEMPLATE_DEF)), ("srvA", json.dumps(TEMPLATE_DEF))])
+
+
+class NoSavedTag(RunCase):
+    mode = {"tags": False}
+
+    def test_tag_rule_draft_goes_without_a_tag_id(self):
+        self.assertIn({"field": "database", "pattern": "DbX"}, self.args_of("test_query_tag_rule"))
+        self.assertFalse([a for a in self.args_of("test_query_tag_rule") if "tag_id" in a])
+
+
+class ExcludedSeedSource(RunCase):
+    """A seed source left out with --exclude-tool is never read, so the seeds that need it are not timed."""
+    extra = ("--exclude-tool", "list_custom_views")
+
+    def test_excluded_source_is_never_read(self):
+        self.assertEqual(self.code, 0, self.stdout)
+        self.assertFalse(self.called() & {"list_custom_views", "get_custom_view", "validate_custom_view", "run_custom_view_panel"})
+        for name in ("validate_custom_view", "run_custom_view_panel"):
+            self.assertTrue(self.not_timed(name), name)
+
+
+class SeedSourceWithWriteHint(RunCase):
+    """A seed source whose hint is not read-only is never read, so the seed that needs it is not timed."""
+    mode = {"tools": tools_with_write_hint("get_wait_stats")}
+
+    def test_source_is_never_read(self):
+        self.assertEqual(self.code, 0, self.stdout)
+        self.assertFalse(self.called() & {"get_wait_stats", "get_wait_trend"})
+        self.assertTrue(self.not_timed("get_wait_trend"))
+
+
+class SeedSourceOnWriteNames(RunCase):
+    """A seed source whose hint says read but whose name is on WRITE_NAMES is never read through a seed."""
+
+    @classmethod
+    def setUpClass(cls):
+        saved = tmr.WRITE_NAMES
+        tmr.WRITE_NAMES = saved | {"list_custom_alert_templates"}
+        try:
+            super().setUpClass()
+        finally:
+            tmr.WRITE_NAMES = saved
+
+    def test_source_is_never_read(self):
+        self.assertEqual(self.code, 0, self.stdout)
+        self.assertNotIn("list_custom_alert_templates", self.called())
+        for name in ("validate_custom_alert_rule", "backtest_custom_alert_rule"):
+            self.assertNotIn(name, self.called())
+        self.assertEqual(self.args_of("test_custom_alert_rule"), [{"rule_id": ALERT_RULE_ID}])
+
+
+class SeededToolWithWriteHint(RunCase):
+    """A seeded tool whose own hint says write is skipped like any write."""
+    mode = {"tools": tools_with_write_hint("find_tools")}
+
+    def test_seeded_tool_is_skipped(self):
+        self.assertEqual(self.code, 0, self.stdout)
+        self.assertNotIn("find_tools", self.called())
+        self.assertIn("find_tools", {s["tool"] for s in self.doc["skipped"]})
+
+
 class ListAndGuards(unittest.TestCase):
     def test_list_prints_seeded_variants_and_calls_nothing(self):
-        code, doc, out = run_main(["--list"])
+        code, doc, out, calls = run_main(["--list"])
         self.assertEqual(code, 0)
-        self.assertEqual(FakeClient.calls, [])
+        self.assertEqual(calls, [])
         self.assertIn("would call  get_wait_trend [seed: ", out)
         self.assertEqual(out.count("would call  get_finops [seed: "), 8)
         self.assertEqual(out.count("would call  get_server_trend [seed: "), 12)
+        self.assertEqual(out.count("would call  validate_custom_alert_rule [seed: "), 2)
+        self.assertIn("engine=postgresql", out)
         self.assertIn("skipped     get_command_result", out)
         self.assertNotIn("would call  kill_session", out)
 
@@ -405,8 +553,9 @@ class ListAndGuards(unittest.TestCase):
         FakeClient.calls = []
         tmr.McpClient = FakeClient
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            code = tmr.main(["--url", "http://localhost:1/", "--out-dir", tempfile.mkdtemp(), "--pause", "0"])
+        with tempfile.TemporaryDirectory(prefix="tmr-test-") as out:
+            with contextlib.redirect_stdout(buf):
+                code = tmr.main(["--url", "http://localhost:1/", "--out-dir", out, "--pause", "0"])
         self.assertEqual(code, 2)
         self.assertEqual(FakeClient.calls, [])
 

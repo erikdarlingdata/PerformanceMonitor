@@ -44,6 +44,7 @@ import fnmatch
 import http.client
 import json
 import os
+import re
 import socket
 import string
 import sys
@@ -121,10 +122,6 @@ CHAIN = [
      "source": "get_query_store_top", "per_server": True},
     {"tools": "*", "bind": {"query_hash": "query_hash"}, "source": "get_top_queries_by_cpu", "per_server": True},
     {"tools": "*", "bind": {"sql_handle": "sql_handle"}, "source": "get_top_procedures_by_cpu", "per_server": True},
-    # rule_id means a query tag rule for one tool and a custom alert rule for another: each source feeds only its own readers.
-    {"tools": {"test_query_tag_rule"}, "bind": {"rule_id": "id"}, "source": "list_query_tag_rules", "per_server": False},
-    {"tools": {"get_custom_alert_rule", "test_custom_alert_rule"}, "bind": {"rule_id": "id"}, "source": "list_custom_alert_rules",
-     "per_server": False},
     {"tools": {"get_custom_view"}, "bind": {"view_id": "id"}, "source": "list_custom_views", "per_server": False},
 ]
 SOURCE_TOOLS = {c["source"] for c in CHAIN} | {"list_servers"}
@@ -142,7 +139,10 @@ SOURCE_TOOLS = {c["source"] for c in CHAIN} | {"list_servers"}
 #                 bind       {argument: field of the first row, or a "{a}.{b}" template over row fields},
 #                 optional   {argument: field}, taken from the same row only when the row has it,
 #                 also       fields the row must hold as well (to pick the row shape, such as a databases[] entry),
-#                 exclude    {field: [values]} rows to pass over, min_len {field: n} rows whose field is shorter than n.
+#                 exclude    {field: [values]} rows to pass over, exclude_match {field: regex} rows whose whole field matches,
+#                 min_len    {field: n} rows whose field is shorter than n.
+#   engine      "sqlserver" or "postgresql": a fleet variant timed only when the store holds a server of that engine, whose builder
+#               takes that engine's values. A per-server variant takes its own server's engine.
 #   build       a Run method (build_<name>) for values that need more than one field or a whole payload; needs lists the reads it uses.
 #   no_row_reason  True: a source read that answered but held no row records "no row to key from" instead of the generic reason.
 # Argument names below are checked against the Darling MCP tool definitions at dcb105272 (Darling/PerformanceMonitor.Darling.Service/Mcp/):
@@ -169,13 +169,22 @@ def _table_rows(bind):
     return [{**_TABLE_ROW, "bind": bind}, {**_PG_TABLE_ROW, "bind": bind}]
 
 
+# The PostgreSQL system and cloud admin databases a database seed passes over. get_pg_top_queries answers "database <oid>" for a
+# database whose name is not collected (DarlingMcpPgStatementTools), which names no database, so it is passed over too.
+PG_SYSTEM_DATABASES = ["postgres", "template0", "template1", "rdsadmin", "cloudsqladmin", "azure_maintenance", "azure_sys"]
+PG_UNNAMED_DATABASE = r"database \d+"
+
+
 def _db_rows(bind):
+    # get_database_sizes answers databases[] entries with total_size_mb; the top level also echoes a database_name, so also= picks the entry.
     return [{"tool": "get_database_sizes", "per_server": True, "bind": bind, "also": ["total_size_mb"]},
-            {"tool": "get_pg_top_queries", "per_server": True, "bind": bind, "exclude": {"database_name": ["rdsadmin", "postgres"]}}]
+            {"tool": "get_pg_top_queries", "per_server": True, "bind": bind, "exclude": {"database_name": PG_SYSTEM_DATABASES},
+             "exclude_match": {"database_name": PG_UNNAMED_DATABASE}}]
 _SERVER_TREND_METRICS = ["total_waits", "cpu_scheduler", "memory_clerks", "plan_cache", "latch", "spinlock", "session_stats",
                          "collector_duration", "tempdb_file_io", "tempdb_size", "file_io_throughput"]
 _FINOPS_VIEWS = ["utilization", "index_analysis", "high_impact", "database_resources", "application_connections", "optimization",
                  "storage_growth", "database_sizes"]
+ENGINES = ("sqlserver", "postgresql")
 SEEDS = {
     "find_queries_by_text": [
         {"server": True, "args": {"pattern": "SELECT"}},
@@ -199,11 +208,7 @@ SEEDS = {
     ],
     "get_finops": [{"server": True, "args": {"view": v}} for v in _FINOPS_VIEWS],
     "get_finops_inventory": [{"server": False, "args": {"view": "server_inventory"}}],
-    "find_database": [
-        # get_database_sizes answers databases[] entries with total_size_mb; the top level also echoes a database_name, so also= picks the entry.
-        {"server": False, "from": {"tool": "get_database_sizes", "per_server": True, "bind": {"database_name": "database_name"},
-                                   "also": ["total_size_mb"]}},
-    ],
+    "find_database": [{"server": False, "from": _db_rows({"database_name": "database_name"})}],
     "get_object_definition": [
         {"server": True, "from": {**_TABLE_ROW, "bind": {"database_name": "database_name", "object_name": "{schema_name}.{table_name}"}}},
     ],
@@ -217,15 +222,19 @@ SEEDS = {
     "find_tools": [{"server": False, "args": {"query": "blocking"}}],
     "run_custom_view_panel": [{"server": False, "build": "view_panel", "needs": ["list_custom_views", "get_custom_view"]}],
     "validate_custom_view": [{"server": False, "build": "view_definition", "needs": ["list_custom_views", "get_custom_view"]}],
+    # rule_id means a custom alert rule here and a query tag rule for test_query_tag_rule: each list feeds only its own readers.
     "get_custom_alert_rule": [
         {"server": False, "from": {"tool": "list_custom_alert_rules", "bind": {"rule_id": "id"}}},
     ],
     # The alert-rule dry runs take a starter template's definition, so they need no saved rule. Their schemas: validate (definition), test
-    # (rule_id OR definition, no server argument), backtest (definition, servers comma list, hours default 24, over 168 refused). The
-    # template is the first one for the store's engine (pg-* keys on a PostgreSQL store, the rest on a SQL Server store), so the rule has
-    # servers in scope.
-    "validate_custom_alert_rule": [{"server": False, "build": "template_definition", "needs": ["list_custom_alert_templates"]}],
-    "test_custom_alert_rule": [{"server": False, "build": "template_definition", "needs": ["list_custom_alert_templates"]}],
+    # (rule_id OR definition, no server argument), backtest (definition, servers comma list, hours default 24, over 168 refused). A
+    # template is the first one for its engine (pg-* keys for PostgreSQL, the rest for SQL Server), so the rule has servers in scope:
+    # validate and test time one variant per engine the store holds, and backtest takes its own server's engine.
+    "validate_custom_alert_rule": [{"server": False, "engine": e, "build": "template_definition", "needs": ["list_custom_alert_templates"]}
+                                   for e in ENGINES],
+    "test_custom_alert_rule": [{"server": False, "engine": e, "build": "template_definition", "needs": ["list_custom_alert_templates"]}
+                               for e in ENGINES]
+                              + [{"server": False, "from": {"tool": "list_custom_alert_rules", "bind": {"rule_id": "id"}}}],
     "backtest_custom_alert_rule": [{"server": True, "build": "template_backtest", "needs": ["list_custom_alert_templates"]}],
     # compare_analysis refuses a baseline under 2 x hours_back, and its default baseline is hours_back + 24, so 84 needs 168 set by hand.
     "compare_analysis": [{"server": True, "hours": [24], "args": {"baseline_hours_back": 48}},
@@ -241,10 +250,11 @@ SEEDS = {
     # test_query_tag_rule draft: field database, pattern a real database name. It takes server_id, not server_name, so it runs once, fleet
     # wide. tag_id comes from list_query_tags when a tag exists; with none the draft goes without one and the answer is recorded.
     # Every field but text_tag refuses a draft without tag_id, so with no saved tag a text_tag draft (no pattern, no tag_id) is the one that
-    # runs the matcher.
+    # runs the matcher. A saved query tag rule is timed by its rule_id, from list_query_tag_rules only.
     "test_query_tag_rule": [{"server": False, "build": "tag_rule_draft", "needs": ["get_database_sizes", "get_pg_top_queries", "list_query_tags"]},
                             {"server": False, "args": {"field": "text_tag"}},
-                            {"server": False, "args": {"field": "text_tag", "window_hours": 24}}],
+                            {"server": False, "args": {"field": "text_tag", "window_hours": 24}},
+                            {"server": False, "from": {"tool": "list_query_tag_rules", "bind": {"rule_id": "id"}}}],
     "get_identity_capacity": [{"server": True, "hours": [24, 168]}],
     "get_investigation_evidence": [
         # The request's key is request_id in the investigation payloads (InvestigationRequestRow.RequestId); the list tool's text says id.
@@ -290,6 +300,8 @@ def seed_label(variant):
         parts.append("%s built from %s" % (variant["build"], ",".join(variant.get("needs", []))))
     if variant.get("hours"):
         parts.append("hours_back=" + "/".join(str(h) for h in variant["hours"]))
+    if variant.get("engine"):
+        parts.append("engine=" + variant["engine"])
     parts.append("per server" if variant.get("server") else "no server_name")
     return "; ".join(parts)
 
@@ -313,6 +325,20 @@ def find_row_where(node, fields, accept):
 
 def template_fields(text):
     return [f for _, f, _, _ in string.Formatter().parse(text) if f]
+
+
+def stand_in_detail(detail, arguments, shown):
+    """The error detail of a call whose arguments the output shows as stand-ins. A server error can quote its input, so the hidden text
+    becomes its stand-in, and a detail that still holds 24 characters in a row of it is not kept."""
+    if not detail:
+        return detail
+    for arg, value in arguments.items():
+        if not isinstance(value, str) or shown.get(arg) == value:
+            continue
+        detail = detail.replace(value, str(shown.get(arg)))
+        if any(detail[i:i + 24] in value for i in range(len(detail) - 23)):
+            return "<the error text quotes %s, so it is not kept>" % shown.get(arg)
+    return detail
 # Outcomes that count as a failed call for the stop after MAX_FAILURES_IN_A_ROW. An answer, even an error answer, is not one.
 # session_lost: HTTP 400 or 404 on a call after the server gave this client a session id, which is how a server that dropped the session
 # answers (every call after it gets the same answer).
@@ -789,9 +815,11 @@ class Run:
                 fields += template_fields(v) if "{" in v else [v]
             fields += spec.get("also", [])
             exclude, min_len = spec.get("exclude", {}), spec.get("min_len", {})
+            exclude_match = spec.get("exclude_match", {})
 
             def accept(row):
                 return (all(row.get(f) not in vals for f, vals in exclude.items())
+                        and all(not re.fullmatch(rx, str(row.get(f, ""))) for f, rx in exclude_match.items())
                         and all(len(str(row.get(f, ""))) >= n for f, n in min_len.items()))
 
             for src in sources:
@@ -831,18 +859,25 @@ class Run:
     def definition_text(definition):
         return definition if isinstance(definition, str) else json.dumps(definition)
 
-    def build_plan_xml(self, server, servers, props):
+    # A builder takes (server, servers, props, pg), pg being the engine of the variant or of its server, and returns (arguments or None,
+    # "ok" | "no_row" | "unread", shown arguments or None). Shown arguments stand in for store text in the output: a plan, a saved view or
+    # a template definition is never written there.
+
+    def build_plan_xml(self, server, servers, props, pg):
         """The plan XML get_plan_xml answered earlier in this run (the first server that had one)."""
         for (tool, srv), text in self.raw_text.items():
             if tool == "get_plan_xml":
                 return {"plan_xml": text}, "ok", {"plan_xml": "<%d characters of showplan XML from get_plan_xml on %s>" % (len(text), srv)}
         return None, "unread", None
 
-    def build_view_definition(self, server, servers, props):
+    def build_view_definition(self, server, servers, props, pg):
         view, status = self.saved_object("list_custom_views", "get_custom_view", "view_id")
-        return ({"definition": self.definition_text(view["definition"])} if view else None), status, None
+        if not view:
+            return None, status, None
+        text = self.definition_text(view["definition"])
+        return {"definition": text}, "ok", {"definition": "<%d characters of the definition of saved view %s>" % (len(text), view.get("id"))}
 
-    def build_view_panel(self, server, servers, props):
+    def build_view_panel(self, server, servers, props, pg):
         view, status = self.saved_object("list_custom_views", "get_custom_view", "view_id")
         if not view:
             return None, status, None
@@ -860,29 +895,27 @@ class Run:
             panels += [c for c in (definition.get("cells") or []) if isinstance(c, dict) and c.get("type") == "panel"]
         if not panels:
             return None, "no_row", None
-        return {"spec": json.dumps({"panel": panels[0], "hours": 24})}, "ok", None
+        return ({"spec": json.dumps({"panel": panels[0], "hours": 24})}, "ok",
+                {"spec": "<panel 1 of saved view %s, hours 24>" % view.get("id")})
 
-    def build_alert_rule_definition(self, server, servers, props):
-        rule, status = self.saved_object("list_custom_alert_rules", "get_custom_alert_rule", "rule_id")
-        return ({"definition": self.definition_text(rule["definition"])} if rule else None), status, None
-
-    def _template(self, servers):
+    def _template(self, pg):
+        """The first starter template for one engine: pg-* keys for PostgreSQL, the rest for SQL Server. A template of the other engine
+        is never taken, since its rule would have no server in scope."""
         listing = self.source_payload("list_custom_alert_templates", None)
         if listing is None:
             return None, "unread"
         rows = [t for t in (listing.get("templates") or []) if isinstance(t, dict) and t.get("definition")] if isinstance(listing, dict) else []
-        pg = any(str(s.get("server_name", "")).endswith(":pg") or ":pg:" in str(s.get("server_name", "")) for s in servers)
-        pick = [t for t in rows if str(t.get("key", "")).startswith("pg-") == pg] or rows
+        pick = [t for t in rows if str(t.get("key", "")).startswith("pg-") == pg]
         return (pick[0], "ok") if pick else (None, "no_row")
 
-    def build_template_definition(self, server, servers, props):
-        t, status = self._template(servers)
+    def build_template_definition(self, server, servers, props, pg):
+        t, status = self._template(pg)
         if not t:
             return None, status, None
         return {"definition": self.definition_text(t["definition"])}, "ok", {"definition": "<template %s>" % t.get("key")}
 
-    def build_template_backtest(self, server, servers, props):
-        t, status = self._template(servers)
+    def build_template_backtest(self, server, servers, props, pg):
+        t, status = self._template(pg)
         if not t:
             return None, status, None
         args = {"definition": self.definition_text(t["definition"]), "hours": 24}
@@ -890,7 +923,7 @@ class Run:
             args["servers"] = server
         return args, "ok", {**args, "definition": "<template %s>" % t.get("key")}
 
-    def build_tag_rule_draft(self, server, servers, props):
+    def build_tag_rule_draft(self, server, servers, props, pg):
         values, status = self.seed_from(_db_rows({"pattern": "database_name"}), None, servers, props)
         if values is None:
             return None, status, None
@@ -907,7 +940,11 @@ class Run:
         if variant.get("from"):
             values, status = self.seed_from(variant["from"], server, servers, props)
         elif variant.get("build"):
-            values, status, shown = getattr(self, "build_" + variant["build"])(server, servers, props)
+            if variant.get("engine"):
+                pg = variant["engine"] == "postgresql"
+            else:
+                pg = any(s["is_pg"] for s in servers if s["server_name"] == server)
+            values, status, shown = getattr(self, "build_" + variant["build"])(server, servers, props, pg)
         if values is None:
             return None, status, None
         arguments = {**(variant.get("args") or {}), **values}
@@ -921,6 +958,8 @@ class Run:
         required = [a for a in (schema.get("required") or []) if a != "as_of"]
         skip_servers = set()  # a server this tool is not applicable to (an engine refusal) is asked no further variant
         for variant in SEEDS[name]:
+            if variant.get("engine") and not any(s["is_pg"] == (variant["engine"] == "postgresql") for s in servers):
+                continue  # the store holds no server of this variant's engine
             label = seed_label(variant)
             targets = list(servers) if variant.get("server") else [None]
             if variant.get("server") and not targets:
@@ -1053,7 +1092,8 @@ class Run:
             "tool": name, "server": server, "arguments": shown_arguments if shown_arguments is not None else arguments,
             "first_ms": first["ms"], "repeat_ms": repeat["ms"] if repeat else None,
             "outcome": outcome, "repeat_outcome": repeat["outcome"] if repeat else None,
-            "status": first["status"], "rows": first["rows"], "bytes": first["bytes"], "detail": first["detail"],
+            "status": first["status"], "rows": first["rows"], "bytes": first["bytes"],
+            "detail": stand_in_detail(first["detail"], arguments, shown_arguments) if shown_arguments is not None else first["detail"],
             "not_applicable": not_applicable,
         }
         if seed:
