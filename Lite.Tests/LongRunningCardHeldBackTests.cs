@@ -194,8 +194,8 @@ public sealed class LongRunningCardHeldBackTests
     {
         "blocking" => AlertContextBuilders.BuildBlockingContext(Server, new List<BlockedProcessAlertRow>
         {
-            BlockedRow("DbA", "dbo.A", "UPDATE A SET x = 1"),
-            BlockedRow("DbB", "dbo.B", "UPDATE B SET x = 1")
+            BlockedRow(55, "DbA", "dbo.A", "UPDATE A SET x = 1"),
+            BlockedRow(56, "DbB", "dbo.B", "UPDATE B SET x = 1")
         }, Array.Empty<string>())!,
         "file growth" => AlertContextBuilders.BuildFileGrowthContext(Server, new List<DatabaseFileGrowthInfo>
         {
@@ -220,12 +220,12 @@ public sealed class LongRunningCardHeldBackTests
         _ => throw new ArgumentOutOfRangeException(nameof(card))
     };
 
-    private static BlockedProcessAlertRow BlockedRow(string database, string contentiousObject, string blockedSql) => new()
+    private static BlockedProcessAlertRow BlockedRow(int blockedSpid, string database, string contentiousObject, string blockedSql) => new()
     {
         EventTime = new DateTime(2026, 7, 1, 11, 55, 0),
         DatabaseName = database,
-        BlockedSpid = 55,
-        BlockingSpid = 155,
+        BlockedSpid = blockedSpid,
+        BlockingSpid = blockedSpid + 100,
         WaitTimeMs = 20000,
         LockMode = "X",
         BlockedSqlText = blockedSql,
