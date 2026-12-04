@@ -45,11 +45,9 @@ internal static class QueryStoreTopModuleParts
             throw new InvalidOperationException("The statement opens with the parts CTE but has no top_keys CTE after it to filter by module.");
         }
 
-        return "WITH parts AS MATERIALIZED (\n"
-            + "            SELECT * FROM (\n"
-            + sql[PartsHead.Length..partsEnd]
-            + "\n            ) AS u\n"
-            + "            WHERE ($7::text IS NULL OR u.module_name = $7)\n        "
-            + sql[partsEnd..];
+        /* The close goes in first, at the end of the arms, then the head is replaced (it sits at 0, so the close's index is not moved by it). */
+        return sql
+            .Insert(partsEnd, ") AS u\n            WHERE ($7::text IS NULL OR u.module_name = $7)\n        ")
+            .Replace(PartsHead, "WITH parts AS MATERIALIZED (\n            SELECT * FROM (", StringComparison.Ordinal);
     }
 }
