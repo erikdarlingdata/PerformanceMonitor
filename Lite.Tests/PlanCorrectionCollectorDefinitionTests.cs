@@ -243,8 +243,6 @@ public sealed class PlanCorrectionCollectorDefinitionTests
         Assert.Contains("INTO #pm_plan_correction_plans", text, StringComparison.Ordinal);
         Assert.Contains("INTO #pm_plan_correction_queries", text, StringComparison.Ordinal);
         Assert.Contains("INTO #pm_plan_correction_query_text", text, StringComparison.Ordinal);
-        Assert.Contains("AND   PerformanceMonitorLite.last_good_plan_id = qsp.plan_id", text, StringComparison.Ordinal);
-        Assert.Contains("WHERE PerformanceMonitorLite.query_text_id = qsqt.query_text_id", text, StringComparison.Ordinal);
 
         /* Every temp is dropped explicitly, so nothing leaks across the sp_executesql scope. */
         foreach (var temp in new[]
@@ -253,6 +251,10 @@ public sealed class PlanCorrectionCollectorDefinitionTests
             "#pm_plan_correction_plans",
             "#pm_plan_correction_queries",
             "#pm_plan_correction_query_text",
+            /* #10413: the key temps the staging reads seek on. */
+            "#pm_plan_correction_plan_keys",
+            "#pm_plan_correction_query_keys",
+            "#pm_plan_correction_text_keys",
         })
         {
             Assert.Contains($"DROP TABLE IF EXISTS {temp};", text, StringComparison.Ordinal);
