@@ -357,8 +357,9 @@ try {
         try {
             if ($pingProc) { Assert-That (Test-RigPgsqlInUse -Folder $keepRunning) 'Test-RigPgsqlInUse sees the process running from the copy' }
             else { Remove-Item -LiteralPath $keepRunning -Recurse -Force }
-            # The sweep below has no registry line for these two (a line would sweep the folder through the registry path).
-            Remove-Item -LiteralPath $keepRegistered -Recurse -Force
+            # The sweep below has no registry line for the registered shell (a line would sweep the folder through the
+            # registry path), and the folder with a data subfolder is an orphan cluster there, not a shell.
+            Remove-Item -LiteralPath $keepRegistered, $keepData -Recurse -Force
             Set-TestRegistry @($nulLine)
             $out = & $pwshPath -NoProfile -File (Join-Path $ScriptsDir 'rig-sweep.ps1') 2>&1 | Out-String
             $code = $LASTEXITCODE
@@ -366,7 +367,7 @@ try {
             Assert-That (-not (Test-Path -LiteralPath $shellPgsql)) 'the pgsql plus pg.log shell is deleted'
             Assert-That (-not (Test-Path -LiteralPath $shellStamp)) 'the stamp plus pg.log shell is deleted'
             Assert-That (-not (Test-Path -LiteralPath $shellDeep)) 'the shell two levels down is deleted'
-            foreach ($k in @($keepNotes, $keepNoAnchor, $keepYoung, $keepPgsqlNotes, $keepSubfolder, $keepData, $keepJunction)) {
+            foreach ($k in @($keepNotes, $keepNoAnchor, $keepYoung, $keepPgsqlNotes, $keepSubfolder, $keepJunction)) {
                 Assert-That (Test-Path -LiteralPath $k) "the folder $(Split-Path -Leaf $k) is kept"
             }
             Assert-That (Test-Path -LiteralPath (Join-Path $junctionTarget 'precious.txt')) 'the junction target is untouched'
