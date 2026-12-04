@@ -695,7 +695,8 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
             for cls, extra in add.items():
                 entries[cls]["files"] = sorted(set(entries[cls]["files"]) | extra)
             facts["plumbing"] = {"files": len(plumbing), "dropped_edges": sum(len(g) for g in drop.values()),
-                                 "classes_losing": len(drop), "bootstrap": sorted(add)}
+                                 "classes_losing": len(drop), "bootstrap": sorted(add),
+                                 "bootstrap_missing": [c for c in BOOTSTRAP_CLASSES if c not in in_play]}
         else:
             # A class of a big xunit collection depends on what the collection's fixture ran (see COLLECTION_SHARE).
             shared = shared_fixture_files({c: set(e["files"]) for c, e in entries.items()}, collections_by_class, all_own)
@@ -737,6 +738,11 @@ def summary_text(test_map: dict, facts: dict, gz_bytes: int, raw_bytes: int) -> 
               "- size: %d bytes gzip, %d bytes raw" % (gz_bytes, raw_bytes),
               "- classes whose every test skipped: %d" % len(facts["skipped_all"]),
               "- holes (no files and no pattern): %d" % len(facts["holes"])]
+    plumbing = facts.get("plumbing")
+    if plumbing:  # a renamed bootstrap class stops protecting the setup files, so the summary names it (#10401)
+        lines.append("- live store plumbing: %d files, %d edges dropped from %d classes; bootstrap classes %s%s" % (
+            plumbing["files"], plumbing["dropped_edges"], plumbing["classes_losing"], ", ".join(BOOTSTRAP_CLASSES),
+            " (NOT IN THE MAP: %s)" % ", ".join(plumbing["bootstrap_missing"]) if plumbing["bootstrap_missing"] else ""))
     if facts["holes"]:
         lines += ["", "<details><summary>holes</summary>", ""]
         lines += ["- %s %s (%s)" % hole for hole in facts["holes"][:200]]
