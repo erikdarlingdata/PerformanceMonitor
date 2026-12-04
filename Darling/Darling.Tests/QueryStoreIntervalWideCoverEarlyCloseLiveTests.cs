@@ -93,6 +93,10 @@ FROM (SELECT d.day + g * interval '36 minutes' AS f, g
     {
         for (var pass = 1; pass <= 10; pass++)
         {
+            /* The step picks a leaf by its inserts since the last vacuum. PostgreSQL publishes a backend's insert counts up to a second
+               late, so counts from the seed can land after the step's VACUUM reset them and give a vacuumed leaf another pass. The flush
+               publishes them first, so the pass counts the tests assert are the step's own (#10111). */
+            await ExecAsync(connection, "SELECT pg_stat_force_next_flush()", ct);
             var step = await QueryStoreIntervalWideCoverIndex.EnsureAsync(connection, QueryStoreIntervalPartitions.Wide, clock, logger, ct);
             if (step.Outcome == QueryStoreIntervalPartitions.StepOutcome.NothingToDo)
             {
