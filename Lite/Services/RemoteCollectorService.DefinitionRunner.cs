@@ -226,8 +226,11 @@ public partial class RemoteCollectorService
 
            Gated on the SAME AppliesTo that decides whether database_states is collected at all: on Azure
            SQL DB there is no snapshot by design, so this would otherwise be a guaranteed no-op every cycle
-           and #2191's boundary would be emergent rather than stated. */
-        if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+           and #2191's boundary would be emergent rather than stated.
+
+           #10413: and from the plan_correction cycle, for its pcfp:<database> fingerprint keys, on the same terms. */
+        if ((string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+             || string.Equals(definition.Name, PlanCorrectionCollector.Instance.Name, StringComparison.Ordinal))
             && DatabaseStateCollector.Instance.AppliesTo(target))
         {
             await PruneOrphanedQueryStoreDatabaseStateIfDueAsync(serverId, cancellationToken);

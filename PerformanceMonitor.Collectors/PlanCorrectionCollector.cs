@@ -106,6 +106,11 @@ public sealed class PlanCorrectionCollector : CollectorDefinitionBase<PlanCorrec
         public DateTime? RevertActionStartTime { get; set; }
         public double? RevertActionDurationSeconds { get; set; }
         public string? ImplementationScript { get; set; }
+
+        /* #10413: when this database's recommendation set did not change since its last full ship, the run ships ONE row (the
+           enablement row, the recommendation columns null) and this is the collection_time of that full ship, so a reader
+           rebuilds the set from it. Null on a full ship and on the empty set's enablement-only row. */
+        public DateTime? CarriedFrom { get; set; }
     }
 
     /// <summary>
@@ -339,14 +344,82 @@ CREATE TABLE #pm_plan_correction_query_text
 );
 
 DECLARE
-    @pm_has_recs bit = 0;
+    @pm_has_recs bit = 0,
+    @pm_fingerprint nvarchar(64) = NULL,
+    @pm_unchanged bit = 0;
 
 SELECT TOP (1)
     @pm_has_recs = 1
 FROM #pm_plan_correction_recs AS PerformanceMonitorLite
 OPTION(RECOMPILE);
 
-IF @pm_has_recs = 1
+/*#10413: the fingerprint of what this run would ship: SHA2_256 over the staged recommendation set, ordered by a full
+  key, and the FORCE_LAST_GOOD_PLAN enablement columns. The set is serialized with FOR XML RAW rather than STRING_AGG,
+  which a database below compatibility level 130 cannot bind. Every staged column is in it on purpose: a column added to
+  the stage joins the fingerprint. A NULL column drops out of the RAW attributes, and the attribute names tell one NULL
+  column from another. An empty set serializes to the empty string, so the hash of an empty set is still a hash.
+
+  The host passes the fingerprint of the last full ship, or NULL when none exists, when its state is gone, or when the
+  full ship is 60 minutes old or more. NULL never equals the hash, so it ships in full. An empty set always ships in
+  full: its one enablement-only row is the whole answer and the carried reads have nothing to rebuild.*/
+SELECT
+    @pm_fingerprint =
+        CONVERT
+        (
+            nvarchar(64),
+            HASHBYTES
+            (
+                'SHA2_256',
+                ISNULL
+                (
+                    CONVERT
+                    (
+                        nvarchar(max),
+                        (
+                            SELECT
+                                r.*
+                            FROM #pm_plan_correction_recs AS r
+                            ORDER BY
+                                r.recommendation_name,
+                                r.recommendation_type,
+                                r.query_id,
+                                r.regressed_plan_id,
+                                r.last_good_plan_id
+                            FOR XML RAW('r'), TYPE
+                        )
+                    ),
+                    N''
+                ) +
+                ISNULL
+                (
+                    CONVERT
+                    (
+                        nvarchar(max),
+                        (
+                            SELECT
+                                force_last_good_plan_desired_state = o.desired_state_desc,
+                                force_last_good_plan_actual_state = o.actual_state_desc,
+                                force_last_good_plan_reason = o.reason_desc
+                            FROM sys.database_automatic_tuning_options AS o
+                            WHERE o.name = N'FORCE_LAST_GOOD_PLAN'
+                            FOR XML RAW('o'), TYPE
+                        )
+                    ),
+                    N''
+                )
+            ),
+            2
+        )
+OPTION(RECOMPILE);
+
+IF  @pm_has_recs = 1
+AND @pm_fingerprint = @pm_old_fingerprint
+BEGIN
+    SET @pm_unchanged = 1;
+END;
+
+IF  @pm_has_recs = 1
+AND @pm_unchanged = 0
 BEGIN
     CREATE TABLE #pm_plan_correction_plan_keys
     (
@@ -514,7 +587,11 @@ SELECT /* PerformanceMonitorLite */
     revert_action_initiated_time = r.revert_action_initiated_time,
     revert_action_start_time = r.revert_action_start_time,
     revert_action_duration_seconds = r.revert_action_duration_seconds,
-    implementation_script = r.implementation_script
+    implementation_script = r.implementation_script,
+    /*#10413: not payload columns. The host stages the fingerprint with this run's collection_time after a full ship, and an
+      unchanged run (the recommendation join below matches nothing) ships this one enablement row and leaves the state alone.*/
+    fingerprint = @pm_fingerprint,
+    unchanged = @pm_unchanged
 FROM
 (
     /*The one-row anchor. Every enablement lookup hangs off it as an OUTER APPLY, so this query
@@ -549,7 +626,7 @@ OUTER APPLY
     WHERE di.name = N'DROP_INDEX'
 ) AS drop_index
 LEFT JOIN #pm_plan_correction_recs AS r
-  ON 1 = 1 /*keeps the enablement row when the engine has no recommendations*/
+  ON @pm_unchanged = 0 /*keeps the enablement row when the engine has no recommendations (#10413: and when the set is unchanged, which ships only that row)*/
 LEFT JOIN #pm_plan_correction_queries AS qsq
   ON qsq.query_id = r.query_id
 LEFT JOIN #pm_plan_correction_query_text AS qsqt
@@ -609,6 +686,13 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
     public override string TargetTable => "plan_correction";
 
     /// <summary>
+    /// #10413: declares the fingerprint key so both hosts load this definition's state, which they do only for a definition
+    /// that declares a key, and then load every key under its name. The keys themselves are one per database
+    /// (<see cref="PlanCorrectionFingerprintState.KeyFor"/>), staged per item and pruned with the dropped database.
+    /// </summary>
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { PlanCorrectionFingerprintState.FingerprintKeyPrefix };
+
+    /// <summary>
     /// 2017+ on box. Azure SQL Database and Managed Instance both carry automatic plan correction
     /// (MI supports FORCE_LAST_GOOD_PLAN only — no automatic index management), so neither is
     /// version-gated. SqlMajorVersion 0 = version unknown = assume newest, the house convention; the
@@ -658,8 +742,21 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
                 "plan_correction enumerates databases off Azure SQL DB; BuildEnumerationQuery drives the cycle.");
         }
 
-        return new CollectorQuery(PayloadBodyText);
+        return new CollectorQuery(PayloadBodyText, FingerprintParameters(context, context.CurrentDatabaseName ?? ""));
     }
+
+    /// <summary>
+    /// #10413: the one parameter, the fingerprint of the last full ship for this database, or NULL for a full ship (no
+    /// state, or a full ship 60 minutes old or more). It binds as text because it is the hex the query returned last time.
+    /// </summary>
+    private static List<CollectorParameter> FingerprintParameters(CollectorContext context, string databaseName) =>
+        new()
+        {
+            new(
+                "@pm_old_fingerprint",
+                PlanCorrectionFingerprintState.OldFingerprint(context.State, databaseName, context.CollectionTime),
+                CollectorParameterType.NVarChar128),
+        };
 
     public override CollectorQuery? BuildEnumerationQuery(CollectorContext context)
     {
@@ -688,9 +785,11 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
         /* [dbname].sys.sp_executesql to run in database context — both objects are database-scoped. */
         var text = $@"
 EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
-    N'{PayloadBodyText.Replace("'", "''", StringComparison.Ordinal)}'";
+    N'{PayloadBodyText.Replace("'", "''", StringComparison.Ordinal)}',
+    N'@pm_old_fingerprint nvarchar(64)',
+    @pm_old_fingerprint;";
 
-        return new CollectorQuery(text);
+        return new CollectorQuery(text, FingerprintParameters(context, item));
     }
 
     public override async ValueTask ReadItemAsync(string item, DbDataReader reader, List<Row> rows, CollectorContext context, CancellationToken cancellationToken)
@@ -703,7 +802,7 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
 
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(ReadRow(reader, item, scrub));
+            rows.Add(ReadRow(reader, item, scrub, context));
         }
     }
 
@@ -719,14 +818,45 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
 
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(ReadRow(reader, databaseName, scrub));
+            rows.Add(ReadRow(reader, databaseName, scrub, context));
         }
 
         return rows;
     }
 
+    /// <summary>
+    /// #10413: the two columns after the payload ones, which are not payload columns. <see cref="FingerprintOrdinal"/> is the
+    /// fingerprint of the set this run saw and <see cref="UnchangedOrdinal"/> says the query skipped the set because it
+    /// equals the one last shipped in full.
+    /// </summary>
+    private const int FingerprintOrdinal = 38;
+    private const int UnchangedOrdinal = 39;
+
+    /// <summary>
+    /// #10413: reads the row, then settles the fingerprint state. An unchanged run points the row at the full ship it carries
+    /// (<see cref="Row.CarriedFrom"/>) and stages nothing, so the stored time stays the full ship's. A full ship stages the new
+    /// fingerprint with this run's collection_time in <see cref="CollectorContext.StagedItemState"/>, which the host saves only
+    /// after this database's rows are written.
+    /// </summary>
+    private static Row ReadRow(DbDataReader reader, string databaseName, SensitiveStatements.Session scrub, CollectorContext context)
+    {
+        var row = ReadPayloadRow(reader, databaseName, scrub);
+
+        if (!reader.IsDBNull(UnchangedOrdinal) && reader.GetBoolean(UnchangedOrdinal))
+        {
+            row.CarriedFrom = PlanCorrectionFingerprintState.FullShipTime(context.State, databaseName);
+        }
+        else if (NullableString(reader, FingerprintOrdinal) is { } fingerprint)
+        {
+            context.StagedItemState[PlanCorrectionFingerprintState.KeyFor(databaseName)] =
+                PlanCorrectionFingerprintState.Format(fingerprint, context.CollectionTime);
+        }
+
+        return row;
+    }
+
     /// <summary>Ordinals follow <see cref="PayloadBodyText"/>'s SELECT list, which follows PayloadColumns.</summary>
-    private static Row ReadRow(DbDataReader reader, string databaseName, SensitiveStatements.Session scrub) =>
+    private static Row ReadPayloadRow(DbDataReader reader, string databaseName, SensitiveStatements.Session scrub) =>
         new()
         {
             DbName = databaseName,

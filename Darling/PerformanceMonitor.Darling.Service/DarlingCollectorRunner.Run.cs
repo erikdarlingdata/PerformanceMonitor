@@ -543,9 +543,12 @@ public sealed partial class DarlingCollectorRunner
 
            #8865: also from the database_protection cycle, because its checkdb:<database> keys orphan the
            same way and a server with query_store collection off never runs the cycle above. Same per-server
-           hourly throttle, so a server running both collectors prunes once an hour, not twice. */
-        if ((string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
-             || string.Equals(definition.Name, DatabaseProtectionCollector.Instance.Name, StringComparison.Ordinal))
+           hourly throttle, so a server running both collectors prunes once an hour, not twice.
+
+           #10413: and from the plan_correction cycle, for its pcfp:<database> fingerprint keys, on the same terms. */
+        if ((string.Equals(definition.Name, DatabaseProtectionCollector.Instance.Name, StringComparison.Ordinal)
+             || string.Equals(definition.Name, PlanCorrectionCollector.Instance.Name, StringComparison.Ordinal)
+             || string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
             && DatabaseStateCollector.Instance.AppliesTo(server.Target))
         {
             await PruneOrphanedQueryStoreDatabaseStateIfDueAsync(server.ServerId, cancellationToken);

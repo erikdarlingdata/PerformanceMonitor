@@ -128,7 +128,7 @@ public sealed class AzureForeignStatePruneTests
         /* #2312 shrank this from five to three: the planwm:/textwm: watermark families retired with the
            watermarks themselves (the fetches are activity-driven against the store now), and V77 deleted
            their orphaned rows wholesale — a dropped-database prune has nothing left to own there. */
-        Assert.Equal(5, QueryStorePerDatabaseState.PrunableKeys.Count);
+        Assert.Equal(6, QueryStorePerDatabaseState.PrunableKeys.Count);
         Assert.Contains(QueryStorePerDatabaseState.PrunableKeys,
             k => k.Prefix == QueryStoreBackfillState.DoneKeyPrefix);
         Assert.Contains(QueryStorePerDatabaseState.PrunableKeys,
@@ -144,6 +144,11 @@ public sealed class AzureForeignStatePruneTests
             k => k.Prefix == DatabaseProtectionErrorLogState.CheckKeyPrefix
                 && k.Owner == "database_protection"
                 && k.Owner == DatabaseProtectionCollector.Instance.Name);
+        /* #10413: the plan correction fingerprint, keyed pcfp:<database>, owned by plan_correction. */
+        Assert.Contains(QueryStorePerDatabaseState.PrunableKeys,
+            k => k.Prefix == PlanCorrectionFingerprintState.FingerprintKeyPrefix
+                && k.Owner == "plan_correction"
+                && k.Owner == PlanCorrectionCollector.Instance.Name);
 
         /* Nothing may sit outside both lists — a server-scoped key added to PrunableKeys by reflex would be
            deleted every cycle. The one member is the drop record of the long-query session older versions shared

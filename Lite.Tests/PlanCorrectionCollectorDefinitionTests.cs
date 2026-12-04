@@ -28,13 +28,20 @@ public sealed class PlanCorrectionCollectorDefinitionTests
 {
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
 
-    private static CollectorContext Context(int sqlMajorVersion = 16, bool isAzureSqlDb = false, bool isAzureManagedInstance = false) =>
+    private static readonly DateTime s_collectionTime = new(2026, 8, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    private static CollectorContext Context(
+        int sqlMajorVersion = 16,
+        bool isAzureSqlDb = false,
+        bool isAzureManagedInstance = false,
+        IReadOnlyDictionary<string, string>? state = null) =>
         new()
         {
             ServerId = 42,
             ServerName = "test-server",
-            CollectionTime = new DateTime(2026, 8, 1, 12, 0, 0, DateTimeKind.Utc),
+            CollectionTime = s_collectionTime,
             Deltas = s_deltas,
+            State = state ?? new Dictionary<string, string>(),
             Target = new CollectorTargetInfo
             {
                 SqlMajorVersion = sqlMajorVersion,
@@ -276,7 +283,8 @@ public sealed class PlanCorrectionCollectorDefinitionTests
     /// </summary>
     private static object[] Row(params (int Ordinal, object Value)[] overrides)
     {
-        var values = new object[38];
+        /* 38 payload ordinals, then #10413's two: the fingerprint and the unchanged flag. */
+        var values = new object[40];
         Array.Fill(values, DBNull.Value);
         values[0] = "ON";
         values[1] = "ON";
@@ -395,6 +403,187 @@ public sealed class PlanCorrectionCollectorDefinitionTests
         Assert.Equal(validSince, row.ExecuteActionInitiatedTime);
         Assert.Null(row.RevertActionInitiatedBy);
         Assert.Equal("exec sp_query_store_force_plan @query_id = 1, @plan_id = 1", row.ImplementationScript);
+    }
+
+    /// <summary>The state a full ship leaves for <paramref name="database"/>: the fingerprint and the time it shipped.</summary>
+    private static Dictionary<string, string> Stored(string database, string fingerprint, DateTime fullShipTime) =>
+        new() { [PlanCorrectionFingerprintState.KeyFor(database)] = PlanCorrectionFingerprintState.Format(fingerprint, fullShipTime) };
+
+    /// <summary>#10413: the query's one parameter, in both branches (the enumerated database and Azure's connection).</summary>
+    private static (object? PerItem, object? Azure) BoundFingerprint(string database, IReadOnlyDictionary<string, string>? state)
+    {
+        var perItem = PlanCorrectionCollector.Instance.BuildPerItemQuery(database, Context(state: state));
+
+        var azureContext = Context(isAzureSqlDb: true, state: state);
+        azureContext.CurrentDatabaseName = database;
+        var azure = PlanCorrectionCollector.Instance.BuildQuery(azureContext);
+
+        return (
+            Assert.Single(perItem.Parameters, p => p.Name == "@pm_old_fingerprint").Value,
+            Assert.Single(azure.Parameters, p => p.Name == "@pm_old_fingerprint").Value);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(5, true)]
+    [InlineData(59, true)]
+    [InlineData(60, false)]
+    [InlineData(61, false)]
+    [InlineData(600, false)]
+    public void Query_BindsTheStoredFingerprint_UntilTheFullShipIsAnHourOld(int minutesSinceFullShip, bool carries)
+    {
+        /* #10413: a full ship is forced once the stored time is 60 minutes old, so the carried columns are never more than an
+           hour stale and a full ship stays near the heartbeats the retention and window reads depend on. Both branches. */
+        var state = Stored("db1", "ABC123", s_collectionTime.AddMinutes(-minutesSinceFullShip));
+
+        var (perItem, azure) = BoundFingerprint("db1", state);
+
+        Assert.Equal(carries ? "ABC123" : null, perItem);
+        Assert.Equal(carries ? "ABC123" : null, azure);
+    }
+
+    [Fact]
+    public void Query_BindsNull_WhenThereIsNoStateForTheDatabase()
+    {
+        /* No state is what a first run, a restarted host and a broken store all look like, and each must ship in full. A
+           sibling database's state is not this database's. */
+        Assert.Equal((null, null), BoundFingerprint("db1", null));
+        Assert.Equal((null, null), BoundFingerprint("db1", Stored("db2", "ABC123", s_collectionTime.AddMinutes(-5))));
+        Assert.Equal((null, null), BoundFingerprint("db1", new Dictionary<string, string>
+        {
+            [PlanCorrectionFingerprintState.KeyFor("db1")] = "not a fingerprint",
+        }));
+    }
+
+    [Fact]
+    public void Query_BindsNull_WhenTheStoredFullShipIsInTheFuture()
+    {
+        /* A clock set back would otherwise keep carrying past the hour. */
+        var state = Stored("db1", "ABC123", s_collectionTime.AddMinutes(10));
+
+        Assert.Equal((null, null), BoundFingerprint("db1", state));
+    }
+
+    [Fact]
+    public async Task ReadItemAsync_Unchanged_ShipsOneEnablementRow_CarriedFromTheFullShip_AndLeavesTheStateAlone()
+    {
+        /* #10413: the query returns the unchanged flag with the one enablement row. The row points at the full ship it carries
+           and nothing is staged, so the stored time stays the full ship's and the hour bound still counts from it. */
+        var fullShip = s_collectionTime.AddMinutes(-25);
+        var context = Context(state: Stored("db1", "ABC123", fullShip));
+        var rows = new List<PlanCorrectionCollector.Row>();
+
+        using (var reader = new FakeCollectorDataReader(Row((1, "OFF"), (2, "QUERY_STORE_OFF"), (38, "ABC123"), (39, true))))
+        {
+            await PlanCorrectionCollector.Instance.ReadItemAsync("db1", reader, rows, context, CancellationToken.None);
+        }
+
+        var row = Assert.Single(rows);
+        Assert.Equal("db1", row.DbName);
+        Assert.Null(row.RecommendationName);
+        Assert.Equal("OFF", row.ActualState);
+        Assert.Equal("QUERY_STORE_OFF", row.StateReason);
+        Assert.Equal(DateTime.SpecifyKind(fullShip, DateTimeKind.Unspecified), row.CarriedFrom);
+        Assert.Empty(context.StagedItemState);
+        Assert.Empty(context.PendingState);
+    }
+
+    [Fact]
+    public async Task ReadItemAsync_FullShip_StagesTheNewFingerprint_WithThisRunsCollectionTime()
+    {
+        /* #10413: a changed set and a forced full ship both come back unchanged = 0 (a forced one binds NULL, which never equals
+           the hash). The new fingerprint is staged per item with this run's collection_time, so the host saves it only after
+           the database's rows are written, and no row claims to be carried. */
+        var context = Context(state: Stored("db1", "OLD", s_collectionTime.AddMinutes(-90)));
+        var rows = new List<PlanCorrectionCollector.Row>();
+
+        using (var reader = new FakeCollectorDataReader(
+                   Row((5, "PR_1"), (7, "Verifying"), (38, "NEW1"), (39, false)),
+                   Row((5, "PR_2"), (7, "Active"), (38, "NEW1"), (39, false))))
+        {
+            await PlanCorrectionCollector.Instance.ReadItemAsync("db1", reader, rows, context, CancellationToken.None);
+        }
+
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Null(row.CarriedFrom));
+
+        var staged = Assert.Single(context.StagedItemState);
+        Assert.Equal(PlanCorrectionFingerprintState.KeyFor("db1"), staged.Key);
+        Assert.Equal(PlanCorrectionFingerprintState.Format("NEW1", s_collectionTime), staged.Value);
+        Assert.True(PlanCorrectionFingerprintState.TryParse(staged.Value, out var fingerprint, out var shipped));
+        Assert.Equal("NEW1", fingerprint);
+        Assert.Equal(DateTime.SpecifyKind(s_collectionTime, DateTimeKind.Unspecified), shipped);
+        Assert.Empty(context.PendingState);
+    }
+
+    [Fact]
+    public async Task ReadItemAsync_EmptySet_ShipsTodaysEnablementOnlyRow_NotCarried_AndRefreshesTheState()
+    {
+        /* #10413: an empty set is never skipped, so its row is the enablement-only row of today with no carry, whatever the
+           stored fingerprint was. It stages its fingerprint like any full ship, so a set that appears afterwards differs. */
+        var context = Context(state: Stored("db1", "EMPTYHASH", s_collectionTime.AddMinutes(-10)));
+        var rows = new List<PlanCorrectionCollector.Row>();
+
+        using (var reader = new FakeCollectorDataReader(Row((38, "EMPTYHASH"), (39, false))))
+        {
+            await PlanCorrectionCollector.Instance.ReadItemAsync("db1", reader, rows, context, CancellationToken.None);
+        }
+
+        var row = Assert.Single(rows);
+        Assert.Null(row.RecommendationName);
+        Assert.Null(row.CarriedFrom);
+        Assert.Equal(
+            PlanCorrectionFingerprintState.Format("EMPTYHASH", s_collectionTime),
+            Assert.Single(context.StagedItemState).Value);
+    }
+
+    [Fact]
+    public async Task ReadAsync_Azure_StagesAndCarriesUnderTheConnectionsDatabase()
+    {
+        var fullShip = s_collectionTime.AddMinutes(-20);
+
+        var changed = Context(isAzureSqlDb: true);
+        changed.CurrentDatabaseName = "azure-db";
+        using (var reader = new FakeCollectorDataReader(Row((5, "PR_1"), (38, "NEW1"), (39, false))))
+        {
+            await PlanCorrectionCollector.Instance.ReadAsync(reader, changed, CancellationToken.None);
+        }
+
+        Assert.Equal(
+            PlanCorrectionFingerprintState.Format("NEW1", s_collectionTime),
+            changed.StagedItemState[PlanCorrectionFingerprintState.KeyFor("azure-db")]);
+
+        var unchanged = Context(isAzureSqlDb: true, state: Stored("azure-db", "NEW1", fullShip));
+        unchanged.CurrentDatabaseName = "azure-db";
+        using var unchangedReader = new FakeCollectorDataReader(Row((38, "NEW1"), (39, true)));
+        var rows = await PlanCorrectionCollector.Instance.ReadAsync(unchangedReader, unchanged, CancellationToken.None);
+
+        Assert.Equal(DateTime.SpecifyKind(fullShip, DateTimeKind.Unspecified), Assert.Single(rows).CarriedFrom);
+        Assert.Empty(unchanged.StagedItemState);
+    }
+
+    [Fact]
+    public async Task ReadItemAsync_ReadableSecondary_StagesNothing()
+    {
+        /* The readable-secondary early RETURN gives the reader no row, so there is nothing to carry and nothing to stage. */
+        var context = Context(state: Stored("db1", "ABC123", s_collectionTime.AddMinutes(-5)));
+        var rows = new List<PlanCorrectionCollector.Row>();
+
+        using (var reader = new FakeCollectorDataReader())
+        {
+            await PlanCorrectionCollector.Instance.ReadItemAsync("db1", reader, rows, context, CancellationToken.None);
+        }
+
+        Assert.Empty(rows);
+        Assert.Empty(context.StagedItemState);
+    }
+
+    [Fact]
+    public void TheDefinitionDeclaresTheFingerprintKey_SoBothHostsLoadItsState()
+    {
+        /* The hosts load state only for a definition that declares a key. Without one the state is always empty and every run
+           ships in full. */
+        Assert.NotEmpty(PlanCorrectionCollector.Instance.StateKeys);
     }
 
     [Fact]

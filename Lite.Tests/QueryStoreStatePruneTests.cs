@@ -240,6 +240,32 @@ public sealed class QueryStoreStatePruneTests : IClassFixture<SharedDuckDbFixtur
             QueryStoreOpenIntervalState.WatermarkKeyPrefix + "Dropped"));
     }
 
+    [Fact]
+    public async Task Prune_RetiresAPlanCorrectionFingerprint_OfADroppedDatabase_AndKeepsTheRest()
+    {
+        /* #10413: plan_correction keeps one pcfp:<database> key per database. A dropped database's key would orphan for the life of
+           the store otherwise, and a recreated database of the same name would compare against a stranger's fingerprint. */
+        await SeedSnapshotAsync(Newest, "Live", "App");
+
+        var owner = PlanCorrectionCollector.Instance.Name;
+        var fingerprint = PlanCorrectionFingerprintState.Format("ABC123", Newest);
+        await SeedStateAsync(ServerId, owner, PlanCorrectionFingerprintState.KeyFor("Live"), fingerprint);
+        await SeedStateAsync(ServerId, owner, PlanCorrectionFingerprintState.KeyFor("Dropped"), fingerprint);
+
+        /* The name-shape trap again: an anti-join by prefix would spare "AppArchive" because "pcfp:App" is a prefix of it. */
+        await SeedStateAsync(ServerId, owner, PlanCorrectionFingerprintState.KeyFor("AppArchive"), fingerprint);
+
+        /* Another server whose database really was dropped here. */
+        await SeedStateAsync(NeighborServerId, owner, PlanCorrectionFingerprintState.KeyFor("Dropped"), fingerprint);
+
+        await _pruner.PruneAsync(ServerId);
+
+        Assert.Null(await ValueAsync(ServerId, owner, PlanCorrectionFingerprintState.KeyFor("Dropped")));
+        Assert.Null(await ValueAsync(ServerId, owner, PlanCorrectionFingerprintState.KeyFor("AppArchive")));
+        Assert.Equal(fingerprint, await ValueAsync(ServerId, owner, PlanCorrectionFingerprintState.KeyFor("Live")));
+        Assert.Equal(fingerprint, await ValueAsync(NeighborServerId, owner, PlanCorrectionFingerprintState.KeyFor("Dropped")));
+    }
+
     /* ---------------- helpers ---------------- */
 
     private async Task<DuckDBConnection> SeedConnectionAsync()

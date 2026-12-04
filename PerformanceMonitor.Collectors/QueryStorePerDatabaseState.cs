@@ -55,6 +55,9 @@ public static class QueryStorePerDatabaseState
            definition's name, read off it rather than retyped, because a prefix pruned under the wrong
            collector name silently deletes nothing. */
         (DatabaseProtectionCollector.Instance.Name, DatabaseProtectionErrorLogState.CheckKeyPrefix),
+        /* #10413: the fingerprint of the plan correction set last shipped in full, keyed pcfp:<database>. The
+           owner is the definition's name, read off it rather than retyped, for the same reason. */
+        (PlanCorrectionCollector.Instance.Name, PlanCorrectionFingerprintState.FingerprintKeyPrefix),
     };
 
     /// <summary>
