@@ -109,6 +109,8 @@ public static class AlertFamily
         ["Deadlocks Detected"] = Performance,
         ["Poison Wait"] = Performance,
         ["Runnable Queue"] = Performance,
+        /* #10153: many requests stuck on one wait is a live performance problem for the on-call. */
+        ["Wait Pile-up"] = Performance,
         [ClientTimeoutsMetric] = Performance,
         ["Long-Running Query"] = Performance,
         ["tempdb Space"] = Performance,

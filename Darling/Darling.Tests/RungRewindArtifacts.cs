@@ -1097,6 +1097,8 @@ END $$;"),
         new(334, "hasOverviewBaselineEntries", "DROP TABLE IF EXISTS collect.overview_baseline_entries;"),
         // V335 (#10442): the procedure plan locator and its state table. The state table is the probe's newest sentinel. The rewind drops both, so a re-run of V335 creates them again, empty, with a NULL mark.
         new(335, "hasProcedurePlanLocator", "DROP TABLE IF EXISTS collect.procedure_plan_locator_state; DROP TABLE IF EXISTS collect.procedure_plan_locator;"),
+        // V336 (#10153): the Wait Pile-up settings on the alert settings. The switch column is the probe's newest sentinel. The rewind drops the four columns, so a re-run of V336 adds them again, off, at 10 / 20 / 5.
+        new(336, "hasWaitPileupAlertSettings", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS wait_pileup_enabled, DROP COLUMN IF EXISTS wait_pileup_warning_requests, DROP COLUMN IF EXISTS wait_pileup_critical_requests, DROP COLUMN IF EXISTS wait_pileup_window_minutes;"),
     ];
 
     /// <summary>

@@ -160,6 +160,15 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     /* #8890: off by default, switched on in the store (V328 column) or in darling.json, which seeds a fresh store. */
     public bool SevereErrorEnabled => _config.Alerts.SevereErrorEnabled;
 
+    /* #10153: off by default, switched on in the store (V336 columns) or in darling.json, which seeds a fresh store. The bars are read as the
+       engine uses them (Warning at least 1, Critical never below Warning) and the window clamped to its bounds. */
+    public bool WaitPileupEnabled => _config.Alerts.WaitPileupEnabled;
+    public int WaitPileupWarningRequests =>
+        WaitPileupEvaluator.ClampBars(_config.Alerts.WaitPileupWarningRequests, _config.Alerts.WaitPileupCriticalRequests).Warning;
+    public int WaitPileupCriticalRequests =>
+        WaitPileupEvaluator.ClampBars(_config.Alerts.WaitPileupWarningRequests, _config.Alerts.WaitPileupCriticalRequests).Critical;
+    public int WaitPileupWindowMinutes => WaitPileupEvaluator.ClampWindow(_config.Alerts.WaitPileupWindowMinutes);
+
     public int CpuThresholdPercent => _config.Alerts.CpuThresholdPercent;
 
     /// <summary>#3528: floored at the same named constant as its PostgreSQL twin below, for the identical

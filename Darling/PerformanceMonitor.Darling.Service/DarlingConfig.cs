@@ -1151,6 +1151,24 @@ public sealed class AlertsConfig
     [JsonPropertyName("severeErrorEnabled")]
     public bool SevereErrorEnabled { get; set; }
 
+    /// <summary>The Wait Pile-up alert (#10153): off by default. Stored in <c>config_alert_settings.wait_pileup_enabled</c> (V336).</summary>
+    [JsonPropertyName("waitPileupEnabled")]
+    public bool WaitPileupEnabled { get; set; }
+
+    /// <summary>Wait Pile-up Warning bar (#10153): active requests on one wait type in every collection of the window. Shipped 10. Read through
+    /// <see cref="WaitPileupEvaluator.ClampBars"/>. Store column <c>wait_pileup_warning_requests</c> (V336).</summary>
+    [JsonPropertyName("waitPileupWarningRequests")]
+    public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
+
+    /// <summary>Wait Pile-up Critical bar (#10153). Shipped 20. Never read below the Warning bar. Store column <c>wait_pileup_critical_requests</c> (V336).</summary>
+    [JsonPropertyName("waitPileupCriticalRequests")]
+    public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
+
+    /// <summary>Wait Pile-up window (#10153): how many minutes of collections the pile-up has to last. Shipped 5, read through
+    /// <see cref="WaitPileupEvaluator.ClampWindow"/>. Store column <c>wait_pileup_window_minutes</c> (V336).</summary>
+    [JsonPropertyName("waitPileupWindowMinutes")]
+    public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
+
     [JsonPropertyName("lowDiskEnabled")]
     public bool LowDiskEnabled { get; set; } = true;
 

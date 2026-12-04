@@ -65,6 +65,11 @@ public sealed class AlertEngineTests
         public bool MemoryDumpsEnabled { get; set; } = true;
         /* #8890: off, the shipped default; the severe error tests switch it on. */
         public bool SevereErrorEnabled { get; set; }
+        /* #10153: off, the shipped default; the wait pile-up tests switch it on. Bars and window at their shipped defaults. */
+        public bool WaitPileupEnabled { get; set; }
+        public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
+        public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
+        public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
         public int CpuThresholdPercent { get; set; } = 80;
         public int BlockingCountThreshold { get; set; } = 1;
         /* #1839: 0 = off, the shipped default — a test must opt in for the wait gate to run at all. */
@@ -349,6 +354,42 @@ public sealed class AlertEngineTests
             }
 
             return Task.FromResult(SevereErrors.Where(e => e.CollectedAtUtc >= collectedSinceUtc).ToList());
+        }
+
+        /// <summary>#10153: the Wait Pile-up window and card rows the fake store holds; the engine's reads leave what they asked for here.</summary>
+        public WaitPileupWindow WaitPileup { get; set; } = WaitPileupWindow.Empty;
+        public List<WaitPileupRequest> WaitPileupRequests { get; set; } = new();
+        public int WaitPileupReads { get; private set; }
+        public int? LastWaitPileupLookbackMinutes { get; private set; }
+        public DateTime? LastWaitPileupRequestsCollection { get; private set; }
+        public IReadOnlyList<string>? LastWaitPileupRequestsWaitTypes { get; private set; }
+        public bool ThrowOnWaitPileup { get; set; }
+        public bool ThrowOnWaitPileupRequests { get; set; }
+
+        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default)
+        {
+            WaitPileupReads++;
+            LastWaitPileupLookbackMinutes = lookbackMinutes;
+            if (ThrowOnWaitPileup)
+            {
+                throw new InvalidOperationException("store down");
+            }
+
+            return Task.FromResult(WaitPileup);
+        }
+
+        public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows, CancellationToken cancellationToken = default)
+        {
+            LastWaitPileupRequestsCollection = collectionTimeUtc;
+            LastWaitPileupRequestsWaitTypes = waitTypes;
+            if (ThrowOnWaitPileupRequests)
+            {
+                throw new InvalidOperationException("store down");
+            }
+
+            return Task.FromResult<IReadOnlyList<WaitPileupRequest>>(
+                WaitPileupRequests.Where(r => waitTypes.Contains(r.WaitType)).Take(maxRows).ToList());
         }
 
         public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(string serverKey, CancellationToken cancellationToken = default)
@@ -5791,6 +5832,11 @@ public sealed class AlertEngineTests
             Task.FromResult(new InstanceEventInfo(null, null));
         public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<SevereErrorEventInfo>());
+        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default) =>
+            Task.FromResult(WaitPileupWindow.Empty);
+        public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");
         public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
