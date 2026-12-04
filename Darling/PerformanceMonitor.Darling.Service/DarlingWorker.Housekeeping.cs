@@ -930,6 +930,7 @@ public sealed partial class DarlingWorker
                future caller of EnsureRetentionPoliciesAsync cannot accidentally skip the trigger by forgetting
                to wire a return value through. */
             await TriggerRawPurgeAsync(connection, budget.Token);
+            await ReopenPassConnectionAsync(connection, "the raw purge trigger", _logger, budget.Token);
 
             /* #4299/#4391: the relaunch — when the epoch does not match the CURRENT postmaster start on
                ANY raw job and no repair this process launched is still running, start a new one. Checked

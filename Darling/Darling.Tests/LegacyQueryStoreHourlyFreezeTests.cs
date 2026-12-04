@@ -2015,6 +2015,81 @@ LIMIT 1", connection);
             Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
         });
 
+    /// <summary>
+    /// #10429: a pass step that left the store connection closed (a bare class 53 ERROR, which Npgsql answers by closing the
+    /// connection) is followed by <see cref="DarlingWorker.ReopenPassConnectionAsync"/>. The connection comes out Open and answers a
+    /// query, and exactly one warning is logged, which names the step that broke it.
+    /// </summary>
+    [Fact]
+    public async Task ReopenPassConnection_OnAConnectionAClass53ErrorClosed_ReopensItAndLogsOneWarningNamingTheStep()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10429 reopen test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var bare = await Assert.ThrowsAsync<PostgresException>(
+                () => ExecAsync(connection, "DO $$ BEGIN RAISE EXCEPTION 'test' USING ERRCODE = '53400'; END $$", ct));
+            Assert.Equal("53400", bare.SqlState);
+            Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
+
+            var logger = new CapturingTestLogger();
+            await DarlingWorker.ReopenPassConnectionAsync(connection, "the raw purge trigger", logger, ct);
+
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.Equal(1, await ScalarLongAsync(connection, "SELECT 1", ct));
+            Assert.True(logger.CountAtLevel(LogLevel.Warning) == 1 && logger.Lines.Count == 1, logger.Joined);
+            Assert.Contains("the raw purge trigger", logger.Joined, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #10429: a step that left the store connection Open is followed by nothing. The helper logs nothing and the connection is
+    /// the same open session it was (the backend process id is unchanged), so a pass that broke nothing pays no reopen.
+    /// </summary>
+    [Fact]
+    public async Task ReopenPassConnection_OnAnOpenConnection_LogsNothingAndKeepsTheSameSession()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10429 reopen test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var pidBefore = await ScalarLongAsync(connection, "SELECT pg_backend_pid()", ct);
+
+            var logger = new CapturingTestLogger();
+            await DarlingWorker.ReopenPassConnectionAsync(connection, "the raw purge trigger", logger, ct);
+
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.Equal(pidBefore, await ScalarLongAsync(connection, "SELECT pg_backend_pid()", ct));
+            Assert.Empty(logger.Lines);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection);

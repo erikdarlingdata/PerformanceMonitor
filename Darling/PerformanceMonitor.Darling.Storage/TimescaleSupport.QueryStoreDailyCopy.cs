@@ -852,8 +852,9 @@ LIMIT 1";
                 /* #10429: the DELETE and the INSERT below touch compressed chunks of the materialization, and TimescaleDB stops a DML
                    transaction at 100000 decompressed tuples (53400, which Npgsql answers by closing the connection). A store whose
                    corrected daily holds compressed chunks past that limit was refused on every pass, so the copy never finished and
-                   the legacy hourly never froze. Lifted for this transaction only (the setting reverts at COMMIT or ROLLBACK), as the
-                   slice repair and the retention purge's fallback DELETE lift it: the batch is bounded by BatchDays and by the copy's
+                   the legacy hourly never froze. Lifted for this transaction only (the setting reverts at COMMIT or ROLLBACK), the way the
+                   slice repair lifts it per transaction (the retention purge's fallback DELETE lifts it for its own dedicated connection
+                   instead): the batch is bounded by BatchDays and by the copy's
                    budget, which halves the batch when it runs out. Guarded: the setting arrived in TimescaleDB 2.14, and set_config
                    on a store without it would raise 42704 on every batch. */
                 using (var lift = new NpgsqlCommand(LiftDecompressionLimitForTransactionSql, connection, tx) { CommandTimeout = SetupTimeoutSeconds })
