@@ -1932,6 +1932,194 @@ LIMIT 1", connection);
         }
     }
 
+    /// <summary>
+    /// #10429: the copy's batch writes into compressed chunks of the corrected daily's materialization, and TimescaleDB stops a DML
+    /// transaction at <c>timescaledb.max_tuples_decompressed_per_dml_transaction</c> decompressed tuples (53400, 100000 by default). The
+    /// materialization's days below F are compressed here and the session's limit is 1, so the batch that rewrites them decompresses
+    /// past it. The copy lifts the limit for its own batch transaction: it finishes, writes the legacy daily's days, freezes nothing
+    /// early and leaves the connection open. Before the fix the batch was refused with 53400, Npgsql closed the connection, and the
+    /// pass retried the same refusal on every pass.
+    /// </summary>
+    [Fact]
+    public Task TheCopy_OnCompressedChunksPastTheDecompressionLimit_Completes()
+        => RunLiveAsync("compressed chunks past the decompression limit", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var legacyDays = await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct);
+
+            /* One batch (days -17 to 12) lands in the materialization, then its chunks are compressed. */
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1));
+            var materialization = await MaterializationAsync(connection, CorrectedDaily, ct);
+            await ExecAsync(connection, TimescaleSupport.EnableAggregateCompressionSql(CorrectedDaily), ct);
+            var compressed = await ScalarLongAsync(
+                connection, $"SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('{materialization}'::regclass) AS c", ct);
+            Assert.True(compressed > 0, "the materialization has no chunk to compress");
+
+            /* The marker's low edge goes back to F, so the next batch deletes and rewrites those compressed days. */
+            var marker = (await MarkerAsync(connection, ct))!;
+            await WriteMarkerAsync(connection, marker with { Low = marker.Floor }, ct);
+            await ExecAsync(connection, "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 1", ct);
+
+            var logger = new CapturingTestLogger();
+            var outcome = await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, logger, Reached, ct);
+            Assert.True(outcome == QueryStoreDailyCopyOutcome.Done, $"the copy ended {outcome}, the connection is {connection.State}: {logger.Joined}");
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.Equal(legacyDays, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct));
+
+            /* The lift is the transaction's own: the session's limit is still the one set above. */
+            Assert.Equal("1", await ScalarStringAsync(connection, "SELECT current_setting('timescaledb.max_tuples_decompressed_per_dml_transaction')", ct));
+        });
+
+    /// <summary>
+    /// #10429: an ERROR in SQLSTATE class 53 (the copy's 53400) makes Npgsql close the connection, and the retention pass runs the copy,
+    /// the freeze read, the seam repair and the coverage sweep on one connection. A copy refused that way (a trigger on the
+    /// materialization raises 53400 in the batch's INSERT) records its refusal on a reopened connection, so the failure count rises, and
+    /// the steps after it in the same pass read, repair and sweep with no "Connection is not open". A step that closes the connection
+    /// and does not reopen it (a bare class 53 ERROR here) is followed by the pass's own reopen.
+    /// </summary>
+    [Fact]
+    public Task ACopyRefusedOnAClass53Error_LeavesTheStepsAfterItRunningOnTheSamePassConnection()
+        => RunLiveAsync("copy refusal inside a pass", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var materialization = await MaterializationAsync(connection, CorrectedDaily, ct);
+
+            /* The cause: Npgsql closes the connection on this ERROR, which aborts only a statement for the server. */
+            var bare = await Assert.ThrowsAsync<PostgresException>(
+                () => ExecAsync(connection, "DO $$ BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '53400'; END $$", ct));
+            Assert.Equal("53400", bare.SqlState);
+            Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
+            var logger = new CapturingTestLogger();
+            await DarlingWorker.ReopenPassConnectionAsync(connection, "an injected step", logger, ct);
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.Equal(1, await ScalarLongAsync(connection, "SELECT 1", ct));
+
+            /* The copy's own refusal: the batch's INSERT raises a class 53 ERROR. */
+            await ExecAsync(connection, "CREATE FUNCTION collect.fail_copy_10429() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '53400'; END $$", ct);
+            await ExecAsync(connection, $"CREATE TRIGGER fail_copy_10429 BEFORE INSERT ON {materialization} FOR EACH ROW EXECUTE FUNCTION collect.fail_copy_10429()", ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Refused, await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
+                connection, logger, Reached, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1), ct));
+            await DarlingWorker.ReopenPassConnectionAsync(connection, "the Query Store corrected daily copy", logger, ct);
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            await ExecAsync(connection, $"DROP TRIGGER fail_copy_10429 ON {materialization}", ct);
+
+            /* The steps after the copy, on the same connection: the freeze read, the seam repair and the coverage sweep. */
+            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, logger, Reached, ct));
+            var seams = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, logger, Reached, ct);
+            Assert.Equal(0, seams.Failures);
+            await TimescaleSupport.EnsureRetentionPoliciesAsync(
+                connection, logger, TimescaleSupport.RetentionSweepPass.Periodic, otherRepairRunning: () => false, ct);
+            Assert.DoesNotContain(logger.Lines, line => line.Contains("Connection is not open", StringComparison.Ordinal));
+            Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
+        });
+
+    /// <summary>
+    /// #10429: a pass step that left the store connection closed (a bare class 53 ERROR, which Npgsql answers by closing the
+    /// connection) is followed by <see cref="DarlingWorker.ReopenPassConnectionAsync"/>. The connection comes out Open and answers a
+    /// query, and exactly one warning is logged, which names the step that broke it.
+    /// </summary>
+    [Fact]
+    public async Task ReopenPassConnection_OnAConnectionAClass53ErrorClosed_ReopensItAndLogsOneWarningNamingTheStep()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10429 reopen test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var bare = await Assert.ThrowsAsync<PostgresException>(
+                () => ExecAsync(connection, "DO $$ BEGIN RAISE EXCEPTION 'test' USING ERRCODE = '53400'; END $$", ct));
+            Assert.Equal("53400", bare.SqlState);
+            Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
+
+            var logger = new CapturingTestLogger();
+            await DarlingWorker.ReopenPassConnectionAsync(connection, "the raw purge trigger", logger, ct);
+
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.Equal(1, await ScalarLongAsync(connection, "SELECT 1", ct));
+            Assert.True(logger.CountAtLevel(LogLevel.Warning) == 1 && logger.Lines.Count == 1, logger.Joined);
+            Assert.Contains("the raw purge trigger", logger.Joined, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #10429: a step that left the store connection Open is followed by nothing. The helper logs nothing and the connection is
+    /// the same open session it was (the backend process id is unchanged), so a pass that broke nothing pays no reopen.
+    /// </summary>
+    [Fact]
+    public async Task ReopenPassConnection_OnAnOpenConnection_LogsNothingAndKeepsTheSameSession()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10429 reopen test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var pidBefore = await ScalarLongAsync(connection, "SELECT pg_backend_pid()", ct);
+
+            var logger = new CapturingTestLogger();
+            await DarlingWorker.ReopenPassConnectionAsync(connection, "the raw purge trigger", logger, ct);
+
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.Equal(pidBefore, await ScalarLongAsync(connection, "SELECT pg_backend_pid()", ct));
+            Assert.Empty(logger.Lines);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<long> ScalarLongAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<string?> ScalarStringAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return await command.ExecuteScalarAsync(ct) as string;
+    }
+
+    private static async Task WriteMarkerAsync(NpgsqlConnection connection, QueryStoreDailyCopyMarker marker, CancellationToken ct)
+    {
+        await using var write = new NpgsqlCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC') "
+            + "ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value",
+            connection);
+        write.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+        write.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+        write.Parameters.AddWithValue(marker.Serialize());
+        await write.ExecuteNonQueryAsync(ct);
+    }
+
     /// <summary>Migrates, enables TimescaleDB, builds every aggregate with its real policy, then stops the scheduler so only the
     /// explicit calls in the tests run. False when TimescaleDB is not available.</summary>
     private static async Task<bool> PrepareAsync(NpgsqlConnection connection, string connectionString, CancellationToken ct)
