@@ -87,6 +87,9 @@ public static class StoreSessionNames
     public const string AlertEngine = Slash + "alert-engine";
     public const string PerfmonRegroup = Slash + "perfmon-regroup";
 
+    // Once per start, after the collectors start.
+    public const string ProcedurePlanLocator = Slash + "procplan-locator";
+
     // Analysis passes: the fact and drill-down collectors, the anomaly detectors and the findings store (#9416).
     public const string AnalysisFacts = Slash + "analysis-facts";
     public const string AnalysisDrillDown = Slash + "analysis-drilldown";

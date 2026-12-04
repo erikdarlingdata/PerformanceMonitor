@@ -520,12 +520,14 @@ public sealed partial class DarlingWorker : BackgroundService
             (connection, logger, ct) => PgTableTuning.ApplyAsync(connection, logger, ct),
             (connection, logger, ct) => PgTableTuning.ApplyAsync(connection, logger, hourly: true, ct)),
 
-        /* #10442: the procedure plan locator's catch-up, after the tuning, so on the start path it runs BEFORE the collectors. The start walks the
-           procedure_stats rows past the mark (all of them on the first start after the upgrade) one chunk at a time under its own 300 s budget and
-           moves the mark as each chunk commits, so a cut walk resumes at the next start. The hourly pass only moves the mark to an hour ago, and
-           not at all once a locator write has failed in this process. Counted as a delta: locator rows written, or 1 when the mark moved. */
-        new("procedure plan locator catch-up", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
-            (connection, logger, ct) => ProcedurePlanLocator.CatchUpAsync(connection, logger, clock: null, ct),
+        /* #10442: the procedure plan locator's hourly mark. The start's catch-up is not a step: it runs after the collectors start, as a tracked
+           background task (ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync, launched from the sweep loop), so no collector waits on its walk
+           of procedure_stats, and the start pass does nothing here. Until its first full walk sets the mark, the plan read walks procedure_stats.
+           The hourly pass only moves the mark to an hour ago, and not at all before this process's catch-up has walked every slice or once a
+           locator write has failed in this process, so the first hourly pass, seconds after the start pass and with the catch-up still walking,
+           has nothing to do and skips it like every step the start pass completed. Counted as a delta: 1 when the mark moved. */
+        new("procedure plan locator mark", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
+            (connection, logger, ct) => Task.FromResult(0),
             (connection, logger, ct) => ProcedurePlanLocator.AdvanceMarkAsync(connection, clock: null, ct)),
 
         /* #5571: the day partitions of the two Query Store interval tables. A table that is not promoted yet is
@@ -1356,6 +1358,11 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #9960: the in-flight recent module-map refresh tick and its next due time, same contract as the compose rollup's two above. */
     private Task? _moduleMapRecentTick;
 
+    /* #10442: the procedure plan locator's catch-up, once per start, and the signal it waits on. The sweep loop's first pass, which runs after
+       the collectors start, raises the signal and launches the run. Only the launch loop writes the task. */
+    private readonly TaskCompletionSource _collectorsStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Task? _procedurePlanLocatorCatchUp;
+
     /* #9993: the gate and the behind state of the query_stats hourly builders (the host rollup and the heatmap cells), and their catch-up run
        in flight. Only the launch loop writes the task. */
     private readonly HourlyBuilderCatchUp _queryStatsCatchUp = new();
@@ -1377,6 +1384,7 @@ public sealed partial class DarlingWorker : BackgroundService
     internal Task? StoreMetricsTickForTests => _storeMetricsTick;
     internal Task? ComposeStampTickForTests => _composeStampTick;
     internal Task? ModuleMapRecentTickForTests => _moduleMapRecentTick;
+    internal Task? ProcedurePlanLocatorCatchUpForTests => _procedurePlanLocatorCatchUp;
     private DateTime _nextModuleMapRecentUtc = DateTime.MinValue;
     private DateTime _nextComposeStampUtc = DateTime.MinValue;
 

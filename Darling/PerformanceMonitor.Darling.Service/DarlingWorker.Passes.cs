@@ -500,6 +500,33 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// The procedure plan locator's catch-up launcher (#10442): one tracked background run per start, from the sweep loop's first pass, which
+    /// runs after the collectors start, the shape #5578 gave the module map's refresh. It raises the collectors-started signal and launches
+    /// <see cref="ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync"/>, which waits on that signal, so no collector waits on its walk of
+    /// procedure_stats. A failure is logged and the plan read keeps walking procedure_stats; a stop cancels the run through the tracked
+    /// task's token, and the shutdown drain waits for it.
+    /// </summary>
+    internal bool TryStartProcedurePlanLocatorCatchUp(CancellationToken stoppingToken)
+    {
+        if (_procedurePlanLocatorCatchUp is not null || _postgres is not { } postgres)
+        {
+            return false;
+        }
+
+        _collectorsStarted.TrySetResult();
+        _procedurePlanLocatorCatchUp = RunTrackedTickAsync(
+            "procedure plan locator catch-up",
+            token => ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync(
+                _collectorsStarted.Task,
+                async open => await postgres.OpenConnectionAsync(StoreSessionNames.ProcedurePlanLocator, open),
+                _logger,
+                clock: null,
+                token),
+            stoppingToken);
+        return true;
+    }
+
+    /// <summary>
     /// The catch-up launcher of the <c>query_stats</c> hourly builders (#9993): one tracked background run at a time, started by the launch loop
     /// once the hourly store-maintenance tick has ended with one of the two builders still behind. It never starts while that tick runs, so the
     /// tick's own tenants never wait on it, and it is its own task, so the store self-metrics tick does not wait on it either. The run starts no

@@ -1808,6 +1808,11 @@ public sealed partial class DarlingWorker
                 TryStartModuleMapRecentTick(token => RefreshModuleMapRecentAsync(token), stoppingToken);
             }
 
+            /* #10442: the procedure plan locator's catch-up, once per start, launched on this loop's first pass, which runs after the collectors
+               start, the #5578 shape. A tracked background run, so no collector and no later pass of this loop waits on its walk of
+               procedure_stats; until its first full walk sets the mark, the plan read walks procedure_stats. */
+            TryStartProcedurePlanLocatorCatchUp(stoppingToken);
+
             /* #2068: the store self-metrics sweep. Capacity forecasting previously required ad-hoc
                archaeology over the TimescaleDB chunk catalog, whose raw window is 4 days — a measured 3x
                daily-ingest jump was only visible because the catalog still held both eras. This persists
@@ -1952,6 +1957,12 @@ public sealed partial class DarlingWorker
         if (_moduleMapRecentTick is { IsCompleted: false })
         {
             inFlightSweeps.Add(_moduleMapRecentTick);
+        }
+
+        /* #10442: and the procedure plan locator's catch-up, which ends on the same cancellation; a slice it cuts commits nothing. */
+        if (_procedurePlanLocatorCatchUp is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_procedurePlanLocatorCatchUp);
         }
 
         /* #9993: and so is the catch-up run of the query_stats hourly builders. */

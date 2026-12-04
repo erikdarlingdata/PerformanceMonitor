@@ -35,8 +35,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// to be in the locator; it is NULL until the first full catch-up has finished, and the plan read walks procedure_stats as before while it is NULL.
 /// <c>backfill_cursor</c> is the end of the last slice the full catch-up finished, so a catch-up cut by its budget resumes there at the next start.
 /// Each start catches up the rows from <c>high_water</c> less <see cref="CatchUpOverlap"/>, one chunk at a time, and moves the mark as each chunk
-/// commits. That covers the rows an older build wrote after a rollback and any locator write that failed. The hourly pass moves the mark to
-/// one hour ago while no locator write has failed in this process (<see cref="AdvanceMarkAsync"/>), so a start catches up about an hour of rows.</para>
+/// commits (<see cref="CatchUpAfterCollectorsStartAsync"/>, a background task the service launches once its collectors have started, so no
+/// collector waits on it). That covers the rows an older build wrote after a rollback and any locator write that failed. The hourly pass moves
+/// the mark to one hour ago once this process's catch-up has finished and while no locator write has failed in it (<see cref="AdvanceMarkAsync"/>),
+/// so a start catches up two to three hours of rows.</para>
 ///
 /// <para><b>A plain table, on both store kinds.</b> Not a collector and not a hypertable; it sits in the <c>collect</c> schema, so the blanket
 /// SELECT and the owner's default privileges cover it. The only index is the key, which no update changes, so with fillfactor 80 an update is a
@@ -188,6 +190,8 @@ ORDER BY range_start
 
     private static long _lostWrites;
 
+    private static long _caughtUpThisProcess;
+
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NpgsqlDataSource, object> s_caughtUp = new();
 
     private static readonly object s_found = new();
@@ -231,6 +235,51 @@ ORDER BY range_start
 
     /// <summary>Test seam: clears <see cref="LostWrites"/>.</summary>
     internal static void ResetLostWritesForTests() => Interlocked.Exchange(ref _lostWrites, 0);
+
+    /// <summary>Test seam: clears <see cref="CaughtUpThisProcess"/>, as a fresh process starts.</summary>
+    internal static void ResetCaughtUpForTests() => Interlocked.Exchange(ref _caughtUpThisProcess, 0);
+
+    /// <summary>
+    /// Test seam: awaited inside each catch-up's first slice, before its statement runs, so a test can hold a catch-up part way. Reset it in
+    /// a finally.
+    /// </summary>
+    internal static Func<CancellationToken, Task>? SliceHookForTests { get; set; }
+
+    /// <summary>Whether a catch-up has walked every slice in this process. Until one has, the hourly pass leaves the mark where it is.</summary>
+    public static bool CaughtUpThisProcess => Interlocked.Read(ref _caughtUpThisProcess) == 1;
+
+    /// <summary>
+    /// The service's post-start catch-up: waits for <paramref name="collectorsStarted"/>, then runs <see cref="CatchUpAsync"/> on a connection of
+    /// its own. The service launches it as a tracked background task once its collectors have started, the way the module map's refresh runs
+    /// (#5578), so no collector waits on a walk of procedure_stats. A failure is logged and returns -1: the plan read keeps walking procedure_stats
+    /// while the mark is NULL, a locator row it cannot resolve takes the walk too, and the next start runs the catch-up again. Cancellation (the
+    /// service stopping) escapes to the caller, and a slice cut by it commits nothing, so the next start resumes at the last committed slice.
+    /// Returns the locator rows written.
+    /// </summary>
+    public static async Task<int> CatchUpAfterCollectorsStartAsync(
+        Task collectorsStarted,
+        Func<CancellationToken, Task<NpgsqlConnection>> openConnection,
+        ILogger? logger,
+        TimeProvider? clock,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(collectorsStarted);
+        ArgumentNullException.ThrowIfNull(openConnection);
+        await collectorsStarted.WaitAsync(cancellationToken);
+        try
+        {
+            await using var connection = await openConnection(cancellationToken);
+            return await CatchUpAsync(connection, logger, clock, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(
+                ex,
+                "Procedure plan locator catch-up (#10442) failed. The next start runs it again, and until the first full catch-up finishes the " +
+                "plan read by sql_handle walks procedure_stats.");
+            return -1;
+        }
+    }
 
     /// <summary>
     /// The batch's locator write (<see cref="UpsertSql"/>) on the COPY's transaction, after the COPY and before the commit, behind
@@ -290,11 +339,13 @@ ORDER BY range_start
     }
 
     /// <summary>
-    /// The start path's catch-up. With a mark it walks the procedure_stats rows from the mark less <see cref="CatchUpOverlap"/>; without one it
-    /// walks from <c>backfill_cursor</c>, or from the oldest row when that is NULL too, and sets the mark when the walk ends. One slice per
+    /// The catch-up that <see cref="CatchUpAfterCollectorsStartAsync"/> runs once per start. With a mark it walks the procedure_stats rows from
+    /// the mark less <see cref="CatchUpOverlap"/>; without one it walks from <c>backfill_cursor</c>, or from the oldest row when that is NULL too,
+    /// and sets the mark when the walk ends. One slice per
     /// TimescaleDB chunk (one day per slice on a plain table), each its own statement and commit, and the mark or cursor moves as each slice
     /// commits, so a walk cut by <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes at the next start. The mark never
-    /// moves past the walk's own start time, so a row an older build writes later is still ahead of it. Returns the locator rows written.
+    /// moves past the walk's own start time, so a row an older build writes later is still ahead of it. A walk that reaches its last slice sets
+    /// <see cref="CaughtUpThisProcess"/>. Returns the locator rows written.
     /// </summary>
     public static async Task<int> CatchUpAsync(
         NpgsqlConnection connection,
@@ -339,6 +390,11 @@ ORDER BY range_start
                 return written;
             }
 
+            if (done == 0 && SliceHookForTests is { } hook)
+            {
+                await hook(cancellationToken);
+            }
+
             await using (var slice = new NpgsqlCommand(CatchUpSliceSql(withInline: full), connection) { CommandTimeout = left })
             {
                 slice.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = lo });
@@ -364,17 +420,20 @@ ORDER BY range_start
                 now, budgetSeconds, cancellationToken);
         }
 
+        Interlocked.Exchange(ref _caughtUpThisProcess, 1);
         return written;
     }
 
     /// <summary>
-    /// The hourly pass: moves the mark to <see cref="CatchUpOverlap"/> before now, never back, and only while no batch write has failed in
-    /// this process and the first full catch-up has finished. Returns 1 when it moved the mark.
+    /// The hourly pass: moves the mark to <see cref="CatchUpOverlap"/> before now, never back, and only once this process's catch-up has walked
+    /// every slice (<see cref="CaughtUpThisProcess"/>), while no batch write has failed in this process, and after the first full catch-up has
+    /// finished. A catch-up still running in the background, or cut, leaves the rows past the mark for the next start. Returns 1 when it moved
+    /// the mark.
     /// </summary>
     public static async Task<int> AdvanceMarkAsync(NpgsqlConnection connection, TimeProvider? clock, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        if (LostWrites > 0)
+        if (LostWrites > 0 || !CaughtUpThisProcess)
         {
             return 0;
         }

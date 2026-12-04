@@ -10,9 +10,11 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -249,13 +251,170 @@ public sealed class ProcedurePlanLocatorLiveTests
         await rig.BatchAsync(now.AddDays(-10), "0x0A01", "s1", ct);
         await rig.BatchAsync(now.AddHours(-2), "0x0A02", "s2", ct);
 
-        var summary = await DarlingRetention.PurgeAsync(rig.DataSource, timescaleAvailable: false, logger: null, ct, retentionDaysFor: _ => 3);
-        Assert.NotNull(summary);
+        await DarlingRetention.PurgeAsync(rig.DataSource, timescaleAvailable: false, logger: null, ct, retentionDaysFor: _ => 3);
 
         Assert.Equal(0L, await rig.ScalarAsync<long>("SELECT count(*) FROM collect.procedure_plan_locator WHERE sql_handle = '0x0A01'", ct));
         Assert.Equal(1L, await rig.ScalarAsync<long>("SELECT count(*) FROM collect.procedure_plan_locator WHERE sql_handle = '0x0A02'", ct));
         await rig.AssertDevEqualAsync("0x0A01", expectPlan: false, ct);
         await rig.AssertDevEqualAsync("0x0A02", expectPlan: true, ct);
+    }
+
+    /* #10442: the start's catch-up runs after the collectors start. Held inside its first slice by the seam, it has already seen the signal
+       raised, and it never reaches the slice before the signal: the helper is suspended on the signal until the test raises it. */
+    [Fact]
+    public async Task PostStartCatchUp_WaitsForTheCollectorStart_AndSetsTheMarkWhenReleased()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.RawAsync(Base, "0x0B01", digest: "h1", ct);
+        await rig.DimAsync("h1", ct);
+
+        var collectorsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int>? run = null;
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        ProcedurePlanLocator.SliceHookForTests = async token =>
+        {
+            entered.TrySetResult(collectorsStarted.Task.IsCompleted);
+            await release.Task.WaitAsync(token);
+        };
+        try
+        {
+            run = ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync(collectorsStarted.Task, rig.NewConnectionAsync, null, Clock, ct);
+            Assert.False(entered.Task.IsCompleted);
+            Assert.False(run.IsCompleted);
+
+            collectorsStarted.SetResult();
+            Assert.True(await entered.Task.WaitAsync(ct));
+            Assert.False(ProcedurePlanLocator.CaughtUpThisProcess);
+            Assert.False(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+
+            release.SetResult();
+            Assert.Equal(1, await run);
+        }
+        finally
+        {
+            ProcedurePlanLocator.SliceHookForTests = null;
+            release.TrySetResult();
+            await DrainAsync(run);
+        }
+
+        Assert.True(ProcedurePlanLocator.CaughtUpThisProcess);
+        Assert.True(await rig.ScalarAsync<bool>("SELECT high_water IS NOT NULL FROM collect.procedure_plan_locator_state WHERE id = 1", ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x0B01", expectPlan: true, ct);
+    }
+
+    /* #10442: the service's launcher returns while the catch-up is held, launches once per start, and the plan read answers with dev's walk
+       until the held catch-up finishes. */
+    [Fact]
+    public async Task WhileThePostStartCatchUpIsHeld_ThePlanReadReturnsDevsWalk()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.RawAsync(Base, "0x0C01", digest: "w1", ct);
+        await rig.RawAsync(Base.AddHours(1), "0x0C02", digest: null, ct);
+        await rig.DimAsync("w1", ct);
+
+        var worker = new DarlingWorker(
+            NullLogger<DarlingWorker>.Instance,
+            NullLoggerFactory.Instance,
+            new McpRuntimeState(),
+            new WebRuntimeState(),
+            new MonitoredServerRegistryState(),
+            new CollectorRuntimeState(),
+            new WebTlsCertificateState(),
+            new BaselineCache(),
+            new ReadLatencyAccumulator())
+        {
+            StoreForTests = rig.DataSource,
+        };
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ProcedurePlanLocator.SliceHookForTests = async token =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+        };
+        try
+        {
+            Assert.True(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+            await entered.Task.WaitAsync(ct);
+            Assert.False(worker.ProcedurePlanLocatorCatchUpForTests!.IsCompleted);
+            Assert.False(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+
+            Assert.False(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+            await rig.AssertDevEqualAsync("0x0C01", expectPlan: true, ct);
+            await rig.AssertDevEqualAsync("0x0C02", expectPlan: false, ct);
+
+            release.SetResult();
+            await worker.ProcedurePlanLocatorCatchUpForTests!.WaitAsync(ct);
+        }
+        finally
+        {
+            ProcedurePlanLocator.SliceHookForTests = null;
+            release.TrySetResult();
+            await DrainAsync(worker.ProcedurePlanLocatorCatchUpForTests);
+        }
+
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        Assert.Equal(1L, await rig.ScalarAsync<long>("SELECT count(*) FROM collect.procedure_plan_locator WHERE sql_handle = '0x0C01'", ct));
+        await rig.AssertDevEqualAsync("0x0C01", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x0C02", expectPlan: false, ct);
+    }
+
+    /* #10442: with the catch-up off the start pass, the hourly pass can run while it is still walking, or after one its budget cut. The hourly
+       mark waits until this process's catch-up has walked every slice, so it never moves past rows the catch-up has not covered. */
+    [Fact]
+    public async Task HourlyMark_WaitsUntilTheCatchUpInThisProcessHasWalkedEverySlice()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.RawAsync(Base, "0x0D01", digest: "m1", ct);
+        await rig.DimAsync("m1", ct);
+        Assert.Equal(1, await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, Clock, ct));
+
+        const string MarkSql = "SELECT high_water FROM collect.procedure_plan_locator_state WHERE id = 1";
+        var later = new FixedClock(Base.AddDays(5));
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        Assert.Equal(0, await ProcedurePlanLocator.AdvanceMarkAsync(rig.Connection, later, ct));
+        Assert.Equal(Base.AddDays(3), await rig.ScalarAsync<DateTime>(MarkSql, ct));
+
+        /* A walk its slice limit cuts leaves the hourly mark where it is. */
+        await rig.RawAsync(Base.AddDays(3).AddMinutes(30), "0x0D02", digest: "m1", ct);
+        await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base.AddDays(4)), ct, sliceLimit: 0);
+        Assert.False(ProcedurePlanLocator.CaughtUpThisProcess);
+        Assert.Equal(0, await ProcedurePlanLocator.AdvanceMarkAsync(rig.Connection, later, ct));
+
+        /* The walk that reaches its last slice opens the hourly mark again. */
+        Assert.Equal(1, await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base.AddDays(4)), ct));
+        Assert.True(ProcedurePlanLocator.CaughtUpThisProcess);
+        Assert.Equal(1, await ProcedurePlanLocator.AdvanceMarkAsync(rig.Connection, later, ct));
+        Assert.Equal(Base.AddDays(5) - ProcedurePlanLocator.CatchUpOverlap, await rig.ScalarAsync<DateTime>(MarkSql, ct));
+    }
+
+    /// <summary>Waits out a catch-up a failed assertion left running, so the scratch database drops with no session on it.</summary>
+    private static async Task DrainAsync(Task? run)
+    {
+        if (run is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await run;
+        }
+        catch (Exception)
+        {
+            /* The assertion that failed is the test's answer. */
+        }
     }
 
     private static string Stamp(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", System.Globalization.CultureInfo.InvariantCulture);
@@ -283,6 +442,9 @@ public sealed class ProcedurePlanLocatorLiveTests
             await PgMigrations.MigrateAsync(connection, ct);
             return new Rig { Scratch = scratch, DataSource = NpgsqlDataSource.Create(scratch.ConnectionString), Connection = connection };
         }
+
+        /// <summary>A connection of its own from <see cref="DataSource"/>, as the post-start catch-up opens one; the caller disposes it.</summary>
+        public async Task<NpgsqlConnection> NewConnectionAsync(CancellationToken ct) => await DataSource.OpenConnectionAsync(ct);
 
         /// <summary>One procedure_stats row, as an older build or a pre-#1767 build stored it: no locator write.</summary>
         public Task RawAsync(DateTime time, string handle, string? digest, CancellationToken ct, string? inlineXml = null) =>
