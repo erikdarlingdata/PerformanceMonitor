@@ -18,6 +18,10 @@ cp = importlib.util.module_from_spec(spec)
 sys.modules["cp"] = cp
 spec.loader.exec_module(cp)
 cs = cp._CS
+# Every estimate in a plan loads lite-shard-pack.py again from source (about 460 times in this file). It is a module of pure
+# functions, so the plans here share one load.
+_shard_pack = cp._load_shard_pack()
+cp._load_shard_pack = lambda: _shard_pack
 
 failures = []
 
@@ -318,6 +322,10 @@ with tempfile.TemporaryDirectory() as hroot:
 
 # The real file table: a class file maps to its classes, a helper and a missing map do not narrow.
 real_cat = cp.load_catalog()
+# The tree does not change while this file runs and a plan never changes the catalog it reads, so every later plan that
+# loads the real catalog (the command-line runs below) is given this one instead of scanning the test sources again.
+_scan_catalog = cp.load_catalog
+cp.load_catalog = lambda root=cp.ROOT: real_cat if root == cp.ROOT else _scan_catalog(root)
 # --- a draft plans as a ready pull request does (#10387, was: a draft narrows the scope, #7727) ----------------------------------------------------------------------
 def draft_run(files, draft=True, event="pull_request", base="dev", **kw):
     """The plan of a draft (or, with draft=False, of a pull request that is ready). A plan that has no draft input answers a draft
