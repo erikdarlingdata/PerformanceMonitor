@@ -711,6 +711,13 @@ for label, f in (("the workflow's unknown/ path", "unknown/forced"), ("a restore
                  ("the quarantine list", ".github/ci-quarantine.txt"), ("global.json beside nothing else", "global.json")):
     r = quiet_run([Q, f], readers=NO_READERS, selection=sel())
     check(f"keeps the whole suite: {label}", r["areas"], "all")
+# A composite action every job runs before its build (#10384): a change of only the action file plans the full suite, draft or ready,
+# else a later PR that edits it plans docs-only, builds nothing and breaks every build on dev.
+ACTION = ".github/actions/setup-pinned-dotnet/action.yml"
+for label, draft in (("a ready pull request", False), ("a draft", True)):
+    r = quiet_run([ACTION], readers=NO_READERS, selection=sel(), draft=draft)
+    check(f"keeps the whole suite: only the pinned-SDK composite action, {label}", r["areas"], "all")
+check("keeps_full: a composite action under .github/actions/", cp.keeps_full(ACTION), True)
 check("keeps the whole suite: a CI script with a quiet file", quiet_run([Q, "tools/x.py", ".github/scripts/ci-plan.py"], readers=NO_READERS)["areas"], "all")
 check("keeps the whole suite: a cut-off list",
       quiet_run([Q] + [f"docs/f{i}.csv" for i in range(cp.FILES_API_CAP)], readers=NO_READERS)["areas"], "all")
@@ -729,6 +736,8 @@ got = cs.map_select(qmap, [Q], [], disc, quiet={Q}, **args)
 check("map_select: with the quiet set it is not FULL and the file is named as selecting nothing", (got["full"], Q in got["unknown"]), (False, True))
 check("map_select: a quiet .cs file the map does not know is not FULL", cs.map_select(qmap, [TOOL_SRC], [], disc, quiet={TOOL_SRC}, **args)["full"], False)
 check("map_select: an unknown .cs file outside the quiet set is FULL", cs.map_select(qmap, [TOOL_SRC], [], disc, **args)["full"], True)
+check("map_select: a composite action stays FULL even when it is passed as quiet (#10384)",
+      cs.map_select(qmap, [ACTION], [], disc, quiet={ACTION}, **args)["full"], True)
 check("map_select: a quiet file does not hide an unknown product file", cs.map_select(qmap, [Q, SERVICE + ".new"], [], disc, quiet={Q}, **args)["full"], True)
 
 # The command line: a pull request with a map error is FULL and the why line says why; a map file that is not at hand says so.
