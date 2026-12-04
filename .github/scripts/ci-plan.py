@@ -28,6 +28,7 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   actionlint       true when a workflow file changed
   check_web_js     true when a dashboard JavaScript file changed
   script_tests     true when leg 1 runs the Python script tests of .github/scripts/tests (#7743): a change to the CI scripts only
+                   (SCRIPT_TOOL_FILES count as CI scripts)
   self_test_darling, self_test_lite, self_test_note
                    the map-selected self-test leg's class lists and a sentence on where they came from (#7743; empty unless the
                    change touches a selection or leg script). With --class-lists-dir they are files, see write_leg_extras.
@@ -73,7 +74,8 @@ Rules, in order:
      HEAD^1..HEAD when the push is one commit on top of `before` and not forced; any other push gets an unknown/ path, so rule 5).
      The full suite runs on dev once an hour instead: a workflow_dispatch run, which has no file list, runs every area, as does a
      push without the map or one the map answers FULL for. `full_suite` says when a run is one of those.
-  9. CI scripts only (#7743): every changed file is documentation or under .github/scripts/ and no area knows it (a script
+  9. CI scripts only (#7743): every changed file is documentation, or under .github/scripts/ or one of SCRIPT_TOOL_FILES (#10405,
+     a standalone tool whose only test is a Python test of the tests directory), and no area knows it (a script
      that Darling.Tests parses, like run-darling-pg-shard.ps1, is a Darling file and keeps its area). The areas are
      classes: the Darling and Lite Stage=Guard classes, the build, and the Python script tests of .github/scripts/tests
      (leg 1 runs them). When the change touches ci-select.py, ci-plan.py, run-ci-leg.ps1, test-map.py or ci-map-replay.py
@@ -164,6 +166,9 @@ MAP_MAX_AGE_HOURS = 48
 SCRIPTS_TREE = ".github/scripts/"
 ACTIONS_TREE = ".github/actions/"  # composite actions every job runs before its build (#10384)
 SCRIPT_TESTS_DIR = ".github/scripts/tests/"
+# A standalone tool outside .github/scripts whose only test is a Python test of SCRIPT_TESTS_DIR (#10405): it is part of the CI scripts
+# area, so a change to it runs that test. No other file under Darling/tools is one: a tool that a .NET class covers plans as Darling.
+SCRIPT_TOOL_FILES = ("Darling/tools/time-mcp-reads.py",)
 # The scripts that decide which classes a leg runs. A change to one adds the map-selected self-test leg.
 SELF_TEST_TRIGGERS = tuple(SCRIPTS_TREE + n for n in ("ci-select.py", "ci-plan.py", "run-ci-leg.ps1", "test-map.py", "ci-map-replay.py"))
 # The fixed sample diff of the self-test leg: one documentation file, so map_select takes its documentation path and picks only the
@@ -239,6 +244,8 @@ def keeps_full(f: str) -> bool:
     restore_input and _BUILD_INPUT_PATHS). A project file under tools/ is a repro of its own with its own job (pr.yml's
     compaction-repro), not an input of the test build, so it is not one. Every other file no area knows is a quiet file."""
     if f.startswith(("unknown/", SCRIPTS_TREE, ACTIONS_TREE)) or f in CI_WORKFLOWS or f in CI_BUILD_FILES or f in _CS._BUILD_INPUT_PATHS:
+        return True
+    if f in SCRIPT_TOOL_FILES:
         return True
     if f.startswith("tools/"):
         return False
@@ -358,6 +365,7 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
                              now=selection.get("now"), max_age_days=MAP_MAX_AGE_HOURS / 24.0, named=selection.get("named"),
                              shared_diff=selection.get("shared_diff"), listed=catalog.get("listed"), quiet=set(quiet or ()),
                              **_CS.selection_args(rules))
+        selection["sel"] = sel  # #10400: the quarantine decision reads which classes the change reaches, and why
         if sel["full"]:
             return None, f"{sel['reason']} ({age})"
         table = catalog.get("files") or {}
@@ -402,6 +410,7 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     if len(files) >= FILES_API_CAP:
         return {**everything, "reason": f"{len(files)} files may be a cut-off list, so every area runs."}
     odd = unknown_paths(rules, files)
+    odd += [f for f in files if f in SCRIPT_TOOL_FILES and f not in odd]
     quiet: "list[str]" = []
     if decide_only and odd:
         return {**everything, "reason": f"{odd[0]} is a file no area knows, so a build is assumed (decide only)."}
@@ -410,7 +419,7 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     elif odd:
         docs = set(rules._hits(rules.build["docs"], files))
         # #7743: documentation plus files under .github/scripts/ that no area knows is the CI scripts area. Any other mix keeps the rule.
-        if not all(f.startswith(SCRIPTS_TREE) for f in odd) or any(f not in docs and f not in odd for f in files):
+        if not all(f.startswith(SCRIPTS_TREE) or f in SCRIPT_TOOL_FILES for f in odd) or any(f not in docs and f not in odd for f in files):
             return {**everything, "reason": f"no area knows {next(f for f in odd if keeps_full(f))}, so every area runs."}
         picks = scripts_only_picks(catalog if catalog is not None else load_catalog())
         if picks is None:
@@ -697,7 +706,8 @@ def _all_docs(rules, files: "list[str]") -> bool:
 
 
 def _may_narrow(files: "list[str]") -> bool:
-    """True when the plan may need the class catalog: a test class file changed, or a CI script (#7743)."""
+    """True when the plan may need the class catalog: a test class file changed, or a CI script under SCRIPTS_TREE (#7743). A
+    SCRIPT_TOOL_FILES file (#10405) is a CI script too but is not tested here: rule 9 loads the catalog itself when it needs it."""
     return any(f.endswith(".cs") and f.startswith(tuple(TEST_TREES.values())) or f.startswith(SCRIPTS_TREE) for f in files)
 
 
@@ -830,6 +840,51 @@ def write_class_lists(directory: str, out: "dict[str, str]") -> "list[str]":
             f"lite_class_count={counts['lite']}"]
 
 
+def quarantine_list_text(event: str, path: str, repo_dir: str = ".") -> "str | None":
+    """The text of the CI quarantine list this run reads (#10400), or None when it cannot be read (nothing is then
+    quarantined). A pull request reads its BASE's copy, HEAD^1 of the merge commit, so a line a pull request adds takes no
+    effect on its own run. A dev push and the hourly run read the checked-out file at `path`. A copy that is not UTF-8 is
+    unreadable: the plan job must not fail on it."""
+    try:
+        if event == "pull_request":
+            shown = subprocess.run(["git", "show", "HEAD^1:.github/ci-quarantine.txt"], capture_output=True, cwd=repo_dir,
+                                   timeout=60, check=False)
+            return shown.stdout.decode("utf-8") if shown.returncode == 0 else None
+        with open(os.path.join(repo_dir, path), encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def quarantine_for_run(event: str, dev_run: bool, list_text: "str | None", selection: "dict | None", now=None) -> "tuple[str, list[str]]":
+    """(decision JSON on one line, job summary lines) of the CI quarantine for this run (#10400), or ("", []) when the run
+    honors nothing and has nothing to say. `list_text` is quarantine_list_text()'s answer. A pull request leaves a quarantined
+    test out unless its own selection reaches the test (mode pull_request). A push to dev, and the hourly full run on dev
+    (`dev_run`), run it and tolerate its failure (mode dev). Any other run (a manual full run of another branch) ignores the
+    file. Every honored entry is listed in the summary."""
+    mode = "pull_request" if event == "pull_request" else "dev" if dev_run and event in ("push", "workflow_dispatch") else ""
+    if not mode:
+        return "", []
+    if list_text is None:
+        return "", []
+    entries, bad = _CS.parse_quarantine(list_text)
+    when = now or _CS.datetime.datetime.now(_CS.datetime.timezone.utc)
+    sel = selection.get("sel") if isinstance(selection, dict) else None
+    decided = _CS.quarantine_decide(entries, when, sel, mode)
+    lines: "list[str]" = []
+    if entries or bad:
+        lines.append("### CI quarantine")
+        verb = ("left out of this pull request's run" if mode == "pull_request"
+                else "run here, and a failure of it alone does not fail this dev run")
+        for h in decided["honored"]:
+            lines.append(f"- {h['name']} ({h['issue']}): {verb}")
+        for i in decided["ignored"]:
+            lines.append(f"- not honored: {i['name']}: {i['reason']}")
+        for b in bad:
+            lines.append(f"- not honored: {b}: malformed line (expected: test | run id | UTC time | #issue)")
+    return (json.dumps(decided, separators=(",", ":")) if decided["honored"] else ""), lines
+
+
 def main(argv: "list[str]") -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--event", required=True, choices=["pull_request", "push", "workflow_dispatch"])
@@ -847,6 +902,10 @@ def main(argv: "list[str]") -> int:
     ap.add_argument("--class-lists-dir", default=None,
                     help="write the selected class lists here, one name a line, as darling-classes.txt and lite-classes.txt (#7734), "
                          "and leave the lists out of the outputs; without it the outputs carry the comma lists")
+    ap.add_argument("--quarantine-file", default=None,
+                    help="the CI quarantine list in the work tree (a push reads it, a pull request run reads its base's copy instead, #10400)")
+    ap.add_argument("--dev-run", default="false", help="true when the run is on the dev branch (a push or the hourly full run)")
+    ap.add_argument("--summary-file", default=None, help="append the quarantine summary lines here ($GITHUB_STEP_SUMMARY)")
     args = ap.parse_args(argv)
 
     if args.files_file:
@@ -882,6 +941,15 @@ def main(argv: "list[str]") -> int:
 
     out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files,
                _CS.Rules(), selection=selection, self_test_map=self_test_map)
+    if args.quarantine_file:
+        decision, summary = quarantine_for_run(args.event, parse_bool(args.dev_run), quarantine_list_text(args.event, args.quarantine_file),
+                                               selection)
+        out["quarantine"] = decision
+        for line in summary:
+            print(line)
+        if summary and args.summary_file:
+            with open(args.summary_file, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write("\n".join(summary) + "\n")
     lines = [f"{k}={v}" for k, v in out.items()]
     if args.class_lists_dir is not None:
         lines = [f"{k}={v}" for k, v in out.items() if k not in CLASS_LIST_KEYS]

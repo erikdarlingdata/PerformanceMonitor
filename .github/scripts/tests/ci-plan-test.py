@@ -744,6 +744,14 @@ check("scripts: a script of the run itself is a trigger too",
 check("scripts: a test file is no trigger", scripts_run([".github/scripts/tests/ci-plan-test.py"], sc_map).get("legs", ""), "1")
 check("scripts: documentation beside the script", scripts_run(["README.md", TRIGGER], sc_map).get("areas", ""), "classes")
 check("scripts: a draft gets the same plan", scripts_run([TRIGGER], sc_map, draft=True).get("self_test_darling", ""), "D3")
+# #10405: the MCP read timer is a tool outside .github/scripts whose test is a Python test, so a change to it runs the script tests.
+TOOL = "Darling/tools/time-mcp-reads.py"
+r = scripts_run([TOOL])
+check("scripts: the MCP read timer alone runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+r = scripts_run([TOOL, ".github/scripts/tests/time-mcp-reads-test.py"])
+check("scripts: the MCP read timer with its test runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+r = scripts_run([TOOL, SERVICE])
+check("scripts: the MCP read timer with a product file is every area", (r.get("areas", ""), r.get("script_tests", "")), ("all", "false"))
 fetched = []
 scripts_run([SCRIPT], fetched=fetched)
 scripts_run([SERVICE], fetched=fetched)
@@ -976,6 +984,61 @@ blocked = cp.plan("pull_request", "dev", "feature/x", ["merge-train"], ["README.
 check("decide_only: a train-blocked run neither runs nor builds", (blocked["run"], blocked["build"]), ("false", "false"))
 odd = cp.plan("pull_request", "dev", "feature/x", [], ["README.md", UNKNOWN], live, sc_cat, decide_only=True)
 check("decide_only: documentation plus a file no area knows builds (the plan may not)", odd["build"], "true")
+
+# #10400: the CI quarantine decision the plan makes for a run. A pull request leaves a live entry out unless its own selection
+# reaches the test; a dev run (a push or the hourly full run on dev) honors it; any other run ignores the file; every honored
+# entry is listed in the summary lines.
+import datetime as _dt
+_now = _dt.datetime(2026, 12, 4, 12, 0, tzinfo=_dt.timezone.utc)
+_q_test = "Lite.Tests.OwnTests.Runs"
+with tempfile.TemporaryDirectory() as _qd:
+    _qtext = f"{_q_test} | 1 | 2026-12-04T10:00:00Z | #5999\nLite.Tests.OldTests.Runs | 1 | 2026-11-30T10:00:00Z | #5998\nnot an entry\n"
+    _unrelated = {"sel": {"full": False, "why": {"lite": {"OtherTests": "covers a changed file"}}}}
+    _reached = {"sel": {"full": False, "why": {"lite": {"OwnTests": "own file changed"}}}}
+    _pr, _lines = cp.quarantine_for_run("pull_request", False, _qtext, _unrelated, _now)
+    check("quarantine plan: a pull request honors the live entry and leaves the test out", json.loads(_pr)["mode"], "pull_request")
+    check("quarantine plan: the honored test", [h["name"] for h in json.loads(_pr)["honored"]], [_q_test])
+    check("quarantine plan: the summary names the honored entry", any(_q_test in l and "#5999" in l for l in _lines), True)
+    check("quarantine plan: the summary names the expired and malformed lines", sum(1 for l in _lines if "not honored" in l), 2)
+    check("quarantine plan: a pull request that reaches the test runs it", cp.quarantine_for_run("pull_request", False, _qtext, _reached, _now)[0], "")
+    check("quarantine plan: a pull request with no selection runs it", cp.quarantine_for_run("pull_request", False, _qtext, None, _now)[0], "")
+    for _event in ("push", "workflow_dispatch"):
+        _dev = cp.quarantine_for_run(_event, True, _qtext, None, _now)[0]
+        check(f"quarantine plan: a {_event} on dev honors the entry in dev mode", (json.loads(_dev)["mode"], len(json.loads(_dev)["honored"])), ("dev", 1))
+    check("quarantine plan: a run on another branch ignores the file", cp.quarantine_for_run("workflow_dispatch", False, _qtext, None, _now), ("", []))
+    check("quarantine plan: an unreadable list honors nothing", cp.quarantine_for_run("push", True, cp.quarantine_list_text("push", os.path.join(_qd, "none.txt")), None, _now), ("", []))
+
+    # A list that is not UTF-8 is an unreadable list, not a crash of the plan job.
+    _bad = os.path.join(_qd, "bad.txt")
+    with open(_bad, "wb") as _fh:
+        _fh.write(b"Lite.Tests.A.B | 1 | 2026-12-04T10:00:00Z | #5\xff\xfe\n")
+    check("quarantine plan: a list that is not UTF-8 honors nothing", cp.quarantine_list_text("push", _bad), None)
+
+    # A pull request reads the list from its base (HEAD^1 of the merge commit), so a line it adds takes no effect on its own run.
+    import subprocess as _sp
+    _repo = os.path.join(_qd, "repo")
+    os.makedirs(os.path.join(_repo, ".github"))
+    _list = os.path.join(_repo, ".github", "ci-quarantine.txt")
+
+    def _git(*a):
+        _sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *a], cwd=_repo, check=True, capture_output=True)
+
+    _git("init", "-q")
+    with open(_list, "w", encoding="utf-8", newline="\n") as _fh:
+        _fh.write("# empty\n")
+    _git("add", ".")
+    _git("commit", "-q", "-m", "base")
+    with open(_list, "w", encoding="utf-8", newline="\n") as _fh:
+        _fh.write("# empty\n" + _qtext)
+    _git("commit", "-q", "-am", "the pull request adds a line")
+    _own = cp.quarantine_list_text("pull_request", ".github/ci-quarantine.txt", _repo)
+    check("quarantine plan: a pull request reads the list from its base, without its own added line", (_own or "").strip(), "# empty")
+    check("quarantine plan: a pull request whose base list is missing honors nothing",
+          cp.quarantine_list_text("pull_request", ".github/ci-quarantine.txt", _qd), None)
+    check("quarantine plan: a dev push reads the checked-out list, with the line",
+          _q_test in (cp.quarantine_list_text("push", ".github/ci-quarantine.txt", _repo) or ""), True)
+    check("quarantine plan: the base's list leaves nothing honored for the pull request",
+          cp.quarantine_for_run("pull_request", False, _own, _unrelated, _now)[0], "")
 
 if failures:
     print("\\n".join(failures))
