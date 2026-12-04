@@ -608,7 +608,7 @@ public class PgBaselineProvider
         var windowStart = keyDay.AddDays(-BaselineMath.BaselineWindowDays);
 
         await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(OverviewBaselineEntries.ReadSql, connection);
+        await using var command = new NpgsqlCommand(OverviewBaselineEntries.ReadSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(metricName);
         command.Parameters.AddWithValue(AsNaive(keyDay));

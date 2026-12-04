@@ -44,6 +44,12 @@ internal static class OverviewBaselineWriter
     /// <summary>How long one tick may start new entries for. The rest carry to the next tick.</summary>
     internal static readonly TimeSpan TickBudget = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// The writer's own statements (the candidate probes and the upsert) take an explicit deadline, never Npgsql's undocumented 30 s
+    /// default (#2871). It is the analysis commands' deadline, the one the shared compute under each entry also runs on (#10435).
+    /// </summary>
+    internal const int CommandTimeoutSeconds = DarlingAnalysisService.AnalysisCommandTimeoutSeconds;
+
     /// <summary>The stored lanes and the raw relation whose rows in the last day make a server a candidate, in write order.</summary>
     internal static readonly IReadOnlyList<(string Metric, string Relation)> Lanes =
     [
@@ -135,7 +141,7 @@ internal static class OverviewBaselineWriter
 
     private static async Task<List<int>> ReadServerIdsAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken, params object[] parameters)
     {
-        await using var command = new NpgsqlCommand(sql, connection);
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = CommandTimeoutSeconds };
         foreach (var parameter in parameters)
         {
             command.Parameters.AddWithValue(parameter);
@@ -157,7 +163,7 @@ internal static class OverviewBaselineWriter
         var tiers = (entry.Buckets?.Values ?? Enumerable.Empty<PerformanceMonitor.Analysis.Baselines.BaselineBucket>())
             .OrderBy(b => b.HourOfDay).ThenBy(b => b.DayOfWeek).ToArray();
 
-        await using var command = new NpgsqlCommand(OverviewBaselineEntries.UpsertSql, connection);
+        await using var command = new NpgsqlCommand(OverviewBaselineEntries.UpsertSql, connection) { CommandTimeout = CommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(metric);
         command.Parameters.AddWithValue(Naive(keyDay));
