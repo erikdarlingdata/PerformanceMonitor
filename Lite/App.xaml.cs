@@ -290,6 +290,12 @@ public partial class App : Application
     public static bool AlertInstanceRestartedEnabled { get; set; } = true;
     public static bool AlertMemoryDumpsEnabled { get; set; } = true;
     public static bool AlertSevereErrorEnabled { get; set; } = false;
+    /* #10153: off by default. The bars are clamped on read by WaitPileupEvaluator.ClampBars (Warning at least 1, Critical never below Warning),
+       the window by WaitPileupEvaluator.ClampWindow. */
+    public static bool AlertWaitPileupEnabled { get; set; } = false;
+    public static int AlertWaitPileupWarningRequests { get; set; } = PerformanceMonitor.Alerting.WaitPileupEvaluator.DefaultWarningRequests;
+    public static int AlertWaitPileupCriticalRequests { get; set; } = PerformanceMonitor.Alerting.WaitPileupEvaluator.DefaultCriticalRequests;
+    public static int AlertWaitPileupWindowMinutes { get; set; } = PerformanceMonitor.Alerting.WaitPileupEvaluator.DefaultWindowMinutes;
     public static bool AlertLowDiskEnabled { get; set; } = true;
     public static int AlertLowDiskThresholdPercent { get; set; } = 10; // Alert when a volume's free space < X% (0 disables this check)
     public static int AlertLowDiskThresholdGb { get; set; } = 5;        // Alert when a volume's free space < X GB (0 disables this check)
@@ -1693,6 +1699,10 @@ public partial class App : Application
             if (read.TryGetProperty("alert_instance_restarted_enabled", out v)) AlertInstanceRestartedEnabled = v.Bool(AlertInstanceRestartedEnabled);
             if (read.TryGetProperty("alert_memory_dumps_enabled", out v)) AlertMemoryDumpsEnabled = v.Bool(AlertMemoryDumpsEnabled);
             if (read.TryGetProperty("alert_severe_error_enabled", out v)) AlertSevereErrorEnabled = v.Bool(AlertSevereErrorEnabled);
+            if (read.TryGetProperty("alert_wait_pileup_enabled", out v)) AlertWaitPileupEnabled = v.Bool(AlertWaitPileupEnabled);
+            if (read.TryGetProperty("alert_wait_pileup_warning_requests", out v)) AlertWaitPileupWarningRequests = v.WholeNumber(AlertWaitPileupWarningRequests, 1, int.MaxValue);
+            if (read.TryGetProperty("alert_wait_pileup_critical_requests", out v)) AlertWaitPileupCriticalRequests = v.WholeNumber(AlertWaitPileupCriticalRequests, 1, int.MaxValue);
+            if (read.TryGetProperty("alert_wait_pileup_window_minutes", out v)) AlertWaitPileupWindowMinutes = v.WholeNumber(AlertWaitPileupWindowMinutes, PerformanceMonitor.Alerting.WaitPileupEvaluator.MinWindowMinutes, PerformanceMonitor.Alerting.WaitPileupEvaluator.MaxWindowMinutes);
             if (read.TryGetProperty("alert_low_disk_enabled", out v)) AlertLowDiskEnabled = v.Bool(AlertLowDiskEnabled);
             if (read.TryGetProperty("alert_low_disk_threshold_percent", out v)) AlertLowDiskThresholdPercent = v.WholeNumber(AlertLowDiskThresholdPercent, 0, 100);
             if (read.TryGetProperty("alert_low_disk_threshold_gb", out v)) AlertLowDiskThresholdGb = v.WholeNumber(AlertLowDiskThresholdGb, 0, int.MaxValue);

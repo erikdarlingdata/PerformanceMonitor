@@ -4217,6 +4217,9 @@ END $$;";
            is NULL, and the start path's catch-up fills the locator and sets the mark (ProcedurePlanLocator). An older build neither reads nor writes
            them: see the rollback list. */
         new Migration(ProcedurePlanLocator.RungVersion, "procedure-plan-locator", ProcedurePlanLocator.CreateSql),
+        /* V336 (#10153): the Wait Pile-up alert's switch, two bars and window on the alert settings. Catalog-only columns with defaults (the switch off),
+           no backfill. An older build ignores them. */
+        new Migration(WaitPileupAlertSettings.Version, "wait-pileup-alert-settings", WaitPileupAlertSettings.MigrationSql),
     };
 
     /// <summary>
