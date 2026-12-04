@@ -78,7 +78,7 @@ public sealed class CiShardCommandLineBudgetTests
     public void DarlingStep_GivesEachChunkItsOwnTrx()
     {
         var step = ReadStep("Run Darling PG tests");
-        Assert.Contains("TestResults/$ResultPrefix-${Shard}-$chunkNumber.trx", step);
+        Assert.Contains("TestResults/$ResultPrefix-${Shard}-$chunkNumber$attempt.trx", step); // #10399: the retry attempt suffix ("" first, "-r1" retry)
 
         // ...and the nightly names its own prefix.
         Assert.Contains("-ResultPrefix darling-nightly ", ReadWorkflowStep("nightly.yml", "Run Darling PG tests"));
