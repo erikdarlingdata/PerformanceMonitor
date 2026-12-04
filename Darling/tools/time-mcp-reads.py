@@ -191,7 +191,7 @@ class McpClient:
             left(sock)
             response = conn.getresponse()
             chunks = []
-            while True:
+            while not response.isclosed():  # closed once the body is read, and then the socket is gone too
                 left(sock)
                 chunk = response.read1(65536)
                 if not chunk:
