@@ -105,4 +105,11 @@ public sealed record ComparisonFamilyCuts(
 
     /// <summary>Whether either window left a family out.</summary>
     public bool Any => Families.Count > 0;
+
+    /// <summary>
+    /// #10454: the baseline metrics the comparison needed whose read had not finished when the budget ended, in ordinal
+    /// order. Their keys are banded by the absolute rule, and <see cref="ComparisonBanding.BandRulesPayloadFor"/> names them.
+    /// Empty when every read finished, and always empty for a comparison with no budget.
+    /// </summary>
+    public IReadOnlyList<string> BaselinesLeftOut { get; init; } = [];
 }
