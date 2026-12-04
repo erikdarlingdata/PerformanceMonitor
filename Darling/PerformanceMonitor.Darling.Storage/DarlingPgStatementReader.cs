@@ -149,22 +149,24 @@ public static class DarlingPgStatementReader
     /// <para><c>max_exec_peakmem_bytes</c> and <c>max_exec_time_ms</c> stay MAX — they are high-water
     /// marks, not counters, and differencing a high-water mark would be meaningless.</para>
     /// <para><b><c>window_total_exec_time_ms</c> is the whole window's figure, on every row</b> (#3541 A7).
-    /// <c>SUM(SUM(delta_total_exec_time_ms)) OVER ()</c> is a window aggregate over the GROUPED result: PostgreSQL
-    /// evaluates window functions after <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>,
-    /// so the value is the sum across every shape the window holds, not across the rows the cap lets
-    /// through. The tool used to divide each row by the sum of the rows it had fetched, which made a
-    /// three-row page sum to 100% of "total" time by construction; this column is the honest denominator,
-    /// and it is one extra pass over a result the query has already grouped and is about to sort — no
-    /// second statement, no way to drift from the rows. Identical on every row, read once off the first.</para>
+    /// Since #10418 it is <c>SUM(total_ms) OVER ()</c> in <c>top</c>, a window aggregate over <c>grp</c>'s grouped result:
+    /// PostgreSQL evaluates it after <c>grp</c>'s <c>HAVING</c> and the <c>$5</c> filter and before <c>top</c>'s
+    /// <c>ORDER BY</c> / <c>LIMIT</c>, so the value is the sum across every shape that passes them, not across the
+    /// rows the cap lets through. The final select reads it as <c>(SELECT MAX(window_total_exec_time_ms) FROM top)</c>.
+    /// The tool used to divide each row by the sum of the rows it had fetched, which made a three-row page sum to
+    /// 100% of "total" time by construction; this column is the honest denominator, with no second statement and no
+    /// way to drift from the rows. Identical on every row, read once off the first.</para>
     /// <para>#8054: the statement text is joined AFTER the ranking and the cap, in a wrapper over the ranked page, so
     /// only the page's rows look it up. The text store is keyed on (server_id, queryid) with that pair as its PRIMARY
     /// KEY, so the join is one index lookup per returned row and cannot multiply a row, including when one queryid
-    /// ranks under two databases: both rows carry the same text. Under the aggregate the store is joined only for
-    /// <c>own_entries</c>, the small column the <c>$5</c> service-statement filter reads before the cap; the text
-    /// itself is never carried per sample.</para>
+    /// ranks under two databases: both rows carry the same text. Under the aggregates the store is joined only for
+    /// <c>own_entries</c>, the small column the service-statement test reads: in <c>grp</c> for the <c>$5</c> filter,
+    /// which runs there before the cap since #10418, and in the final aggregate for <c>is_service_statement</c>. The
+    /// text itself is never carried per sample.</para>
     /// <para>#10418: rank first. <c>grp</c> groups the window's rows on the stored <c>delta_total_exec_time_ms</c> alone (four narrow
-    /// columns, no <c>LAG</c>), applies HAVING and the <c>$5</c> service filter, and <c>top</c> keeps the first <c>$4</c> keys with the
-    /// window total over every kept key. <c>in_window</c> and <c>seed</c> then read only those keys, through a semi-join on
+    /// columns, no <c>LAG</c>), applies HAVING and the <c>$5</c> service filter, and <c>top</c> keeps the first <c>$4</c> keys. The window
+    /// total covers every key that passes HAVING and <c>$5</c> and is taken before that cap. <c>in_window</c> and <c>seed</c> then
+    /// read only those keys, through a semi-join on
     /// <c>(queryid, database_id)</c> with <c>IS NOT DISTINCT FROM</c>, so the seven <c>LAG</c> differences and the ordered name aggregate
     /// run over the ranked keys' samples and not every sample of the server. The seed still matches its window series with plain
     /// equality, as before, so a NULL <c>database_id</c> series has no seed row, in this read and in the one it replaces. Rows tied
