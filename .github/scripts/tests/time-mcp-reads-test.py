@@ -92,8 +92,15 @@ SERVERS = [{"server_name": "alpha", "status": "Online", "engine_kind": "sqlserve
            {"server_name": "gone", "status": "Disabled", "engine_kind": "sqlserver"}]
 
 
-def make_server(tools, token=TOKEN, behave=None):
-    """behave: tool name -> function(handler, message id, arguments, call number for that tool) that sends the reply and returns True."""
+# The deadline of a timeout test. Loopback calls take milliseconds, so this leaves a margin of hundreds of times for a busy runner, and a
+# slow tool lasts well past it, so a deadline that fires is the only way a call ends at about this long.
+TIMEOUT = 2
+SLOW = 4.0
+
+
+def make_server(tools, token=TOKEN, behave=None, session_id=None):
+    """behave: tool name -> function(handler, message id, arguments, call number for that tool) that sends the reply and returns True.
+    session_id: when given, the reply to initialize carries it as Mcp-Session-Id, as a server that keeps sessions does."""
     state = {"calls": [], "ids": [], "notes": [], "tokens_seen": set(), "requests": 0}
     count = {}
 
@@ -107,10 +114,12 @@ def make_server(tools, token=TOKEN, behave=None):
             except OSError:
                 pass  # the client gave up on the slow tool, which is the point of that tool
 
-        def _send(self, code, body, content_type="application/json"):
+        def _send(self, code, body, content_type="application/json", extra=None):
             data = body.encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", content_type)
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -144,7 +153,7 @@ def make_server(tools, token=TOKEN, behave=None):
                 if behave and name in behave and behave[name](self, mid, arguments, count[name]):
                     return
                 if name == "get_slow_read":
-                    time.sleep(1.2)
+                    time.sleep(SLOW)
                 payload = {"status": "ok", "rows": [{"n": 1}, {"n": 2}]}
                 if name == "list_servers":
                     payload = {"server_count": len(SERVERS), "servers": SERVERS}
@@ -176,7 +185,8 @@ def make_server(tools, token=TOKEN, behave=None):
                     body = "event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}) + "\n\n"
                     self._send(200, body, "text/event-stream")
                     return
-            self._send(200, json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}))
+            self._send(200, json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}),
+                       extra={"Mcp-Session-Id": session_id} if session_id and method == "initialize" else None)
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -196,7 +206,7 @@ def slow(seconds):
 
 def slow_on_repeat(handler, mid, arguments, n):
     if n == 2:
-        time.sleep(1.2)
+        time.sleep(SLOW)
     return False
 
 
@@ -205,7 +215,7 @@ def drip(handler, mid, arguments, n):
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
     handler.end_headers()
-    for _ in range(15):
+    for _ in range(30):  # 6 seconds, three times the deadline
         handler.wfile.write(b": keepalive\n\n")
         handler.wfile.flush()
         time.sleep(0.2)
@@ -250,7 +260,7 @@ def document(out_dir):
 # ---------------------------------------------------------------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as out:
     httpd, state = make_server(READS + WRITES, behave={"get_second_slow": slow_on_repeat, "get_drip": drip})
-    proc = run_script(url_of(httpd), out, ["--timeout", "0.5", "--allow-served-writes"])
+    proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT), "--allow-served-writes"])
     check("exit code", proc.returncode, 0)
     if proc.returncode != 0:
         print("main run output tail:\n" + (proc.stdout + proc.stderr)[-1500:])
@@ -306,8 +316,10 @@ with tempfile.TemporaryDirectory() as out:
     # a wall-clock deadline: an event stream that never goes idle still times out, long before the stream ends (3 s)
     dripped = [c for c in calls if c["tool"] == "get_drip"]
     check("event stream with keepalives times out", [c["outcome"] for c in dripped], ["timeout"])
-    if not all(c["first_ms"] < 2000 for c in dripped):
-        failures.append("event stream timeout comes at the deadline: took %s ms, the stream lasts 3000" % [c["first_ms"] for c in dripped])
+    # the deadline fires at TIMEOUT seconds: not early, and long before the stream ends (6 s) or a plain read finishes (4 s)
+    if not all(TIMEOUT * 1000 * 0.9 <= c["first_ms"] < TIMEOUT * 1000 * 1.75 for c in dripped + slow_rows):
+        failures.append("timeouts come at the deadline of %d s: took %s ms (event stream), %s ms (slow read)" % (
+            TIMEOUT, [c["first_ms"] for c in dripped], [c["first_ms"] for c in slow_rows]))
 
     # a malformed reply is recorded and the run goes on to write its files
     garbage = [c for c in calls if c["tool"] == "get_garbage"]
@@ -514,8 +526,8 @@ with tempfile.TemporaryDirectory() as out:
 # ---------------------------------------------------------------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as out:
     names4 = ["get_t1_slow", "get_t2_slow", "get_t3_slow", "get_t4_slow"]
-    httpd, state = make_server([tool(n) for n in names4], behave={n: slow(1.2) for n in names4})
-    proc = run_script(url_of(httpd), out, ["--timeout", "0.4"])
+    httpd, state = make_server([tool(n) for n in names4], behave={n: slow(SLOW) for n in names4})
+    proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT)])
     check("three failures: exit", proc.returncode, 3)
     check("three failures: the fourth tool is not called", [c[0] for c in state["calls"]], names4[:3])
     check("three failures: says why", "3 calls in a row failed" in (document(out)["aborted"] or ""), True)
@@ -531,20 +543,21 @@ with tempfile.TemporaryDirectory() as out:
     httpd.shutdown()
 
 with tempfile.TemporaryDirectory() as out:
-    httpd, state = make_server([tool("get_a_slow"), tool("get_b_ok")], behave={"get_a_slow": slow(1.2)})
-    proc = run_script(url_of(httpd), out, ["--timeout", "0.4", "--max-minutes", "0.005"])
+    httpd, state = make_server([tool("get_a_slow"), tool("get_b_ok")], behave={"get_a_slow": slow(SLOW)})
+    proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT), "--max-minutes", "0.005"])
     check("time cap: exit", proc.returncode, 3)
     check("time cap: the next tool is not called", [c[0] for c in state["calls"]], ["get_a_slow"])
     check("time cap: says why", "--max-minutes" in (document(out)["aborted"] or ""), True)
     httpd.shutdown()
 
 with tempfile.TemporaryDirectory() as out:
-    httpd, state = make_server([tool("get_a_slow")], behave={"get_a_slow": slow(1.2)})
-    proc = run_script(url_of(httpd), out, ["--timeout", "0.4", "--cooldown", "2"])
+    httpd, state = make_server([tool("get_a_slow")], behave={"get_a_slow": slow(SLOW)})
+    proc = run_script(url_of(httpd), out, ["--timeout", str(TIMEOUT), "--cooldown", "3"])
     data = document(out)
     from datetime import datetime
     elapsed = (datetime.fromisoformat(data["finished_utc"]) - datetime.fromisoformat(data["started_utc"])).total_seconds()
-    check("cooldown: the run waited after the timeout", elapsed >= 2.0, True)
+    # the timeout alone is 2 s, so only the cooldown can take the run past 4.5 s
+    check("cooldown: the run waited after the timeout", elapsed >= TIMEOUT + 3 - 0.5, True)
     httpd.shutdown()
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -599,6 +612,132 @@ for label, behave in (("tool error", {"list_servers": lambda h, mid, a, n: h._se
         check("list_servers failure (%s): also on screen" % label, "list_servers failed" in proc.stdout, True)
         check("list_servers failure (%s): token not written" % label, TOKEN in all_text(out, proc), False)
         httpd.shutdown()
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Hints that are not real booleans (#10411): only boolean true is read-only and only boolean false is not destructive
+# ---------------------------------------------------------------------------------------------------------------------------------
+def raw_tool(name, annotations, schema=None):
+    return {"name": name, "description": "", "inputSchema": schema or {"type": "object", "properties": {}}, "annotations": annotations}
+
+
+ODD_HINTS = [
+    raw_tool("get_ro_string_true", {"readOnlyHint": "true", "destructiveHint": False}),
+    raw_tool("get_ro_string_false", {"readOnlyHint": "false", "destructiveHint": False}),
+    raw_tool("get_destructive_string_true", {"readOnlyHint": True, "destructiveHint": "true"}),
+    raw_tool("get_destructive_string_false", {"readOnlyHint": True, "destructiveHint": "false"}),
+    raw_tool("get_destructive_null", {"readOnlyHint": True, "destructiveHint": None}),
+]
+with tempfile.TemporaryDirectory() as out:
+    # served with a reader token: the run refuses to start, as it does for a tool whose hint says write
+    httpd, state = make_server(SMALL + ODD_HINTS)
+    proc = run_script(url_of(httpd), out)
+    check("string hints: refuses to start", proc.returncode, 2)
+    check("string hints: nothing called", state["calls"], [])
+    check("string hints: names every one", all(t["name"] in proc.stdout for t in ODD_HINTS), True)
+    httpd.shutdown()
+
+with tempfile.TemporaryDirectory() as out:
+    # started anyway for a local test: not one of them is called, each is listed with a reason, a real read still is called
+    httpd, state = make_server(SMALL + ODD_HINTS)
+    proc = run_script(url_of(httpd), out, ["--allow-served-writes"])
+    names = {c[0] for c in state["calls"]}
+    check("string hints, allowed: exit", proc.returncode, 0)
+    check("string hints, allowed: none of them is called", sorted(names & {t["name"] for t in ODD_HINTS}), [])
+    check("string hints, allowed: a real read is called", "get_fleet_summary" in names, True)
+    check("string hints, allowed: each is skipped", sorted(s["tool"] for s in document(out)["skipped"]), sorted(t["name"] for t in ODD_HINTS))
+    httpd.shutdown()
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# A failure while the tool list is checked still ends in the summary files and exit code 3 (#10411)
+# ---------------------------------------------------------------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as out:
+    httpd, state = make_server(SMALL + [raw_tool("get_bad_annotations", 5)])
+    proc = run_script(url_of(httpd), out)
+    check("setup failure: exit", proc.returncode, 3)
+    check("setup failure: nothing called", state["calls"], [])
+    doc = document(out)
+    check("setup failure: the json is written with the reason", "unexpected" in ((doc or {}).get("aborted") or ""), True)
+    check("setup failure: also on screen", "The run stopped early" in proc.stdout, True)
+    check("setup failure: no traceback", "Traceback" in proc.stderr, False)
+    httpd.shutdown()
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# A tool whose hours_back schema is no object is timed without hours_back, noted, and the run goes on (#10411)
+# ---------------------------------------------------------------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as out:
+    odd_hours = [raw_tool("get_odd_hours_" + label, {"readOnlyHint": True, "destructiveHint": False},
+                          {"type": "object", "properties": {"hours_back": value}}) for label, value in (("str", "integer"), ("null", None), ("list", [1]))]
+    httpd, state = make_server([tool("list_servers")] + odd_hours + [tool("get_wait_stats", hours_schema())])
+    proc = run_script(url_of(httpd), out)
+    check("odd hours_back: exit", proc.returncode, 0)
+    for t in odd_hours:
+        sent = [c[1] for c in state["calls"] if c[0] == t["name"]]
+        check("odd hours_back: %s is called twice with no hours_back" % t["name"], [("hours_back" in a) for a in sent], [False, False])
+    check("odd hours_back: the run went on to the next tool", any(c[0] == "get_wait_stats" for c in state["calls"]), True)
+    check("odd hours_back: each is noted", sorted(n["tool"] for n in document(out)["notes"]), sorted(t["name"] for t in odd_hours))
+    check("odd hours_back: the note is in the Markdown", "## Notes" in open(glob.glob(os.path.join(out, "*.md"))[0], encoding="utf-8").read(), True)
+    httpd.shutdown()
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# A URL with an IPv6 literal, with and without a port (#10411): the connection gets the bare address and the port, whichever the URL had
+# ---------------------------------------------------------------------------------------------------------------------------------
+import http.client
+import importlib.util
+
+spec = importlib.util.spec_from_file_location("time_mcp_reads", script)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+made = []
+
+
+def recording(base):
+    class Recording(base):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append((self.host, self.port))
+
+        def connect(self):
+            raise OSError("recorded, no connection is made")
+    return Recording
+
+
+real_http, real_https = http.client.HTTPConnection, http.client.HTTPSConnection
+http.client.HTTPConnection, http.client.HTTPSConnection = recording(real_http), recording(real_https)
+try:
+    for address, host, port in (("http://[::1]/", "::1", 80), ("https://[::1]/", "::1", 443), ("http://[::1]:5152/", "::1", 5152),
+                                ("http://[2001:db8::7]/", "2001:db8::7", 80), ("http://127.0.0.1/", "127.0.0.1", 80),
+                                ("http://127.0.0.1:5151/", "127.0.0.1", 5151)):
+        made.clear()
+        try:
+            module.McpClient(address, None, 5)._post({})
+        except OSError:
+            pass
+        check("connection for %s" % address, made, [(host, port)])
+finally:
+    http.client.HTTPConnection, http.client.HTTPSConnection = real_http, real_https
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# A lost session (#10411): HTTP 400 or 404 on a call after the server set up a session is a failed call, so three of them stop the run
+# ---------------------------------------------------------------------------------------------------------------------------------
+for code in (404, 400):
+    with tempfile.TemporaryDirectory() as out:
+        httpd, state = make_server([tool(n) for n in names4], behave={n: answer(code) for n in names4}, session_id="session-one")
+        proc = run_script(url_of(httpd), out)
+        check("lost session (%d): exit" % code, proc.returncode, 3)
+        check("lost session (%d): the fourth tool is not called" % code, [c[0] for c in state["calls"]], names4[:3])
+        doc = document(out)
+        check("lost session (%d): recorded as a lost session" % code, [c["outcome"] for c in doc["calls"]], ["session_lost"] * 3)
+        check("lost session (%d): says why" % code, "3 calls in a row failed" in (doc["aborted"] or ""), True)
+        httpd.shutdown()
+
+with tempfile.TemporaryDirectory() as out:
+    # no session was set up: the same answer is an HTTP answer and not a failed call, so the run goes through every tool
+    httpd, state = make_server([tool(n) for n in names4], behave={n: answer(404) for n in names4})
+    proc = run_script(url_of(httpd), out)
+    check("no session, 404: exit", proc.returncode, 0)
+    check("no session, 404: every tool is called", [c[0] for c in state["calls"]], names4)
+    check("no session, 404: recorded as an HTTP answer", {c["outcome"] for c in document(out)["calls"]}, {"http_404"})
+    httpd.shutdown()
 
 if failures:
     print("\n".join(failures))

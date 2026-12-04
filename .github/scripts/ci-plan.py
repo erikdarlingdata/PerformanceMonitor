@@ -28,6 +28,7 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   actionlint       true when a workflow file changed
   check_web_js     true when a dashboard JavaScript file changed
   script_tests     true when leg 1 runs the Python script tests of .github/scripts/tests (#7743): a change to the CI scripts only
+                   (SCRIPT_TOOL_FILES count as CI scripts)
   self_test_darling, self_test_lite, self_test_note
                    the map-selected self-test leg's class lists and a sentence on where they came from (#7743; empty unless the
                    change touches a selection or leg script). With --class-lists-dir they are files, see write_leg_extras.
@@ -73,7 +74,8 @@ Rules, in order:
      HEAD^1..HEAD when the push is one commit on top of `before` and not forced; any other push gets an unknown/ path, so rule 5).
      The full suite runs on dev once an hour instead: a workflow_dispatch run, which has no file list, runs every area, as does a
      push without the map or one the map answers FULL for. `full_suite` says when a run is one of those.
-  9. CI scripts only (#7743): every changed file is documentation or under .github/scripts/ and no area knows it (a script
+  9. CI scripts only (#7743): every changed file is documentation, or under .github/scripts/ or one of SCRIPT_TOOL_FILES (#10405,
+     a standalone tool whose only test is a Python test of the tests directory), and no area knows it (a script
      that Darling.Tests parses, like run-darling-pg-shard.ps1, is a Darling file and keeps its area). The areas are
      classes: the Darling and Lite Stage=Guard classes, the build, and the Python script tests of .github/scripts/tests
      (leg 1 runs them). When the change touches ci-select.py, ci-plan.py, run-ci-leg.ps1, test-map.py or ci-map-replay.py
@@ -703,7 +705,8 @@ def _all_docs(rules, files: "list[str]") -> bool:
 
 
 def _may_narrow(files: "list[str]") -> bool:
-    """True when the plan may need the class catalog: a test class file changed, or a CI script (#7743)."""
+    """True when the plan may need the class catalog: a test class file changed, or a CI script under SCRIPTS_TREE (#7743). A
+    SCRIPT_TOOL_FILES file (#10405) is a CI script too but is not tested here: rule 9 loads the catalog itself when it needs it."""
     return any(f.endswith(".cs") and f.startswith(tuple(TEST_TREES.values())) or f.startswith(SCRIPTS_TREE) for f in files)
 
 

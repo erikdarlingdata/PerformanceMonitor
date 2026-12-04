@@ -14,8 +14,8 @@ file passes through redact(), and no transport error text is printed at all.
 Use a token that is served no write tool (a reader token). The script refuses to start when the tool list holds any write tool, even
 one it would never call. --allow-served-writes lifts that for a local test.
 
-How it tells a read from a write: it asks the server for tools/list and calls a tool only when its annotations say readOnlyHint is true
-and destructiveHint is not true. Darling and Lite both stamp those hints from their write policy, so a write, a server action
+How it tells a read from a write: it asks the server for tools/list and calls a tool only when its annotations say readOnlyHint is exactly true
+and destructiveHint, when given, is exactly false (a string "true" or "false" is neither). Darling and Lite both stamp those hints from their write policy, so a write, a server action
 (kill_session, force_query_store_plan, evict_cached_plan, ...), purge_now and an investigation state change all carry readOnlyHint
 false. A tool with no hint is skipped and listed. If no tool carries a hint the script refuses to start. A fixed list of every known
 write name (WRITE_NAMES) is a second, stricter gate on top of the hint (it can only remove a tool, never add one).
@@ -28,6 +28,9 @@ Each call is made twice in a row, the first call and the repeat. For a cold firs
 before the run. The script does not try to clear any cache.
 
 Output: one JSON file with every call and a Markdown table ranked by time, each call over 5 seconds marked.
+Exit code: 0 when the run finished, 2 when it refused to start (a write tool served, no hints, a bad option), 3 when the tool list could
+not be read or the run stopped early for any reason (a stop rule, an unexpected error). A run that stopped early still writes both files.
+A call answered with HTTP 400 or 404 after the server set up a session is recorded as session_lost and counts as a failed call.
 """
 import argparse
 import datetime
@@ -109,7 +112,9 @@ CHAIN = [
 ]
 SOURCE_TOOLS = {c["source"] for c in CHAIN} | {"list_servers"}
 # Outcomes that count as a failed call for the stop after MAX_FAILURES_IN_A_ROW. An answer, even an error answer, is not one.
-FAILED_OUTCOMES = {"timeout", "connection_error", "bad_response", "no_response"}
+# session_lost: HTTP 400 or 404 on a call after the server gave this client a session id, which is how a server that dropped the session
+# answers (every call after it gets the same answer).
+FAILED_OUTCOMES = {"timeout", "connection_error", "bad_response", "no_response", "session_lost"}
 
 _SECRETS = []
 
@@ -158,7 +163,9 @@ class McpClient:
 
     def __init__(self, url, token, timeout):
         parts = urllib.parse.urlsplit(url)
-        self.scheme, self.host, self.port = parts.scheme, parts.hostname, parts.port
+        # The port is always passed on: http.client reads a bare IPv6 host such as ::1 with no port as host ":" and port 1.
+        self.scheme, self.host = parts.scheme, parts.hostname
+        self.port = parts.port if parts.port is not None else (443 if parts.scheme == "https" else 80)
         self.path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
         self.token = token
         self.timeout = timeout
@@ -275,9 +282,9 @@ def classify(tool):
     if hint is None:
         return False, "no readOnlyHint, so a read cannot be told from a write"
     if hint is not True:
-        return False, "readOnlyHint is false (a write, a server action or an investigation state change)"
-    if annotations.get("destructiveHint") is True:
-        return False, "destructiveHint is true"
+        return False, "readOnlyHint is not true (a write, a server action or an investigation state change)"
+    if "destructiveHint" in annotations and annotations["destructiveHint"] is not False:
+        return False, "destructiveHint is not false"
     if name in NEVER_CALL:
         return False, NEVER_CALL[name]
     if name in WRITE_NAMES:
@@ -286,11 +293,16 @@ def classify(tool):
 
 
 def served_writes(tools):
-    """Names in the tool list that write: a hint that says so, or a name on the fixed write list."""
+    """Names in the tool list that write: a hint that says so, or a name on the fixed write list. Only a real boolean true is read-only
+    and only a real boolean false is not destructive, so a string such as "true" or "false" counts as a write (an absent hint is an
+    unhinted tool, which classify skips)."""
     out = []
     for tool in tools:
         annotations = tool.get("annotations") or {}
-        if annotations.get("readOnlyHint") is False or annotations.get("destructiveHint") is True or tool.get("name") in WRITE_NAMES:
+        read_hint = annotations.get("readOnlyHint")
+        if ((read_hint is not None and read_hint is not True)
+                or ("destructiveHint" in annotations and annotations["destructiveHint"] is not False)
+                or tool.get("name") in WRITE_NAMES):
             out.append(str(tool.get("name", "")))
     return sorted(out)
 
@@ -375,7 +387,11 @@ def run_call(client, name, arguments):
             record["rows"] = count_rows(payload)
     except HttpStatus as ex:
         record["ms"] = round((time.perf_counter() - started) * 1000, 1)
-        record["outcome"] = "http_%d" % ex.code
+        if ex.code in (400, 404) and client.session:
+            record["outcome"] = "session_lost"
+            record["detail"] = "HTTP %d on a call after the session was set up" % ex.code
+        else:
+            record["outcome"] = "http_%d" % ex.code
     except ValueError:
         record["ms"] = round((time.perf_counter() - started) * 1000, 1)
         record["outcome"] = "bad_response"
@@ -397,6 +413,7 @@ class Run:
         self.allowed = allowed  # the tools the check let through, less those --exclude-tool removed: the only ones ever called
         self.calls = []
         self.not_timed = []
+        self.notes = []  # a tool timed in a changed way because its schema was malformed
         self.payloads = {}
         self.aborted = None
         self.failures_in_a_row = 0
@@ -491,7 +508,10 @@ class Run:
             self.add_not_timed(name, "analyze_server saves findings unless it is given as_of, and this server takes none", ["as_of"])
             return
         ranges = [None]
-        if "hours_back" in props:
+        if "hours_back" in props and not isinstance(props["hours_back"], dict):
+            # A schema that is no object says nothing about the range, so the tool is timed once with no hours_back, and the run goes on.
+            self.notes.append({"tool": name, "note": "hours_back has a schema that is not an object, so the tool is timed with no hours_back"})
+        elif "hours_back" in props:
             wanted = sorted(set(hours_list) | set(EXTRA_HOURS.get(name, [])))
             low, high = props["hours_back"].get("minimum"), props["hours_back"].get("maximum")
             ranges = [h for h in wanted if (low is None or h >= low) and (high is None or h <= high)]
@@ -598,7 +618,7 @@ def write_outputs(run, args, tools, skipped, started):
         "target": args.target, "url": clean_url(args.url), "bar_ms": BAR_MS, "started_utc": started.isoformat(),
         "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(), "timeout_seconds": args.timeout,
         "cooldown_seconds": args.cooldown, "max_minutes": args.max_minutes,
-        "aborted": run.aborted, "tools_listed": len(tools), "calls": run.calls, "not_timed": run.not_timed, "skipped": skipped,
+        "aborted": run.aborted, "tools_listed": len(tools), "calls": run.calls, "not_timed": run.not_timed, "notes": run.notes, "skipped": skipped,
     }
     with open(base + ".json", "w", encoding="utf-8", newline="\n") as fh:
         fh.write(redact(json.dumps(document, indent=2)))
@@ -624,6 +644,8 @@ def write_outputs(run, args, tools, skipped, started):
     lines += ["", "## Not timed", "", "| Tool | Server | Needed | Why |", "|---|---|---|---|"]
     for n in run.not_timed:
         lines.append("| %s | %s | %s | %s |" % (cell(n["tool"]), cell(n["server"] or "-"), cell(", ".join(n["needs"]) or "-"), cell(n["reason"])))
+    if run.notes:
+        lines += ["", "## Notes", "", "| Tool | Note |", "|---|---|"] + ["| %s | %s |" % (cell(n["tool"]), cell(n["note"])) for n in run.notes]
     lines += ["", "## Skipped, never called", "", "| Tool | Why |", "|---|---|"]
     for s in skipped:
         lines.append("| %s | %s |" % (cell(s["tool"]), cell(s["reason"])))
@@ -701,36 +723,37 @@ def main(argv=None):
     except (http.client.HTTPException, OSError, RuntimeError, ValueError) as ex:
         say("Could not read the tool list (%s). Check that the service is up and --url is right." % type(ex).__name__)
         return 3
-    if not tools or not any("readOnlyHint" in (t.get("annotations") or {}) for t in tools):
-        say("Refusing to start: no tool carries a readOnlyHint, so a read cannot be told from a write.")
-        return 2
-    served = served_writes(tools)
-    if served and not args.allow_served_writes:
-        say("Refusing to start: this token is served %d write tool(s): %s. Use a reader token, one that is served no write tool."
-            % (len(served), ", ".join(served[:8]) + (", ..." if len(served) > 8 else "")))
-        return 2
-    callable_tools, skipped, allowed = [], [], set()
-    for tool in sorted(tools, key=lambda t: str(t.get("name", ""))):
-        ok, reason = classify(tool)
-        name = str(tool.get("name", ""))
-        if ok and any(fnmatch.fnmatch(name, g) for g in args.exclude_tool):
-            continue
-        if ok:
-            allowed.add(name)
-        if ok and args.tool and not any(fnmatch.fnmatch(name, g) for g in args.tool):
-            continue
-        (callable_tools if ok else skipped).append(tool if ok else {"tool": name, "reason": reason})
-    # Reads that other tools take ids from run first, so a dependent tool finds its row and the source keeps its cold first call.
-    callable_tools.sort(key=lambda t: (0 if t["name"] in SOURCE_TOOLS else 1, t["name"]))
-    if args.list:
-        for t in callable_tools:
-            say("would call  " + t["name"])
-        for s in skipped:
-            say("skipped     %s  (%s)" % (s["tool"], s["reason"]))
-        return 0
-    run = Run(client, args, allowed)
-    servers = []
+    callable_tools, skipped, allowed, servers = [], [], set(), []
+    run = Run(client, args, allowed)  # allowed is filled below, in place
+    # The check of the tool list is inside the try with the calls: a tool entry that breaks it ends the run with the summary and
+    # exit code 3, the same as a failure during the calls, not with a traceback and no files.
     try:
+        if not tools or not any("readOnlyHint" in (t.get("annotations") or {}) for t in tools):
+            say("Refusing to start: no tool carries a readOnlyHint, so a read cannot be told from a write.")
+            return 2
+        served = served_writes(tools)
+        if served and not args.allow_served_writes:
+            say("Refusing to start: this token is served %d write tool(s): %s. Use a reader token, one that is served no write tool."
+                % (len(served), ", ".join(served[:8]) + (", ..." if len(served) > 8 else "")))
+            return 2
+        for tool in sorted(tools, key=lambda t: str(t.get("name", ""))):
+            ok, reason = classify(tool)
+            name = str(tool.get("name", ""))
+            if ok and any(fnmatch.fnmatch(name, g) for g in args.exclude_tool):
+                continue
+            if ok:
+                allowed.add(name)
+            if ok and args.tool and not any(fnmatch.fnmatch(name, g) for g in args.tool):
+                continue
+            (callable_tools if ok else skipped).append(tool if ok else {"tool": name, "reason": reason})
+        # Reads that other tools take ids from run first, so a dependent tool finds its row and the source keeps its cold first call.
+        callable_tools.sort(key=lambda t: (0 if t["name"] in SOURCE_TOOLS else 1, t["name"]))
+        if args.list:
+            for t in callable_tools:
+                say("would call  " + t["name"])
+            for s in skipped:
+                say("skipped     %s  (%s)" % (s["tool"], s["reason"]))
+            return 0
         if "list_servers" in allowed:
             if any(t["name"] == "list_servers" for t in callable_tools):
                 run.time_pair("list_servers", None, {}, None)
