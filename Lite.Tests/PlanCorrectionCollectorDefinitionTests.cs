@@ -137,7 +137,8 @@ public sealed class PlanCorrectionCollectorDefinitionTests
         Assert.Contains("EXECUTE [we]]rd db].sys.sp_executesql", plan.Text, StringComparison.Ordinal);
         Assert.Contains("sys.database_automatic_tuning_options", plan.Text, StringComparison.Ordinal);
         Assert.Contains("sys.dm_db_tuning_recommendations", plan.Text, StringComparison.Ordinal);
-        Assert.Empty(plan.Parameters);
+        /* #10413: the one parameter is the fingerprint of the last full ship, and it is the only one. */
+        Assert.Equal("@pm_old_fingerprint", Assert.Single(plan.Parameters).Name);
 
         /* Every literal in the body has to survive nesting inside N'...'. A single un-doubled quote
            terminates the string early and the batch fails at parse time on the target, which no unit
