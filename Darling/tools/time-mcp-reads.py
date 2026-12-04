@@ -37,7 +37,6 @@ import json
 import os
 import socket
 import sys
-import threading
 import time
 import urllib.parse
 
@@ -167,9 +166,11 @@ class McpClient:
         self._id = 0
 
     def _post(self, payload, timeout=None):
-        """One POST with a wall-clock deadline: a timer shuts the socket down when it passes, so a server that keeps sending
-        (an event stream with keepalive lines) cannot keep the call alive the way it keeps a socket idle timeout from firing."""
+        """One POST with a wall-clock deadline. The socket timeout is set to the time left before every read, and the deadline is
+        checked after every chunk, so a server that keeps sending (an event stream with keepalive lines) cannot keep the call alive
+        the way it keeps a plain socket idle timeout from ever firing."""
         limit = timeout or self.timeout
+        deadline = time.monotonic() + limit
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
@@ -177,41 +178,31 @@ class McpClient:
             headers["Mcp-Session-Id"] = self.session
         factory = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
         conn = factory(self.host, self.port, timeout=limit)
-        expired = threading.Event()
 
-        def trip():
-            expired.set()
-            sock = conn.sock
-            if sock is not None:
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+        def left(sock):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("per-call deadline")
+            sock.settimeout(remaining)
 
-        timer = threading.Timer(limit, trip)
-        timer.daemon = True
-        timer.start()
         try:
             conn.request("POST", self.path, body=json.dumps(payload).encode("utf-8"), headers=headers)
+            sock = conn.sock  # kept: a reply that closes the connection hands it to the response and clears conn.sock
+            left(sock)
             response = conn.getresponse()
-            body = response.read()
+            chunks = []
+            while True:
+                left(sock)
+                chunk = response.read1(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
             code, reply_headers = response.status, response.headers
-        except Exception:
-            if expired.is_set():
-                raise socket.timeout("per-call deadline") from None
-            raise
         finally:
-            timer.cancel()
             conn.close()
-        if expired.is_set():
-            raise socket.timeout("per-call deadline")
         if code >= 300:
             raise HttpStatus(code)
-        return code, reply_headers, body
+        return code, reply_headers, b"".join(chunks)
 
     @staticmethod
     def _message(headers, body, want_id):
