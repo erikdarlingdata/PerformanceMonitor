@@ -84,7 +84,7 @@ public sealed class PlanCorrectionHeartbeatEquivalenceTests : IDisposable
     private async Task ExecAsync(Store store, string sql, params object?[] args)
     {
         using var readLock = store.DuckDb.AcquireReadLock();
-        using var connection = new DuckDBConnection($"Data Source={store.DbPath}");
+        using var connection = store.DuckDb.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = sql;
@@ -162,7 +162,7 @@ VALUES ($1, $2, $3, 'Srv', $4, 'ON', $5, $6, 'ON', 'OFF',
     private async Task<List<string>> ExpandedAsync(Store store, DateTime afterUtc, DateTime throughUtc)
     {
         using var readLock = store.DuckDb.AcquireReadLock();
-        using var connection = new DuckDBConnection($"Data Source={store.DbPath}");
+        using var connection = store.DuckDb.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "WITH " + PlanCorrectionExpansion.Cte("pc_expanded", "v_plan_correction", "$1", "$2", "$3") + @"
@@ -331,7 +331,7 @@ ORDER BY collection_time, database_name, recommendation_name NULLS FIRST";
         var carried = await NewStoreAsync("edge-b");
         await FullShipAsync(carried, t, DbA, "ON");
         await new ArchiveService(carried.DuckDb, carried.ArchiveDir).ArchiveAllAndResetAsync();
-        using (var connection = new DuckDBConnection($"Data Source={carried.DbPath}"))
+        using (var connection = carried.DuckDb.CreateConnection())
         {
             await connection.OpenAsync(TestContext.Current.CancellationToken);
             using var hot = connection.CreateCommand();
