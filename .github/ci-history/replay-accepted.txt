@@ -138,3 +138,20 @@ f1a1894fd8 Darling.Tests.EventWindowedReadsAreBoundedLivePostgresTests
 950bb7dbbd Darling.Tests.DarlingUpgradeInstallTreeWaitTests
 1e52a8e34f Darling.Tests.LatestValueLookbackLivePostgresTests
 28c0765ab1 Darling.Tests.LatestValueLookbackLivePostgresTests
+
+# Store-setup plumbing (#10401): test-map.py no longer gives every live-postgres class an edge to the store setup files
+# (PgMigrations.cs, TimescaleSupport.cs and the files they run). These two runs changed such files and broke the store setup
+# for the live classes. The map selects the bootstrap classes (BOOTSTRAP_CLASSES) for those files, and the bootstrap classes
+# CollectorTableCatalogShadowTests and TimescaleSupportTests failed in both runs, so the pull request still failed on its own run.
+# The classes below failed behind the same broken setup and the map no longer selects them: caught by the bootstrap set.
+73737511b4 Darling.Tests.AlertStoredValueTests
+bab1c4114b Darling.Tests.DarlingLiveStoreExtensionParityTests
+bab1c4114b Darling.Tests.PgAutovacuumDisabledSpellingLiveTests
+bab1c4114b Darling.Tests.PgDeadlockCandidatePatternLiveTests
+bab1c4114b Darling.Tests.PgReadBinaryFileCapabilityLiveTests
+bab1c4114b Darling.Tests.PgStatementTextUpsertLivePostgresTests
+bab1c4114b Darling.Tests.PgWaitSamplerLiveTests
+bab1c4114b Darling.Tests.PostgresDatabaseListScreenLivePostgresTests
+bab1c4114b Darling.Tests.PostgresEngineGateBehaviorTests
+bab1c4114b Darling.Tests.RdsLogTimezoneReadLiveTests
+bab1c4114b Darling.Tests.WaitStatisticsArtifactSqlEquivalenceLiveTests

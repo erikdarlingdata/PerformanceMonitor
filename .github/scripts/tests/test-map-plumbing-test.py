@@ -6,7 +6,10 @@ store setup (Setup.cs) in their shared fixture, one member whose source names th
 be selected by, a bootstrap class, and classes outside the collection. The last check builds a map from the answer
 and asks ci-select.py's map_select() what a change to Setup.cs runs, which is the #5459 question: a change that breaks
 the setup for every live class must still select a class that fails on the pull request's own run.
-No workflow runs this file: run it by hand when test-map.py's plumbing rule changes."""
+Then build_map() runs over a small checkout: the test project's shared helper keeps its edge, and a bootstrap class that
+the map lacks fails the build.
+CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/ (ci-plan.py's
+write_leg_extras lists the folder, run-ci-leg.ps1 runs each file)."""
 import importlib.util
 import os
 import sys
@@ -98,7 +101,68 @@ check("a Setup.cs change selects the bootstrap class, the class naming it, the h
       {"BootstrapTests", "LiveNamesSetupTests", "LiveOnlySetupTests", "OwnStoreTests"})
 check("it no longer selects a plain live class", sorted(picked & set(plain)), [])
 
-check("the fixed bootstrap list names five classes", len(TM.BOOTSTRAP_CLASSES), 5)
+# The builder end to end (#10401): build_map() over a small checkout and shard reports, for what the pure checks above cannot
+# reach. The live-postgres collection's five members visited the setup file and a test-project helper, and a reader each.
+import shutil
+import tempfile
+
+BOOTSTRAP = list(TM.BOOTSTRAP_CLASSES)
+
+
+def class_source(cls, collection=None, guard=False):
+    attrs = ('[Collection("%s")]\n' % collection if collection else "") + ('[Trait("Stage", "Guard")]\n' if guard else "")
+    return "namespace Darling.Tests;\n%spublic class %s { }\n" % (attrs, cls)
+
+
+def build(missing=None, guard=None):
+    """build_map()'s answer for the fixture, with bootstrap class `missing` left out of the shard (it never ran) or `guard`
+    declared a Stage=Guard class."""
+    root = tempfile.mkdtemp(prefix="test-map-plumbing-")
+    try:
+        tracked, rows = [], {}
+
+        def put(rel, text):
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as handle:
+                handle.write(text)
+            tracked.append(rel)
+
+        put(SETUP, "namespace Proj { public static class Setup { } }\n")
+        put(HELPER, "namespace Darling.Tests { public static class LiveHelper { } }\n")
+        for cls in plain + BOOTSTRAP:
+            put(f"Darling/Darling.Tests/{cls}.cs", class_source(cls, "live-postgres" if cls in plain else None, cls == guard))
+            put(reader(cls), "namespace Proj { public static class R%s { } }\n" % cls)
+            visited = [SETUP, HELPER, reader(cls)] if cls in plain else [reader(cls)]
+            if cls != missing:
+                rows["Darling.Tests." + cls] = {"files": visited, "seconds": 1.0, "tests": 1, "skipped": 0, "seen": True}
+        put("Lite.Tests/LiteATests.cs", "namespace Lite.Tests;\npublic class LiteATests { }\n")
+        put("Lite/LiteA.cs", "namespace Lite { public static class LiteA { } }\n")
+        lite = {"Lite.Tests.LiteATests": {"files": ["Lite/LiteA.cs"], "seconds": 1.0, "tests": 1, "skipped": 0, "seen": True}}
+        shards = {"darling": [{"suite": "darling", "classes": rows, "listed": sorted(rows), "tests_exit": 0}],
+                  "lite": [{"suite": "lite", "classes": lite, "listed": sorted(lite), "tests_exit": 0}]}
+        built, _ = TM.build_map(root, tracked, shards, "0" * 40, "2026-12-03T00:00:00Z", "test", 25)
+        names = built["files"]
+        return {c: {names[i] for i in e["files"]} for c, e in built["classes"]["darling"].items()}
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+built = build()
+check("the builder drops the setup file from a plain live class", SETUP in built["LiveATests"], False)
+check("the builder keeps the test project's shared helper for a live class (only product setup files are plumbing)",
+      HELPER in built["LiveATests"], True)
+check("the builder gives every bootstrap class the setup file", [SETUP in built[c] for c in BOOTSTRAP], [True] * len(BOOTSTRAP))
+
+# Every bootstrap class has to be in the map: one that was renamed, never ran or became a Guard class leaves the setup edges
+# dropped with nothing to run in their place (the #5459 hole). The build fails, which makes every pull request run FULL.
+for gone in BOOTSTRAP:
+    for how, kwargs in (("is absent from the shard reports", {"missing": gone}), ("is a Guard class", {"guard": gone})):
+        try:
+            build(**kwargs)
+            raised = None
+        except SystemExit as exc:
+            raised = str(exc)
+        check(f"a build where {gone} {how} fails and names it", raised is not None and gone in raised, True)
 
 if failures:
     print("\n".join(failures))

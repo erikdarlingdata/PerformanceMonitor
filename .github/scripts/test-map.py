@@ -87,7 +87,9 @@ PLUMBING_COLLECTIONS = ("live-postgres",)
 # build's store, the catalog-name check that failed 531 classes behind the fixture, the fixture's own test, and the live
 # Timescale setup. A change
 # that breaks the store setup for every live class breaks these first, so the pull request fails on its own run (#5459:
-# a PgMigrations.cs change broke 389 classes, 8 of them without a map edge). Keep this list small and fixed.
+# a PgMigrations.cs change broke 389 classes, 8 of them without a map edge). Keep this list small and fixed. build_map
+# fails when one of them is not in the Darling map (renamed, a Guard class, never ran): the setup edges are dropped for
+# the other classes, so a missing bootstrap class would leave nothing to run for a setup change.
 BOOTSTRAP_CLASSES = ("CollectorTableCatalogShadowTests", "LivePostgresStoreFixtureTests", "MigrationUpgradeLadderLiveTests",
                      "ScratchPostgresTemplateLiveTests", "TimescaleSupportTests")
 PLUMBING_SUITES = ("darling",)
@@ -684,10 +686,24 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
             # The live store's setup files are plumbing, not an edge for every class that ran them (#10401, see PLUMBING_SHARE).
             # The spread still serves every other collection, so it runs first, on the collections the plumbing rule leaves out.
             others = {c: names - set(PLUMBING_COLLECTIONS) for c, names in collections_by_class.items()}
-            shared = shared_fixture_files({c: set(e["files"]) for c, e in entries.items()}, others, all_own)
+            before = {c: set(e["files"]) for c, e in entries.items()}
+            shared = shared_fixture_files(before, others, all_own)
+            # The plumbing rule is about the store's product setup files. The test project's shared helpers (the scratch
+            # sweep, the cleanup, the fixture's own file) are another matter: a change to one still reaches every live
+            # class, so a plumbing collection keeps the spread for test files only (#10401).
+            live = {c: names & set(PLUMBING_COLLECTIONS) for c, names in collections_by_class.items()}
+            for cls, extra in shared_fixture_files({c: {f for f in fs if TEST_DIR.search(f)} for c, fs in before.items()},
+                                                   live, all_own).items():
+                shared.setdefault(cls, set()).update(extra)
             for cls, extra in shared.items():
                 entries[cls]["files"] = sorted(set(entries[cls]["files"]) | extra)
                 used.update(extra)
+            # A bootstrap class the map lacks (renamed, made a Guard class, never ran) would leave the setup edges dropped
+            # with nothing to run in their place, the #5459 hole. No map is the safe side: every pull request runs FULL.
+            missing = [c for c in BOOTSTRAP_CLASSES if c not in in_play]
+            if missing:
+                raise SystemExit("bootstrap class missing from the %s suite: %s (BOOTSTRAP_CLASSES in test-map.py)"
+                                 % (suite, ", ".join(missing)))
             drop, add, plumbing = plumbing_edges({c: coverage[c] for c in in_play}, {c: set(entries[c]["files"]) for c in in_play},
                                                  {c: named[c] for c in in_play}, collections_by_class,
                                                  {c for c in in_play if patterns_out.get(c)})
@@ -696,8 +712,7 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
             for cls, extra in add.items():
                 entries[cls]["files"] = sorted(set(entries[cls]["files"]) | extra)
             facts["plumbing"] = {"files": len(plumbing), "dropped_edges": sum(len(g) for g in drop.values()),
-                                 "classes_losing": len(drop), "bootstrap": sorted(add),
-                                 "bootstrap_missing": [c for c in BOOTSTRAP_CLASSES if c not in in_play]}
+                                 "classes_losing": len(drop), "bootstrap": sorted(add)}
         else:
             # A class of a big xunit collection depends on what the collection's fixture ran (see COLLECTION_SHARE).
             shared = shared_fixture_files({c: set(e["files"]) for c, e in entries.items()}, collections_by_class, all_own)
@@ -740,10 +755,9 @@ def summary_text(test_map: dict, facts: dict, gz_bytes: int, raw_bytes: int) -> 
               "- classes whose every test skipped: %d" % len(facts["skipped_all"]),
               "- holes (no files and no pattern): %d" % len(facts["holes"])]
     plumbing = facts.get("plumbing")
-    if plumbing:  # a renamed bootstrap class stops protecting the setup files, so the summary names it (#10401)
-        lines.append("- live store plumbing: %d files, %d edges dropped from %d classes; bootstrap classes %s%s" % (
-            plumbing["files"], plumbing["dropped_edges"], plumbing["classes_losing"], ", ".join(BOOTSTRAP_CLASSES),
-            " (NOT IN THE MAP: %s)" % ", ".join(plumbing["bootstrap_missing"]) if plumbing["bootstrap_missing"] else ""))
+    if plumbing:
+        lines.append("- live store plumbing: %d files, %d edges dropped from %d classes; bootstrap classes %s" % (
+            plumbing["files"], plumbing["dropped_edges"], plumbing["classes_losing"], ", ".join(BOOTSTRAP_CLASSES)))
     if facts["holes"]:
         lines += ["", "<details><summary>holes</summary>", ""]
         lines += ["- %s %s (%s)" % hole for hole in facts["holes"][:200]]
