@@ -177,8 +177,7 @@ check("an exceeded execution time: the reason says so", "exceeded the maximum ex
 
 # A step that hits its timeout-minutes logs the runner's "has timed out after N minutes" line (actions/runner StepsRunner.cs), has
 # no exit-code line, and its job concludes `failure`. Beside a faulted step of the same job it must not be re-run.
-STEP_TIMEOUT_LINE = "2026-12-02T16:30:00.0000000Z ##[error]The action 'Run the live tests' has timed out after 30 minutes.
-"
+STEP_TIMEOUT_LINE = "2026-12-02T16:30:00.0000000Z ##[error]The action 'Run the live tests' has timed out after 30 minutes.\n"
 s = Stub(logs={1: FAULT_LOG_46923247353 + STEP_TIMEOUT_LINE})
 d = s.decide()
 check("a faulted job with a step that timed out: no re-run", d.rerun, False)
