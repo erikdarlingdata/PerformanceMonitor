@@ -615,6 +615,18 @@ check("const: a one-line class with an enum member that reads it keeps the full 
       "enum member" in (const_change(PRIV, "public class Foo { %s public enum Kind { Max = Limit } }\n" % PRIV) or ""), True)
 check("const: a default that stops before it, then a body that reads it, selects by the map",
       const_change(PRIV, "class Foo {\n    %s\n    int M(int a = 3) { var y = (long)Limit; return a; }\n    int this[int i = 3] => arr[Limit];\n}\n" % PRIV), None)
+for label, params in (
+        ("a global:: typed parameter", "global::System.Int32 n = Limit"),
+        ("a verbatim-named parameter", "int @event = Limit"),
+        ("an attribute with a nested array before it", "[Foo(new[] {1})] int n = Limit"),
+        ("an attribute with typeof of an array before it", "[Foo(typeof(int[]))] int n = Limit"),
+        ("a preprocessor line before it", "int a,\n#if X\n        int b,\n#endif\n        int n = Limit")):
+    check(f"const: a default read ({label}) keeps the full suite (#10409)",
+          "default parameter" in (const_change(PRIV, "class Foo {\n    %s\n    void M(%s) { }\n}\n" % (PRIV, params)) or ""), True)
+check("const: a for loop bound and an assignment outside parentheses select by the map (#10409)",
+      const_change(PRIV, "class Foo {\n    %s\n    int M(int n = 3) {\n        int t = Limit;\n        for (int i = 0; i < Limit; i += Limit) { t += Limit; }\n        return t;\n    }\n}\n" % PRIV), None)
+check("const: a const with a modifier written after const keeps the full suite (#10409)",
+      "non-private const Z" in (const_change(PRIV, "class Foo {\n    %s\n    const public int Z = Limit;\n}\n" % PRIV) or ""), True)
 check("const: public on the line above const keeps the full suite",
       "not private" in (const_change("const int Limit = 2;", "class Foo {\n    public\n    const int Limit = 2;\n}\n") or ""), True)
 check("const: a private const on a line after an unrelated line that holds a modifier word selects by the map",

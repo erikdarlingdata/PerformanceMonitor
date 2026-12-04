@@ -1352,12 +1352,10 @@ _CONST_MODS = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*((?:(?:public|private|protected
 _SRC_MARK = "\x01"
 _PARTIAL_TYPE = re.compile(r"\bpartial\s+(?:class|struct|interface|record)\b")
 _INTERFACE_DECL = re.compile(r"\binterface\s+\w+")
-_CONST_STMT = re.compile(r"\bconst\s+[\w.:<>\[\]?]+\s+([^;]*);")
+# A `const` statement: the modifiers written after the keyword (`const public int Z = ...`), then the type and the
+# declarators.
+_CONST_STMT = re.compile(r"\bconst\s+((?:(?:public|private|protected|internal|static|new|unsafe)\s+)*)[\w.:<>\[\]?]+\s+([^;]*);")
 _NON_PRIVATE_WORD = re.compile(r"\b(?:public|internal|protected)\b")
-# The head of a default parameter value: `(`, `,` or `[` (an indexer), optional attributes and modifiers, a type, a name,
-# then `=` (not `==`, `=>`). _default_reads() reads the expression after it. An assignment inside a call's parentheses
-# matches too, which only keeps FULL.
-_DEFAULT_HEAD = re.compile(r"[(,\[]\s*(?:\[[^\]]*\]\s*)*(?:(?:ref|out|in|params|this|scoped)\s+)*[\w<>\[\],.?\s]+?\s+\w+\s*=(?![=>])")
 
 
 def _split_top_level(text: str) -> "list[str]":
@@ -1398,24 +1396,37 @@ def _in_attribute(code: str, name: str) -> bool:
 
 
 def _default_reads(code: str, name: str) -> bool:
-    """Whether `name` is a word in a default parameter value of `code`: the expression after a _DEFAULT_HEAD runs to the
-    first `,` `;` `)` or `]` outside parentheses and brackets, so a cast or a grouped sum is read whole and a `for`
-    loop's `i < Limit` is not (#10402)."""
+    """Whether `name` is a word in what may be a default parameter value of `code` (#10402). The parameter's head is not
+    parsed (a type with `::`, a name with `@`, an attribute with a nested `]`, a preprocessor line before it all defeated
+    a head pattern), so any single `=` at parenthesis or bracket depth 1 or more starts a value: not `==`, `=>`, `<=`,
+    `>=`, `!=` and not a compound assignment (`+=`, `??=`, `<<=`). The value runs to the next `,` `;` `)` `]` or `}`
+    outside what it opens itself, so a cast or a grouped sum is read whole. An assignment inside a call, an object
+    initializer in a call and a lambda body in a call match too, which only keeps FULL. A `for` loop's bound stays
+    narrow because its `=` is the initializer, whose value ends at the first `;`, and the condition `i < Limit` after
+    it holds no `=` that starts a value."""
     word = re.compile(r"\b%s\b" % re.escape(name))
-    for m in _DEFAULT_HEAD.finditer(code):
-        depth = 0
-        end = len(code)
-        for j in range(m.end(), len(code)):
-            c = code[j]
-            if depth == 0 and c in ",;)]":
-                end = j
-                break
-            if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                depth -= 1
-        if word.search(code, m.end(), end):
-            return True
+    depth = 0
+    for i, c in enumerate(code):
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth = max(depth - 1, 0)
+        elif c == "=" and depth > 0:
+            if (i > 0 and code[i - 1] in "=!<>+-*/%&|^?") or code[i + 1:i + 2] in ("=", ">"):
+                continue
+            nest = 0
+            end = len(code)
+            for j in range(i + 1, len(code)):
+                d = code[j]
+                if nest == 0 and d in ",;)]}":
+                    end = j
+                    break
+                if d in "([{":
+                    nest += 1
+                elif d in ")]}":
+                    nest -= 1
+            if word.search(code, i + 1, end):
+                return True
     return False
 
 
@@ -1450,9 +1461,9 @@ def private_const_reason(f: str, const_lines: "list[str]", source: "str | None")
     decls: list[tuple[str, str, bool]] = []
     for m in _CONST_STMT.finditer(code):
         # The modifiers may sit on an earlier line (`public` alone above `const`): read back to the last `;`, `{` or `}`.
-        prefix = code[max(code.rfind(c, 0, m.start()) for c in ";{}") + 1:m.start()]
+        prefix = code[max(code.rfind(c, 0, m.start()) for c in ";{}") + 1:m.start()] + m.group(1)
         non_private = bool(_NON_PRIVATE_WORD.search(prefix)) or (has_interface and "private" not in prefix)
-        for seg in _split_top_level(m.group(1)):
+        for seg in _split_top_level(m.group(2)):
             if "=" in seg:
                 nm, expr = seg.split("=", 1)
                 decls.append((nm.strip(), expr, non_private))
@@ -1713,10 +1724,12 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
     "seconds": {suite: float}, "total": {suite: int}}`. FULL (never "nothing") whenever the map cannot be trusted:
     missing, unreadable, wrong schema, too old, drift over `max_drift` files, a keep-full file, a file the map knows
-    nothing about, or any event but a pull request. That includes a new product .cs file: types found by reflection,
-    DI or attribute scanning change what a census class sees without any file it covers changing. The one exception
-    is a new .cs file under a test project (a `*Tests/` or `*.Tests/` directory) while `discovered` holds a class the
-    map has never seen; that class runs as a "new class"."""
+    nothing about, or any event but a pull request. That includes a new product .cs file that no text pattern of
+    the map matches (types found by reflection, DI or attribute scanning change what a census class sees without any
+    file it covers changing). Three kinds of unknown file do not answer FULL: one that a class's text pattern matches
+    (that class is selected, so a new .cs file under a path a pattern globs, like a `Darling/<child>/**` pattern, is
+    "not unknown"), one in `quiet`, and a new .cs file under a test project (a `*Tests/` or `*.Tests/` directory)
+    while `discovered` holds a class the map has never seen, which runs as a "new class"."""
     if event != "pull_request":
         return _full(f"event {event or '(none)'} always runs everything")
     if not narrows(event, base_ref):
