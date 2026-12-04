@@ -335,20 +335,74 @@ function Stop-RigCluster {
         $result.Stopped = $true
     }
 
-    # Delete: the whole rig folder when it holds only rig entries; otherwise data and pgsql only.
-    if (Test-Path -LiteralPath $rigFolder) {
-        $extra = @(Get-ChildItem -LiteralPath $rigFolder -Force | Where-Object { $script:RigFolderEntries -notcontains $_.Name })
-        $targets = if ($extra.Count -eq 0) { @($rigFolder) } else { @($data, (Join-Path $rigFolder 'pgsql')) | Where-Object { Test-Path -LiteralPath $_ } }
-        if ($extra.Count -gt 0) { $result.Note += "rig folder holds other files ($(($extra.Name | Select-Object -First 3) -join ', ')); removed data and pgsql only; " }
-        foreach ($t in $targets) {
-            for ($attempt = 1; $attempt -le 5; $attempt++) {
-                try { Remove-Item -LiteralPath $t -Recurse -Force; break }
-                catch { if ($attempt -eq 5) { $result.Note += "delete of '$t' failed: $($_.Exception.Message); "; return $result } Start-Sleep -Seconds 2 }
-            }
-        }
-        $result.Deleted = $true
-    }
+    $del = Remove-RigFolder -DataDir $data
+    $result.Note += $del.Note
+    if ($del.Failed) { return $result }
+    $result.Deleted = $del.Deleted
 
     Remove-RigRegistryLine $data
     return $result
+}
+
+# Deletes the rig folder of DataDir: the whole folder when it holds only rig entries, otherwise data and pgsql only.
+# The caller has checked Get-RigPathRefusal and that no postmaster runs. Never throws: a failed delete comes back
+# with Failed set and the reason in Note (#10388).
+function Remove-RigFolder {
+    param([Parameter(Mandatory)][string]$DataDir)
+    $data = ConvertTo-RigPath $DataDir
+    $rigFolder = Split-Path -Parent $data
+    $r = [pscustomobject]@{ Deleted = $false; Failed = $false; Note = '' }
+    if (Test-Path -LiteralPath $rigFolder) {
+        $extra = @(Get-ChildItem -LiteralPath $rigFolder -Force | Where-Object { $script:RigFolderEntries -notcontains $_.Name })
+        $targets = if ($extra.Count -eq 0) { @($rigFolder) } else { @($data, (Join-Path $rigFolder 'pgsql')) | Where-Object { Test-Path -LiteralPath $_ } }
+        if ($extra.Count -gt 0) { $r.Note += "rig folder holds other files ($(($extra.Name | Select-Object -First 3) -join ', ')); removed data and pgsql only; " }
+        foreach ($t in $targets) {
+            for ($attempt = 1; $attempt -le 5; $attempt++) {
+                try { Remove-Item -LiteralPath $t -Recurse -Force; break }
+                catch { if ($attempt -eq 5) { $r.Note += "delete of '$t' failed: $($_.Exception.Message); "; $r.Failed = $true; return $r } Start-Sleep -Seconds 2 }
+            }
+        }
+        $r.Deleted = $true
+    }
+    return $r
+}
+
+# Where the sweep looks for orphan rig folders: the allowed roots. RIG_ORPHAN_SCAN_ROOTS (semicolon separated) narrows
+# the search for a test, so it never walks the real folders. A root outside the allowed roots finds folders that the
+# delete then refuses, so the variable cannot widen what is deleted.
+$script:RigOrphanScanRoots = if ($env:RIG_ORPHAN_SCAN_ROOTS) {
+    @($env:RIG_ORPHAN_SCAN_ROOTS -split ';' | Where-Object { $_.Trim() } | ForEach-Object { (ConvertTo-RigPath $_) + '\' })
+} else { $script:RigAllowedRoots }
+
+# Rig folders nothing points at (#10388): a registry line lost to the NUL corruption or an earlier crash leaves its
+# folder on disk with no line for the sweep to act on. A folder is a candidate when <folder>\data\PG_VERSION exists, it
+# is one or two levels under a scan root, no readable registry line names its data directory and no postmaster in
+# $Postmasters (Get-PostmasterProcesses) runs on it. A candidate with a path refusal comes back with Refusal set. The
+# rest must have no file newer than MinAgeHours, so a rig whose initdb is running and not yet registered is left alone.
+function Find-RigOrphanFolders {
+    param([object[]]$Postmasters = @(), [int]$MinAgeHours = 2)
+    $registered = @(Read-RigRegistry 3>$null | ForEach-Object { ConvertTo-RigPath $_.DataDir })
+    $running = @($Postmasters | Where-Object { $_.DataDir } | ForEach-Object { $_.DataDir })
+    $cutoff = [DateTime]::UtcNow.AddHours(-$MinAgeHours)
+    $candidates = foreach ($root in $script:RigOrphanScanRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($d1 in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $d1.FullName 'data\PG_VERSION')) { $d1.FullName; continue }
+            if ($d1.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+            foreach ($d2 in @(Get-ChildItem -LiteralPath $d1.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                if (Test-Path -LiteralPath (Join-Path $d2.FullName 'data\PG_VERSION')) { $d2.FullName }
+            }
+        }
+    }
+    foreach ($folder in @($candidates)) {
+        $data = ConvertTo-RigPath (Join-Path $folder 'data')
+        if ($registered -contains $data -or $running -contains $data) { continue }
+        $refusal = Get-RigPathRefusal $data
+        if (-not $refusal) {
+            $young = Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTimeUtc -gt $cutoff } | Select-Object -First 1
+            if ($young) { continue }
+        }
+        [pscustomobject]@{ DataDir = $data; Folder = $folder; Refusal = $refusal }
+    }
 }

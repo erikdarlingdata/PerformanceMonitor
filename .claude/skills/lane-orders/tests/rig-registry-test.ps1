@@ -131,6 +131,13 @@ try {
         Write-Host 'SKIP  rig-stop and rig-sweep end to end: no allowed rig root exists on this machine'
     }
     else {
+        # The sweep also looks for orphan rig folders. Narrow its search to a folder of this test, so no sweep below
+        # walks (or deletes) a real rig folder.
+        $scanRoot = Join-Path $allowedRoot ('rig-registry-test-scan-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $scanRoot | Out-Null
+        $rigFolders += $scanRoot
+        $env:RIG_ORPHAN_SCAN_ROOTS = $scanRoot
+
         Write-Host 'rig-stop.ps1 stops the valid entry beside a NUL line'
         $dataDir = New-FakeRig
         $line = ($dataDir, '999999', '55433', '2026-12-03T19:00:00Z', 'agent') -join "`t"
@@ -177,6 +184,71 @@ try {
         Assert-That ($out -match 'Summary: .*unregistered \d+, .*malformed 1\.') 'the summary, written after the unregistered postgres.exe check, says malformed 1'
         $lines = @([System.IO.File]::ReadAllLines($registry) | Where-Object { $_.Trim().Length -gt 0 })
         Assert-That ($lines.Count -eq 0) 'the sweep dropped the NUL line'
+
+        # Orphan rig folders (#10388): a folder whose registry line was lost. Fake folders only, all inside the scan root
+        # of this test (or, for the outside case, a scratch folder that is under no allowed root).
+        function New-FakeOrphan {
+            param([string]$Parent, [switch]$Old)
+            $folder = Join-Path $Parent ('orphan-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path (Join-Path $folder 'data\base') | Out-Null
+            Set-Content -LiteralPath (Join-Path $folder 'data\PG_VERSION') -Value '16'
+            Set-Content -LiteralPath (Join-Path $folder 'data\base\1') -Value 'x'
+            Set-Content -LiteralPath (Join-Path $folder 'pg.log') -Value 'log'
+            if ($Old) {
+                $when = [DateTime]::UtcNow.AddHours(-3)
+                foreach ($i in @(Get-ChildItem -LiteralPath $folder -Recurse -Force)) { $i.LastWriteTimeUtc = $when }
+                (Get-Item -LiteralPath $folder).LastWriteTimeUtc = $when
+            }
+            return $folder
+        }
+        $outsideRoot = Join-Path $scratch 'outside'
+        New-Item -ItemType Directory -Path $outsideRoot | Out-Null
+        $outsideCheck = Get-RigPathRefusal (Join-Path $outsideRoot 'x\data')
+
+        Write-Host 'Find-RigOrphanFolders keeps a folder a registry line names and a folder with a running postmaster'
+        $script:RigOrphanScanRoots = @($scanRoot + '\')
+        $registeredFolder = New-FakeOrphan -Parent $scanRoot -Old
+        $runningFolder = New-FakeOrphan -Parent $scanRoot -Old
+        $orphanFolder = New-FakeOrphan -Parent $scanRoot -Old
+        $deepFolder = New-FakeOrphan -Parent (New-Item -ItemType Directory -Path (Join-Path $scanRoot 'level1')).FullName -Old
+        $regLine = ((Join-Path $registeredFolder 'data'), '999999', '55436', '2026-12-03T19:00:00Z', 'agent') -join "`t"
+        Set-TestRegistry @($nulLine, $regLine)
+        $fakePostmaster = [pscustomobject]@{ ProcessId = 1; DataDir = ConvertTo-RigPath (Join-Path $runningFolder 'data'); CommandLine = ''; Children = 0 }
+        $found = @()
+        if (Get-Command Find-RigOrphanFolders -ErrorAction SilentlyContinue) {
+            $found = @(Find-RigOrphanFolders -Postmasters @($fakePostmaster) 3>$null | ForEach-Object { $_.Folder })
+        }
+        else { Assert-That $false 'Find-RigOrphanFolders exists in these scripts' }
+        Assert-That ($found -contains $orphanFolder) 'the folder with no line and no postmaster is an orphan'
+        Assert-That ($found -contains $deepFolder) 'an orphan two levels under the scan root is found'
+        Assert-That ($found -notcontains $registeredFolder) 'the folder a registry line names is not an orphan'
+        Assert-That ($found -notcontains $runningFolder) 'the folder a postmaster runs on is not an orphan'
+        Remove-Item -LiteralPath $deepFolder -Recurse -Force
+        Remove-Item -LiteralPath (Split-Path -Parent $deepFolder) -Force
+        Remove-Item -LiteralPath $registeredFolder, $runningFolder -Recurse -Force
+
+        if ($outsideCheck) {
+            Write-Host 'rig-sweep.ps1 deletes an old orphan folder and keeps a fresh one and one outside the allowed roots'
+            $oldOrphan = $orphanFolder
+            $freshOrphan = New-FakeOrphan -Parent $scanRoot
+            $outsideOrphan = New-FakeOrphan -Parent $outsideRoot -Old
+            $env:RIG_ORPHAN_SCAN_ROOTS = "$scanRoot;$outsideRoot"
+            Set-TestRegistry @($nulLine)
+            $out = & $pwshPath -NoProfile -File (Join-Path $ScriptsDir 'rig-sweep.ps1') 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Assert-That ($code -eq 0) "rig-sweep exits 0 (got $code)"
+            Assert-That (-not (Test-Path -LiteralPath $oldOrphan)) 'the old orphan folder is deleted'
+            Assert-That ($out -match 'orphan\s+.*orphan-') 'the sweep reports the orphan it deleted'
+            Assert-That (Test-Path -LiteralPath (Join-Path $freshOrphan 'data\PG_VERSION')) 'the fresh folder (files under 2 hours old) is kept'
+            Assert-That (Test-Path -LiteralPath (Join-Path $outsideOrphan 'data\PG_VERSION')) 'the folder outside the allowed roots is not touched'
+            Assert-That ($out -match 'REFUSED\s+.*outside') 'the sweep reports the outside folder as refused'
+            Assert-That ($out -match 'Summary: .*refused 1, .*orphaned 1, malformed 1\.') 'the summary says orphaned 1, refused 1, malformed 1'
+            Assert-That (@(Get-StrayFiles | Where-Object { $_.Name -ne 'outside' }).Count -eq 0) 'no temp file left'
+            $env:RIG_ORPHAN_SCAN_ROOTS = $scanRoot
+        }
+        else {
+            Write-Host "SKIP  the outside-the-allowed-roots case: the scratch folder '$outsideRoot' is under an allowed root"
+        }
     }
 }
 finally {
@@ -185,6 +257,7 @@ finally {
     }
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item Env:\RIG_REGISTRY_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:\RIG_ORPHAN_SCAN_ROOTS -ErrorAction SilentlyContinue
 }
 
 if ($script:failures -gt 0) { Write-Host "$script:failures check(s) FAILED."; exit 1 }

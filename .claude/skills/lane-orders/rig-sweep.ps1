@@ -13,6 +13,9 @@
   A line whose data directory is outside the allowed roots is refused and kept. A line that does not parse (NUL
   characters, the wrong field count, an unusable data directory) is dropped first and counted as malformed. Then every running postgres.exe
   postmaster whose data directory is not registered is listed with its PID and data directory, and left running.
+  A rig folder under an allowed root (one or two levels down) whose data subfolder holds PG_VERSION, that no readable
+  registry line names, that no running postmaster uses and whose newest file is over 2 hours old is an orphan (its line
+  was lost): the sweep deletes it the same way, counts it as "orphaned", and counts a failed delete as refused.
   Run it at every wave boundary.
 .EXAMPLE
   pwsh -NoProfile -File C:\GitHub\PerformanceMonitor\.claude\skills\lane-orders\rig-sweep.ps1
@@ -89,6 +92,46 @@ foreach ($snapshot in Read-RigRegistry) {
     }
 }
 
+# Rig folders nothing points at: no readable registry line, no running postmaster, no file newer than 2 hours (#10388).
+# Each is re-checked and deleted under the registry lock, the same way a swept rig's folder is. A failed delete is
+# reported and counted as refused.
+$orphaned = 0
+foreach ($o in @(Find-RigOrphanFolders -Postmasters @(Get-PostmasterProcesses))) {
+    if ($o.Refusal) {
+        Write-Host "REFUSED  $($o.DataDir) (orphan rig folder): $($o.Refusal) Not touched."
+        $refused++
+        continue
+    }
+    try {
+        $outcome = Invoke-RigRegistryLocked {
+            if (@(Read-RigRegistry 3>$null | Where-Object { [string]::Equals((ConvertTo-RigPath $_.DataDir), $o.DataDir, [System.StringComparison]::OrdinalIgnoreCase) })) {
+                Write-Host "keep     $($o.Folder) (a registry line names it since the sweep began)"
+                return 'kept'
+            }
+            $livePid = Find-RigPostmaster -DataDir $o.DataDir
+            if ($livePid -gt 0) {
+                Write-Host "keep     $($o.Folder) (postmaster PID $livePid runs on it)"
+                return 'kept'
+            }
+            $del = Remove-RigFolder -DataDir $o.DataDir
+            if ($del.Failed) {
+                Write-Host "REFUSED  $($o.Folder) (orphan rig folder): $($del.Note.Trim())"
+                return 'refused'
+            }
+            Write-Host ("orphan   {0} (no registry line, no postmaster, no file newer than 2 hours): deleted. {1}" -f $o.Folder, $del.Note).Trim()
+            return 'orphaned'
+        }
+    }
+    catch {
+        Write-Host "REFUSED  $($o.Folder) (orphan rig folder): $($_.Exception.Message)"
+        $outcome = 'refused'
+    }
+    switch ($outcome) {
+        'orphaned' { $orphaned++ }
+        'refused'  { $refused++ }
+    }
+}
+
 # Registered data directories after the sweep, to tell which running postmasters nobody registered.
 $registered = @(Read-RigRegistry | ForEach-Object { ConvertTo-RigPath $_.DataDir })
 $unregistered = @(Get-PostmasterProcesses | Where-Object { -not $_.DataDir -or $registered -notcontains $_.DataDir })
@@ -97,4 +140,4 @@ foreach ($u in $unregistered) {
     Write-Host "UNREGISTERED  PID $($u.ProcessId)  data $dataText  ($($u.Children) child processes). Not stopped."
 }
 
-Write-Host "Summary: stopped $stopped, deleted $deleted, kept $kept (PID rewritten after a restart: $repinned), unregistered $($unregistered.Count), refused $refused, already gone $gone, malformed $($malformed.Count)."
+Write-Host "Summary: stopped $stopped, deleted $deleted, kept $kept (PID rewritten after a restart: $repinned), unregistered $($unregistered.Count), refused $refused, already gone $gone, orphaned $orphaned, malformed $($malformed.Count)."
