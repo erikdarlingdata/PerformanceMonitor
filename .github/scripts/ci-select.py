@@ -1061,8 +1061,9 @@ SLOW_TRAIT = "Cost=Slow"
 # the three names no suffix matches by what restore_input answers, and the three Directory.* names, which a suffix matches
 # too, by reading the set.
 #
-# CI runs those rows on every plan that has a changed file under .github/scripts/ (ci-plan.py's script_tests, #7743, #10424),
-# with or without other files.
+# CI runs those rows on every plan with a changed file under .github/scripts/ or .github/workflows/ (ci-plan.py's script_tests,
+# #7743, #10424), with or without other files, and on a dev push or the hourly run that plans every area. A pull request that
+# plans every area for a product file runs them not: they take about 150 s on leg 1 and no script changed.
 _BUILD_INPUT_NAMES = {"directory.build.props", "directory.build.targets", "directory.packages.props", "global.json",
                       "nuget.config", "packages.lock.json"}
 _BUILD_INPUT_PATHS = {".github/workflows/build.yml", ".github/scripts/ci-select.py", ".github/darling-paths-filter.yml",

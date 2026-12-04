@@ -155,7 +155,10 @@ jobs:
 
       # #7734: the selected class lists go to the test legs as files, not as environment variables (a Windows variable holds
       # 32,767 characters, which stopped a selection at about 980 Darling classes). Written by the plan step; three days of retention.
-      # The folder also holds script-tests.txt, which a plan of every area has (no class list), so it goes up on script_tests too (#10424).
+      # The folder also holds script-tests.txt, which a plan of every area has (no class list), so it goes up on script_tests too.
+      # script_tests is true for a changed file under .github/scripts/ or .github/workflows/ and for a dev push or the hourly run
+      # that plans every area, not for a pull request that plans every area for a product file: the tests take about 150 s on
+      # leg 1, which the leg packer does not count (#10424).
       - name: Upload the class lists
         if: steps.plan.outputs.class_lists == 'true' || steps.plan.outputs.script_tests == 'true'
         uses: actions/upload-artifact@v6
@@ -258,7 +261,8 @@ jobs:
       # global.json, nuget.config or any packages.lock.json) or a file of the harness itself, or the run is one the exporter
       # rule above treats as untrusted or whole-tree. The rule is ci-select.py's harness_restore, which reads the same
       # build-input names and suffixes as the slow-class skip, and ci-plan-test.py holds its rows. CI runs those rows on every
-      # plan with a changed file under .github/scripts/ (script_tests, #7743, #10424), with or without other files.
+      # plan with a changed file under .github/scripts/ or .github/workflows/ (script_tests, #7743, #10424), with or without other
+      # files, and on a dev push or the hourly run that plans every area.
       - name: Decide whether the build job restores the WPF smoke harness
         id: harness_restore
         if: steps.skip.outputs.skip != 'true'

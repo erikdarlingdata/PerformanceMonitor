@@ -236,7 +236,10 @@ if ($DryRun) {
             foreach ($c in $s.Classes) { $seen["L:$c"] = 1 + [int]$seen["L:$c"] }
         }
         if ($i -eq 1 -and $runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) { Write-Host 'leg 1 would also run the whole-tree guards (no DARLING_TEST_PG*)' }
-        if ($i -eq 1 -and -not $isSelfTestLeg -and $scriptTestsFile -and (Test-Path -LiteralPath $scriptTestsFile)) { Write-Host "leg 1 would also run the script tests listed in $scriptTestsFile" }
+        if ($i -eq 1 -and -not $isSelfTestLeg -and $scriptTestsFile) {
+            if (Test-Path -LiteralPath $scriptTestsFile) { Write-Host "leg 1 would also run the script tests listed in $scriptTestsFile" }
+            else { Write-Host "leg 1 would fail: the script tests file $scriptTestsFile is missing" }
+        }
     }
     if ($AllLegs) {
         $expected = $darlingClasses.Count * [int]$runDarling + $liteClasses.Count * [int]$runLite
@@ -301,11 +304,18 @@ function Invoke-Piece([string] $name, [scriptblock] $body) {
 }
 
 # #7743: the Python script tests of a CI scripts change, on leg 1 (not the self-test leg, which is also numbered 1 after the swap
-# above). Each file is its own piece, so one failing test file does not hide the others.
-if ($Leg -eq 1 -and -not $isSelfTestLeg -and $scriptTestsFile -and (Test-Path -LiteralPath $scriptTestsFile)) {
-    foreach ($scriptTest in @(Get-Content -LiteralPath $scriptTestsFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
-        $scriptTestPath = $scriptTest
-        Invoke-Piece "Script test $scriptTestPath" { python -I $scriptTestPath }
+# above). Each file is its own piece, so one failing test file does not hide the others. The workflow names the file only when the
+# plan says the tests run, so a named file that is missing is broken plumbing and fails the leg: a quiet skip would run no script
+# test on a change that needs them (#10424).
+if ($Leg -eq 1 -and -not $isSelfTestLeg -and $scriptTestsFile) {
+    if (-not (Test-Path -LiteralPath $scriptTestsFile)) {
+        Invoke-Piece 'Script tests' { throw "the script tests file $scriptTestsFile is missing" }
+    }
+    else {
+        foreach ($scriptTest in @(Get-Content -LiteralPath $scriptTestsFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+            $scriptTestPath = $scriptTest
+            Invoke-Piece "Script test $scriptTestPath" { python -I $scriptTestPath }
+        }
     }
 }
 

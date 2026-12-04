@@ -27,9 +27,11 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   legs_json        [1, 2, ..., N], for the test job's matrix
   actionlint       true when a workflow file changed
   check_web_js     true when a dashboard JavaScript file changed
-  script_tests     true when leg 1 runs the Python script tests of .github/scripts/tests (#7743, #10424): a change to any file under
-                   .github/scripts/ or in SCRIPT_TOOL_FILES, whatever else the change touches and whatever areas the plan picks,
-                   and every run that plans every area (a dev push the map cannot narrow, the hourly dispatch)
+  script_tests     true when leg 1 runs the Python script tests of .github/scripts/tests (#7743, #10424): a pull request or push that
+                   changes any file under .github/scripts/, in SCRIPT_TOOL_FILES or under .github/workflows/, whatever else the change
+                   touches and whatever areas the plan picks, and a run that is not a pull request and plans every area (a dev push the
+                   map cannot narrow, the hourly dispatch), which catches merges nobody ran together. A pull request that plans every
+                   area for a product file runs no script test: they take about 150 s on leg 1, which the leg packer does not count
   self_test_darling, self_test_lite, self_test_note
                    the map-selected self-test leg's class lists and a sentence on where they came from (#7743; empty unless the
                    change touches a selection or leg script). With --class-lists-dir they are files, see write_leg_extras.
@@ -86,7 +88,8 @@ Rules, in order:
      unreadable map, or a sample that selects nothing or too many classes, makes that leg run the Guard classes instead and
      say why; it never fails for the map. A scripts file together with a file of any other area is rule 5 as before, and so
      is a workflow file (.github/workflows/*, which build.yml's root filter knows). That plan still runs the script tests
-     whenever one of the files is under .github/scripts/ or in SCRIPT_TOOL_FILES (#10424), and so does every plan of every area.
+     whenever one of the files is under .github/scripts/, in SCRIPT_TOOL_FILES or under .github/workflows/ (#10424), and so does a
+     dev push or the hourly run that plans every area. A pull request that plans every area for a product file does not.
 
   11. A file no area knows that is no build input (#9441): a generated reference file (docs/darling/store-tables.csv, docs/codemap.*),
      a tool under tools/ (its own job builds it), a workflow other than the CI's own (actionlint checks it), a SQL script under
@@ -683,10 +686,15 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
             # know) can still leave one empty: the runners let such a leg pass under -Areas classes, and the other legs run every class.
             sizes = [len(_selected(catalog["classes"][s], c[f"{s}_scope"], "", picks[s])) for s in ("darling", "lite") if picks[s]]
             n = max(1, min([n] + sizes))
-        # #10424: a script change that comes with a test class or a product file plans every area or the classes, not "scripts only",
-        # and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a failure. A run
-        # that plans every area has no file list to trust, so it runs them as well.
-        out["script_tests"] = _bool(c.get("scripts_only", False) or c["areas"] == "all" or any(_is_ci_script(f) for f in files))
+        # #10424: a script or workflow change that comes with a test class or a product file plans every area or the classes, not
+        # "scripts only", and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a
+        # failure. A run that is not a pull request and plans every area (a dev push the map cannot narrow, the hourly run) runs them
+        # as well: it catches merges nobody ran together. A pull request that plans every area for a product file does not: the
+        # tests take about 150 s on leg 1, which the leg packer does not count, so leg 1 would set the run's wall time for no script.
+        # The event names that reach this plan are pull_request, push and workflow_dispatch (the --event choices).
+        out["script_tests"] = _bool(c.get("scripts_only", False)
+                                    or any(_is_ci_script(f) or f.startswith(".github/workflows/") for f in files)
+                                    or (event != "pull_request" and c["areas"] == "all"))
         if c.get("scripts_only"):
             if c.get("self_test"):
                 if self_test_map is not None:
