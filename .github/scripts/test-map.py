@@ -88,8 +88,8 @@ PLUMBING_COLLECTIONS = ("live-postgres",)
 # Timescale setup. A change
 # that breaks the store setup for every live class breaks these first, so the pull request fails on its own run (#5459:
 # a PgMigrations.cs change broke 389 classes, 8 of them without a map edge). Keep this list small and fixed. build_map
-# fails when one of them is not in the Darling map (renamed, a Guard class, never ran): the setup edges are dropped for
-# the other classes, so a missing bootstrap class would leave nothing to run for a setup change.
+# fails when one of them is not in the Darling map (renamed, a Guard class, never ran) and the rule drops an edge: a
+# missing bootstrap class would leave nothing to run for a setup change.
 BOOTSTRAP_CLASSES = ("CollectorTableCatalogShadowTests", "LivePostgresStoreFixtureTests", "MigrationUpgradeLadderLiveTests",
                      "ScratchPostgresTemplateLiveTests", "TimescaleSupportTests")
 PLUMBING_SUITES = ("darling",)
@@ -698,15 +698,16 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
             for cls, extra in shared.items():
                 entries[cls]["files"] = sorted(set(entries[cls]["files"]) | extra)
                 used.update(extra)
-            # A bootstrap class the map lacks (renamed, made a Guard class, never ran) would leave the setup edges dropped
-            # with nothing to run in their place, the #5459 hole. No map is the safe side: every pull request runs FULL.
-            missing = [c for c in BOOTSTRAP_CLASSES if c not in in_play]
-            if missing:
-                raise SystemExit("bootstrap class missing from the %s suite: %s (BOOTSTRAP_CLASSES in test-map.py)"
-                                 % (suite, ", ".join(missing)))
             drop, add, plumbing = plumbing_edges({c: coverage[c] for c in in_play}, {c: set(entries[c]["files"]) for c in in_play},
                                                  {c: named[c] for c in in_play}, collections_by_class,
                                                  {c for c in in_play if patterns_out.get(c)})
+            # A bootstrap class the map lacks (renamed, made a Guard class, never ran) would leave the setup edges dropped
+            # with nothing to run in their place, the #5459 hole. No map is the safe side: every pull request runs FULL.
+            # A suite where the rule dropped no edge (no live-postgres collection, as in a small test checkout) has no hole.
+            missing = [c for c in BOOTSTRAP_CLASSES if c not in in_play]
+            if drop and missing:
+                raise SystemExit("bootstrap class missing from the %s suite: %s (BOOTSTRAP_CLASSES in test-map.py)"
+                                 % (suite, ", ".join(missing)))
             for cls, gone in drop.items():
                 entries[cls]["files"] = sorted(set(entries[cls]["files"]) - gone)
             for cls, extra in add.items():
