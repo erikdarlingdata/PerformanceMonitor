@@ -50,7 +50,7 @@ public sealed class ComposeRollupAvgNumericLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
-        var hour = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-10).AddHours(10), DateTimeKind.Unspecified);
+        var hour = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-10).AddHours(10), DateTimeKind.Unspecified);
         for (var i = 0; i < 6; i++)
         {
             await using var insert = new NpgsqlCommand(@"
