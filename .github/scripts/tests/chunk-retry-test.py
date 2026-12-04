@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Checks for the runner-fault retry of a test chunk (#10399). Run: python -I .github/scripts/tests/chunk-retry-test.py
 
-The scripts start a fake test host (a .cmd that runs fake_runner.py) in place of Darling.Tests.exe, through run-darling-pg-shard.ps1
-itself, so the retry is checked the way CI reaches it: the host exit code, the result files and the shard's own exit code. The fake
-host exits with 0xC0000142 or writes a failed test on the calls a scenario names. Windows only (a .cmd host and a status code that
-only a Windows process returns), and it needs pwsh: elsewhere it prints what it skipped and passes."""
+The checks run run-darling-pg-shard.ps1 itself over a fake test host (a PowerShell script in place of Darling.Tests.exe), so the
+retry is checked the way CI reaches it: the host exit code, the result files and the shard's own exit code. The fake host exits with
+-1073741502 (0xC0000142) or writes a failed test on the calls a scenario names. It needs pwsh: without it the file prints what it
+skipped and passes."""
 import json
 import os
 import shutil
@@ -31,38 +31,27 @@ def check_true(name, condition, detail=""):
 
 
 FAKE_RUNNER = r'''
-import json, os, sys
-d = os.path.dirname(os.path.abspath(__file__))
-scenario = json.load(open(os.path.join(d, "scenario.json")))
-calls = os.path.join(d, "calls.log")
-n = sum(1 for _ in open(calls)) + 1 if os.path.exists(calls) else 1
-args = sys.argv[1:]
-def value(flag):
-    return args[args.index(flag) + 1]
-with open(calls, "a") as fh:
-    fh.write(json.dumps({"n": n, "trx": value("-trx"), "xml": value("-xml")}) + "\n")
-def write_results(failed):
-    for flag in ("-trx", "-xml"):
-        path = value(flag)
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(path, "w") as fh:
-            if failed:
-                fh.write('<assembly failed="1" errors="0"><test name="X" result="Fail"/></assembly>')
-            else:
-                fh.write('<assembly failed="0" errors="0"><test name="X" result="Pass"/></assembly>')
-if n in scenario.get("fault_with_failed_results", []):
-    write_results(True)
-    sys.exit(0xC0000142)
-if n in scenario.get("fault", []):
-    sys.exit(0xC0000142)
-if n in scenario.get("fail", []):
-    write_results(True)
-    print("  X [FAIL]")
-    sys.exit(1)
-if str(n) in scenario.get("exit", {}):
-    sys.exit(scenario["exit"][str(n)])
-write_results(False)
-sys.exit(0)
+$d = $PSScriptRoot
+$scenario = Get-Content (Join-Path $d 'scenario.json') -Raw | ConvertFrom-Json
+$calls = Join-Path $d 'calls.log'
+$n = if (Test-Path $calls) { @(Get-Content $calls).Count + 1 } else { 1 }
+$a = @($args)
+$trx = $a[[array]::IndexOf($a, '-trx') + 1]
+$xml = $a[[array]::IndexOf($a, '-xml') + 1]
+Add-Content $calls (@{ n = $n; trx = $trx; xml = $xml } | ConvertTo-Json -Compress)
+function Write-Results([bool] $failed) {
+    foreach ($path in $trx, $xml) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+        if ($failed) { Set-Content $path '<assembly failed="1" errors="0"><test name="X" result="Fail"/></assembly>' }
+        else { Set-Content $path '<assembly failed="0" errors="0"><test name="X" result="Pass"/></assembly>' }
+    }
+}
+if ($scenario.fault_with_failed_results -contains $n) { Write-Results $true; exit -1073741502 }
+if ($scenario.fault -contains $n) { exit -1073741502 }
+if ($scenario.fail -contains $n) { Write-Results $true; Write-Host '  X [FAIL]'; exit 1 }
+if ($scenario.exit -and $null -ne $scenario.exit."$n") { exit ([int]$scenario.exit."$n") }
+Write-Results $false
+exit 0
 '''
 
 
@@ -74,13 +63,11 @@ def run_scenario(scenario, classes_expr):
         work = os.path.join(root, "work")
         os.makedirs(host_dir)
         os.makedirs(work)
-        with open(os.path.join(host_dir, "fake_runner.py"), "w") as fh:
+        runner = os.path.join(host_dir, "runner.ps1")
+        with open(runner, "w") as fh:
             fh.write(FAKE_RUNNER)
         with open(os.path.join(host_dir, "scenario.json"), "w") as fh:
             json.dump({k: v for k, v in scenario.items()}, fh)
-        runner = os.path.join(host_dir, "runner.cmd")
-        with open(runner, "w") as fh:
-            fh.write(f'@echo off\r\n"{sys.executable}" -I "%~dp0fake_runner.py" %*\r\nexit /b %errorlevel%\r\n')
         summary = os.path.join(root, "summary.md")
         env = dict(os.environ)
         env.pop("CI_CHUNK_RETRIES_USED", None)
@@ -101,8 +88,8 @@ def main():
     if not os.path.exists(retry_script):
         failures.append("chunk-retry.ps1 does not exist, so none of the checks below can pass")
         return
-    if os.name != "nt" or shutil.which("pwsh") is None:
-        print("chunk-retry-test: skipped, it needs Windows and pwsh")
+    if shutil.which("pwsh") is None:
+        print("chunk-retry-test: skipped, it needs pwsh")
         return
 
     one = "'ClassA'"
