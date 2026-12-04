@@ -11,7 +11,8 @@ $ErrorActionPreference = 'Stop'
 
 # One documented location, outside every repo and never committed. Tab-separated, no header, one line per cluster:
 #   data_dir <TAB> pid <TAB> port <TAB> started_utc <TAB> owner
-$script:RigRegistryPath = 'C:\GitHub\worktrees\.rig-registry.tsv'
+# RIG_REGISTRY_PATH overrides it, for tests only (#10388): a test must never touch the real registry.
+$script:RigRegistryPath = if ($env:RIG_REGISTRY_PATH) { $env:RIG_REGISTRY_PATH } else { 'C:\GitHub\worktrees\.rig-registry.tsv' }
 
 # The only places a rig data directory may live. Everything else is refused, including a registry line that points
 # elsewhere: the main checkout, Program Files, ProgramData (the Darling service's own managed cluster) and the rest.
@@ -51,25 +52,105 @@ function Get-RigPathRefusal {
     return $null
 }
 
+# One registry line as a short printable excerpt for a warning: NUL shown as \0, other control characters as ?.
+function Format-RigLineExcerpt {
+    param([string]$Line)
+    $head = if ($Line.Length -gt 40) { $Line.Substring(0, 40) } else { $Line }
+    $text = ($head.ToCharArray() | ForEach-Object {
+        if ([int]$_ -eq 0) { '\0' } elseif ([char]::IsControl($_) -and $_ -ne "`t") { '?' } else { [string]$_ }
+    }) -join ''
+    $text = $text.Replace("`t", '<TAB>')
+    if ($Line.Length -gt 40) { $text += "... ($($Line.Length) characters)" }
+    return $text
+}
+
+# Parses one registry line. Returns the entry, or $null with the reason in $Reason: a NUL character anywhere, a field
+# count other than the five Add-RigRegistryLine writes, or a data directory ConvertTo-RigPath throws on (#10388).
+function ConvertFrom-RigRegistryLine {
+    param([string]$Line, [ref]$Reason)
+    if ($Line.IndexOf([char]0) -ge 0) { $Reason.Value = 'it holds a NUL character'; return $null }
+    $f = $Line.Split("`t")
+    if ($f.Count -ne 5) { $Reason.Value = "it has $($f.Count) fields, not 5"; return $null }
+    try { [void](ConvertTo-RigPath $f[0]) }
+    catch { $Reason.Value = "its data directory is not a usable path ($($_.Exception.Message))"; return $null }
+    return [pscustomobject]@{
+        DataDir    = $f[0]
+        Pid        = $f[1]
+        Port       = $f[2]
+        StartedUtc = $f[3]
+        Owner      = $f[4]
+        Line       = $Line
+    }
+}
+
+# Every non-blank line of the registry file, parsed. Entry is $null for a line that does not parse, with the reason.
+# Call it inside Invoke-RigRegistryLocked: the writers read, change and replace the file in one hold.
+function Read-RigRegistryEntries {
+    if (-not (Test-Path -LiteralPath $script:RigRegistryPath)) { return @() }
+    $lines = @(Get-Content -LiteralPath $script:RigRegistryPath)
+    $out = for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = [string]$lines[$i]
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $reason = ''
+        $entry = ConvertFrom-RigRegistryLine -Line $line -Reason ([ref]$reason)
+        [pscustomobject]@{ LineNumber = $i + 1; Text = $line; Entry = $entry; Reason = $reason }
+    }
+    return @($out)
+}
+
+# Replaces the whole registry with Lines, so a machine stop during a rewrite leaves the old file or the new one and
+# never a NUL-filled one (#10388). A temp file beside the registry is written through to disk (Flush($true) asks the
+# OS to commit its data, not just the file size) and then moved over the registry in one overwriting call: never
+# delete then move, which leaves a moment with no registry. File.Move with an overwrite flag needs pwsh 7 (.NET Core 3+),
+# which every script here already runs under. Call under the lock: every write holds it, so any
+# <registry>.*.tmp found before the write is a leftover of a stopped writer, and is deleted first.
+function Write-RigRegistryFile {
+    param([string[]]$Lines)
+    $dir = Split-Path -Parent $script:RigRegistryPath
+    $leaf = Split-Path -Leaf $script:RigRegistryPath
+    Get-ChildItem -LiteralPath $dir -Filter "$leaf.*.tmp" -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+    $temp = Join-Path $dir "$leaf.$PID.tmp"
+    try {
+        $text = if ($Lines.Count -gt 0) { ($Lines -join [Environment]::NewLine) + [Environment]::NewLine } else { '' }
+        $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($text)
+        $fs = [System.IO.FileStream]::new($temp, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $fs.Write($bytes, 0, $bytes.Length)
+            $fs.Flush($true)
+        }
+        finally { $fs.Dispose() }
+        [System.IO.File]::Move($temp, $script:RigRegistryPath, $true)
+    }
+    finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 # Reads under the registry lock too: Remove-RigRegistryLine rewrites the whole file, and a reader outside the lock
 # can meet a sharing violation or a half-written file (#5787 review).
+# A line that does not parse is skipped with a warning naming its line number: one bad line (a machine stop leaves
+# NUL characters) must not stop every caller (#10388). Returns only parsed entries.
 function Read-RigRegistry {
-    $lines = @(Invoke-RigRegistryLocked {
-        if (Test-Path -LiteralPath $script:RigRegistryPath) { Get-Content -LiteralPath $script:RigRegistryPath }
-    })
-    $rows = foreach ($line in $lines) {
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        $f = $line.Split("`t")
-        [pscustomobject]@{
-            DataDir    = $f[0]
-            Pid        = if ($f.Count -gt 1) { $f[1] } else { '' }
-            Port       = if ($f.Count -gt 2) { $f[2] } else { '' }
-            StartedUtc = if ($f.Count -gt 3) { $f[3] } else { '' }
-            Owner      = if ($f.Count -gt 4) { $f[4] } else { '' }
-            Line       = $line
+    $entries = @(Invoke-RigRegistryLocked { Read-RigRegistryEntries })
+    foreach ($e in $entries) {
+        if (-not $e.Entry) {
+            Write-Warning "Rig registry line $($e.LineNumber) skipped, $($e.Reason): $(Format-RigLineExcerpt $e.Text)"
         }
     }
-    return @($rows)
+    return @($entries | Where-Object { $_.Entry } | ForEach-Object { $_.Entry })
+}
+
+# Drops every line that does not parse, under the lock. Returns what it dropped (rig-sweep.ps1 reports them).
+function Remove-RigMalformedLines {
+    Invoke-RigRegistryLocked {
+        $entries = @(Read-RigRegistryEntries)
+        $bad = @($entries | Where-Object { -not $_.Entry })
+        if ($bad.Count -gt 0) {
+            Write-RigRegistryFile -Lines @($entries | Where-Object { $_.Entry } | ForEach-Object { $_.Text })
+        }
+        $bad
+    }
 }
 
 # Every registry read and change runs under one machine-wide mutex: lanes start and stop rigs at the same time.
@@ -102,16 +183,17 @@ function Add-RigRegistryLine {
     }
 }
 
+# Drops the line for DataDir. A line that does not parse is kept as it is: only rig-sweep.ps1 drops those.
 function Remove-RigRegistryLine {
     param([Parameter(Mandatory)][string]$DataDir)
     $target = ConvertTo-RigPath $DataDir
     Invoke-RigRegistryLocked {
-        if (-not (Test-Path -LiteralPath $script:RigRegistryPath)) { return }
-        $keep = @(Get-Content -LiteralPath $script:RigRegistryPath | Where-Object {
-            -not [string]::IsNullOrWhiteSpace($_) -and
-            -not [string]::Equals((ConvertTo-RigPath ($_.Split("`t")[0])), $target, [System.StringComparison]::OrdinalIgnoreCase)
-        })
-        Set-Content -LiteralPath $script:RigRegistryPath -Value $keep -Encoding utf8NoBOM
+        $entries = @(Read-RigRegistryEntries)
+        if ($entries.Count -eq 0 -and -not (Test-Path -LiteralPath $script:RigRegistryPath)) { return }
+        $keep = @($entries | Where-Object {
+            -not $_.Entry -or -not [string]::Equals((ConvertTo-RigPath $_.Entry.DataDir), $target, [System.StringComparison]::OrdinalIgnoreCase)
+        } | ForEach-Object { $_.Text })
+        Write-RigRegistryFile -Lines $keep
     }
 }
 
@@ -173,15 +255,15 @@ function Update-RigRegistryPid {
     $target = ConvertTo-RigPath $DataDir
     Invoke-RigRegistryLocked {
         if (-not (Test-Path -LiteralPath $script:RigRegistryPath)) { return }
-        $out = @(Get-Content -LiteralPath $script:RigRegistryPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object {
-            $f = $_.Split("`t")
-            if ([string]::Equals((ConvertTo-RigPath $f[0]), $target, [System.StringComparison]::OrdinalIgnoreCase) -and $f.Count -gt 1) {
+        $out = @(Read-RigRegistryEntries | ForEach-Object {
+            if ($_.Entry -and [string]::Equals((ConvertTo-RigPath $_.Entry.DataDir), $target, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $f = $_.Text.Split("`t")
                 $f[1] = [string]$ProcessId
                 $f -join "`t"
             }
-            else { $_ }
+            else { $_.Text }
         })
-        Set-Content -LiteralPath $script:RigRegistryPath -Value $out -Encoding utf8NoBOM
+        Write-RigRegistryFile -Lines $out
     }
 }
 
@@ -253,20 +335,74 @@ function Stop-RigCluster {
         $result.Stopped = $true
     }
 
-    # Delete: the whole rig folder when it holds only rig entries; otherwise data and pgsql only.
-    if (Test-Path -LiteralPath $rigFolder) {
-        $extra = @(Get-ChildItem -LiteralPath $rigFolder -Force | Where-Object { $script:RigFolderEntries -notcontains $_.Name })
-        $targets = if ($extra.Count -eq 0) { @($rigFolder) } else { @($data, (Join-Path $rigFolder 'pgsql')) | Where-Object { Test-Path -LiteralPath $_ } }
-        if ($extra.Count -gt 0) { $result.Note += "rig folder holds other files ($(($extra.Name | Select-Object -First 3) -join ', ')); removed data and pgsql only; " }
-        foreach ($t in $targets) {
-            for ($attempt = 1; $attempt -le 5; $attempt++) {
-                try { Remove-Item -LiteralPath $t -Recurse -Force; break }
-                catch { if ($attempt -eq 5) { $result.Note += "delete of '$t' failed: $($_.Exception.Message); "; return $result } Start-Sleep -Seconds 2 }
-            }
-        }
-        $result.Deleted = $true
-    }
+    $del = Remove-RigFolder -DataDir $data
+    $result.Note += $del.Note
+    if ($del.Failed) { return $result }
+    $result.Deleted = $del.Deleted
 
     Remove-RigRegistryLine $data
     return $result
+}
+
+# Deletes the rig folder of DataDir: the whole folder when it holds only rig entries, otherwise data and pgsql only.
+# The caller has checked Get-RigPathRefusal and that no postmaster runs. Never throws: a failed delete comes back
+# with Failed set and the reason in Note (#10388).
+function Remove-RigFolder {
+    param([Parameter(Mandatory)][string]$DataDir)
+    $data = ConvertTo-RigPath $DataDir
+    $rigFolder = Split-Path -Parent $data
+    $r = [pscustomobject]@{ Deleted = $false; Failed = $false; Note = '' }
+    if (Test-Path -LiteralPath $rigFolder) {
+        $extra = @(Get-ChildItem -LiteralPath $rigFolder -Force | Where-Object { $script:RigFolderEntries -notcontains $_.Name })
+        $targets = if ($extra.Count -eq 0) { @($rigFolder) } else { @($data, (Join-Path $rigFolder 'pgsql')) | Where-Object { Test-Path -LiteralPath $_ } }
+        if ($extra.Count -gt 0) { $r.Note += "rig folder holds other files ($(($extra.Name | Select-Object -First 3) -join ', ')); removed data and pgsql only; " }
+        foreach ($t in $targets) {
+            for ($attempt = 1; $attempt -le 5; $attempt++) {
+                try { Remove-Item -LiteralPath $t -Recurse -Force; break }
+                catch { if ($attempt -eq 5) { $r.Note += "delete of '$t' failed: $($_.Exception.Message); "; $r.Failed = $true; return $r } Start-Sleep -Seconds 2 }
+            }
+        }
+        $r.Deleted = $true
+    }
+    return $r
+}
+
+# Where the sweep looks for orphan rig folders: the allowed roots. RIG_ORPHAN_SCAN_ROOTS (semicolon separated) narrows
+# the search for a test, so it never walks the real folders. A root outside the allowed roots finds folders that the
+# delete then refuses, so the variable cannot widen what is deleted.
+$script:RigOrphanScanRoots = if ($env:RIG_ORPHAN_SCAN_ROOTS) {
+    @($env:RIG_ORPHAN_SCAN_ROOTS -split ';' | Where-Object { $_.Trim() } | ForEach-Object { (ConvertTo-RigPath $_) + '\' })
+} else { $script:RigAllowedRoots }
+
+# Rig folders nothing points at (#10388): a registry line lost to the NUL corruption or an earlier crash leaves its
+# folder on disk with no line for the sweep to act on. A folder is a candidate when <folder>\data\PG_VERSION exists, it
+# is one or two levels under a scan root, no readable registry line names its data directory and no postmaster in
+# $Postmasters (Get-PostmasterProcesses) runs on it. A candidate with a path refusal comes back with Refusal set. The
+# rest must have no file newer than MinAgeHours, so a rig whose initdb is running and not yet registered is left alone.
+function Find-RigOrphanFolders {
+    param([object[]]$Postmasters = @(), [int]$MinAgeHours = 2)
+    $registered = @(Read-RigRegistry 3>$null | ForEach-Object { ConvertTo-RigPath $_.DataDir })
+    $running = @($Postmasters | Where-Object { $_.DataDir } | ForEach-Object { $_.DataDir })
+    $cutoff = [DateTime]::UtcNow.AddHours(-$MinAgeHours)
+    $candidates = foreach ($root in $script:RigOrphanScanRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($d1 in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $d1.FullName 'data\PG_VERSION')) { $d1.FullName; continue }
+            if ($d1.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+            foreach ($d2 in @(Get-ChildItem -LiteralPath $d1.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                if (Test-Path -LiteralPath (Join-Path $d2.FullName 'data\PG_VERSION')) { $d2.FullName }
+            }
+        }
+    }
+    foreach ($folder in @($candidates)) {
+        $data = ConvertTo-RigPath (Join-Path $folder 'data')
+        if ($registered -contains $data -or $running -contains $data) { continue }
+        $refusal = Get-RigPathRefusal $data
+        if (-not $refusal) {
+            $young = Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTimeUtc -gt $cutoff } | Select-Object -First 1
+            if ($young) { continue }
+        }
+        [pscustomobject]@{ DataDir = $data; Folder = $folder; Refusal = $refusal }
+    }
 }
