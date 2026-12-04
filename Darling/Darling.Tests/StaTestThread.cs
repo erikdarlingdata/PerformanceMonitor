@@ -330,8 +330,12 @@ internal sealed class StaHost
     /// #7600: how long the render engine start-up ahead of the first body may take before the calling test fails naming the start-up. Separate from
     /// <see cref="HangGuard"/>, which a host's own test shortens to prove the guard on a body: the start-up costs seconds on a cold runner, so a body
     /// guard of 300 ms must never have to cover it. Settable so a test can force the overrun.
+    /// <para>#10461: 420 s. The start takes 0.1 s to 12.5 s on a green hosted leg, and on 12-04 two hosted starts took 192 s and 274 s and then returned.
+    /// 420 s clears the slowest by more than 1.5 times. A leg runs a Darling.Tests process and then a Lite.Tests process, each paying its own start, so
+    /// two starts at the guard (840 s) and the slowest green leg's test step (1,018 s) still end inside the step's 32 minutes (1,920 s). A start that
+    /// never returns still trips the guard, at 420 s.</para>
     /// </summary>
-    internal TimeSpan StartUpGuard { get; set; } = TimeSpan.FromSeconds(180);
+    internal TimeSpan StartUpGuard { get; set; } = TimeSpan.FromSeconds(420);
 
     /// <summary>
     /// #8433: whether this host's start-up creates the process's <see cref="Application"/> on its own thread, ahead of the first body, so the theme
