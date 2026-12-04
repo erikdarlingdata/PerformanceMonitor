@@ -12,13 +12,16 @@ This script decides, from the GitHub API only, and re-runs only when ALL of thes
   - no newer run of the same workflow exists for the same head branch and head repository (a newer push replaced this run);
   - at least one job failed (the `CI verdict` job, which fails only because another job did, is not counted), and every failed
     job's log has a step that ended with exit code -1073741502 and no step that ended with any other exit code;
-  - no failed job's log has a `[FAIL]` test line (a test failed: a re-run could only hide it).
-Otherwise it prints why it did nothing and exits 0. A log is read as text to be matched, never evaluated or executed.
+  - no failed job's log has a `[FAIL]` test line (a test failed: a re-run could only hide it);
+  - no other job was cancelled (a job that hit its timeout-minutes is recorded as cancelled, and a re-run could hide the hang), and
+    no failed job's log says it exceeded the maximum execution time;
+  - no newer run appeared while the logs were read (checked again right before the re-run).
+Otherwise it prints why it did nothing and exits 0, except that a re-run GitHub refuses (a 403, a rejected token) exits 1. A log is read as text to be matched, never evaluated or executed.
 
 Usage: python -I .github/scripts/ci-runner-fault-rerun.py --event "$GITHUB_EVENT_PATH" [--dry-run]
 Reads GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY and GH_TOKEN from the environment. The run id comes from the event payload: a
-workflow_run event's run, or a workflow_dispatch input checked against ^[0-9]+$. --dry-run (or a dispatch input dry_run=true)
-decides and reports but does not re-run.
+workflow_run event's run, or a workflow_dispatch input checked against ^[0-9]+$. --dry-run (or any dispatch input dry_run
+other than exactly false) decides and reports but does not re-run.
 Checks: python -I .github/scripts/tests/ci-runner-fault-rerun-test.py
 """
 import argparse
@@ -42,9 +45,11 @@ RUN_ID_RE = re.compile(r"^[0-9]+$")
 REPO_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
 # The job that reports the run's verdict. It fails whenever another job did, so its own log never holds the fault.
 VERDICT_JOB = "CI verdict"
-# Jobs that count as failed. A cancelled job is not one: a cancelled sibling is re-run along with the failed job and is no
-# evidence of a test failure either way. A timed-out job is one, and its log holds no fault line, so it blocks the re-run.
+# Jobs that count as failed. GitHub records a job that hit its timeout-minutes as `cancelled`, not `timed_out`, so a cancelled job
+# beside a faulted one may be a hang: rerun-failed-jobs would re-run both, and a pass on attempt 2 would hide the hang. Any
+# cancelled job (the verdict job aside) therefore blocks the re-run, and so does a log that says the job exceeded its time.
 FAILED_CONCLUSIONS = frozenset({"failure", "timed_out"})
+TIMEOUT_TEXT = "exceeded the maximum execution time"
 
 
 class FetchError(Exception):
@@ -149,12 +154,17 @@ def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
     judged = [j for j in failed if j.get("name") != VERDICT_JOB]
     if not judged:
         return no("it has no failed job besides the verdict job, so there is nothing to re-run")
+    cancelled = [j.get("name") for j in jobs if j.get("conclusion") == "cancelled" and j.get("name") != VERDICT_JOB]
+    if cancelled:
+        return no(f"job {cancelled[0]!r} was cancelled, which is also how a job that hit its timeout ends, so a re-run could hide a hang")
 
     for job in judged:
         name, job_id = job.get("name"), job.get("id")
         if not isinstance(job_id, int):
             return no(f"failed job {name!r} has no numeric id")
         lines = log_lines(fetch_log(repo, job_id))
+        if any(TIMEOUT_TEXT in line for line in lines):
+            return no(f"job {name!r} {TIMEOUT_TEXT}, so this is not only a runner fault")
         tests = failing_tests_of(lines)
         if tests:
             return no(f"job {name!r} failed a test ({tests[0]}), so this is not a runner fault")
@@ -164,6 +174,11 @@ def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
             return no(f"job {name!r} has a step that ended with exit code {other[0]}, so this is not only a runner fault")
         if FAULT_EXIT_CODE not in codes:
             return no(f"job {name!r} failed and its log has no step that ended with exit code {FAULT_EXIT_CODE}")
+    # The log reads take time. A push in that gap starts a newer run, and the re-run joins the same concurrency group, where it
+    # could cancel the newer run. Look again right before the caller re-runs.
+    newer = newer_run(repo, run, fetch)
+    if newer is not None:
+        return no(f"run {newer} of the same workflow on the same branch and head repository started while the logs were read, so a new push replaced it")
     names = ", ".join(repr(j.get("name")) for j in judged)
     return Decision(rerun=True, reason=f"every failed job ({names}) ended a step with exit code {FAULT_EXIT_CODE} and has no failed test")
 
@@ -178,7 +193,10 @@ def run_id_of(event: dict) -> "int | None":
 
 
 def dry_run_of(event: dict) -> bool:
-    return str((event.get("inputs") or {}).get("dry_run", "")).lower() == "true"
+    """A dispatch is a dry run unless its dry_run input is exactly false. A workflow_run event has no such input and is live."""
+    if event.get("workflow_run"):
+        return False
+    return str((event.get("inputs") or {}).get("dry_run", "")).lower() != "false"
 
 
 def summarize(path: str, line: str) -> None:
@@ -203,21 +221,31 @@ def main(argv: "list[str] | None" = None, fetch=gh_fetch, fetch_log=gh_log, reru
         print(line)
         summarize(args.summary, line)
         return 0
+    code = 0
     try:
         decision = decide(args.repo, run_id, fetch, fetch_log)
+    except FetchError as exc:
+        # A read that fails closes the decision: no re-run, and a warning (the run is already red for its own reason).
+        line = f"Runner fault re-run: nothing done for run {run_id}: a GitHub call failed ({exc})."
+        print(f"::warning title=Runner fault re-run did not finish::{line}")
+    else:
         if decision.rerun and not (args.dry_run or dry_run_of(event)):
-            rerun(args.repo, run_id)
-            line = f"Runner fault re-run: re-ran the failed jobs of run {run_id}: {decision.reason}."
+            try:
+                rerun(args.repo, run_id)
+                line = f"Runner fault re-run: re-ran the failed jobs of run {run_id}: {decision.reason}."
+            except FetchError as exc:
+                # The decision was to re-run and the write was refused (a 403, a rejected token): fail loud, so the safety net
+                # cannot go dead with nothing red.
+                code = 1
+                line = f"Runner fault re-run: the re-run of run {run_id} was refused ({exc})."
+                print(f"::error title=Runner fault re-run failed::{line}")
         elif decision.rerun:
             line = f"Runner fault re-run: dry run, would re-run the failed jobs of run {run_id}: {decision.reason}."
         else:
             line = f"Runner fault re-run: nothing done for run {run_id}: {decision.reason}."
-    except FetchError as exc:
-        line = f"Runner fault re-run: nothing done for run {run_id}: a GitHub call failed ({exc})."
-        print(f"::warning title=Runner fault re-run did not finish::{line}")
     print(line)
     summarize(args.summary, line)
-    return 0
+    return code
 
 
 if __name__ == "__main__":

@@ -84,11 +84,15 @@ class Stub:
     """fetch, fetch_log and rerun, answering from the arguments and recording every call. A paginated jobs read answers as gh
     --paginate --slurp does: a list of pages."""
 
-    def __init__(self, run=None, jobs=None, logs=None, newer=None, log_error=None):
+    def __init__(self, run=None, jobs=None, logs=None, newer=None, log_error=None, newer_later=None, job_pages=None):
         self.run = run or run_object()
         self.jobs = jobs if jobs is not None else [job(1, "Test leg 11/16")]
         self.logs = logs if logs is not None else {1: FAULT_LOG_46923247353}
         self.newer = newer or []
+        # What the second and later reads of the workflow's runs answer (a push that landed after the first read).
+        self.newer_later = newer_later
+        self.job_pages = job_pages
+        self.run_reads = 0
         self.log_error = log_error
         self.calls = []
         self.reruns = []
@@ -98,9 +102,14 @@ class Stub:
         if path == f"repos/{REPO}/actions/runs/{RUN_ID}":
             return self.run
         if path == f"repos/{REPO}/actions/workflows/{WORKFLOW_ID}/runs":
-            return {"workflow_runs": self.newer}
+            self.run_reads += 1
+            listing = self.newer_later if self.newer_later is not None and self.run_reads > 1 else self.newer
+            # Like the API's `branch` filter: only the runs of the branch asked for (an entry with no head_branch is on fix/x).
+            return {"workflow_runs": [r for r in listing if r.get("head_branch", "fix/x") == (params or {}).get("branch")]}
         if path == f"repos/{REPO}/actions/runs/{RUN_ID}/jobs":
             assert paginate, "the jobs read must paginate"
+            if self.job_pages is not None:
+                return [{"total_count": len(self.jobs), "jobs": page} for page in self.job_pages]
             return [{"total_count": len(self.jobs), "jobs": self.jobs}]
         raise rr.FetchError(f"unexpected read {path}")
 
@@ -147,10 +156,23 @@ check("a failed leg with no fault line: the reason names the job", "Test leg 2/1
 s = Stub(jobs=[job(1, "Test leg 11/16"), job(2, "Test leg 2/12", "timed_out")],
          logs={1: FAULT_LOG_46923247353, 2: "2026-12-02T16:00:00.0000000Z ##[group]Run build\n"})
 check("a timed-out leg beside a faulted leg: no re-run", s.decide().rerun, False)
-s = Stub(jobs=[job(1, "Test leg 11/16"), job(2, "Test leg 2/12", "cancelled"), job(3, "Build", "success"), job(4, "Lint", "skipped")],
-         logs={1: FAULT_LOG_46923247353})
-check("cancelled, passed and skipped jobs are not judged: re-runs", s.decide().rerun, True)
-check("cancelled, passed and skipped jobs: only the failed job's log is read", s.read_logs(), ["log:1"])
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(3, "Build", "success"), job(4, "Lint", "skipped")], logs={1: FAULT_LOG_46923247353})
+check("passed and skipped jobs are not judged: re-runs", s.decide().rerun, True)
+check("passed and skipped jobs: only the failed job's log is read", s.read_logs(), ["log:1"])
+# GitHub records a job that hit its timeout-minutes as `cancelled`, so a hang beside a faulted leg shows only as `cancelled`.
+# rerun-failed-jobs would re-run both, and a pass on attempt 2 would hide the hang.
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(2, "Test leg 2/12", "cancelled")], logs={1: FAULT_LOG_46923247353})
+d = s.decide()
+check("a faulted leg beside a cancelled leg (the shape of a timeout): no re-run", d.rerun, False)
+check("a cancelled leg: the reason names the job", "Test leg 2/12" in d.reason and "cancelled" in d.reason, True)
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(2, "Test leg 2/12", "cancelled"), job(9, "CI verdict", "cancelled")], logs={1: FAULT_LOG_46923247353})
+check("a cancelled leg and a cancelled verdict job: no re-run", s.decide().rerun, False)
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(9, "CI verdict", "cancelled")], logs={1: FAULT_LOG_46923247353})
+check("only the verdict job cancelled beside a faulted leg: re-runs", s.decide().rerun, True)
+s = Stub(logs={1: FAULT_LOG_46923247353 + "2026-12-02T16:30:00.0000000Z ##[error]The job running on runner X has exceeded the maximum execution time of 60 minutes.\n"})
+d = s.decide()
+check("a faulted job whose log says it exceeded the maximum execution time: no re-run", d.rerun, False)
+check("an exceeded execution time: the reason says so", "exceeded the maximum execution time" in d.reason, True)
 
 # ---- a fault next to a failed test, or another exit code, does not re-run ----
 s = Stub(logs={1: FAULT_LOG_46923247353 + FAIL_TEST_LINE})
@@ -217,6 +239,36 @@ s = Stub(run=run_object(branch="fix/odd name&x=1"))
 s.decide()
 newer_reads = [c for c in s.calls if c[0].endswith("/runs") and "workflows" in c[0]]
 check("the newer-run read passes the branch as a parameter", newer_reads[0][1].get("branch"), "fix/odd name&x=1")
+
+# A push in the gap while the logs are read: the runs listing is read again right before the decision, and a run that appeared
+# in between means no re-run (the re-run would join the newer run's concurrency group and could cancel it).
+newer_entry = {"id": RUN_ID + 1, "head_repository": {"full_name": HEAD_REPO}}
+s = Stub(newer=[], newer_later=[newer_entry])
+d = s.decide()
+check("a newer run that appears after the first read: no re-run", d.rerun, False)
+check("a newer run that appears after the first read: the reason names it", str(RUN_ID + 1) in d.reason, True)
+check("a newer run that appears after the first read: the logs were read before the second look", s.read_logs(), ["log:1"])
+s = Stub()
+s.decide()
+check("a re-run decision reads the runs listing twice", s.run_reads, 2)
+s = Stub(newer=[{"id": RUN_ID + 1, "head_branch": "other/branch", "head_repository": {"full_name": HEAD_REPO}}])
+check("a newer run on another branch is not a replacement: re-runs", s.decide().rerun, True)
+s = Stub(newer=[{"id": RUN_ID + 1, "head_branch": "fix/x", "head_repository": {"full_name": HEAD_REPO}}])
+check("a newer run on the same branch is a replacement: no re-run", s.decide().rerun, False)
+
+# ---- pages: a listing that gh --paginate --slurp returns as several pages ----
+check("pages_of: a list of pages is joined in order", [j["id"] for j in rr.pages_of([{"jobs": [{"id": 1}]}, {"jobs": [{"id": 2}, {"id": 3}]}], "jobs")], [1, 2, 3])
+check("pages_of: one page that is not in a list", [j["id"] for j in rr.pages_of({"jobs": [{"id": 1}]}, "jobs")], [1])
+check("pages_of: a page with no such key, or a page that is not an object, adds nothing", rr.pages_of([{"total_count": 0}, "x", None, {"jobs": None}], "jobs"), [])
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(2, "Test leg 2/12", "success"), job(3, "Test leg 3/12", "failure")],
+         job_pages=[[job(1, "Test leg 11/16"), job(2, "Test leg 2/12", "success")], [job(3, "Test leg 3/12", "failure")]],
+         logs={1: FAULT_LOG_46923247353, 3: "2026-12-02T16:00:00.0000000Z ##[group]Run build\n"})
+d = s.decide()
+check("a failed job on the second page of the jobs listing is judged: no re-run", d.rerun, False)
+check("a failed job on the second page: the reason names it", "Test leg 3/12" in d.reason, True)
+s = Stub(jobs=[], job_pages=[[job(1, "Test leg 11/16")], [job(2, "Test leg 2/12")]], logs={1: FAULT_LOG_46923247353, 2: FAULT_LOG_47211334069})
+check("both pages of the jobs listing are judged: re-runs", s.decide().rerun, True)
+check("both pages: both logs are read", s.read_logs(), ["log:1", "log:2"])
 
 # ---- a read that fails closes the decision ----
 s = Stub(log_error="gh api exited 1: HTTP 404")
@@ -288,6 +340,16 @@ check("main: --dry-run does not re-run", s.reruns, [])
 check("main: --dry-run says what it would do", "would re-run" in summary, True)
 
 DISPATCH = {"inputs": {"run_id": "500", "dry_run": True}}
+# A dispatch re-runs only when dry_run is exactly false: anything else (a missing input, a typo, a string) is a dry run.
+for label, inputs in (("missing", {"run_id": "500"}), ("'yes'", {"run_id": "500", "dry_run": "yes"}), ("empty", {"run_id": "500", "dry_run": ""}),
+                      ("'True'", {"run_id": "500", "dry_run": "True"}), ("null", {"run_id": "500", "dry_run": None})):
+    s = Stub()
+    code, summary = run_main(s, {"inputs": inputs})
+    check(f"main: a dispatch with dry_run {label} does not re-run", s.reruns, [])
+    check(f"main: a dispatch with dry_run {label} says it is a dry run", "would re-run" in summary, True)
+s = Stub()
+code, summary = run_main(s, {"inputs": {"run_id": "500", "dry_run": "false"}})
+check("main: a dispatch with dry_run the string 'false' re-runs", s.reruns, [(REPO, RUN_ID)])
 s = Stub()
 code, summary = run_main(s, DISPATCH)
 check("main: a dispatch with dry_run on does not re-run", s.reruns, [])
@@ -303,6 +365,23 @@ check("main: a dispatch with a nightly run id says why", "nothing done for run 5
 s = Stub(run=run_object(name="Nightly Build"))
 code, summary = run_main(s, {"workflow_run": {"id": RUN_ID, "conclusion": "failure", "run_attempt": 1}})
 check("main: a nightly workflow_run event does not re-run", s.reruns, [])
+
+# The re-run call itself is refused (a 403, a rejected token): the job must go red, unlike a failed read.
+def refusing_rerun(repo, run_id):
+    raise rr.FetchError("gh api exited 1: HTTP 403")
+
+
+s = Stub()
+with tempfile.TemporaryDirectory() as tmp:
+    summary_path = os.path.join(tmp, "summary.md")
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        code = rr.main(["--event", event_file(tmp, WORKFLOW_RUN_EVENT), "--repo", REPO, "--summary", summary_path],
+                       fetch=s.fetch, fetch_log=s.fetch_log, rerun=refusing_rerun)
+    summary = open(summary_path, encoding="utf-8").read()
+check("main: a refused re-run exits 1", code, 1)
+check("main: a refused re-run is an error annotation", "::error" in buffer.getvalue(), True)
+check("main: a refused re-run is in the summary", "was refused" in summary and "HTTP 403" in summary, True)
 
 for bad in ("500; echo x", "50 0", "", "abc", "-5", "5e2"):
     s = Stub()

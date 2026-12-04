@@ -19,9 +19,10 @@ name: CI runner fault re-run
 #   run id from the event payload and the rest from the API, and the run id is checked against ^[0-9]+$ first.
 #
 # GitHub starts a workflow_run workflow from the default branch's copy of this file, so it starts working once main carries it
-# (the same holds for PR CI fork result). The dispatch is for trying it by hand: run it on the dev ref with a run id and dry_run
-# on, and the job summary says what it would do for that run. Only a user with write access can dispatch, and the dispatched
-# workflow is the default branch's copy too.
+# (the same holds for PR CI fork result). The dispatch is for trying it by hand: a dispatched run uses the copy of this file on
+# the ref picked for it, and its checkout is that ref's commit too, so pick the ref that holds the version to try (the file must
+# also exist on the default branch for GitHub to list it). Give it a run id with dry_run on, and the job summary says what it
+# would do for that run. A dispatch is a dry run unless dry_run is exactly false. Only a user with write access can dispatch.
 
 on:
   workflow_run:
