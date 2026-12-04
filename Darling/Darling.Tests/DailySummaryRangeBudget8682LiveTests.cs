@@ -61,6 +61,9 @@ public sealed class DailySummaryRangeBudget8682LiveTests
             /* #10403: seeded and read at one instant, the day before the clock's UTC day (the day anchor of an as_of read), so a run across 00:00 UTC does not move the newest day. */
             var today = LiveClock.AnchoredEndNotAfterNow().Date;
             var asOf = Day(today);
+            /* #10422: every read here passes as_of. The read with no as_of (the window ends now and the current day is partial) is
+               exercised by DarlingDailySummaryRangeTests.TheCalendar_BandsEachDaySeparately_ShowsCollectionGaps_AndAnchors, which seeds
+               today's run, reads three days with no as_of and asserts to_date is today. */
             for (var back = 0; back < SeededDays; back++)
             {
                 /* One collector run on every day: any run puts the day on the spine, so every day is one row of the reply. */
