@@ -288,7 +288,13 @@ ORDER BY collection_time, database_name, recommendation_name NULLS FIRST";
         Assert.Equal(3, expected.Count);
         Assert.Equal(expected.Count, actual.Count);
         foreach (var (key, state) in expected)
-            Assert.Equal(state, actual[key]);
+        {
+            /* Property by property, so a difference names the field. */
+            foreach (var property in typeof(ForcePlanTargetState).GetProperties())
+                Assert.True(
+                    Equals(property.GetValue(state), property.GetValue(actual[key])),
+                    $"{key} {property.Name}: full ships {property.GetValue(state) ?? "<null>"}, heartbeats {property.GetValue(actual[key]) ?? "<null>"}");
+        }
 
         /* The recommendation is seen, not gone: the two real recommendations carry their state, and a target with none carries none. */
         var seen = actual[new ForcePlanTargetKey(DbA, 1000, 7)];
