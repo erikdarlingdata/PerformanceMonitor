@@ -50,7 +50,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 
        pwsh -NoProfile -File C:\GitHub\PerformanceMonitor\.claude\skills\lane-orders\rig-stop.ps1 -DataDir <RIG_DIR>/data
 
-   It stops only the postmaster that owns that data directory, deletes the rig folder and drops the registry line.
+   It stops only the postmaster that owns that data directory, deletes the rig folder (including any log or output files left in it, so copy out anything you want to keep first) and drops the registry line.
 
 ## Build and test
 

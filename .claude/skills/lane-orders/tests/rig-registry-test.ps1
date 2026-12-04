@@ -242,7 +242,7 @@ try {
             Assert-That (Test-Path -LiteralPath (Join-Path $freshOrphan 'data\PG_VERSION')) 'the fresh folder (files under 2 hours old) is kept'
             Assert-That (Test-Path -LiteralPath (Join-Path $outsideOrphan 'data\PG_VERSION')) 'the folder outside the allowed roots is not touched'
             Assert-That ($out -match 'REFUSED\s+.*outside') 'the sweep reports the outside folder as refused'
-            Assert-That ($out -match 'Summary: .*refused 1, .*orphaned 1, shells 0, malformed 1\.') 'the summary says orphaned 1, shells 0, refused 1, malformed 1'
+            Assert-That ($out -match 'Summary: .*refused 1, .*orphaned 1, shells 0, shells kept 0, malformed 1\.') 'the summary says orphaned 1, shells 0, shells kept 0, refused 1, malformed 1'
             Assert-That (@(Get-StrayFiles | Where-Object { $_.Name -ne 'outside' }).Count -eq 0) 'no temp file left'
             $env:RIG_ORPHAN_SCAN_ROOTS = $scanRoot
         }
@@ -295,6 +295,10 @@ try {
         $del = Remove-RigFolder -DataDir (Join-Path $logsFolder 'data')
         Assert-That ($del.Deleted -and -not $del.Failed -and -not (Test-Path -LiteralPath $logsFolder)) 'data, pgsql, pg.log and restart.log: the whole folder is deleted'
         Assert-That ($del.Note -notmatch 'holds other files') 'it is reported as a whole-folder delete'
+        Assert-That ($del.Note -match 'restart\.log') 'the whole-folder delete names the log file it removed'
+        $manyFolder = New-FakeShell -Parent $scanRoot -Pgsql -Data -Files 'pg.log', 'a.log', 'b.log', 'c.log', 'd.out', 'e.stamp'
+        $del = Remove-RigFolder -DataDir (Join-Path $manyFolder 'data')
+        Assert-That ($del.Deleted -and $del.Note -match '\(a\.log, b\.log, c\.log and 2 more\)') 'a whole-folder delete names 3 files, then "and N more"'
         $notesFolder = New-FakeShell -Parent $scanRoot -Pgsql -Data -Files 'pg.log', 'notes.txt'
         $del = Remove-RigFolder -DataDir (Join-Path $notesFolder 'data')
         Assert-That ($del.Deleted -and -not $del.Failed) 'with notes.txt beside them, data and pgsql are deleted'
@@ -326,10 +330,16 @@ try {
         Set-TestRegistry @($regLine)
         $fakePostmaster = [pscustomobject]@{ ProcessId = 1; DataDir = ConvertTo-RigPath (Join-Path $keepRunning 'data'); CommandLine = ''; Children = 0 }
         $found = @()
+        $nearFound = @()
         if (Get-Command Find-RigShellFolders -ErrorAction SilentlyContinue) {
-            $found = @(Find-RigShellFolders -Postmasters @($fakePostmaster) 3>$null | ForEach-Object { $_.Folder })
+            $allFound = @(Find-RigShellFolders -Postmasters @($fakePostmaster) 3>$null)
+            # An old finder returns no Kind: every result there is a shell.
+            $found = @($allFound | Where-Object { $_.Kind -ne 'near' } | ForEach-Object { $_.Folder })
+            $nearFound = @($allFound | Where-Object { $_.Kind -eq 'near' })
         }
         else { Assert-That $false 'Find-RigShellFolders exists in these scripts' }
+        $nearByFolder = @{}
+        foreach ($n in $nearFound) { $nearByFolder[$n.Folder] = @($n.Extras) -join ',' }
         Assert-That ($found -contains $shellPgsql) 'pgsql plus pg.log, old: a shell'
         Assert-That ($found -contains $shellStamp) 'pg-runtime.stamp plus pg.log, old: a shell'
         Assert-That ($found -contains $shellDeep) 'a shell two levels under the scan root is found'
@@ -342,6 +352,38 @@ try {
         Assert-That ($found -notcontains $keepRegistered) 'a shell a registry line names is not taken'
         Assert-That ($found -notcontains $keepRunning) 'a shell a running postmaster uses is not taken'
         Assert-That ($found -notcontains $keepJunction) 'a shell whose pgsql is a junction is not taken'
+
+        # A folder that looks like a shell but holds something else is named as a near-shell, never taken (#10395).
+        Assert-That ($nearByFolder[$keepPgsqlNotes] -eq 'notes.txt') 'a shell plus one other file is returned as near, naming notes.txt'
+        Assert-That ($nearByFolder[$keepNotes] -eq 'notes.txt') 'pg.log plus notes.txt is returned as near'
+        Assert-That ($nearByFolder[$keepSubfolder] -eq 'extra') 'a shell plus another subfolder is returned as near, naming it'
+        Assert-That ($nearByFolder[$keepJunction] -eq 'pgsql') 'a pg.log folder whose pgsql is a junction is returned as near, naming pgsql'
+        Assert-That ($nearFound.Count -eq 4) "exactly the four folders holding something else are near (got $($nearFound.Count))"
+        foreach ($k in @($keepNoAnchor, $keepYoung, $keepData, $keepRegistered, $keepRunning, $shellPgsql, $shellStamp, $shellDeep)) {
+            Assert-That (-not $nearByFolder.ContainsKey($k)) "the folder $(Split-Path -Leaf $k) is not near"
+        }
+
+        # The fail-safe in Test-RigPgsqlInUse: a postgres-named process with a Path that cannot be read keeps a shell
+        # with pgsql. A function shadows the Get-Process cmdlet in this scope, so no real process is needed.
+        Write-Host 'Test-RigPgsqlInUse fails safe for a process whose Path cannot be read'
+        $isReady = New-Item -ItemType File -Path (Join-Path $shellPgsql 'pgsql\bin\pg_isready.exe')
+        $isReady.LastWriteTimeUtc = [DateTime]::UtcNow.AddHours(-3)   # old, so the sweep below still takes this shell
+        try {
+            function Get-Process { [pscustomobject]@{ ProcessName = 'postgres'; Path = $null } }
+            Assert-That (Test-RigPgsqlInUse -Folder $shellPgsql) 'a postgres process with an unreadable Path keeps the shell'
+            Remove-Item function:Get-Process
+            function Get-Process { [pscustomobject]@{ ProcessName = 'pg_isready'; Path = $null } }
+            Assert-That (Test-RigPgsqlInUse -Folder $shellPgsql) 'a process named after an exe in pgsql\bin, with an unreadable Path, keeps the shell'
+            Remove-Item function:Get-Process
+            function Get-Process { [pscustomobject]@{ ProcessName = 'notepad'; Path = 'C:\Windows\notepad.exe' } }
+            Assert-That (-not (Test-RigPgsqlInUse -Folder $shellPgsql)) 'a notepad process with a readable Path outside the folder does not keep it'
+            Remove-Item function:Get-Process
+            function Get-Process { [pscustomobject]@{ ProcessName = 'notepad'; Path = $null } }
+            Assert-That (-not (Test-RigPgsqlInUse -Folder $shellPgsql)) 'a notepad process with an unreadable Path does not keep it'
+        }
+        finally {
+            if (Test-Path function:Get-Process) { Remove-Item function:Get-Process }
+        }
 
         # A process running from a copy of an executable under pgsql keeps the shell (a locked binary is what a failed
         # earlier delete of pgsql leaves behind). ping.exe copies run standalone, unlike a copied pwsh.exe.
@@ -375,7 +417,14 @@ try {
                 Assert-That (Test-Path -LiteralPath $pingCopy) 'the shell with a process running from its pgsql is kept'
                 Assert-That ($out -match 'keep\s+.*executable under pgsql') 'the sweep says why it kept it'
             }
-            Assert-That ($out -match 'Summary: .*orphaned 0, shells 3, malformed 1\.') 'the summary says shells 3'
+            Assert-That ($out -match ('keep\s+' + [regex]::Escape($keepPgsqlNotes) + ' \(looks like a rig folder shell but also holds notes\.txt\): not touched\.')) 'the sweep names the shell plus one other file and says it is not touched'
+            Assert-That ($out -match ('keep\s+' + [regex]::Escape($keepSubfolder) + ' \(looks like a rig folder shell but also holds extra\)')) 'the sweep names the shell plus a subfolder'
+            Assert-That ($out -notmatch [regex]::Escape($keepNoAnchor)) 'the sweep does not list a folder with no pgsql and no pg.log'
+            Assert-That ($out -match 'shell\s+.*pg-runtime\.stamp') 'the sweep names the stamp file it deleted with the shell'
+            # Near-shells: keepNotes, keepPgsqlNotes, keepSubfolder, keepJunction. With the process running from pgsql, that
+            # shell is kept at the in-lock re-check as well.
+            $expectedKept = if ($pingProc) { 5 } else { 4 }
+            Assert-That ($out -match "Summary: .*orphaned 0, shells 3, shells kept $expectedKept, malformed 1\.") "the summary says shells 3, shells kept $expectedKept"
         }
         finally {
             if ($pingProc) { Stop-Process -Id $pingProc.Id -Force -ErrorAction SilentlyContinue }

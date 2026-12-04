@@ -20,6 +20,9 @@
   A folder at that depth with no data subfolder, holding only a pgsql subfolder and *.log, *.out and *.stamp files (at least
   a pg.log or a pgsql folder), that no registry line names, that no running postmaster uses and whose newest file is over
   2 hours old is a shell of a deleted rig: the sweep deletes it, counts it as "shells", and counts a failed delete as refused.
+  A folder at that depth with no data subfolder and a pgsql folder or pg.log, that also holds any other entry (a file that
+  is not *.log, *.out or *.stamp, another folder, a reparse point), is named with up to 3 of those entries and left alone.
+  It and every shell the sweep keeps at its in-lock re-check count as "shells kept".
   Run it at every wave boundary.
 .EXAMPLE
   pwsh -NoProfile -File C:\GitHub\PerformanceMonitor\.claude\skills\lane-orders\rig-sweep.ps1
@@ -153,7 +156,15 @@ foreach ($o in @(Find-RigOrphanFolders -Postmasters @(Get-PostmasterProcesses)))
 # no running postmaster, no file newer than 2 hours. Re-checked and deleted under the registry lock like an orphan. A
 # failed delete is reported and counted as refused, a folder gone by the lock as already gone.
 $shells = 0
+$shellsKept = 0
 foreach ($s in @(Find-RigShellFolders -Postmasters @(Get-PostmasterProcesses))) {
+    if ($s.Kind -eq 'near') {
+        $shown = @($s.Extras | Select-Object -First 3) -join ', '
+        if ($s.Extras.Count -gt 3) { $shown += " and $($s.Extras.Count - 3) more" }
+        Write-Host "keep     $($s.Folder) (looks like a rig folder shell but also holds $shown): not touched."
+        $shellsKept++
+        continue
+    }
     if ($s.Refusal) {
         Write-Host "REFUSED  $($s.Folder) (rig folder shell): $($s.Refusal) Not touched."
         $refused++
@@ -165,7 +176,7 @@ foreach ($s in @(Find-RigShellFolders -Postmasters @(Get-PostmasterProcesses))) 
                 Write-Host "gone     $($s.Folder) (rig folder shell removed by someone else since the scan)"
                 return 'gone'
             }
-            $prefix = $s.Folder + '\'
+            $prefix = (ConvertTo-RigPath $s.Folder) + '\'
             $named = @(Read-RigRegistry 3>$null | Where-Object { (ConvertTo-RigPath $_.DataDir).StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
             $used = @(Get-PostmasterProcesses | Where-Object { $_.DataDir -and $_.DataDir.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
             if ($named.Count -gt 0 -or $used.Count -gt 0) {
@@ -199,6 +210,7 @@ foreach ($s in @(Find-RigShellFolders -Postmasters @(Get-PostmasterProcesses))) 
     }
     switch ($outcome) {
         'shells'  { $shells++ }
+        'kept'    { $shellsKept++ }
         'refused' { $refused++ }
         'gone'    { $gone++ }
     }
@@ -212,4 +224,4 @@ foreach ($u in $unregistered) {
     Write-Host "UNREGISTERED  PID $($u.ProcessId)  data $dataText  ($($u.Children) child processes). Not stopped."
 }
 
-Write-Host "Summary: stopped $stopped, deleted $deleted, kept $kept (PID rewritten after a restart: $repinned), unregistered $($unregistered.Count), refused $refused, already gone $gone, orphaned $orphaned, shells $shells, malformed $($malformed.Count)."
+Write-Host "Summary: stopped $stopped, deleted $deleted, kept $kept (PID rewritten after a restart: $repinned), unregistered $($unregistered.Count), refused $refused, already gone $gone, orphaned $orphaned, shells $shells, shells kept $shellsKept, malformed $($malformed.Count)."
