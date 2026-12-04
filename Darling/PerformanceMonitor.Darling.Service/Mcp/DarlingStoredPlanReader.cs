@@ -500,9 +500,11 @@ internal static class DarlingStoredPlanReader
             return null;
         }
 
-        /* #10442: on a store whose locator has caught up, the locator answers. A handle it does not hold never carried a plan (or aged out
-           with its rows), which is the walk's miss, and the backlog is asked as before. A row that cannot be resolved (its dimension row has no
-           content, or its inline row is gone) takes the walk, so the answer always equals the walk's. */
+        /* #10442: the locator answers once this process's catch-up has walked every slice, no locator write has been lost since it started,
+           and the store's mark is set (IsCaughtUpAsync); until then rows an older build wrote, or a batch whose locator write failed, may have
+           no locator row, and the walk answers. A handle it does not hold never carried a plan (or aged out with its rows), which is the walk's
+           miss, and the backlog is asked as before. A row that cannot be resolved (its dimension row has no content, or its inline row is gone)
+           takes the walk, so the answer always equals the walk's. */
         if (await ProcedurePlanLocator.IsCaughtUpAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken))
         {
             var located = await ReadProcedurePlanViaLocatorAsync(postgres, serverId, sqlHandle, cancellationToken);

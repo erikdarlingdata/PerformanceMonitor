@@ -27,18 +27,21 @@ namespace PerformanceMonitor.Darling.Storage;
 /// at that <c>collection_time</c> (rows written before #1767), and the read fetches that one row by <c>(server_id, collection_time)</c>.</para>
 ///
 /// <para><b>Writes.</b> <see cref="TryWriteBatchAsync"/> runs one upsert per procedure_stats batch on the COPY's transaction, behind a savepoint:
-/// a failure is logged and never fails the batch, and the next start's <see cref="CatchUpAsync"/> heals it. A handle is written only when its
+/// a failure is logged and never fails the batch, and the catch-up the next hourly pass launches (<see cref="CatchUpAsync"/>) heals it. Until
+/// it has, the plan read walks procedure_stats. A handle is written only when its
 /// digest changed or its stored time is over <see cref="Heartbeat"/> older than the batch, so a steady batch writes almost nothing. Newest wins
 /// in every write order: the conflict arm updates only when the incoming <c>collection_time</c> is later than the stored one.</para>
 ///
 /// <para><b>The mark.</b> <see cref="StateTable"/> holds one row. <c>high_water</c> is the instant up to which every procedure_stats row is known
-/// to be in the locator; it is NULL until the first full catch-up has finished, and the plan read walks procedure_stats as before while it is NULL.
-/// <c>backfill_cursor</c> is the end of the last slice the full catch-up finished, so a catch-up cut by its budget resumes there at the next start.
-/// Each start catches up the rows from <c>high_water</c> less <see cref="CatchUpOverlap"/>, one chunk at a time, and moves the mark as each chunk
-/// commits (<see cref="CatchUpAfterCollectorsStartAsync"/>, a background task the service launches once its collectors have started, so no
-/// collector waits on it). That covers the rows an older build wrote after a rollback and any locator write that failed. The hourly pass moves
-/// the mark to one hour ago once this process's catch-up has finished and while no locator write has failed in it (<see cref="AdvanceMarkAsync"/>),
-/// so a start catches up two to three hours of rows.</para>
+/// to be in the locator; it is NULL until the first full catch-up has finished. <c>backfill_cursor</c> is the end of the last slice the full
+/// catch-up finished, so a catch-up cut by its budget resumes there when the next hourly pass launches it again. Each start catches up the rows
+/// from <c>high_water</c> less <see cref="CatchUpOverlap"/>, one chunk at a time, and moves the mark as each chunk commits
+/// (<see cref="CatchUpAfterCollectorsStartAsync"/>, a background task the service launches once its collectors have started, so no collector
+/// waits on it). That covers the rows an older build wrote after a rollback and any locator write that failed. The plan read uses the locator
+/// only once this process's catch-up has walked every slice with no locator write lost since it started, and the mark is set
+/// (<see cref="IsCaughtUpAsync"/>); until then it walks procedure_stats as before. The hourly pass moves the mark to one hour ago under the same
+/// predicate (<see cref="NeedsCatchUp"/>, <see cref="AdvanceMarkAsync"/>), so a start catches up two to three hours of rows, and while the
+/// predicate is true it launches the catch-up again.</para>
 ///
 /// <para><b>A plain table, on both store kinds.</b> Not a collector and not a hypertable; it sits in the <c>collect</c> schema, so the blanket
 /// SELECT and the owner's default privileges cover it. The only index is the key, which no update changes, so with fillfactor 80 an update is a
@@ -192,18 +195,27 @@ ORDER BY range_start
 
     private static long _caughtUpThisProcess;
 
+    private static long _lostWritesHealed;
+
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NpgsqlDataSource, object> s_caughtUp = new();
 
     private static readonly object s_found = new();
 
     /// <summary>
-    /// Whether the plan read may use the locator: the store's mark is set. Remembered per data source once true, the way
-    /// <see cref="ProcedureStatsNameIndex.IsPresentAsync"/> remembers its index: nothing sets the mark back to NULL. A store whose mark is
-    /// NULL is asked again on the next call. A store below V335 (no state table) or a probe that fails answers false, which is the walk.
+    /// Whether the plan read may use the locator: this process's catch-up has walked every slice since the last lost locator write
+    /// (<see cref="NeedsCatchUp"/> is false), and the store's mark is set. The first part matters on every start after the first: rows an older
+    /// build wrote after a rollback, or rows whose batch write failed, have no locator row until a catch-up walks them, and the mark is already
+    /// set. The mark is remembered per data source once true, the way <see cref="ProcedureStatsNameIndex.IsPresentAsync"/> remembers its index:
+    /// nothing sets it back to NULL. A store below V335 (no state table) or a probe that fails answers false, which is the walk.
     /// </summary>
     public static async ValueTask<bool> IsCaughtUpAsync(NpgsqlDataSource postgres, int timeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
+        if (NeedsCatchUp)
+        {
+            return false;
+        }
+
         if (s_caughtUp.TryGetValue(postgres, out _))
         {
             return true;
@@ -230,11 +242,32 @@ ORDER BY range_start
     /// <summary>Test seam: replaces <see cref="UpsertSql"/> for the batch write. Reset it in a finally.</summary>
     internal static string? UpsertSqlOverride { get; set; }
 
-    /// <summary>How many batch writes failed in this process. While it is above zero the hourly pass leaves the mark where it is.</summary>
+    /// <summary>How many batch writes failed in this process. One a catch-up has not yet healed is outstanding (<see cref="LostWriteOutstanding"/>).</summary>
     public static long LostWrites => Interlocked.Read(ref _lostWrites);
 
-    /// <summary>Test seam: clears <see cref="LostWrites"/>.</summary>
-    internal static void ResetLostWritesForTests() => Interlocked.Exchange(ref _lostWrites, 0);
+    /// <summary>Test seam: clears <see cref="LostWrites"/> and the count a catch-up has healed.</summary>
+    internal static void ResetLostWritesForTests()
+    {
+        Interlocked.Exchange(ref _lostWrites, 0);
+        Interlocked.Exchange(ref _lostWritesHealed, 0);
+    }
+
+    /// <summary>
+    /// Whether a locator write has failed since the start of the last catch-up that walked every slice. Such a catch-up started after the lost
+    /// write, so its walk from the mark less <see cref="CatchUpOverlap"/> took the lost batch's rows; a write lost while a catch-up runs stays
+    /// outstanding until the next one.
+    /// </summary>
+    public static bool LostWriteOutstanding => Interlocked.Read(ref _lostWrites) > Interlocked.Read(ref _lostWritesHealed);
+
+    /// <summary>
+    /// The one predicate the plan read, the hourly mark and the hourly relaunch share: true until this process's catch-up has walked every
+    /// slice, and again while a lost locator write is outstanding. While it is true the read walks procedure_stats, the mark stays where it is,
+    /// and the hourly pass launches the catch-up again.
+    /// </summary>
+    public static bool NeedsCatchUp => !CaughtUpThisProcess || LostWriteOutstanding;
+
+    /// <summary>Test seam: the clock a catch-up or an hourly mark uses when its caller passes none, so a test can move time. Reset it in a finally.</summary>
+    internal static TimeProvider? ClockForTests { get; set; }
 
     /// <summary>Test seam: clears <see cref="CaughtUpThisProcess"/>, as a fresh process starts.</summary>
     internal static void ResetCaughtUpForTests() => Interlocked.Exchange(ref _caughtUpThisProcess, 0);
@@ -255,9 +288,9 @@ ORDER BY range_start
     /// The service's post-start catch-up: waits for <paramref name="collectorsStarted"/>, then runs <see cref="CatchUpAsync"/> on a connection of
     /// its own. The service launches it as a tracked background task once its collectors have started, the way the module map's refresh runs
     /// (#5578), so no collector waits on a walk of procedure_stats. A failure is logged and returns -1: the plan read keeps walking procedure_stats
-    /// while the mark is NULL, and a locator row it cannot resolve takes the walk too. A run its budget cuts, or one that failed, is launched
-    /// again by the next hourly pass and resumes at the last committed slice. Cancellation (the service stopping) escapes to the caller, and a
-    /// slice cut by it commits nothing. Returns the locator rows written.
+    /// while <see cref="NeedsCatchUp"/> is true. A run its budget cuts, or one that failed, is launched again by the next hourly pass and resumes
+    /// at the last committed slice. Cancellation (the service stopping) escapes to the caller, and a slice cut by it commits nothing. Returns the
+    /// locator rows written.
     /// </summary>
     public static async Task<int> CatchUpAfterCollectorsStartAsync(
         Task collectorsStarted,
@@ -278,8 +311,8 @@ ORDER BY range_start
         {
             logger?.LogWarning(
                 ex,
-                "Procedure plan locator catch-up (#10442) failed. The next hourly pass runs it again, and until the first full catch-up finishes the " +
-                "plan read by sql_handle walks procedure_stats.");
+                "Procedure plan locator catch-up (#10442) failed. The next hourly pass runs it again, and until one walks every slice the plan read " +
+                "by sql_handle walks procedure_stats.");
             return -1;
         }
     }
@@ -332,7 +365,7 @@ ORDER BY range_start
             logger?.LogWarning(
                 ex,
                 "Procedure plan locator write (#10442) failed for server {ServerName} ({ServerId}) at {CollectionTime:o}. The batch is kept; " +
-                "the next start of the service catches the locator up from the procedure_stats rows.",
+                "the plan read walks procedure_stats until the catch-up the next hourly pass launches takes the locator up from those rows.",
                 serverName, serverId, stamp);
 
             await transaction.RollbackAsync(SavepointName, cancellationToken);
@@ -342,13 +375,16 @@ ORDER BY range_start
     }
 
     /// <summary>
-    /// The catch-up that <see cref="CatchUpAfterCollectorsStartAsync"/> runs once per start. With a mark it walks the procedure_stats rows from
+    /// The catch-up that <see cref="CatchUpAfterCollectorsStartAsync"/> runs after each start and again at each hourly pass that finds
+    /// <see cref="NeedsCatchUp"/> true. With a mark it walks the procedure_stats rows from
     /// the mark less <see cref="CatchUpOverlap"/>; without one it walks from <c>backfill_cursor</c>, or from the oldest row when that is NULL too,
     /// and sets the mark when the walk ends. One slice per
     /// TimescaleDB chunk (one day per slice on a plain table), each its own statement and commit, and the mark or cursor moves as each slice
     /// commits, so a walk cut by <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes at the next run. The mark never
     /// moves past the walk's own start time, so a row an older build writes later is still ahead of it. A walk that reaches its last slice sets
-    /// <see cref="CaughtUpThisProcess"/>. Returns the locator rows written.
+    /// <see cref="CaughtUpThisProcess"/> and heals the lost writes counted when it started (<see cref="LostWriteOutstanding"/>); one lost while
+    /// it ran waits for the next. A first slice that alone outlasts the budget is logged with its bounds, so a run that every hourly pass relaunches
+    /// and that never gets past it says so. Returns the locator rows written.
     /// </summary>
     public static async Task<int> CatchUpAsync(
         NpgsqlConnection connection,
@@ -359,7 +395,8 @@ ORDER BY range_start
         int? sliceLimit = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        var time = clock ?? TimeProvider.System;
+        var lostAtStart = LostWrites;
+        var time = clock ?? ClockForTests ?? TimeProvider.System;
         var started = time.GetTimestamp();
         var now = DateTime.SpecifyKind(time.GetUtcNow().UtcDateTime, DateTimeKind.Unspecified);
 
@@ -388,8 +425,8 @@ ORDER BY range_start
             if (left < 1 || (sliceLimit is int limit && done >= limit))
             {
                 logger?.LogWarning(
-                    "Procedure plan locator catch-up (#10442) stopped after {Done} of {Total} slices ({Reason}); the next hourly pass resumes it{Fallback}.",
-                    done, slices.Count, left < 1 ? $"budget of {budgetSeconds} s spent" : "slice limit", full ? ", and the plan read walks procedure_stats until then" : "");
+                    "Procedure plan locator catch-up (#10442) stopped after {Done} of {Total} slices ({Reason}); the next hourly pass resumes it, and the plan read walks procedure_stats until then.",
+                    done, slices.Count, left < 1 ? $"budget of {budgetSeconds} s spent" : "slice limit");
                 return written;
             }
 
@@ -402,7 +439,18 @@ ORDER BY range_start
             {
                 slice.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = lo });
                 slice.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hi });
-                written += await slice.ExecuteNonQueryAsync(cancellationToken);
+                try
+                {
+                    written += await slice.ExecuteNonQueryAsync(cancellationToken);
+                }
+                catch (Exception ex) when (done == 0 && IsTimeout(ex) && !cancellationToken.IsCancellationRequested)
+                {
+                    logger?.LogWarning(
+                        "Procedure plan locator catch-up (#10442): the slice from {Lo} to {Hi} alone took longer than the {Budget} s budget, so every " +
+                        "run, at each start and each hourly pass, stops at it and the plan read keeps walking procedure_stats.",
+                        lo, hi, budgetSeconds);
+                    throw;
+                }
             }
 
             var reached = hi < now ? hi : now;
@@ -424,24 +472,35 @@ ORDER BY range_start
         }
 
         Interlocked.Exchange(ref _caughtUpThisProcess, 1);
+        for (var healed = Interlocked.Read(ref _lostWritesHealed); healed < lostAtStart; healed = Interlocked.Read(ref _lostWritesHealed))
+        {
+            if (Interlocked.CompareExchange(ref _lostWritesHealed, lostAtStart, healed) == healed)
+            {
+                break;
+            }
+        }
+
         return written;
     }
 
+    private static bool IsTimeout(Exception ex) =>
+        ex is TimeoutException || ex.InnerException is TimeoutException || ex is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled };
+
     /// <summary>
-    /// The hourly pass: moves the mark to <see cref="CatchUpOverlap"/> before now, never back, and only once this process's catch-up has walked
-    /// every slice (<see cref="CaughtUpThisProcess"/>), while no batch write has failed in this process, and after the first full catch-up has
-    /// finished. A catch-up still running in the background, or cut, leaves the rows past the mark for the next start. Returns 1 when it moved
-    /// the mark.
+    /// The hourly pass: moves the mark to <see cref="CatchUpOverlap"/> before now, never back, only while <see cref="NeedsCatchUp"/> is false
+    /// (the read's own predicate: this process's catch-up has walked every slice since the last lost locator write), and after the first full
+    /// catch-up has finished. A catch-up still running in the background, cut, or not yet run since a lost write leaves the rows past the mark
+    /// for the catch-up the hourly pass launches next. Returns 1 when it moved the mark.
     /// </summary>
     public static async Task<int> AdvanceMarkAsync(NpgsqlConnection connection, TimeProvider? clock, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        if (LostWrites > 0 || !CaughtUpThisProcess)
+        if (NeedsCatchUp)
         {
             return 0;
         }
 
-        var now = DateTime.SpecifyKind((clock ?? TimeProvider.System).GetUtcNow().UtcDateTime, DateTimeKind.Unspecified);
+        var now = DateTime.SpecifyKind((clock ?? ClockForTests ?? TimeProvider.System).GetUtcNow().UtcDateTime, DateTimeKind.Unspecified);
         return await ExecAsync(
             connection,
             "UPDATE collect.procedure_plan_locator_state SET high_water = $1 WHERE id = 1 AND high_water IS NOT NULL AND high_water < $1",

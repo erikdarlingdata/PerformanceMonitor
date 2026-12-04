@@ -1810,7 +1810,7 @@ public sealed partial class DarlingWorker
 
             /* #10442: the procedure plan locator's catch-up, once per start, launched on this loop's first pass, which runs after the collectors
                start, the #5578 shape. A tracked background run, so no collector and no later pass of this loop waits on its walk of
-               procedure_stats; until its first full walk sets the mark, the plan read walks procedure_stats. */
+               procedure_stats; until it has walked every slice, the plan read walks procedure_stats. */
             TryStartProcedurePlanLocatorCatchUp(stoppingToken);
 
             /* #2068: the store self-metrics sweep. Capacity forecasting previously required ad-hoc
@@ -1961,10 +1961,7 @@ public sealed partial class DarlingWorker
 
         /* #10442: and the procedure plan locator's catch-up, which ends on the same cancellation; a slice it cuts commits nothing. Taken under
            its gate, which also closes it, so an hourly pass still draining cannot launch a run this list does not hold. */
-        if (CloseProcedurePlanLocatorCatchUp() is { IsCompleted: false } procedurePlanLocatorCatchUp)
-        {
-            inFlightSweeps.Add(procedurePlanLocatorCatchUp);
-        }
+        CloseProcedurePlanLocatorCatchUpInto(inFlightSweeps);
 
         /* #9993: and so is the catch-up run of the query_stats hourly builders. */
         if (_queryStatsCatchUpTick is { IsCompleted: false })

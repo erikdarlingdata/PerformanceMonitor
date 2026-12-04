@@ -1374,18 +1374,23 @@ public static class DarlingRetention
                on the purge's own connection AFTER PurgeOneAsync's #5592 wall-budget gate (round 2, L4), so a pass whose budget is spent
                opens no connection and runs no probe for this table. A floor that cannot be measured throws out of the callback, so the
                table counts failed and its purge is skipped for the cycle: without the floor the guard against deleting totals the raw
-               trend still reads is unknown, and the totals only age out a sweep later. */
+               trend still reads is unknown, and the totals only age out a sweep later. The procedure plan locator trim below binds the same
+               floor: the first of the two purges to reach its factory measures it, and the other awaits that one measurement (its value, or the
+               failure that skips its table too), so a sweep probes procedure_stats for its floor once. */
+            Task<DateTime?>? procedureRawFloor = null;
+            async Task<NpgsqlParameter> ProcedureRawFloorParameterAsync(NpgsqlConnection floorConnection, CancellationToken ct)
+            {
+                procedureRawFloor ??= ProcedureStatsTotals.MeasureRawFloorAsync(floorConnection, timescaleAvailable, DeleteTimeoutSeconds, ct);
+                var floor = await procedureRawFloor;
+                return new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floor is { } floorValue ? floorValue : DBNull.Value };
+            }
+
             var procedureTotalsDeleted = await PurgeOneAsync(
                 postgres, ProcedureStatsTotals.Table,
                 TimeSlicedDeleteSql(ProcedureStatsTotals.Table, "collection_time", ProcedureStatsTotals.PrunePredicate),
                 utcNow.AddDays(-procedureTotalsDays), logger, cancellationToken,
                 pacer: walPacer,
-                secondParameterFactory: async (floorConnection, ct) =>
-                {
-                    var procedureRawFloor = await ProcedureStatsTotals.MeasureRawFloorAsync(
-                        floorConnection, timescaleAvailable, DeleteTimeoutSeconds, ct);
-                    return new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = procedureRawFloor is { } floorValue ? floorValue : DBNull.Value };
-                });
+                secondParameterFactory: async (floorConnection, ct) => await ProcedureRawFloorParameterAsync(floorConnection, ct));
             if (procedureTotalsDeleted is not null)
             {
                 tablesPurged++;
@@ -1399,20 +1404,15 @@ public static class DarlingRetention
             /* collect.procedure_plan_locator (#10442, V335): the newest plan row per (server, sql_handle). NOT in CollectorCatalog.All (the
                collector runner's COPY transaction writes it). It ages with procedure_stats at the same resolved days, and a row is kept until an
                hour after the raw floor passes it (ProcedurePlanLocator.PrunePredicate): a plan whose raw rows survive was refreshed within the
-               hour, so the trim never drops one dev's walk would still find. The floor is measured the way the totals' is, on the purge's own
-               connection after the wall-budget gate. The table holds one row per handle and its only index is the key, so a slice is a scan of a
-               small table. Failure-isolated like every sibling. */
+               hour, so the trim never drops one dev's walk would still find. It binds the raw floor the totals purge above measured in this
+               sweep (ProcedureRawFloorParameterAsync), after its own wall-budget gate. The table holds one row per handle and its only index is
+               the key, so a slice is a scan of a small table. Failure-isolated like every sibling. */
             var locatorDeleted = await PurgeOneAsync(
                 postgres, ProcedurePlanLocator.Table,
                 TimeSlicedDeleteSql(ProcedurePlanLocator.Table, "collection_time", ProcedurePlanLocator.PrunePredicate),
                 utcNow.AddDays(-procedureTotalsDays), logger, cancellationToken,
                 pacer: walPacer,
-                secondParameterFactory: async (floorConnection, ct) =>
-                {
-                    var locatorRawFloor = await ProcedureStatsTotals.MeasureRawFloorAsync(
-                        floorConnection, timescaleAvailable, DeleteTimeoutSeconds, ct);
-                    return new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = locatorRawFloor is { } floorValue ? floorValue : DBNull.Value };
-                });
+                secondParameterFactory: async (floorConnection, ct) => await ProcedureRawFloorParameterAsync(floorConnection, ct));
             if (locatorDeleted is not null)
             {
                 tablesPurged++;

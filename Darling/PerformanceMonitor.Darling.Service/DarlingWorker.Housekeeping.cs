@@ -1353,9 +1353,9 @@ AND   j.hypertable_name = '{relation}'", connection))
                 StartPerfmonRegroupDrain(cancellationToken);
             }
 
-            /* #10442: the procedure plan locator's catch-up again, when this process's run was cut by its budget or failed and none is in
-               flight, so a first full walk longer than one budget finishes an hour at a time. Every store shape; this pass only launches the
-               tracked run and never waits on it. */
+            /* #10442: the procedure plan locator's catch-up again, when this process's run was cut by its budget or failed, or a locator write
+               was lost since it ran, and none is in flight, so a first full walk longer than one budget finishes an hour at a time and a lost
+               write heals within the hour. Every store shape; this pass only launches the tracked run and never waits on it. */
             TryRelaunchProcedurePlanLocatorCatchUp(cancellationToken);
 
             if (selected.Count > 0)

@@ -537,6 +537,239 @@ public sealed class ProcedurePlanLocatorLiveTests
         await rig.AssertDevEqualAsync("0x1001", expectPlan: true, ct);
     }
 
+    /* #10442 review B1: after a rollback and a roll forward the mark is set, but the older build's rows have no locator row. Until this
+       process's catch-up has walked them, the read is dev's walk; after it, the locator's answer equals dev's. */
+    [Fact]
+    public async Task AfterARollback_TheReadWalksUntilThisProcessCatchesUp_ThenTheLocatorAnswersAsDevsWalk()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("b1", ct);
+        await rig.DimAsync("b2", ct);
+        await rig.DimAsync("b3", ct);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base), ct);
+        Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(10), "0x1101", "b1", ct));
+
+        /* The older build's rows: a new plan for a handle the locator holds, and a handle it has never seen. */
+        await rig.RawAsync(Base.AddDays(1), "0x1101", digest: "b2", ct);
+        await rig.RawAsync(Base.AddDays(1), "0x1102", digest: "b3", ct);
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+
+        Assert.True(await rig.ScalarAsync<bool>("SELECT high_water IS NOT NULL FROM collect.procedure_plan_locator_state WHERE id = 1", ct));
+        Assert.False(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1101", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x1102", expectPlan: true, ct);
+
+        Assert.Equal(2, await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, Clock, ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        Assert.Equal((Base.AddDays(1), "b2"), await rig.RowAsync("0x1101", ct));
+        Assert.Equal((Base.AddDays(1), "b3"), await rig.RowAsync("0x1102", ct));
+        await rig.AssertDevEqualAsync("0x1101", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x1102", expectPlan: true, ct);
+    }
+
+    /* #10442 review S1: a lost locator write leaves the handle's row on its older plan. The read is dev's walk until the catch-up the next
+       hourly pass launches has healed it, then the locator answers, and its answer equals dev's. */
+    [Fact]
+    public async Task ALostWrite_KeepsTheReadOnDevsWalk_UntilTheHourlyRelaunchHealsIt()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("s1", ct);
+        await rig.DimAsync("s2", ct);
+        var worker = NewWorker(rig);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        try
+        {
+            ProcedurePlanLocator.ClockForTests = new FixedClock(Base);
+            Assert.True(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+            var started = worker.ProcedurePlanLocatorCatchUpForTests!;
+            await started.WaitAsync(ct);
+            Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+            Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(10), "0x1201", "s1", ct));
+
+            ProcedurePlanLocator.UpsertSqlOverride = "SELECT 1 / 0 WHERE $1::integer IS NOT NULL AND $2::timestamp IS NOT NULL";
+            Assert.Equal(-1, await rig.BatchAsync(Base.AddMinutes(20), "0x1201", "s2", ct));
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+            Assert.True(ProcedurePlanLocator.LostWriteOutstanding);
+            Assert.Equal((Base.AddMinutes(10), "s1"), await rig.RowAsync("0x1201", ct));
+            Assert.False(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+            await rig.AssertDevEqualAsync("0x1201", expectPlan: true, ct);
+
+            ProcedurePlanLocator.ClockForTests = new FixedClock(Base.AddHours(2));
+            await HourlyPassAsync(worker, ct);
+            var relaunched = worker.ProcedurePlanLocatorCatchUpForTests!;
+            Assert.NotSame(started, relaunched);
+            await relaunched.WaitAsync(ct);
+        }
+        finally
+        {
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+            ProcedurePlanLocator.ClockForTests = null;
+            await DrainAsync(worker.ProcedurePlanLocatorCatchUpForTests);
+        }
+
+        Assert.False(ProcedurePlanLocator.LostWriteOutstanding);
+        Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+        Assert.Equal((Base.AddMinutes(20), "s2"), await rig.RowAsync("0x1201", ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1201", expectPlan: true, ct);
+    }
+
+    /* #10442 review S3: a locator row whose digest has no dimension content is found but cannot be resolved; the read takes dev's walk, which
+       answers with the older row's plan. */
+    [Fact]
+    public async Task ALocatorRowThatCannotBeResolved_TakesDevsWalk()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("k1", ct);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base), ct);
+        Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(10), "0x1301", "k1", ct));
+        Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(20), "0x1301", "k2", ct));
+
+        Assert.Equal((Base.AddMinutes(20), "k2"), await rig.RowAsync("0x1301", ct));
+        Assert.Equal(0L, await rig.ScalarAsync<long>("SELECT count(*) FROM collect.query_plan_dim WHERE digest = convert_to('k2', 'UTF8')", ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1301", expectPlan: true, ct);
+    }
+
+    /* #10442 review S3: a stop while the catch-up is held in its first slice. The shutdown drain takes the run, the stop cancels it, the drain
+       returns once it has ended, and no launch starts after the drain took it. */
+    [Fact]
+    public async Task AStopWhileTheCatchUpIsHeld_CancelsIt_AndTheShutdownDrainReturns()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("y1", ct);
+        await rig.RawAsync(Base, "0x1501", digest: "y1", ct);
+        var worker = NewWorker(rig);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = 0;
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        ProcedurePlanLocator.SliceHookForTests = async token =>
+        {
+            entered.TrySetResult();
+            try
+            {
+                await release.Task.WaitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Exchange(ref cancelled, 1);
+                throw;
+            }
+        };
+        Task? held = null;
+        try
+        {
+            Assert.True(worker.TryStartProcedurePlanLocatorCatchUp(stop.Token));
+            held = worker.ProcedurePlanLocatorCatchUpForTests!;
+            await entered.Task.WaitAsync(ct);
+
+            var inFlight = new List<Task>();
+            worker.CloseProcedurePlanLocatorCatchUpInto(inFlight);
+            Assert.Same(held, Assert.Single(inFlight));
+
+            stop.Cancel();
+            await worker.DrainInFlightAsync(inFlight);
+            Assert.True(held.IsCompleted);
+            Assert.Equal(1, Volatile.Read(ref cancelled));
+
+            Assert.False(worker.TryRelaunchProcedurePlanLocatorCatchUp(ct));
+            Assert.False(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+            Assert.Same(held, worker.ProcedurePlanLocatorCatchUpForTests);
+        }
+        finally
+        {
+            ProcedurePlanLocator.SliceHookForTests = null;
+            release.TrySetResult();
+            await stop.CancelAsync();
+            await DrainAsync(held);
+        }
+
+        Assert.False(ProcedurePlanLocator.CaughtUpThisProcess);
+        Assert.True(await rig.ScalarAsync<bool>("SELECT high_water IS NULL AND backfill_cursor IS NULL FROM collect.procedure_plan_locator_state WHERE id = 1", ct));
+    }
+
+    /* #10442: the hourly mark shares the read's predicate. After a lost write, an hourly pass leaves the mark where it was, so the catch-up it
+       launches (held here in its first slice) still walks the lost batch; once that catch-up has walked every slice, the next hourly pass moves
+       the mark. */
+    [Fact]
+    public async Task ALostWrite_HoldsTheHourlyMark_UntilAHealingCatchUpHasWalkedEverySlice()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("t1", ct);
+        var worker = NewWorker(rig);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        try
+        {
+            ProcedurePlanLocator.ClockForTests = new FixedClock(Base);
+            Assert.True(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+            var started = worker.ProcedurePlanLocatorCatchUpForTests!;
+            await started.WaitAsync(ct);
+            Assert.Equal(Base, await rig.ScalarAsync<DateTime>(MarkStateSql, ct));
+
+            ProcedurePlanLocator.UpsertSqlOverride = "SELECT 1 / 0 WHERE $1::integer IS NOT NULL AND $2::timestamp IS NOT NULL";
+            Assert.Equal(-1, await rig.BatchAsync(Base.AddHours(2), "0x1401", "t1", ct));
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+            Assert.True(ProcedurePlanLocator.LostWriteOutstanding);
+
+            ProcedurePlanLocator.SliceHookForTests = async token =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+            };
+            ProcedurePlanLocator.ClockForTests = new FixedClock(Base.AddHours(5));
+            await HourlyPassWithMarkAsync(worker, ct);
+            Assert.Equal(Base, await rig.ScalarAsync<DateTime>(MarkStateSql, ct));
+
+            var healing = worker.ProcedurePlanLocatorCatchUpForTests!;
+            Assert.NotSame(started, healing);
+            await entered.Task.WaitAsync(ct);
+            Assert.True(ProcedurePlanLocator.LostWriteOutstanding);
+            Assert.Equal(Base, await rig.ScalarAsync<DateTime>(MarkStateSql, ct));
+
+            release.SetResult();
+            await healing.WaitAsync(ct);
+            ProcedurePlanLocator.SliceHookForTests = null;
+            Assert.False(ProcedurePlanLocator.LostWriteOutstanding);
+            Assert.Equal((Base.AddHours(2), "t1"), await rig.RowAsync("0x1401", ct));
+            Assert.Equal(Base.AddHours(5), await rig.ScalarAsync<DateTime>(MarkStateSql, ct));
+
+            ProcedurePlanLocator.ClockForTests = new FixedClock(Base.AddHours(8));
+            await HourlyPassWithMarkAsync(worker, ct);
+            Assert.Same(healing, worker.ProcedurePlanLocatorCatchUpForTests);
+            Assert.Equal(Base.AddHours(8) - ProcedurePlanLocator.CatchUpOverlap, await rig.ScalarAsync<DateTime>(MarkStateSql, ct));
+        }
+        finally
+        {
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+            ProcedurePlanLocator.SliceHookForTests = null;
+            ProcedurePlanLocator.ClockForTests = null;
+            release.TrySetResult();
+            await DrainAsync(worker.ProcedurePlanLocatorCatchUpForTests);
+        }
+
+        await rig.AssertDevEqualAsync("0x1401", expectPlan: true, ct);
+    }
+
+    private const string MarkStateSql = "SELECT high_water FROM collect.procedure_plan_locator_state WHERE id = 1";
+
     private const string CutStateSql = "SELECT high_water IS NULL AND backfill_cursor IS NOT NULL FROM collect.procedure_plan_locator_state WHERE id = 1";
 
     private const string DoneStateSql = "SELECT high_water IS NOT NULL AND backfill_cursor IS NULL FROM collect.procedure_plan_locator_state WHERE id = 1";
@@ -562,6 +795,13 @@ public sealed class ProcedurePlanLocatorLiveTests
     /// </summary>
     private static Task HourlyPassAsync(DarlingWorker worker, CancellationToken ct) =>
         worker.RunFirstHourlyConvergenceForTestsAsync(DarlingWorker.StoreObjectConvergence.Select(s => s.Name), timescaleAvailable: false, ct);
+
+    /// <summary>The same pass with the locator's hourly mark step selected, so it runs the mark, then the catch-up relaunch.</summary>
+    private static Task HourlyPassWithMarkAsync(DarlingWorker worker, CancellationToken ct) =>
+        worker.RunFirstHourlyConvergenceForTestsAsync(
+            DarlingWorker.StoreObjectConvergence.Select(s => s.Name).Where(name => name != LocatorMarkStep), timescaleAvailable: false, ct);
+
+    private const string LocatorMarkStep = "procedure plan locator mark";
 
     /// <summary>Waits out a catch-up a failed assertion left running, so the scratch database drops with no session on it.</summary>
     private static async Task DrainAsync(Task? run)

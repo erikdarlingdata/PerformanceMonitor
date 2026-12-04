@@ -503,16 +503,16 @@ public sealed partial class DarlingWorker
     /// The procedure plan locator's first catch-up launch (#10442): from the sweep loop's first pass, which runs after the collectors start, the
     /// shape #5578 gave the module map's refresh. It raises the collectors-started signal and launches
     /// <see cref="ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync"/>, which waits on that signal, so no collector waits on its walk of
-    /// procedure_stats. Once per start: a run that is cut or fails is launched again by the hourly pass
+    /// procedure_stats. Once per start: a run that is cut or fails, or a locator write lost later, is launched again by the hourly pass
     /// (<see cref="TryRelaunchProcedurePlanLocatorCatchUp"/>).
     /// </summary>
     internal bool TryStartProcedurePlanLocatorCatchUp(CancellationToken stoppingToken) => StartProcedurePlanLocatorCatchUp(relaunch: false, stoppingToken);
 
     /// <summary>
-    /// The hourly pass's relaunch of the procedure plan locator's catch-up (#10442): only after the first launch, only while this process is not
-    /// caught up (<see cref="ProcedurePlanLocator.CaughtUpThisProcess"/>) and only when no run is in flight. A run cut by its 300 s budget, or one
-    /// that failed, resumes from the last committed slice with a fresh budget, so a store whose first full walk takes more than one budget
-    /// finishes it an hour at a time instead of waiting for a restart.
+    /// The hourly pass's relaunch of the procedure plan locator's catch-up (#10442): only after the first launch, only while
+    /// <see cref="ProcedurePlanLocator.NeedsCatchUp"/> (the read's and the hourly mark's own predicate) and only when no run is in flight. A run
+    /// cut by its 300 s budget, or one that failed, resumes from the last committed slice with a fresh budget, so a store whose first full walk
+    /// takes more than one budget finishes it an hour at a time instead of waiting for a restart; after a lost locator write, the run heals it.
     /// </summary>
     internal bool TryRelaunchProcedurePlanLocatorCatchUp(CancellationToken stoppingToken) => StartProcedurePlanLocatorCatchUp(relaunch: true, stoppingToken);
 
@@ -536,7 +536,7 @@ public sealed partial class DarlingWorker
                 return false;
             }
 
-            if (relaunch ? previous is null || ProcedurePlanLocator.CaughtUpThisProcess : previous is not null)
+            if (relaunch ? previous is null || !ProcedurePlanLocator.NeedsCatchUp : previous is not null)
             {
                 return false;
             }
@@ -555,13 +555,20 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>The shutdown drain's half of the gate: after this, no launch starts, and the run it returns is the only one there can be.</summary>
-    private Task? CloseProcedurePlanLocatorCatchUp()
+    /// <summary>
+    /// The shutdown drain's half of the gate: adds the run in flight, if any, to <paramref name="inFlight"/>, and after this no launch starts,
+    /// so every run there is sits in the list the drain awaits.
+    /// </summary>
+    internal void CloseProcedurePlanLocatorCatchUpInto(List<Task> inFlight)
     {
+        ArgumentNullException.ThrowIfNull(inFlight);
         lock (_procedurePlanLocatorGate)
         {
             _procedurePlanLocatorDrained = true;
-            return _procedurePlanLocatorCatchUp;
+            if (_procedurePlanLocatorCatchUp is { IsCompleted: false } running)
+            {
+                inFlight.Add(running);
+            }
         }
     }
 
