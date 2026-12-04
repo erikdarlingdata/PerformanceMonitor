@@ -101,6 +101,8 @@ jobs:
       exporter: ${{ steps.exporter.outputs.exporter }}
       compaction_repro: ${{ steps.compaction_repro.outputs.compaction_repro }}
       harness_restore: ${{ steps.harness_restore.outputs.harness_restore }}
+      # #10400: the CI quarantine decision of this run (JSON, empty when no entry is honored), decided once here for every leg.
+      quarantine: ${{ steps.plan.outputs.quarantine }}
     steps:
       # Depth 2: a pull request run checks out the merge commit, and the plan reads the pull request's own change as
       # HEAD^1..HEAD (the map selection below, #7728). A dev push checks out the pushed commit and reads the same range (#7819).
@@ -795,8 +797,10 @@ jobs:
           LEG_COUNT: ${{ needs.plan.outputs.legs }}
           AREAS: ${{ needs.plan.outputs.areas }}
           CLASS_LISTS: ${{ needs.plan.outputs.class_lists }}
+          QUARANTINE: ${{ needs.plan.outputs.quarantine }}
         run: |
           $listArgs = @{}
+          if ($env:QUARANTINE) { $listArgs.QuarantineJson = $env:QUARANTINE }
           if ($env:CLASS_LISTS -eq 'true') {
             if (Test-Path -LiteralPath ci-class-lists/darling-classes.txt) { $listArgs.OnlyDarlingClassesFile = 'ci-class-lists/darling-classes.txt' }
             if (Test-Path -LiteralPath ci-class-lists/lite-classes.txt) { $listArgs.OnlyLiteClassesFile = 'ci-class-lists/lite-classes.txt' }
