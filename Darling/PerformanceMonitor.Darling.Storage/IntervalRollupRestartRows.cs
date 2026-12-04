@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// reappears with no value. These two reads are that arm. The routing that runs them beside the rollups is the Custom Views runner (<c>DarlingWebEndpoints.RunComposedPanelCoreAsync</c>), which runs the count guard first.
 /// <para>Each read carries the predicate of the partial index that serves it in <see cref="PgTableTuning"/>
 /// (<see cref="PgTableTuning.QueryStatsServerRestartRowIndexName"/>,
-/// <see cref="PgTableTuning.ProcedureStatsRestartRowIndexName"/>), because the planner uses a partial index
+/// <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>), because the planner uses a partial index
 /// only when the read implies its predicate. The window is half-open: <c>$1</c> is the start, inclusive, and
 /// <c>$2</c> the end, exclusive.</para>
 /// </summary>
@@ -36,7 +36,10 @@ WHERE r.collection_time >= $1
   AND r.collection_time < $2
   AND r.sample_interval_seconds = 0;";
 
-    /// <summary>The raw restart rows of <c>collect.procedure_stats</c> in <c>[$1, $2)</c>, read through the partial index on <c>collection_time</c>.</summary>
+    /// <summary>
+    /// The raw restart rows of <c>collect.procedure_stats</c> in <c>[$1, $2)</c>, every server's, read through the partial index on
+    /// <c>(server_id, collection_time)</c>, as <see cref="QueryStatsRestartRowsSql"/> reads its table's.
+    /// </summary>
     public const string ProcedureStatsRestartRowsSql = @"
 SELECT r.server_name, r.object_name, r.collection_time, r.sample_interval_seconds
 FROM collect.procedure_stats AS r

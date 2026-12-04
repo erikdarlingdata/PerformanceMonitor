@@ -42,7 +42,6 @@ public sealed class TuningIndexReaderPairingTests
             ["idx_query_store_stats_server_time_forcing"] = ("server_id", DarlingAlertReadAdapter.ForcePlanFailuresSql),
             [PgTableTuning.LegacyRowIndexName] = ("server_id", QueryStoreIntervalWide.HasLegacyRowSql),
             [PgTableTuning.QueryStatsServerRestartRowIndexName] = ("server_id", DailySummarySql.RangeSqlPlainStore),
-            [PgTableTuning.ProcedureStatsRestartRowIndexName] = ("collection_time", IntervalRollupRestartRows.ProcedureStatsRestartRowsSql),
             [PgTableTuning.ProcedureStatsServerRestartRowIndexName] = ("server_id", ViewerDataService.BuildRankedWinnersSql("collect.procedure_stats_io_hourly")),
             [ProcedureStatsNameIndex.IndexName] = ("server_id", DarlingTrendReader.ProcedureDurationTrendOneProcedureByNameSql),
             ["idx_store_metrics_kind_name_time"] = ("object_kind", DarlingStoreMetricsReader.StoreMetricsLatestSql),

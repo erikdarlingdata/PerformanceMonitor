@@ -331,7 +331,6 @@ public static class PgTableTuning
     {
         LegacyRowIndexName,
         QueryStatsServerRestartRowIndexName,
-        ProcedureStatsRestartRowIndexName,
         ProcedureStatsServerRestartRowIndexName,
         ProcedureStatsNameIndex.IndexName,
         WaitStatsDailyCoverIndexName,
@@ -472,16 +471,18 @@ public static class PgTableTuning
     public const string QueryStatsRestartRowIndexName = "idx_query_stats_restart_rows_time";
 
     /// <summary>
-    /// The partial index over the restart rows of <c>collect.procedure_stats</c>: <c>(collection_time) WHERE
-    /// sample_interval_seconds = 0</c>. It serves <see cref="IntervalRollupRestartRows.ProcedureStatsRestartRowsSql"/>, and its
-    /// statement carries the account.
+    /// #10445: the time-led restart-row index on <c>collect.procedure_stats</c>, <c>(collection_time) WHERE sample_interval_seconds = 0</c>,
+    /// which <see cref="ProcedureStatsServerRestartRowIndexName"/> replaces. The start path drops it once the replacement exists and is
+    /// valid (<see cref="s_replacedBy"/>), so a store whose replacement build has not finished keeps it.
     /// </summary>
     public const string ProcedureStatsRestartRowIndexName = "idx_procedure_stats_restart_rows_time";
 
     /// <summary>
-    /// #10177: the per-server twin of <see cref="ProcedureStatsRestartRowIndexName"/>: <c>(server_id, collection_time) WHERE
-    /// sample_interval_seconds = 0</c>. The Top Procedures grid's ranking pass reads one server's zero-interval rows of a window through it.
-    /// The statement that builds it carries the account.
+    /// #10177, #10445: the partial index over the restart rows of <c>collect.procedure_stats</c>, led by the server:
+    /// <c>(server_id, collection_time) WHERE sample_interval_seconds = 0</c>. The Top Procedures grid's ranking pass reads one server's
+    /// zero-interval rows of a window through it, and the cross-server read,
+    /// <see cref="IntervalRollupRestartRows.ProcedureStatsRestartRowsSql"/>, reads every server's. The statement that builds it carries
+    /// the account.
     /// </summary>
     public const string ProcedureStatsServerRestartRowIndexName = "idx_procedure_stats_server_restart_rows_time";
 
@@ -528,14 +529,15 @@ public static class PgTableTuning
     public const string CollectionLogHourlyCoverIndexName = "idx_collection_log_hourly_server_hour_cover";
 
     /// <summary>
-    /// #9171, #10440: an index that another one replaces, mapped to the replacement. The drop of the old index runs only when the
-    /// replacement exists and is valid, so a build that gave up (lock timeout, a start that built another index first) never
+    /// #9171, #10440, #10445: an index that another one replaces, mapped to the replacement. The drop of the old index runs only when
+    /// the replacement exists and is valid, so a build that gave up (lock timeout, a start that built another index first) never
     /// leaves the table with neither.
     /// </summary>
     private static readonly Dictionary<string, string> s_replacedBy = new(StringComparer.Ordinal)
     {
         [DatabaseStatesNarrowIndexName] = DatabaseStatesNameCoverIndexName,
         [QueryStatsRestartRowIndexName] = QueryStatsServerRestartRowIndexName,
+        [ProcedureStatsRestartRowIndexName] = ProcedureStatsServerRestartRowIndexName,
     };
 
     /// <summary>
@@ -775,8 +777,10 @@ public static class PgTableTuning
            #10440: on query_stats the index is led by the server. The one-server restart reads (DailySummarySql's credited pairs, the
            Top Queries grid) fetched every server's restart rows of the window through an index on the time alone, to keep one
            server's. The cross-server read (IntervalRollupRestartRows) reads the same rows through this index: it holds only restart
-           rows, and chunk exclusion bounds the scan to the window's chunks, so without btree skip scan (before PostgreSQL 18) it
-           reads as many pages as through the time-led index. The time-led index it replaces
+           rows, and chunk exclusion bounds the scan to the window's chunks, so it fetches the same heap pages as through the time-led
+           index. Without btree skip scan (before PostgreSQL 18) it reads all of each window chunk's index where the time-led one read
+           only the window's range, so a window that starts or ends inside a chunk reads more index pages, few, since the index holds
+           only restart rows. The time-led index it replaces
            is dropped on the next line once this one is valid (s_replacedBy), so a start whose build ran out of the shared build time
            keeps the old index and the next start builds this one and drops the old. Measured on PostgreSQL 18 and 16 with TimescaleDB
            2.32.1 (11 servers, 5.2 M rows in 6 hour chunks, 3.9 GB of heap, cold, median of 3): the grid's read 5,326 -> 1,836 ms,
@@ -785,24 +789,34 @@ public static class PgTableTuning
            The build took 15.2 s over 3.9 GB of heap (an insert waits for all of it), about 93 s at 24 GB of uncompressed heap. */
         "CREATE INDEX IF NOT EXISTS " + QueryStatsServerRestartRowIndexName + " ON collect.query_stats (server_id, collection_time) WHERE sample_interval_seconds = 0",
         GuardedDrop(QueryStatsRestartRowIndexName),
-        "CREATE INDEX IF NOT EXISTS " + ProcedureStatsRestartRowIndexName + " ON collect.procedure_stats (collection_time) WHERE sample_interval_seconds = 0",
-        /* #10177: the Top Procedures grid's ranking pass adds one server's zero-interval rows of the whole hours to the hourly rollup
-           (the rollup leaves them out). The restart-row index above has no server_id, so on a store of many servers the planner
-           could plain-scan it: every server's restart rows, tens of thousands of pages, to keep one server's few. This is the same
-           partial index led by the server, so the read is a range of one server's rows. The restart-row index above stays, because the interval rollup's cross-server restart-row reader
-           (IntervalRollupRestartRows) is the read it serves. The grid ranks from the rollup only where this index and the name
-           index both exist, and reads raw as before where either is missing (ProcedureStatsServerRestartRowIndex.IsPresentAsync).
+        /* #10177, #10445: procedure_stats' restart rows, indexed led by the server. The Top Procedures grid's ranking pass adds one
+           server's zero-interval rows of the whole hours to the hourly rollup (the rollup leaves them out), and reads them as a range
+           of one server's rows. With an index on the time alone beside this one the planner takes that one for the read: every
+           server's restart rows, to keep one server's few. The cross-server read (IntervalRollupRestartRows) reads its rows through
+           this index too: it holds only restart rows, and chunk exclusion bounds the scan to the window's chunks, so it fetches the
+           same heap pages as through an index on the time alone. Without btree skip scan (before PostgreSQL 18) it reads all of each
+           window chunk's index where the time-led one read only the window's range, so a window that starts or ends inside a chunk
+           reads more index pages, few, since the index holds only restart rows. The time-led index this one
+           replaces is dropped on the next line once this one is valid (s_replacedBy), so a start whose build ran out of the shared
+           build time keeps the old index, and the next start builds this one and drops the old. Measured on PostgreSQL 18 and 16 with
+           TimescaleDB 2.32.1 (11 servers, 6.8 M rows in 6 hour chunks, 4.1 GB of heap, cold, median of 3), the grid's ranking pass
+           with both indexes against this one alone: 18,950 -> 4,519 ms on 18 and 18,843 -> 4,284 ms on 16 (130,957 blocks read ->
+           10,311). The cross-server read: 20,020 -> 19,775 ms on 18 and 19,958 -> 21,295 ms on 16, the same pages read. Rows equal on
+           every read. A collection batch costs the same with one index as with two, in time and in WAL. The grid ranks from the rollup
+           only where this index and the name index both exist, and reads raw as before where either is missing
+           (ProcedureStatsServerRestartRowIndex.IsPresentAsync).
 
            WHAT IT HOLDS: only rows WHERE sample_interval_seconds = 0, a small fraction of the table, so it costs few writes and
-           little WAL, as the restart-row indexes above do. WHY THE START PATH: the plain CREATE INDEX takes a ShareLock on the
-           hypertable root, which is safe before collectors start and not while they write, and CONCURRENTLY is refused on
+           little WAL, as the query_stats restart-row index above does. WHY THE START PATH: the plain CREATE INDEX takes a ShareLock
+           on the hypertable root, which is safe before collectors start and not while they write, and CONCURRENTLY is refused on
            hypertables, so the build runs only here and shares the start's build time budget (s_startBuildBudget, #9795). COMPRESSED
            CHUNKS: each gets an empty 8 KB index and the columnar scan reads them, as for the indexes above.
 
-           THE BUILD'S COST: it scans each uncompressed chunk's heap once, the same read as the restart-row index above, whose
-           build that comment prices. A build that runs out of time is abandoned and
-           retried at the next start, and the grid keeps reading raw until then. */
+           THE BUILD'S COST: it scans each uncompressed chunk's heap once, the same read as the query_stats restart-row index above,
+           whose build the #4605 comment prices. A build that runs out of time is abandoned and retried at the next start, and the
+           grid keeps reading raw until then. */
         "CREATE INDEX IF NOT EXISTS " + ProcedureStatsServerRestartRowIndexName + " ON collect.procedure_stats (server_id, collection_time) WHERE sample_interval_seconds = 0",
+        GuardedDrop(ProcedureStatsRestartRowIndexName),
         /* #8570: the one-procedure duration trend (DarlingTrendReader.ProcedureDurationTrendOneProcedureByNameSql) fetches its
            procedure's rows WHERE server_id = $1, the database and the procedure's full name, inside its collection_time window.
            Every other index on the table leads on the server and the time, or on the time alone, so without this one that read
