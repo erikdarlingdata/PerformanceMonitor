@@ -531,11 +531,16 @@ check("shared: a Collectors change with no diff is FULL", cs.shared_change_reaso
 check("shared: the Ui theme loader is a registration file",
       cs.shared_change_reason(["PerformanceMonitor.Ui/ThemeManager.cs"], plain) is not None, True)
 # --- #10402: a private const no code outside its type can read selects like any other edit ----------------------------
+def src_block(path, source):
+    """The source block symbol_diff_text() appends: a header with the line count, then every line behind the marker."""
+    body = source.split("\n")
+    return "\n" + "\n".join([cs._SRC_MARK + "SOURCE %d %s" % (len(body), path)] + [cs._SRC_MARK + ln for ln in body]) + "\n"
+
 def const_change(decl, source):
     """shared_change_reason() over a diff that changes `decl` in COLL, with `source` as the file after the change (None: no source block)."""
     diff = plain.replace("var a = 2;", decl).replace("var a = 1;", decl.replace("2", "1"))
     if source is not None:
-        diff += "\n" + "\n".join([cs._SRC_MARK + "SOURCE " + COLL] + [cs._SRC_MARK + ln for ln in source.split("\n")] + [cs._SRC_MARK + "END"])
+        diff += src_block(COLL, source)
     return cs.shared_change_reason([COLL], diff)
 
 PRIV = "private const int Limit = 2;"
@@ -549,7 +554,7 @@ check("const: an internal const keeps the full suite", "not private" in (const_c
 check("const: a protected and a private protected const keep the full suite",
       ["not private" in (const_change(f"{m} const int Limit = 2;", CLS % PRIV) or "") for m in ("protected", "private protected")], [True, True])
 check("const: a private const that changes from public keeps the full suite",
-      "not private" in (cs.shared_change_reason([COLL], plain.replace("var a = 1;", "public const int Limit = 1;").replace("var a = 2;", PRIV) + "\n" + cs._SRC_MARK + "SOURCE " + COLL + "\n" + cs._SRC_MARK + "class Foo {}\n" + cs._SRC_MARK + "END") or ""), True)
+      "not private" in (cs.shared_change_reason([COLL], plain.replace("var a = 1;", "public const int Limit = 1;").replace("var a = 2;", PRIV) + src_block(COLL, "class Foo {}")) or ""), True)
 check("const: a private const with no source block keeps the full suite", "source could not be read" in (const_change(PRIV, None) or ""), True)
 check("const: a partial type keeps the full suite", "partial type" in (const_change(PRIV, "partial class Foo {\n    %s\n}\n" % PRIV) or ""), True)
 check("const: a partial struct and a partial record keep the full suite",
@@ -582,6 +587,31 @@ check("const: a second name in one declaration is followed too",
       "attribute argument" in (const_change("private const int A = 1, Limit = 2;", "class Foo {\n    private const int A = 1, Limit = 2;\n    [Range(0, Limit)] int P;\n}\n") or ""), True)
 check("const: a comparison, a switch label, an indexer, an unrelated attribute and a string do not keep the full suite",
       const_change(PRIV, 'class Foo {\n    %s\n    [Fact] [Obsolete("Limit")] int M(int[] a, int n = 3) {\n        if (n == Limit) return a[Limit];\n        switch (n) { case Limit: return 1; }\n        var x = new[] { Limit };\n        return n >= Limit ? 1 : 0;\n    }\n}\n' % PRIV), None)
+check("const: a protected internal const keeps the full suite",
+      "not private" in (const_change("protected internal const int Limit = 2;", CLS % PRIV) or ""), True)
+check("const: a second attribute list right after the first keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    [Required][Range(0, Limit)] public int P { get; set; }\n}\n" % PRIV) or ""), True)
+check("const: an enum member that reads it keeps the full suite, on one line and on several",
+      ["enum member" in (const_change(PRIV, src) or "") for src in (
+          "class Foo {\n    %s\n    public enum Kind { A = Limit }\n}\n" % PRIV,
+          "class Foo {\n    %s\n    public enum Kind\n    {\n        A = 1,\n        B = Limit + 1,\n    }\n}\n" % PRIV)], [True, True])
+check("const: an enum that does not read it does not keep the full suite",
+      const_change(PRIV, "class Foo {\n    %s\n    public enum Kind { A = 1, B }\n    int M() { return Limit; }\n}\n" % PRIV), None)
+check("const: a source line that is exactly END does not cut the block short",
+      "attribute argument" in (const_change(PRIV, 'class Foo {\n    %s\n    string q = @"\nEND\n";\n    [Range(0, Limit)] int P;\n}\n' % PRIV) or ""), True)
+check("const: a loop bound reading it selects by the map, not a default parameter",
+      const_change(PRIV, "class Foo {\n    %s\n    int M(int n = 3) {\n        for (int i = 0; i < Limit; i++) { }\n        return (int)Limit;\n    }\n}\n" % PRIV), None)
+check("const: a cast default, a grouped default and an indexer default keep the full suite",
+      ["default parameter" in (const_change(PRIV, src) or "") for src in (
+          "class Foo {\n    %s\n    void M(long n = (long)Limit) { }\n}\n" % PRIV,
+          "class Foo {\n    %s\n    void M(int n = (Limit + 1) * 2) { }\n}\n" % PRIV,
+          "class Foo {\n    %s\n    int this[int i = Limit] => i;\n}\n" % PRIV)], [True, True, True])
+check("const: a default that stops before it, then a body that reads it, selects by the map",
+      const_change(PRIV, "class Foo {\n    %s\n    int M(int a = 3) { var y = (long)Limit; return a; }\n    int this[int i = 3] => arr[Limit];\n}\n" % PRIV), None)
+check("const: public on the line above const keeps the full suite",
+      "not private" in (const_change("const int Limit = 2;", "class Foo {\n    public\n    const int Limit = 2;\n}\n") or ""), True)
+check("const: a private const on a line after an unrelated line that holds a modifier word selects by the map",
+      const_change(PRIV, "class Foo {\n    public int P { get; set; }\n    %s\n}\n" % PRIV), None)
 check("const: an enum member still keeps the full suite",
       "enum" in (cs.shared_change_reason([COLL], "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -3,1 +3,1 @@ public enum Kind\n-    A = 1,\n+    A = 2,\n" % (COLL, COLL, COLL, COLL)) or ""), True)
 # End to end through git: symbol_diff_text() attaches the source of a shared file whose diff changes a const, from the
@@ -595,19 +625,19 @@ with tempfile.TemporaryDirectory() as groot:
         with open(os.path.join(groot, rel), "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
     put(COLL, "class Foo {\n    private const int Limit = 1;\n    int M() { return Limit; }\n}\n")
-    put("PerformanceMonitor.Common/Bar.cs", "class Bar {\n    private const int Cap = 1;\n    [Range(0, Cap)] int P;\n}\n")
+    put("PerformanceMonitor.Common/Bar.cs", 'class Bar {\n    private const int Cap = 1;\n    string q = @"\nEND\n";\n    [Range(0, Cap)] int P;\n}\n')
     put("PerformanceMonitor.Common/Baz.cs", "class Baz {\n    int a = 1;\n}\n")
     run_git("init", "-q")
     run_git("add", "-A")
     run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
     put(COLL, "class Foo {\n    private const int Limit = 2;\n    int M() { return Limit; }\n}\n")
-    put("PerformanceMonitor.Common/Bar.cs", "class Bar {\n    private const int Cap = 2;\n    [Range(0, Cap)] int P;\n}\n")
+    put("PerformanceMonitor.Common/Bar.cs", 'class Bar {\n    private const int Cap = 2;\n    string q = @"\nEND\n";\n    [Range(0, Cap)] int P;\n}\n')
     put("PerformanceMonitor.Common/Baz.cs", "class Baz {\n    int a = 2;\n}\n")
     run_git("add", "-A")
     run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "two")
     text = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
     check("const: the diff carries the source of the two files that change a const, not the third",
-          sorted(ln[len(cs._SRC_MARK) + 7:] for ln in text.split("\n") if ln.startswith(cs._SRC_MARK + "SOURCE ")),
+          sorted(ln.split(" ", 2)[2] for ln in text.split("\n") if ln.startswith(cs._SRC_MARK + "SOURCE ")),
           ["PerformanceMonitor.Collectors/Foo.cs", "PerformanceMonitor.Common/Bar.cs"])
     check("const: a private const that only its own type reads selects by the map",
           cs.shared_change_reason([COLL], text), None)
@@ -616,7 +646,13 @@ with tempfile.TemporaryDirectory() as groot:
     check("const: the source block adds no changed symbol",
           cs.changed_symbols(text), cs.changed_symbols(text.split(cs._SRC_MARK)[0]))
     check("const: the same diff from the working tree carries the source too",
-          "SOURCE " + COLL in cs.symbol_diff_text(groot, "HEAD^1"), True)
+          cs._SRC_MARK + "SOURCE 5 " + COLL in cs.symbol_diff_text(groot, "HEAD^1"), True)
+    # The local tools append an untracked file after the block: its section must still be read (an enum is FULL).
+    put(COLL, "class Foo {\n    private const int Limit = 3;\n    int M() { return Limit; }\n}\n")
+    put("PerformanceMonitor.Common/New.cs", "public enum K { A }\n")
+    wt = cs.symbol_diff(groot, "HEAD")
+    check("const: an untracked file after the source block keeps its own section",
+          (cs.shared_change_reason([COLL], wt[1]), "enum" in (cs.shared_change_reason([COLL, "PerformanceMonitor.Common/New.cs"], wt[1]) or "")), (None, True))
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.

@@ -1348,14 +1348,18 @@ _ENUM_HEADER = re.compile(r"\benum\b")
 _CONST_MODS = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*((?:(?:public|private|protected|internal|static|new|unsafe)\s+)*)const\s+\S+\s+(\w+)\s*=")
 # The source of a shared-project file whose diff changes a const rides at the end of symbol_diff_text(), every line behind
 # this marker, so changed_symbols() and the section reader skip it (a line that starts with neither `+`, `-` nor `@@`).
+# The block is `<marker>SOURCE <line count> <path>` then that many lines, each ending in a newline.
 _SRC_MARK = "\x01"
 _PARTIAL_TYPE = re.compile(r"\bpartial\s+(?:class|struct|interface|record)\b")
 _INTERFACE_DECL = re.compile(r"\binterface\s+\w+")
 _CONST_STMT = re.compile(r"\bconst\s+[\w.<>\[\]?]+\s+([^;]*);")
 _NON_PRIVATE_WORD = re.compile(r"\b(?:public|internal|protected)\b")
 # A default parameter value: `(` or `,`, optional attributes and modifiers, a type, a name, `=` (not `==`, `=>`), then an
-# expression up to the next `,` or `)`. An assignment inside a call's parentheses matches too, which only keeps FULL.
-_DEFAULT_PARAM = r"[(,]\s*(?:\[[^\]]*\]\s*)*(?:(?:ref|out|in|params|this|scoped)\s+)*[\w<>\[\],.?\s]+?\s+\w+\s*=(?![=>])[^,)]*\b%s\b"
+# expression up to the next `,` `)` `;` or `]` outside parentheses, which may hold balanced parentheses (a cast, a grouped
+# sum). `[` starts one too, for an indexer parameter. A `;` ends it, so `for (int i = 0; i < Limit; i++)` is not one (#10402).
+# An assignment inside a call's parentheses matches too, which only keeps FULL.
+_DEFAULT_PARAM = (r"[(,\[]\s*(?:\[[^\]]*\]\s*)*(?:(?:ref|out|in|params|this|scoped)\s+)*[\w<>\[\],.?\s]+?\s+\w+\s*=(?![=>])"
+                  r"(?:[^,);\]()]|\((?:[^()]|\([^()]*\))*\))*\b%s\b")
 
 
 def _split_top_level(text: str) -> "list[str]":
@@ -1374,12 +1378,13 @@ def _split_top_level(text: str) -> "list[str]":
 
 def _in_attribute(code: str, name: str) -> bool:
     """Whether `name` is a word inside an attribute argument list of `code` (comments and literals blanked): a `[` that
-    does not follow an identifier, `]` or `)` is an attribute, a collection expression or a parameter attribute, and its
-    matching `]` closes it. A collection expression matches too, which only keeps FULL."""
+    does not follow an identifier or `)` is an attribute, a collection expression or a parameter attribute, and its
+    matching `]` closes it. A `[` after `]` counts (`[Required][Range(0, Limit)]`), so a second index (`a[0][Limit]`)
+    matches too, which only keeps FULL, as does a collection expression."""
     word = re.compile(r"\b%s\b" % re.escape(name))
     for m in re.finditer(r"\[", code):
         i = m.start()
-        if i > 0 and (code[i - 1].isalnum() or code[i - 1] in "_])"):
+        if i > 0 and (code[i - 1].isalnum() or code[i - 1] in "_)"):
             continue
         depth = 0
         for j in range(i, len(code)):
@@ -1424,12 +1429,16 @@ def private_const_reason(f: str, const_lines: "list[str]", source: "str | None")
         return f"{f} changes a const with no modifier in a file that declares an interface (it may be public)"
     decls: list[tuple[str, str, bool]] = []
     for m in _CONST_STMT.finditer(code):
-        prefix = code[code.rfind("\n", 0, m.start()) + 1:m.start()]
+        # The modifiers may sit on an earlier line (`public` alone above `const`): read back to the last `;`, `{` or `}`.
+        prefix = code[max(code.rfind(c, 0, m.start()) for c in ";{}") + 1:m.start()]
         non_private = bool(_NON_PRIVATE_WORD.search(prefix)) or (has_interface and "private" not in prefix)
         for seg in _split_top_level(m.group(1)):
             if "=" in seg:
                 nm, expr = seg.split("=", 1)
                 decls.append((nm.strip(), expr, non_private))
+    for nm, _expr, non_private in decls:
+        if nm in names and non_private:
+            return f"{f} changes a const ({nm}) that its declaration in the file shows is not private"
     grew = True
     while grew:
         grew = False
@@ -1440,7 +1449,16 @@ def private_const_reason(f: str, const_lines: "list[str]", source: "str | None")
                 return f"{f} changes a private const that the initializer of the non-private const {nm} reads"
             names.add(nm)
             grew = True
+    enum_bodies = []
+    for em in re.finditer(r"\benum\s+\w+[^{;]*\{", code):
+        depth, j = 1, em.end()
+        while j < len(code) and depth:
+            depth += (code[j] == "{") - (code[j] == "}")
+            j += 1
+        enum_bodies.append(code[em.end():j])
     for n in sorted(names):
+        if any(re.search(r"\b%s\b" % re.escape(n), body) for body in enum_bodies):
+            return f"{f} changes a private const ({n}) that an enum member reads (a public compiled value)"
         if _in_attribute(code, n):
             return f"{f} changes a private const ({n}) that an attribute argument reads"
         if re.search(_DEFAULT_PARAM % re.escape(n), code):
@@ -1469,15 +1487,19 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
     sources: dict[str, list[str]] = {}
     current: "list[str] | None" = None
     in_header = False
-    src: "list[str] | None" = None
-    for line in diff_text.split("\n"):
+    all_lines = diff_text.split("\n")
+    pos = 0
+    while pos < len(all_lines):
+        line = all_lines[pos]
+        pos += 1
         if line.startswith(_SRC_MARK):
-            if line.startswith(_SRC_MARK + "SOURCE "):
-                src = sources.setdefault(line[len(_SRC_MARK) + 7:], [])
-            elif line == _SRC_MARK + "END":
-                src = None
-            elif src is not None:
-                src.append(line[len(_SRC_MARK):])
+            # `SOURCE <line count> <path>`, then that many lines, each behind the marker: a source line of any text
+            # (a column-0 `END` in a verbatim string) cannot end the block early (#10402).
+            hm = re.match(r"(\d+) (.+)$", line[len(_SRC_MARK) + 7:]) if line.startswith(_SRC_MARK + "SOURCE ") else None
+            if hm:
+                count = int(hm.group(1))
+                sources[hm.group(2)] = [ln[len(_SRC_MARK):] for ln in all_lines[pos:pos + count]]
+                pos += count
             continue
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
@@ -2299,7 +2321,7 @@ def _const_sources(root: str, members: str, revs: "tuple[str, ...]") -> str:
         if text is None:
             continue
         body = text.replace("\r\n", "\n").split("\n")
-        out += f"\n{_SRC_MARK}SOURCE {p}\n" + "\n".join(_SRC_MARK + ln for ln in body) + f"\n{_SRC_MARK}END"
+        out += f"\n{_SRC_MARK}SOURCE {len(body)} {p}\n" + "".join(f"{_SRC_MARK}{ln}\n" for ln in body)
     return out
 
 
