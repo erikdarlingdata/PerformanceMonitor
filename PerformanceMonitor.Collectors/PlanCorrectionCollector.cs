@@ -133,7 +133,7 @@ public sealed class PlanCorrectionCollector : CollectorDefinitionBase<PlanCorrec
     /// #query_store_query then #query_store_query_text: each temp pulls ONLY the rows keyed by the
     /// already-small recommendation set (plans by (query_id, last_good_plan_id), queries by query_id,
     /// text by the queries' query_text_id), and the final SELECT joins the three temps rather than the
-    /// catalog views. The live views are therefore touched exactly once each, by a seek keyed off a
+    /// catalog views. The live views are therefore touched exactly once each, by one statement keyed off a
     /// materialised row count, and never appear on the JOIN side of the shipping query at all.
     /// </para>
     ///
@@ -305,110 +305,185 @@ OPTION(RECOMPILE);
   query -> text chain sp_QuickieStore walks.
 
   #10413: the keys are staged first, DISTINCT and NOT NULL, into a temp with a clustered primary key, and the
-  view is read per key with CROSS APPLY. The earlier WHERE EXISTS form was a semi join, and on a large Query
-  Store it read each whole view. The apply form seeks the view on its key, and it returns the same rows: a key
-  is distinct so a view row matches once, and a NULL key never matched in the semi join either. The text read
-  needs the TOP (1): query_text_id is unique, but without it the optimizer folds the apply back into a join and
-  scans the text view again (measured, a 77k query store: 344 ms of CPU for the text read without it, 0 with it).
-  The plan and query reads seek without it, and adding TOP (1) to those two made them scan.*/
-CREATE TABLE #pm_plan_correction_plan_keys
+  view is read per key with CROSS APPLY. The earlier WHERE EXISTS form was a semi join. The apply form returns
+  the same rows: a key is distinct so a view row matches once, and a NULL key never matched in the semi join
+  either.
+
+  What the plans showed (#10421, SQL Server 2019 with 28,000 queries and 78,000 plans, 2022 with 30,000 queries
+  and 120,000 plans, several plans per query, compatibility level 100 and 150, 46 and 500 keys). Each Query
+  Store view is a persisted table joined to an in-memory table function. Left to itself the optimizer
+  sometimes seeks the persisted table per key and reads the function once, and sometimes reads the function
+  once PER KEY too. The plan read on 2019 at level 150 with 46 keys ran the function 42 times for 766 ms of
+  CPU, and the old semi join did the same at level 100 (775 ms at 46 keys, 9,249 ms at 500). HASH JOIN on the
+  plan and query reads rules that out: in every case the plans showed one scan of the persisted table and
+  one run of the function, whatever the key count or level. The cost is steady and grows with the size of
+  the store, not with the keys (about 75 to 110 ms of CPU per call for everything in this block, compile
+  included). The text read keeps TOP (1) and no join hint: it seeks the persisted text table once per key,
+  and TOP (1) makes a hash join impossible (a HASH JOIN hint there fails with error 8622).
+
+  The three result temps are created empty first, and the keys and the three reads run only when the
+  recommendation set has a row. An empty run measured 3.2 to 3.8 ms of CPU per call with the guard, and a
+  guard-free version of these statements measured 21 to 31 ms (each statement is RECOMPILE). The shipping
+  SELECT builds its enablement row from the one-row anchor, and its LEFT JOINs to these temps find nothing
+  either way. The columns match the views' own types (identical on 2017 to 2025).*/
+CREATE TABLE #pm_plan_correction_plans
 (
-    query_id bigint NOT NULL,
-    plan_id bigint NOT NULL,
-    PRIMARY KEY CLUSTERED (query_id, plan_id)
+    query_id bigint NULL,
+    plan_id bigint NULL,
+    plan_forcing_type_desc nvarchar(60) NULL,
+    is_forced_plan bit NULL,
+    last_force_failure_reason_desc nvarchar(128) NULL
 );
 
-INSERT /* PerformanceMonitorLite */
-    #pm_plan_correction_plan_keys
+CREATE TABLE #pm_plan_correction_queries
 (
-    query_id,
-    plan_id
-)
-SELECT DISTINCT
-    PerformanceMonitorLite.query_id,
-    PerformanceMonitorLite.last_good_plan_id
+    query_id bigint NULL,
+    query_text_id bigint NULL
+);
+
+CREATE TABLE #pm_plan_correction_query_text
+(
+    query_text_id bigint NULL,
+    query_sql_text nvarchar(max) NULL
+);
+
+DECLARE
+    @pm_has_recs bit = 0;
+
+SELECT TOP (1)
+    @pm_has_recs = 1
 FROM #pm_plan_correction_recs AS PerformanceMonitorLite
-WHERE PerformanceMonitorLite.query_id IS NOT NULL
-AND   PerformanceMonitorLite.last_good_plan_id IS NOT NULL;
+OPTION(RECOMPILE);
 
-CREATE TABLE #pm_plan_correction_query_keys
-(
-    query_id bigint NOT NULL PRIMARY KEY CLUSTERED
-);
+IF @pm_has_recs = 1
+BEGIN
+    CREATE TABLE #pm_plan_correction_plan_keys
+    (
+        query_id bigint NOT NULL,
+        plan_id bigint NOT NULL,
+        PRIMARY KEY CLUSTERED (query_id, plan_id)
+    );
 
-INSERT /* PerformanceMonitorLite */
-    #pm_plan_correction_query_keys
-(
-    query_id
-)
-SELECT DISTINCT
-    PerformanceMonitorLite.query_id
-FROM #pm_plan_correction_recs AS PerformanceMonitorLite
-WHERE PerformanceMonitorLite.query_id IS NOT NULL;
+    INSERT /* PerformanceMonitorLite */
+        #pm_plan_correction_plan_keys
+    (
+        query_id,
+        plan_id
+    )
+    SELECT DISTINCT
+        PerformanceMonitorLite.query_id,
+        PerformanceMonitorLite.last_good_plan_id
+    FROM #pm_plan_correction_recs AS PerformanceMonitorLite
+    WHERE PerformanceMonitorLite.query_id IS NOT NULL
+    AND   PerformanceMonitorLite.last_good_plan_id IS NOT NULL
+    OPTION(RECOMPILE);
 
-SELECT /* PerformanceMonitorLite */
-    query_id = qsp.query_id,
-    plan_id = qsp.plan_id,
-    plan_forcing_type_desc = qsp.plan_forcing_type_desc,
-    is_forced_plan = qsp.is_forced_plan,
-    last_force_failure_reason_desc = qsp.last_force_failure_reason_desc
-INTO #pm_plan_correction_plans
-FROM #pm_plan_correction_plan_keys AS pk
-CROSS APPLY
-(
+    CREATE TABLE #pm_plan_correction_query_keys
+    (
+        query_id bigint NOT NULL PRIMARY KEY CLUSTERED
+    );
+
+    INSERT /* PerformanceMonitorLite */
+        #pm_plan_correction_query_keys
+    (
+        query_id
+    )
+    SELECT DISTINCT
+        PerformanceMonitorLite.query_id
+    FROM #pm_plan_correction_recs AS PerformanceMonitorLite
+    WHERE PerformanceMonitorLite.query_id IS NOT NULL
+    OPTION(RECOMPILE);
+
+    INSERT /* PerformanceMonitorLite */
+    INTO #pm_plan_correction_plans
+    (
+        query_id,
+        plan_id,
+        plan_forcing_type_desc,
+        is_forced_plan,
+        last_force_failure_reason_desc
+    )
     SELECT
-        qsp.query_id,
-        qsp.plan_id,
-        qsp.plan_forcing_type_desc,
-        qsp.is_forced_plan,
-        qsp.last_force_failure_reason_desc
-    FROM sys.query_store_plan AS qsp
-    WHERE qsp.plan_id = pk.plan_id
-    AND   qsp.query_id = pk.query_id
-) AS qsp;
+        query_id = qsp.query_id,
+        plan_id = qsp.plan_id,
+        plan_forcing_type_desc = qsp.plan_forcing_type_desc,
+        is_forced_plan = qsp.is_forced_plan,
+        last_force_failure_reason_desc = qsp.last_force_failure_reason_desc
+    FROM #pm_plan_correction_plan_keys AS pk
+    CROSS APPLY
+    (
+        SELECT
+            qsp.query_id,
+            qsp.plan_id,
+            qsp.plan_forcing_type_desc,
+            qsp.is_forced_plan,
+            qsp.last_force_failure_reason_desc
+        FROM sys.query_store_plan AS qsp
+        WHERE qsp.plan_id = pk.plan_id
+        AND   qsp.query_id = pk.query_id
+    ) AS qsp
+    OPTION(RECOMPILE, HASH JOIN);
 
-SELECT /* PerformanceMonitorLite */
-    query_id = qsq.query_id,
-    query_text_id = qsq.query_text_id
-INTO #pm_plan_correction_queries
-FROM #pm_plan_correction_query_keys AS qk
-CROSS APPLY
-(
+    INSERT /* PerformanceMonitorLite */
+    INTO #pm_plan_correction_queries
+    (
+        query_id,
+        query_text_id
+    )
     SELECT
-        qsq.query_id,
-        qsq.query_text_id
-    FROM sys.query_store_query AS qsq
-    WHERE qsq.query_id = qk.query_id
-) AS qsq;
+        query_id = qsq.query_id,
+        query_text_id = qsq.query_text_id
+    FROM #pm_plan_correction_query_keys AS qk
+    CROSS APPLY
+    (
+        SELECT
+            qsq.query_id,
+            qsq.query_text_id
+        FROM sys.query_store_query AS qsq
+        WHERE qsq.query_id = qk.query_id
+    ) AS qsq
+    OPTION(RECOMPILE, HASH JOIN);
 
-CREATE TABLE #pm_plan_correction_text_keys
-(
-    query_text_id bigint NOT NULL PRIMARY KEY CLUSTERED
-);
+    CREATE TABLE #pm_plan_correction_text_keys
+    (
+        query_text_id bigint NOT NULL PRIMARY KEY CLUSTERED
+    );
 
-INSERT /* PerformanceMonitorLite */
-    #pm_plan_correction_text_keys
-(
-    query_text_id
-)
-SELECT DISTINCT
-    PerformanceMonitorLite.query_text_id
-FROM #pm_plan_correction_queries AS PerformanceMonitorLite
-WHERE PerformanceMonitorLite.query_text_id IS NOT NULL;
+    INSERT /* PerformanceMonitorLite */
+        #pm_plan_correction_text_keys
+    (
+        query_text_id
+    )
+    SELECT DISTINCT
+        PerformanceMonitorLite.query_text_id
+    FROM #pm_plan_correction_queries AS PerformanceMonitorLite
+    WHERE PerformanceMonitorLite.query_text_id IS NOT NULL
+    OPTION(RECOMPILE);
 
-SELECT /* PerformanceMonitorLite */
-    query_text_id = qsqt.query_text_id,
-    query_sql_text = qsqt.query_sql_text
-INTO #pm_plan_correction_query_text
-FROM #pm_plan_correction_text_keys AS tk
-CROSS APPLY
-(
-    SELECT TOP (1)
-        qsqt.query_text_id,
-        qsqt.query_sql_text
-    FROM sys.query_store_query_text AS qsqt
-    WHERE qsqt.query_text_id = tk.query_text_id
-) AS qsqt;
+    INSERT /* PerformanceMonitorLite */
+    INTO #pm_plan_correction_query_text
+    (
+        query_text_id,
+        query_sql_text
+    )
+    SELECT
+        query_text_id = qsqt.query_text_id,
+        query_sql_text = qsqt.query_sql_text
+    FROM #pm_plan_correction_text_keys AS tk
+    CROSS APPLY
+    (
+        SELECT TOP (1)
+            qsqt.query_text_id,
+            qsqt.query_sql_text
+        FROM sys.query_store_query_text AS qsqt
+        WHERE qsqt.query_text_id = tk.query_text_id
+    ) AS qsqt
+    OPTION(RECOMPILE);
+
+    DROP TABLE #pm_plan_correction_text_keys;
+    DROP TABLE #pm_plan_correction_query_keys;
+    DROP TABLE #pm_plan_correction_plan_keys;
+END;
 
 SELECT /* PerformanceMonitorLite */
     force_last_good_plan_desired_state = o.desired_state_desc,
@@ -495,11 +570,8 @@ ORDER BY r.score DESC, r.recommendation_name
 OPTION(RECOMPILE);
 
 DROP TABLE #pm_plan_correction_query_text;
-DROP TABLE #pm_plan_correction_text_keys;
 DROP TABLE #pm_plan_correction_queries;
-DROP TABLE #pm_plan_correction_query_keys;
 DROP TABLE #pm_plan_correction_plans;
-DROP TABLE #pm_plan_correction_plan_keys;
 DROP TABLE #pm_plan_correction_recs;";
 
     /// <summary>

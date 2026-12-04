@@ -251,10 +251,6 @@ public sealed class PlanCorrectionCollectorDefinitionTests
             "#pm_plan_correction_plans",
             "#pm_plan_correction_queries",
             "#pm_plan_correction_query_text",
-            /* #10413: the key temps the staging reads seek on. */
-            "#pm_plan_correction_plan_keys",
-            "#pm_plan_correction_query_keys",
-            "#pm_plan_correction_text_keys",
         })
         {
             Assert.Contains($"DROP TABLE IF EXISTS {temp};", text, StringComparison.Ordinal);
