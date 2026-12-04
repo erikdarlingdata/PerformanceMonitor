@@ -107,6 +107,7 @@ import shutil
 import tempfile
 
 BOOTSTRAP = list(TM.BOOTSTRAP_CLASSES)
+LATE = "LiveLateTests"  # a sixth member of the collection that did not visit the helper
 
 
 def class_source(cls, collection=None, guard=False):
@@ -129,10 +130,10 @@ def build(missing=None, guard=None):
 
         put(SETUP, "namespace Proj { public static class Setup { } }\n")
         put(HELPER, "namespace Darling.Tests { public static class LiveHelper { } }\n")
-        for cls in plain + BOOTSTRAP:
-            put(f"Darling/Darling.Tests/{cls}.cs", class_source(cls, "live-postgres" if cls in plain else None, cls == guard))
+        for cls in plain + [LATE] + BOOTSTRAP:
+            put(f"Darling/Darling.Tests/{cls}.cs", class_source(cls, "live-postgres" if cls in plain + [LATE] else None, cls == guard))
             put(reader(cls), "namespace Proj { public static class R%s { } }\n" % cls)
-            visited = [SETUP, HELPER, reader(cls)] if cls in plain else [reader(cls)]
+            visited = [SETUP, HELPER, reader(cls)] if cls in plain else [reader(cls)]  # LATE visited neither
             if cls != missing:
                 rows["Darling.Tests." + cls] = {"files": visited, "seconds": 1.0, "tests": 1, "skipped": 0, "seen": True}
         put("Lite.Tests/LiteATests.cs", "namespace Lite.Tests;\npublic class LiteATests { }\n")
@@ -149,8 +150,9 @@ def build(missing=None, guard=None):
 
 built = build()
 check("the builder drops the setup file from a plain live class", SETUP in built["LiveATests"], False)
-check("the builder keeps the test project's shared helper for a live class (only product setup files are plumbing)",
-      HELPER in built["LiveATests"], True)
+check("the builder still spreads the test project's shared helper to a live class that did not visit it (only product setup files "
+      "are plumbing)", HELPER in built[LATE], True)
+check("the builder does not spread the setup file to that class", SETUP in built[LATE], False)
 check("the builder gives every bootstrap class the setup file", [SETUP in built[c] for c in BOOTSTRAP], [True] * len(BOOTSTRAP))
 
 # Every bootstrap class has to be in the map: one that was renamed, never ran or became a Guard class leaves the setup edges
