@@ -107,8 +107,23 @@ def fleet(*servers):
 
 # srvC has an empty plan cache, so get_query_trend takes its hash and database from the Query Store row.
 SQL_FLEET = fleet(("srvA", "sqlserver"), ("srvB", "sqlserver"), ("srvC", "sqlserver"))
-DEFAULT_MODE = {"pg_payloads": False, "servers": SQL_FLEET, "tags": True, "tools": TOOLS}
-MODE = dict(DEFAULT_MODE)  # pg_payloads True: the size reads answer not_collected, as on a PostgreSQL target
+DEFAULT_MODE = {"pg_payloads": False, "servers": SQL_FLEET, "tags": True, "tools": TOOLS, "echo_errors": False}
+# pg_payloads True: the size reads answer not_collected, as on a PostgreSQL target. echo_errors True: the dry runs in ECHOED_ERRORS
+# answer an error that quotes their input.
+MODE = dict(DEFAULT_MODE)
+
+
+def _escaped_echo(value):
+    return json.dumps({"error": "the definition did not validate", "input": value})  # a JSON error body quotes its input escaped
+
+
+def _raw_echo(value):
+    return "the input did not validate: " + value
+
+
+# tool -> (argument it echoes, how the error text quotes it)
+ECHOED_ERRORS = {"validate_custom_view": ("definition", _escaped_echo), "run_custom_view_panel": ("spec", _raw_echo),
+                 "validate_custom_alert_rule": ("definition", _raw_echo)}
 
 
 def payload(name, args):
@@ -194,9 +209,13 @@ class FakeClient:
             return {"result": {}}, 2
         name, args = params["name"], params["arguments"]
         FakeClient.calls.append((name, dict(args)))
+        text = None
         if name == "analyze_plan_xml":
-            # An error that quotes the start of its input, as a parser error can.
-            text = "cannot read the plan near " + PLAN[:40]
+            text = "cannot read the plan near " + PLAN[:40]  # an error that quotes the start of its input, as a parser error can
+        elif MODE["echo_errors"] and name in ECHOED_ERRORS and ECHOED_ERRORS[name][0] in args:
+            arg, quote = ECHOED_ERRORS[name]
+            text = quote(args[arg])
+        if text is not None:
             return {"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [{"type": "text", "text": text}]}}, len(text)
         text = PLAN if name == "get_plan_xml" else json.dumps(payload(name, args))
         return {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}}, len(text)
@@ -417,6 +436,51 @@ class SeededRun(RunCase):
     def test_query_store_source_with_rows_only_in_the_long_window(self):
         # srvB answers get_query_store_top empty for 1/4/24 h and with rows for 168 h: the tools keyed to it must still be filled.
         self.assertIn({"database_name": "DbQ", "query_id": 12, "plan_id": 99, "server_name": "srvB"}, self.args_of("analyze_query_store_plan"))
+
+    def test_engine_variant_with_no_server_of_its_engine_is_not_timed(self):
+        # A SQL Server only store: the PostgreSQL template variants are recorded as not timed, with the engine named.
+        for name in ("validate_custom_alert_rule", "test_custom_alert_rule"):
+            self.assertEqual([(n["reason"], n["needs"]) for n in self.not_timed(name)],
+                             [("the store holds no enabled postgresql server", ["server_name"])], name)
+
+
+class EmptyFleet(RunCase):
+    """A store whose list_servers holds no enabled server: both engine variants are recorded as not timed."""
+    mode = {"servers": []}
+
+    def test_both_engine_variants_are_not_timed(self):
+        for name in ("validate_custom_alert_rule", "test_custom_alert_rule"):
+            self.assertEqual(sorted((n["reason"], tuple(n["needs"])) for n in self.not_timed(name)),
+                             [("the store holds no enabled %s server" % e, ("server_name",)) for e in ("postgresql", "sqlserver")], name)
+        self.assertNotIn("validate_custom_alert_rule", self.called())
+        self.assertEqual(self.args_of("test_custom_alert_rule"), [{"rule_id": ALERT_RULE_ID}])
+
+
+class EchoedErrors(RunCase):
+    """Dry runs whose error quotes their input, raw or JSON-escaped: the detail shows the stand-in and none of the text."""
+    mode = {"echo_errors": True}
+
+    def detail_of(self, name):
+        rows = self.rows_of(name)
+        self.assertTrue(rows, name)
+        self.assertEqual(rows[0]["outcome"], "tool_error", name)
+        return rows[0]["detail"]
+
+    def test_view_definition_echoed_escaped(self):
+        detail = self.detail_of("validate_custom_view")
+        self.assertIn("definition of saved view 7", detail)
+        self.assertNotIn("wait_stats", detail)
+        self.assertNotIn("panels", detail)
+
+    def test_panel_spec_echoed_raw(self):
+        detail = self.detail_of("run_custom_view_panel")
+        self.assertIn("<panel 1 of saved view 7, hours 24>", detail)
+        self.assertNotIn("wait_stats", detail)
+
+    def test_template_definition_echoed_raw(self):
+        detail = self.detail_of("validate_custom_alert_rule")
+        self.assertIn("<template sql-cpu>", detail)
+        self.assertNotIn("predicate", detail)
 
 
 class PostgresFleet(RunCase):

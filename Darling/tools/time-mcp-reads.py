@@ -329,15 +329,17 @@ def template_fields(text):
 
 def stand_in_detail(detail, arguments, shown):
     """The error detail of a call whose arguments the output shows as stand-ins. A server error can quote its input, so the hidden text
-    becomes its stand-in, and a detail that still holds 24 characters in a row of it is not kept."""
+    becomes its stand-in, and a detail that still holds 24 characters in a row of it is not kept. Both the raw text and its JSON-escaped
+    form are checked, since an error body that is JSON quotes its input escaped."""
     if not detail:
         return detail
     for arg, value in arguments.items():
-        if not isinstance(value, str) or shown.get(arg) == value:
+        if not isinstance(value, str) or not value or shown.get(arg) == value:
             continue
-        detail = detail.replace(value, str(shown.get(arg)))
-        if any(detail[i:i + 24] in value for i in range(len(detail) - 23)):
-            return "<the error text quotes %s, so it is not kept>" % shown.get(arg)
+        for form in (value, json.dumps(value)[1:-1]):
+            detail = detail.replace(form, str(shown.get(arg)))
+            if any(detail[i:i + 24] in form for i in range(len(detail) - 23)):
+                return "<the error text quotes %s, so it is not kept>" % shown.get(arg)
     return detail
 # Outcomes that count as a failed call for the stop after MAX_FAILURES_IN_A_ROW. An answer, even an error answer, is not one.
 # session_lost: HTTP 400 or 404 on a call after the server gave this client a session id, which is how a server that dropped the session
@@ -959,7 +961,8 @@ class Run:
         skip_servers = set()  # a server this tool is not applicable to (an engine refusal) is asked no further variant
         for variant in SEEDS[name]:
             if variant.get("engine") and not any(s["is_pg"] == (variant["engine"] == "postgresql") for s in servers):
-                continue  # the store holds no server of this variant's engine
+                self.add_not_timed(name, "the store holds no enabled %s server" % variant["engine"], ["server_name"])
+                continue
             label = seed_label(variant)
             targets = list(servers) if variant.get("server") else [None]
             if variant.get("server") and not targets:
