@@ -305,27 +305,18 @@ OPTION(RECOMPILE);
   query -> text chain sp_QuickieStore walks.
 
   #10413: the keys are staged first, DISTINCT and NOT NULL, into a temp with a clustered primary key, and the
-  view is read per key with CROSS APPLY. The earlier WHERE EXISTS form was a semi join. The apply form returns
-  the same rows: a key is distinct so a view row matches once, and a NULL key never matched in the semi join
-  either.
+  view is read per key with CROSS APPLY. NULL keys are filtered out of the key temps, and a key is distinct,
+  so a view row matches at most once.
 
-  What the plans showed (#10421, SQL Server 2019 with 28,000 queries and 78,000 plans, 2022 with 30,000 queries
-  and 120,000 plans, several plans per query, compatibility level 100 and 150, 46 and 500 keys). Each Query
-  Store view is a persisted table joined to an in-memory table function. Left to itself the optimizer
-  sometimes seeks the persisted table per key and reads the function once, and sometimes reads the function
-  once PER KEY too. The plan read on 2019 at level 150 with 46 keys ran the function 42 times for 766 ms of
-  CPU, and the old semi join did the same at level 100 (775 ms at 46 keys, 9,249 ms at 500). HASH JOIN on the
-  plan and query reads rules that out: in every case the plans showed one scan of the persisted table and
-  one run of the function, whatever the key count or level. The cost is steady and grows with the size of
-  the store, not with the keys (about 75 to 110 ms of CPU per call for everything in this block, compile
-  included). The text read keeps TOP (1) and no join hint: it seeks the persisted text table once per key,
-  and TOP (1) makes a hash join impossible (a HASH JOIN hint there fails with error 8622).
+  Each Query Store view is a persisted table joined to an in-memory table function, and left to itself the
+  optimizer can run the function once per key. HASH JOIN on the plan and query reads keeps each of them to
+  one scan of the persisted table and one run of the function, whatever the key count. The text read keeps
+  TOP (1) and no join hint, because a HASH JOIN hint there fails with error 8622. TOP (1) with no ORDER BY
+  is deterministic here because query_text_id is the key of the text view.
 
-  The three result temps are created empty first, and the keys and the three reads run only when the
-  recommendation set has a row. An empty run measured 3.2 to 3.8 ms of CPU per call with the guard, and a
-  guard-free version of these statements measured 21 to 31 ms (each statement is RECOMPILE). The shipping
-  SELECT builds its enablement row from the one-row anchor, and its LEFT JOINs to these temps find nothing
-  either way. The columns match the views' own types (identical on 2017 to 2025).*/
+  The key temps and the three reads run only when the recommendation set has a row, so an empty run pays no
+  compiles for them. The three result temps are created first with the views' own column types, so the
+  shipping SELECT's LEFT JOINs to them resolve either way.*/
 CREATE TABLE #pm_plan_correction_plans
 (
     query_id bigint NULL,
