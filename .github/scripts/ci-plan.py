@@ -28,6 +28,7 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   actionlint       true when a workflow file changed
   check_web_js     true when a dashboard JavaScript file changed
   script_tests     true when leg 1 runs the Python script tests of .github/scripts/tests (#7743): a change to the CI scripts only
+                   (SCRIPT_TOOL_FILES count as CI scripts)
   self_test_darling, self_test_lite, self_test_note
                    the map-selected self-test leg's class lists and a sentence on where they came from (#7743; empty unless the
                    change touches a selection or leg script). With --class-lists-dir they are files, see write_leg_extras.
@@ -74,7 +75,8 @@ Rules, in order:
      HEAD^1..HEAD when the push is one commit on top of `before` and not forced; any other push gets an unknown/ path, so rule 5).
      The full suite runs on dev once an hour instead: a workflow_dispatch run, which has no file list, runs every area, as does a
      push without the map or one the map answers FULL for. `full_suite` says when a run is one of those.
-  9. CI scripts only (#7743): every changed file is documentation or under .github/scripts/ and no area knows it (a script
+  9. CI scripts only (#7743): every changed file is documentation, or under .github/scripts/ or one of SCRIPT_TOOL_FILES (#10405,
+     a standalone tool whose only test is a Python test of the tests directory), and no area knows it (a script
      that Darling.Tests parses, like run-darling-pg-shard.ps1, is a Darling file and keeps its area). The areas are
      classes: the Darling and Lite Stage=Guard classes, the build, and the Python script tests of .github/scripts/tests
      (leg 1 runs them). When the change touches ci-select.py, ci-plan.py, run-ci-leg.ps1, test-map.py or ci-map-replay.py
@@ -165,6 +167,9 @@ MAP_MAX_AGE_HOURS = 48
 SCRIPTS_TREE = ".github/scripts/"
 ACTIONS_TREE = ".github/actions/"  # composite actions every job runs before its build (#10384)
 SCRIPT_TESTS_DIR = ".github/scripts/tests/"
+# A standalone tool outside .github/scripts whose only test is a Python test of SCRIPT_TESTS_DIR (#10405): it is part of the CI scripts
+# area, so a change to it runs that test. No other file under Darling/tools is one: a tool that a .NET class covers plans as Darling.
+SCRIPT_TOOL_FILES = ("Darling/tools/time-mcp-reads.py",)
 # The scripts that decide which classes a leg runs. A change to one adds the map-selected self-test leg.
 SELF_TEST_TRIGGERS = tuple(SCRIPTS_TREE + n for n in ("ci-select.py", "ci-plan.py", "run-ci-leg.ps1", "test-map.py", "ci-map-replay.py"))
 # The fixed sample diff of the self-test leg: one documentation file, so map_select takes its documentation path and picks only the
@@ -240,6 +245,8 @@ def keeps_full(f: str) -> bool:
     restore_input and _BUILD_INPUT_PATHS). A project file under tools/ is a repro of its own with its own job (pr.yml's
     compaction-repro), not an input of the test build, so it is not one. Every other file no area knows is a quiet file."""
     if f.startswith(("unknown/", SCRIPTS_TREE, ACTIONS_TREE)) or f in CI_WORKFLOWS or f in CI_BUILD_FILES or f in _CS._BUILD_INPUT_PATHS:
+        return True
+    if f in SCRIPT_TOOL_FILES:
         return True
     if f.startswith("tools/"):
         return False
@@ -403,6 +410,7 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     if len(files) >= FILES_API_CAP:
         return {**everything, "reason": f"{len(files)} files may be a cut-off list, so every area runs."}
     odd = unknown_paths(rules, files)
+    odd += [f for f in files if f in SCRIPT_TOOL_FILES and f not in odd]
     quiet: "list[str]" = []
     if decide_only and odd:
         return {**everything, "reason": f"{odd[0]} is a file no area knows, so a build is assumed (decide only)."}
@@ -411,7 +419,7 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     elif odd:
         docs = set(rules._hits(rules.build["docs"], files))
         # #7743: documentation plus files under .github/scripts/ that no area knows is the CI scripts area. Any other mix keeps the rule.
-        if not all(f.startswith(SCRIPTS_TREE) for f in odd) or any(f not in docs and f not in odd for f in files):
+        if not all(f.startswith(SCRIPTS_TREE) or f in SCRIPT_TOOL_FILES for f in odd) or any(f not in docs and f not in odd for f in files):
             return {**everything, "reason": f"no area knows {next(f for f in odd if keeps_full(f))}, so every area runs."}
         picks = scripts_only_picks(catalog if catalog is not None else load_catalog())
         if picks is None:
@@ -698,7 +706,8 @@ def _all_docs(rules, files: "list[str]") -> bool:
 
 
 def _may_narrow(files: "list[str]") -> bool:
-    """True when the plan may need the class catalog: a test class file changed, or a CI script (#7743)."""
+    """True when the plan may need the class catalog: a test class file changed, or a CI script under SCRIPTS_TREE (#7743). A
+    SCRIPT_TOOL_FILES file (#10405) is a CI script too but is not tested here: rule 9 loads the catalog itself when it needs it."""
     return any(f.endswith(".cs") and f.startswith(tuple(TEST_TREES.values())) or f.startswith(SCRIPTS_TREE) for f in files)
 
 

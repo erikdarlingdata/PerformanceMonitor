@@ -80,7 +80,6 @@ public sealed class LiveClockCensusTests
         ["QueryStoreBackfillCutChunkLiveTests.cs"] = "Fixed June dates. The one test that follows the real clock waits until the floor is 3 minutes clear of a boundary.",
         ["QueryStoreBackgroundIndexesLiveTests.cs"] = "Seeds from SQL now() and compares the same store before and after the indexes, so the chunk layout is the same on both sides.",
         ["QueryStoreIntervalPurgeRowCappedTests.cs"] = "Plain tables, fixed dates for the plan asserts, and whole-day margins around the retention horizon.",
-        ["QueryStoreIntervalWideBelowFloorLiveTests.cs"] = "Anchored to the date (6 days back); the clock is only a stamp.",
         ["QueryStoreIntervalWideGridLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
         ["QueryStoreTopLiteralEndStraddleLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
         ["QueryStoreTopMcpLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
