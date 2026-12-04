@@ -350,7 +350,7 @@ public static class DarlingPgStatementReader
             CAST(MAX(max_exec_peakmem_bytes) AS bigint) AS max_exec_peakmem_bytes,
             /* #3541 A7: the WINDOW's total, not the page's - see the remarks. Computed in top (#10418), a window aggregate over
                the grouped rows before its LIMIT, so it is the same on every row. */
-            (SELECT window_total_exec_time_ms FROM top LIMIT 1) AS window_total_exec_time_ms,
+            (SELECT MAX(window_total_exec_time_ms) FROM top) AS window_total_exec_time_ms,
             /* #7567: the service's own statement, decided per (user_id, database_id) ENTRY against the list the text fetch
                stored, over the entries that carried time in the window. Every one must be the service's, so a queryid the
                application also runs under another login is not flagged. */
