@@ -420,6 +420,26 @@ public sealed class PlanCorrectionCollectorDefinitionTests
         Assert.Equal("ON", writer.Values[1]);
         Assert.Equal("OFF", writer.Values[2]);
         Assert.Null(writer.Values[3]);
+
+        /* #10413: carried_from is the last column, and the per-database SELECT does not return it, so a row read from the
+           target carries NULL there. */
+        Assert.Null(writer.Values[^1]);
+    }
+
+    [Fact]
+    public void WritePayload_PutsCarriedFromLast_WhenARowNamesTheShipItContinues()
+    {
+        var carriedFrom = new DateTime(2026, 12, 4, 7, 0, 0, DateTimeKind.Unspecified);
+        var writer = new RecordingCollectorRowWriter();
+
+        PlanCorrectionCollector.Instance.WritePayload(
+            new PlanCorrectionCollector.Row { DbName = "db1", CarriedFrom = carriedFrom },
+            writer,
+            Context());
+
+        Assert.Equal(PlanCorrectionCollector.Instance.PayloadColumns.Count, writer.Values.Count);
+        Assert.Equal(carriedFrom, writer.Values[^1]);
+        Assert.Equal("db1", writer.Values[0]);
     }
 
     [Fact]
