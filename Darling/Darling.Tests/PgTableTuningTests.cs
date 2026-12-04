@@ -54,9 +54,8 @@ public sealed class PgTableTuningTests
         Assert.Contains("CREATE INDEX IF NOT EXISTS idx_query_store_stats_server_time_null_start ON collect.query_store_stats (server_id, collection_time) WHERE interval_start_time_utc IS NULL", sql, StringComparison.Ordinal);
 
         /* #4605: the restart-row partial indexes — only rows with sample_interval_seconds = 0, the rows the hourly
-           rollups exclude. The statement text is exact: the predicate is what keeps each one small. #10440: the query_stats one's key
-           and predicate are read from pg_index on a live store by RestartRowIndexLiveTests. */
-        Assert.Contains("CREATE INDEX IF NOT EXISTS idx_procedure_stats_restart_rows_time ON collect.procedure_stats (collection_time) WHERE sample_interval_seconds = 0", sql, StringComparison.Ordinal);
+           rollups exclude. #10440, #10445: both are led by the server, and their keys and predicates are read from pg_index on a
+           live store by RestartRowIndexLiveTests. */
 
         /* #3934: the store-metrics latest read's skip-scan index — the (kind, name) prefix for the loose
            index scan that walks distinct objects, the full three columns for each object's per-key
@@ -74,7 +73,7 @@ public sealed class PgTableTuningTests
         var idempotentCreates = CountMatches(sql, @"\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\b");
         Assert.True(allCreates > 0, "the start list creates no index at all, so the idempotency comparison below would be vacuous");
         Assert.Equal(allCreates, idempotentCreates);   /* a plain CREATE INDEX re-run fails on a store that already has it */
-        Assert.Equal(7, CountOccurrences(sql, "DROP INDEX IF EXISTS"));         /* #9171 the narrow database_states index, dropped once the cover is valid; #10440 the time-led query_stats restart-row index, dropped once the server-led one is valid; #4247: the two handle indexes + the three composer covering indexes */
+        Assert.Equal(8, CountOccurrences(sql, "DROP INDEX IF EXISTS"));         /* #9171 the narrow database_states index, dropped once the cover is valid; #10440 and #10445 the time-led query_stats and procedure_stats restart-row indexes, each dropped once its server-led one is valid; #4247: the two handle indexes + the three composer covering indexes */
         Assert.DoesNotContain("CREATE INDEX ON", sql, StringComparison.Ordinal);
 
         /* Per-table autovacuum-insert override on the FOUR high-rate insert hypertables (NOT a global GUC

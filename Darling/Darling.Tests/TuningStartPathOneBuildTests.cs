@@ -32,7 +32,6 @@ public sealed class TuningStartPathOneBuildTests
     {
         PgTableTuning.LegacyRowIndexName,
         PgTableTuning.QueryStatsServerRestartRowIndexName,
-        PgTableTuning.ProcedureStatsRestartRowIndexName,
         PgTableTuning.ProcedureStatsServerRestartRowIndexName,
     };
 
@@ -576,14 +575,144 @@ public sealed class TuningStartPathOneBuildTests
         return (uint)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
+    /// <summary>
+    /// #10445: a store upgraded from a build with procedure_stats' time-led restart-row index, whose start defers the server-led one
+    /// (an earlier build uses the whole shared build time). The time-led index stays, so the table is never left with neither, the
+    /// hourly pass leaves it too, and the next start builds the server-led index and drops the time-led one.
+    /// </summary>
+    [Fact]
+    public async Task AStartThatDefersTheServerLedProcedureRestartRowIndex_KeepsTheTimeLedOne_AndTheNextStartReplacesIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(ct);
+        var body = store.Body;
+        await store.DropAsync(ct, PgTableTuning.LegacyRowIndexName, PgTableTuning.ProcedureStatsServerRestartRowIndexName);
+        await CreateTimeLedProcedureRestartRowIndexAsync(body, ct);
+
+        var start1 = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, start1, hourly: false, new TuningStartPasses.BuildClock(secondsPerBuild: 300), 300, ct);
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.LegacyRowIndexName, ct), start1.Joined);
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct), start1.Joined);
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsRestartRowIndexName, ct), start1.Joined);
+        Assert.Single(start1.Lines, l => l.Contains(PgTableTuning.ProcedureStatsServerRestartRowIndexName, StringComparison.Ordinal)
+            && l.Contains("built at the next start", StringComparison.Ordinal));
+
+        var hourly = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, hourly, hourly: true, ct);
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct), hourly.Joined);
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsRestartRowIndexName, ct), hourly.Joined);
+
+        var start2 = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, start2, ct);
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct), start2.Joined);
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsRestartRowIndexName, ct), start2.Joined);
+        Assert.Equal(0, start2.CountAtLevel(LogLevel.Warning));
+    }
+
+    /// <summary>
+    /// #10445: a server-led procedure_stats restart-row index that exists but is not valid (a build that failed part way) does not
+    /// replace the time-led one: the start leaves both as they are and warns about the invalid one.
+    /// </summary>
+    [Fact]
+    public async Task AStartWhoseServerLedProcedureRestartRowIndexIsInvalid_KeepsTheTimeLedOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(ct);
+        var body = store.Body;
+        var before = await IndexOidAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct);
+        await CreateTimeLedProcedureRestartRowIndexAsync(body, ct);
+        await Exec(body, "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'collect." + PgTableTuning.ProcedureStatsServerRestartRowIndexName + "'::regclass", ct);
+
+        var start = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, start, ct);
+
+        Assert.True(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsRestartRowIndexName, ct), start.Joined);
+        Assert.Equal(before, await IndexOidAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct));
+        var warning = Assert.Single(start.Lines, l => l.StartsWith("Warning:", StringComparison.Ordinal));
+        Assert.Contains(PgTableTuning.ProcedureStatsServerRestartRowIndexName, warning, StringComparison.Ordinal);
+        Assert.Contains("is not valid", warning, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10445: a store that holds both procedure_stats restart-row indexes (an older build's start re-created the time-led one beside
+    /// the server-led one) ends a start with only the server-led one, the same index it had.
+    /// </summary>
+    [Fact]
+    public async Task AStoreWithBothProcedureRestartRowIndexes_EndsAStartWithOnlyTheServerLedOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(ct);
+        var body = store.Body;
+        var before = await IndexOidAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct);
+        await CreateTimeLedProcedureRestartRowIndexAsync(body, ct);
+
+        var start = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, start, ct);
+
+        Assert.Equal(before, await IndexOidAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct));
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsRestartRowIndexName, ct), start.Joined);
+        Assert.Equal(0, start.CountAtLevel(LogLevel.Warning));
+    }
+
+    /// <summary>
+    /// #10445: once the time-led procedure_stats restart-row index is gone, the next start neither builds it nor drops it, and the
+    /// server-led index is the one it had. Event triggers on the scratch database record every index the second start creates or drops.
+    /// </summary>
+    [Fact]
+    public async Task TheStartAfterTheProcedureRestartRowIndexIsReplaced_NeitherBuildsNorDropsIt_AndKeepsTheServerLedOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(ct);
+        var body = store.Body;
+        var before = await IndexOidAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct);
+        await CreateTimeLedProcedureRestartRowIndexAsync(body, ct);
+        var first = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, first, ct);
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsRestartRowIndexName, ct), first.Joined);
+
+        await Exec(body, "CREATE TABLE public.ddl_seen (command text NOT NULL, identity text)", ct);
+        await Exec(body, @"CREATE FUNCTION public.ddl_seen_created() RETURNS event_trigger LANGUAGE plpgsql AS $f$
+DECLARE r record;
+BEGIN
+    FOR r IN SELECT * FROM pg_event_trigger_ddl_commands() LOOP
+        INSERT INTO public.ddl_seen VALUES (r.command_tag, r.object_identity);
+    END LOOP;
+END $f$", ct);
+        await Exec(body, @"CREATE FUNCTION public.ddl_seen_dropped() RETURNS event_trigger LANGUAGE plpgsql AS $f$
+DECLARE r record;
+BEGIN
+    FOR r IN SELECT * FROM pg_event_trigger_dropped_objects() LOOP
+        INSERT INTO public.ddl_seen VALUES ('DROP ' || r.object_type, r.object_identity);
+    END LOOP;
+END $f$", ct);
+        await Exec(body, "CREATE EVENT TRIGGER ddl_seen_created ON ddl_command_end EXECUTE FUNCTION public.ddl_seen_created()", ct);
+        await Exec(body, "CREATE EVENT TRIGGER ddl_seen_dropped ON sql_drop EXECUTE FUNCTION public.ddl_seen_dropped()", ct);
+
+        var second = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(body, second, ct);
+
+        await using (var seen = new NpgsqlCommand("SELECT string_agg(command || ' ' || identity, ', ') FROM public.ddl_seen WHERE identity LIKE 'collect.idx_procedure_stats_%restart_rows_time'", body))
+        {
+            Assert.Equal(DBNull.Value, await seen.ExecuteScalarAsync(ct));
+        }
+
+        Assert.False(await IndexExistsAsync(body, PgTableTuning.ProcedureStatsRestartRowIndexName, ct), second.Joined);
+        Assert.Equal(before, await IndexOidAsync(body, PgTableTuning.ProcedureStatsServerRestartRowIndexName, ct));
+        Assert.Equal(0, second.CountAtLevel(LogLevel.Warning));
+    }
+
+    /// <summary>procedure_stats' time-led restart-row index as the builds before #10445 create it.</summary>
+    private static Task CreateTimeLedProcedureRestartRowIndexAsync(NpgsqlConnection body, CancellationToken ct) =>
+        Exec(body, "CREATE INDEX IF NOT EXISTS " + PgTableTuning.ProcedureStatsRestartRowIndexName + " ON collect.procedure_stats (collection_time) WHERE sample_interval_seconds = 0", ct);
+
     /// <summary>The first-missing index in list order is the earliest start-path index, so the legacy-row index goes before the restart-row ones.</summary>
     [Fact]
-    public void TheLegacyRowIndex_IsListedBeforeTheRestartRowIndexes_AndAllFourShareTheBudget()
+    public void TheLegacyRowIndex_IsListedBeforeTheRestartRowIndexes_AndAllThreeShareTheBudget()
     {
         var order = PgTableTuning.Statements.Select((s, i) => (s, i)).ToList();
         int At(string name) => order.First(o => o.s.Contains(name + " ON", StringComparison.Ordinal)).i;
         Assert.True(At(PgTableTuning.LegacyRowIndexName) < At(PgTableTuning.QueryStatsServerRestartRowIndexName));
-        Assert.True(At(PgTableTuning.QueryStatsServerRestartRowIndexName) < At(PgTableTuning.ProcedureStatsRestartRowIndexName));
+        Assert.True(At(PgTableTuning.QueryStatsServerRestartRowIndexName) < At(PgTableTuning.ProcedureStatsServerRestartRowIndexName));
         foreach (var name in Deferred)
         {
             Assert.True(PgTableTuning.SharesStartBuildBudget(name), name);

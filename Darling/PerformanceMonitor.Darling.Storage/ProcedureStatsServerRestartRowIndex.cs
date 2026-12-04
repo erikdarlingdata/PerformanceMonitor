@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// #10177: whether the store has <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>, the per-server partial index over
 /// the zero-interval rows of <c>collect.procedure_stats</c>. The Top Procedures grid ranks from the hourly rollup only where this index
 /// and <see cref="ProcedureStatsNameIndex"/> both exist: its ranking pass reads the whole hours' zero-interval rows of one server, which
-/// the cross-server restart-row index (<see cref="PgTableTuning.ProcedureStatsRestartRowIndexName"/>) answers by walking every server's.
+/// an index on the time alone answers by walking every server's.
 /// Presence is asked and remembered the way <see cref="ProcedureStatsNameIndex.IsPresentAsync"/> does.
 /// </summary>
 public static class ProcedureStatsServerRestartRowIndex

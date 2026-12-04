@@ -35,7 +35,6 @@ public sealed class TuningHourlyCreateLiveTests
         PgTableTuning.ForcePlanFailuresIndexName,
         PgTableTuning.LegacyRowIndexName,
         PgTableTuning.QueryStatsServerRestartRowIndexName,
-        PgTableTuning.ProcedureStatsRestartRowIndexName,
         PgTableTuning.ProcedureStatsServerRestartRowIndexName,
         ProcedureStatsNameIndex.IndexName,
         "idx_store_metrics_kind_name_time",
