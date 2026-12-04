@@ -679,8 +679,8 @@ jobs:
     needs: [plan, build-darling, build-lite]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.legs != '0' }}
     runs-on: windows-latest
-    # The test step has 30 minutes; the rest is setup, the artifact fetch and the uploads.
-    timeout-minutes: 45
+    # The test step has 25 minutes; the rest is setup, the artifact fetch and the uploads.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -777,10 +777,6 @@ jobs:
       # run 39996992603 it took 12.7 minutes (36,832 tests), not the half minute the design assumed, and it timed leg 1
       # out. The legs already run every Darling class (and for a Lite-only change the Guard and Lite-reads classes), with
       # the store. The step has its own timeout, so a hang still reaches the upload steps below.
-      # #10394: the step timeout is from numbers. The 12 legs of a full dev push ran this step for 13.0 to 21.9 minutes on
-      # 12-03 (84% to 88% of the old 25 for the slowest legs). The refreshed Darling and Lite weights put the 12 legs at 17.1 to
-      # 18.2 weighted minutes on a run left out of the mean, and a leg ran about as long as its weighted minutes. 18.2 is 61%
-      # of 30, under the 70% bar (21 minutes). The job keeps the 15 minutes it had over the step.
       - name: Fetch the class lists
         if: needs.plan.outputs.class_lists == 'true'
         uses: actions/download-artifact@v8
@@ -789,7 +785,7 @@ jobs:
           path: ci-class-lists
 
       - name: Run test leg ${{ matrix.leg }}
-        timeout-minutes: 30
+        timeout-minutes: 25
         shell: pwsh
         env:
           LEG: ${{ matrix.leg }}
