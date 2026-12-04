@@ -140,7 +140,7 @@ public sealed class QueryStoreTopDailyTwoStepRankLiveTests
     }
 
     /// <summary>One value as text, a double as its bit pattern, so "equal" means bit-equal.</summary>
-    private static string Cell(object value) => value switch
+    internal static string Cell(object value) => value switch
     {
         DBNull => "<null>",
         double d => BitConverter.DoubleToInt64Bits(d).ToString("x", CultureInfo.InvariantCulture),
@@ -209,7 +209,7 @@ INSERT INTO collect.query_store_self_keys (server_id, database_name, query_id) V
 
     /// <summary>The seeded week with both summaries built. <paramref name="withFixtures"/> adds the NULL key, the tagged hashes and the
     /// monitor's own keys, which the statement-level facts read and the routed fact leaves out.</summary>
-    private static async Task RunLiveAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body, bool withFixtures = true)
+    internal static async Task RunLiveAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body, bool withFixtures = true)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
