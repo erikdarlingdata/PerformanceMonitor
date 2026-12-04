@@ -105,8 +105,8 @@ WHERE metric_name = $1 AND key_day = $2 AND compute_version = $3;
 """;
 
     /// <summary>
-    /// The servers with rows in <paramref name="relation"/> at or after $1 (the last day), one indexed probe per registered server on the
-    /// relation's (server_id, collection_time) index, so a server with no rows in the last day gets no entry and its reader computes.
+    /// The servers with rows in <paramref name="relation"/> at or after $1 (the last day), one EXISTS probe per registered server, so a
+    /// server with no rows in the last day gets no entry and its reader computes.
     /// </summary>
     public static string ServersWithRowsSql(string relation) => $"""
 SELECT s.server_id
