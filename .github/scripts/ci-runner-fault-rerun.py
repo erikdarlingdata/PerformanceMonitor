@@ -6,6 +6,8 @@ and every later process on that runner fails the same way, so a retry on the sam
 saves nothing. Re-running the failed jobs gets new runners.
 
 This script decides, from the GitHub API only, and re-runs only when ALL of these hold:
+  - the run is a `PR CI` run (a re-run of a `Nightly Build` run could never publish, because nightly.yml's publish job refuses every
+    attempt but the first, so a faulted nightly needs a fresh dispatch);
   - the run concluded `failure` and is attempt 1 (one re-run per run, never a second);
   - no newer run of the same workflow exists for the same head branch and head repository (a newer push replaced this run);
   - at least one job failed (the `CI verdict` job, which fails only because another job did, is not counted), and every failed
@@ -28,8 +30,11 @@ import sys
 from dataclasses import dataclass
 
 FAULT_EXIT_CODE = "-1073741502"
-# The runner's own line for a step that ended with a non-zero exit code.
-EXIT_CODE_LINE = re.compile(r"Process completed with exit code (-?\d+)")
+# The runner's own line for a step that ended with a non-zero exit code. Anchored to the runner's `##[error]` marker and used
+# with match, so a step that prints the same words to its own output is not read as a step end.
+EXIT_CODE_LINE = re.compile(r"^(?:\S+Z\s+)?##\[error\]Process completed with exit code (-?\d+)\.?\s*$")
+# The only workflow whose failed jobs are re-run here.
+RERUN_WORKFLOW = "PR CI"
 # xunit's console line for a failed test, as the runner prints it: optional timestamp, the test's display name, " [FAIL]".
 FAIL_LINE = re.compile(r"^(?:\S+Z\s+)?\s*(?P<test>\S.*?)\s+\[FAIL\]\s*$")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -98,7 +103,7 @@ def log_lines(text: str) -> "list[str]":
 
 
 def exit_codes_of(lines: "list[str]") -> "list[str]":
-    return [m.group(1) for m in map(EXIT_CODE_LINE.search, lines) if m]
+    return [m.group(1) for m in map(EXIT_CODE_LINE.match, lines) if m]
 
 
 def failing_tests_of(lines: "list[str]") -> "list[str]":
@@ -127,6 +132,9 @@ def newer_run(repo: str, run: dict, fetch) -> "int | None":
 
 def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
     run = fetch(f"repos/{repo}/actions/runs/{run_id}")
+    if run.get("name") != RERUN_WORKFLOW:
+        return no(f"it is a {run.get('name')!r} run, and only {RERUN_WORKFLOW!r} runs are re-run (a re-run cannot publish a nightly, "
+                  f"so a faulted nightly needs a fresh dispatch)")
     if run.get("conclusion") != "failure":
         return no(f"it concluded {run.get('conclusion')!r}, not 'failure'")
     attempt = run.get("run_attempt")

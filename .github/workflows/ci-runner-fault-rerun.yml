@@ -2,10 +2,11 @@ name: CI runner fault re-run
 
 # #10399: a hosted Windows runner sometimes dies under a job. A step ends with `exit code -1073741502` (0xC0000142), no test ran or
 # failed, and every later process on that runner fails the same way (the next step, hashFiles), so the run goes red with nothing
-# for anyone to fix and a retry on the same runner faults again. This workflow runs when a PR CI or Nightly Build run completes
-# with a failure, and re-runs that run's failed jobs once, which starts them on new runners.
+# for anyone to fix and a retry on the same runner faults again. This workflow runs when a PR CI run completes with a failure,
+# and re-runs that run's failed jobs once, which starts them on new runners. Nightly Build is left out on purpose: a re-run is
+# attempt 2 and nightly.yml's publish job refuses every attempt but the first, so a faulted nightly needs a fresh dispatch.
 #
-# It re-runs only when the facts say the runner was the whole story (ci-runner-fault-rerun.py): the run failed on attempt 1, no
+# It re-runs only when the facts say the runner was the whole story (ci-runner-fault-rerun.py): the run is a PR CI run that failed on attempt 1, no
 # newer run of the workflow replaced it on the same branch and head repository, every failed job's log has a step that ended with
 # exit code -1073741502 and no step that ended any other way, and no failed job's log has a `[FAIL]` test line. A test that failed
 # is never re-run here, so a flaky test is never hidden. The re-run is attempt 2, and attempt 2 is never re-run again.
@@ -24,7 +25,7 @@ name: CI runner fault re-run
 
 on:
   workflow_run:
-    workflows: [PR CI, Nightly Build]
+    workflows: [PR CI]
     types: [completed]
   workflow_dispatch:
     inputs:

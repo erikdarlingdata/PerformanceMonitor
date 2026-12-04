@@ -71,8 +71,8 @@ RUN_ID = 500
 WORKFLOW_ID = 77
 
 
-def run_object(run_id=RUN_ID, conclusion="failure", attempt=1, branch="fix/x", head_repo=HEAD_REPO):
-    return {"id": run_id, "conclusion": conclusion, "run_attempt": attempt, "head_branch": branch, "workflow_id": WORKFLOW_ID,
+def run_object(run_id=RUN_ID, conclusion="failure", attempt=1, branch="fix/x", head_repo=HEAD_REPO, name="PR CI"):
+    return {"id": run_id, "name": name, "conclusion": conclusion, "run_attempt": attempt, "head_branch": branch, "workflow_id": WORKFLOW_ID,
             "head_repository": {"full_name": head_repo}}
 
 
@@ -171,6 +171,25 @@ s = Stub(logs={1: "2026-12-02T16:00:00.0000000Z ##[error]Process completed with 
 check("a different negative exit code: no re-run", s.decide().rerun, False)
 s = Stub(logs={1: "2026-12-02T16:00:00.0000000Z the text exit code -1073741502 in a message, not a step end\n"})
 check("the exit code outside the runner's step-end line: no re-run", s.decide().rerun, False)
+
+# A step's own output can print the runner's words. Only the runner's `##[error]` line is a step end.
+PRINTED_FAULT_LINE = "2026-12-02T16:00:00.0000000Z Process completed with exit code -1073741502\n"
+s = Stub(logs={1: PRINTED_FAULT_LINE})
+check("the fault code printed by a step, with no ##[error] marker: no re-run", s.decide().rerun, False)
+check("the fault code printed by a step: not counted as an exit code", rr.exit_codes_of(rr.log_lines(PRINTED_FAULT_LINE)), [])
+check("the fault code printed after text on a ##[error] line: not counted",
+      rr.exit_codes_of(["2026-12-02T16:00:00.0000000Z ##[error]see: Process completed with exit code -1073741502"]), [])
+s = Stub(logs={1: "##[error]Process completed with exit code -1073741502.\n"})
+check("a bare ##[error] fault line without a timestamp is counted", s.decide().rerun, True)
+
+# ---- only a PR CI run is re-run (nightly.yml's publish job refuses every attempt but the first) ----
+s = Stub(run=run_object(name="Nightly Build"))
+d = s.decide()
+check("a Nightly Build run with a runner fault: no re-run", d.rerun, False)
+check("a Nightly Build run: the reason names the workflow", "Nightly Build" in d.reason, True)
+check("a Nightly Build run: nothing else is read", [c[0] for c in s.calls], [f"repos/{REPO}/actions/runs/{RUN_ID}"])
+s = Stub(run=run_object(name=None))
+check("a run with no workflow name: no re-run", s.decide().rerun, False)
 
 # ---- the run's own facts ----
 s = Stub(run=run_object(attempt=2))
@@ -276,6 +295,14 @@ check("main: a dispatch with dry_run on says what it would do", "would re-run" i
 s = Stub()
 code, summary = run_main(s, {"inputs": {"run_id": "500", "dry_run": False}})
 check("main: a dispatch with dry_run off re-runs", s.reruns, [(REPO, RUN_ID)])
+
+s = Stub(run=run_object(name="Nightly Build"))
+code, summary = run_main(s, {"inputs": {"run_id": "500", "dry_run": False}})
+check("main: a dispatch with a nightly run id does not re-run and exits 0", (s.reruns, code), ([], 0))
+check("main: a dispatch with a nightly run id says why", "nothing done for run 500" in summary and "Nightly Build" in summary, True)
+s = Stub(run=run_object(name="Nightly Build"))
+code, summary = run_main(s, {"workflow_run": {"id": RUN_ID, "conclusion": "failure", "run_attempt": 1}})
+check("main: a nightly workflow_run event does not re-run", s.reruns, [])
 
 for bad in ("500; echo x", "50 0", "", "abc", "-5", "5e2"):
     s = Stub()
