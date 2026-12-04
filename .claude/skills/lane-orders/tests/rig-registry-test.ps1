@@ -93,7 +93,7 @@ try {
     Update-RigRegistryPid -DataDir $goodDir -ProcessId 778
     Assert-That (-not (Test-Path -LiteralPath $stale)) 'the stale temp file is gone'
     Assert-That ([System.IO.File]::ReadAllText($registry).Contains("`t778`t")) 'the write itself happened'
-    Assert-That ((Get-StrayFiles).Count -eq 0) 'no temp file left'
+    Assert-That (@(Get-StrayFiles).Count -eq 0) 'no temp file left'
 
     Write-Host 'Remove-RigRegistryLine and Update-RigRegistryPid work beside a NUL line, with no temp file left'
     Set-TestRegistry @($nulLine, $good, $fewFields)
@@ -105,7 +105,7 @@ try {
     $text = [System.IO.File]::ReadAllText($registry)
     Assert-That (-not $text.Contains($goodDir)) 'the valid line was removed'
     Assert-That ($text.Contains($nulLine) -and $text.Contains($fewFields)) 'both bad lines are still there'
-    Assert-That ((Get-StrayFiles).Count -eq 0) 'no temp file left beside the registry'
+    Assert-That (@(Get-StrayFiles).Count -eq 0) 'no temp file left beside the registry'
     $first = [System.IO.File]::ReadAllBytes($registry)[0]
     Assert-That ($first -ne 0xEF) 'the file is utf8 without a byte order mark'
 
@@ -113,7 +113,7 @@ try {
     Set-TestRegistry @($good)
     Remove-RigRegistryLine $goodDir
     Assert-That ((Test-Path -LiteralPath $registry) -and ([System.IO.File]::ReadAllText($registry).Trim().Length -eq 0)) 'the registry exists and is empty'
-    Assert-That ((Get-StrayFiles).Count -eq 0) 'no temp file left'
+    Assert-That (@(Get-StrayFiles).Count -eq 0) 'no temp file left'
 
     # End to end: a fake rig folder under an allowed root. No postmaster runs for it, so a stop only deletes the folder
     # and drops the line.
@@ -143,7 +143,7 @@ try {
         Assert-That (-not (Test-Path -LiteralPath $dataDir)) 'the fake rig data directory is gone'
         $text = [System.IO.File]::ReadAllText($registry)
         Assert-That (-not $text.Contains($dataDir) -and $text.Contains($nulLine) -and $text.Contains($fewFields)) 'the valid line is gone, the bad lines are untouched'
-        Assert-That ((Get-StrayFiles).Count -eq 0) 'no temp file left'
+        Assert-That (@(Get-StrayFiles).Count -eq 0) 'no temp file left'
 
         Write-Host 'rig-sweep.ps1 sweeps the valid entry, drops the bad lines and counts them'
         $dataDir = New-FakeRig
@@ -159,7 +159,7 @@ try {
         Assert-That (-not (Test-Path -LiteralPath $dataDir)) 'the fake rig data directory is gone'
         $lines = @([System.IO.File]::ReadAllLines($registry) | Where-Object { $_.Trim().Length -gt 0 })
         Assert-That ($lines.Count -eq 1 -and $lines[0] -eq $refusedLine) 'only the refused line is left in the registry'
-        Assert-That ((Get-StrayFiles).Count -eq 0) 'no temp file left'
+        Assert-That (@(Get-StrayFiles).Count -eq 0) 'no temp file left'
 
         Write-Host 'A registry of NULs only: rig-stop and rig-sweep report it and finish'
         Set-TestRegistry @($nulLine)
