@@ -1959,10 +1959,11 @@ public sealed partial class DarlingWorker
             inFlightSweeps.Add(_moduleMapRecentTick);
         }
 
-        /* #10442: and the procedure plan locator's catch-up, which ends on the same cancellation; a slice it cuts commits nothing. */
-        if (_procedurePlanLocatorCatchUp is { IsCompleted: false })
+        /* #10442: and the procedure plan locator's catch-up, which ends on the same cancellation; a slice it cuts commits nothing. Taken under
+           its gate, which also closes it, so an hourly pass still draining cannot launch a run this list does not hold. */
+        if (CloseProcedurePlanLocatorCatchUp() is { IsCompleted: false } procedurePlanLocatorCatchUp)
         {
-            inFlightSweeps.Add(_procedurePlanLocatorCatchUp);
+            inFlightSweeps.Add(procedurePlanLocatorCatchUp);
         }
 
         /* #9993: and so is the catch-up run of the query_stats hourly builders. */

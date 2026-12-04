@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -319,20 +320,7 @@ public sealed class ProcedurePlanLocatorLiveTests
         await rig.RawAsync(Base.AddHours(1), "0x0C02", digest: null, ct);
         await rig.DimAsync("w1", ct);
 
-        var worker = new DarlingWorker(
-            NullLogger<DarlingWorker>.Instance,
-            NullLoggerFactory.Instance,
-            new McpRuntimeState(),
-            new WebRuntimeState(),
-            new MonitoredServerRegistryState(),
-            new CollectorRuntimeState(),
-            new WebTlsCertificateState(),
-            new BaselineCache(),
-            new ReadLatencyAccumulator())
-        {
-            StoreForTests = rig.DataSource,
-        };
-
+        var worker = NewWorker(rig);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ProcedurePlanLocator.SliceHookForTests = async token =>
@@ -398,6 +386,182 @@ public sealed class ProcedurePlanLocatorLiveTests
         Assert.Equal(1, await ProcedurePlanLocator.AdvanceMarkAsync(rig.Connection, later, ct));
         Assert.Equal(Base.AddDays(5) - ProcedurePlanLocator.CatchUpOverlap, await rig.ScalarAsync<DateTime>(MarkSql, ct));
     }
+
+    /* #10442: a catch-up its slice limit cuts (the same exit as its 300 s budget) is launched again by the next hourly pass, resumes at the
+       cursor and finishes; once caught up, the hourly pass launches nothing. */
+    [Fact]
+    public async Task ACatchUpCutByItsLimit_IsRelaunchedByTheNextHourlyPass_AndFinishes()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("u0", ct);
+        await rig.DimAsync("u2", ct);
+        await rig.RawAsync(Base, "0x0E01", digest: "u0", ct);
+        await rig.RawAsync(Base.AddDays(2), "0x0E02", digest: "u2", ct);
+        var worker = NewWorker(rig);
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        try
+        {
+            ProcedurePlanLocator.SliceLimitForTests = 1;
+            Assert.True(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+            var cut = worker.ProcedurePlanLocatorCatchUpForTests!;
+            await cut.WaitAsync(ct);
+            ProcedurePlanLocator.SliceLimitForTests = null;
+            Assert.False(ProcedurePlanLocator.CaughtUpThisProcess);
+            Assert.True(await rig.ScalarAsync<bool>(CutStateSql, ct));
+            await rig.AssertDevEqualAsync("0x0E01", expectPlan: true, ct);
+            await rig.AssertDevEqualAsync("0x0E02", expectPlan: true, ct);
+
+            await HourlyPassAsync(worker, ct);
+            var relaunched = worker.ProcedurePlanLocatorCatchUpForTests!;
+            Assert.NotSame(cut, relaunched);
+            await relaunched.WaitAsync(ct);
+        }
+        finally
+        {
+            ProcedurePlanLocator.SliceLimitForTests = null;
+            await DrainAsync(worker.ProcedurePlanLocatorCatchUpForTests);
+        }
+
+        Assert.True(ProcedurePlanLocator.CaughtUpThisProcess);
+        Assert.True(await rig.ScalarAsync<bool>(DoneStateSql, ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x0E01", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x0E02", expectPlan: true, ct);
+
+        var finished = worker.ProcedurePlanLocatorCatchUpForTests;
+        await HourlyPassAsync(worker, ct);
+        Assert.Same(finished, worker.ProcedurePlanLocatorCatchUpForTests);
+    }
+
+    /* #10442: an hourly pass while the catch-up is held in its first slice starts no second run; once that run ends cut, the next hourly pass
+       relaunches it. */
+    [Fact]
+    public async Task TheHourlyPass_StartsNoSecondCatchUpWhileOneIsHeld_AndRelaunchesItOnceItEndsCut()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("v0", ct);
+        await rig.DimAsync("v2", ct);
+        await rig.RawAsync(Base, "0x0F01", digest: "v0", ct);
+        await rig.RawAsync(Base.AddDays(2), "0x0F02", digest: "v2", ct);
+        var worker = NewWorker(rig);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entries = 0;
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        ProcedurePlanLocator.SliceHookForTests = async token =>
+        {
+            Interlocked.Increment(ref entries);
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+        };
+        try
+        {
+            ProcedurePlanLocator.SliceLimitForTests = 1;
+            Assert.True(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+            var held = worker.ProcedurePlanLocatorCatchUpForTests!;
+            await entered.Task.WaitAsync(ct);
+
+            await HourlyPassAsync(worker, ct);
+            Assert.Same(held, worker.ProcedurePlanLocatorCatchUpForTests);
+            Assert.False(worker.TryRelaunchProcedurePlanLocatorCatchUp(ct));
+            Assert.False(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+            Assert.False(held.IsCompleted);
+
+            release.SetResult();
+            await held.WaitAsync(ct);
+            ProcedurePlanLocator.SliceLimitForTests = null;
+            Assert.False(ProcedurePlanLocator.CaughtUpThisProcess);
+            Assert.Equal(1, Volatile.Read(ref entries));
+
+            await HourlyPassAsync(worker, ct);
+            var relaunched = worker.ProcedurePlanLocatorCatchUpForTests!;
+            Assert.NotSame(held, relaunched);
+            await relaunched.WaitAsync(ct);
+        }
+        finally
+        {
+            ProcedurePlanLocator.SliceHookForTests = null;
+            ProcedurePlanLocator.SliceLimitForTests = null;
+            release.TrySetResult();
+            await DrainAsync(worker.ProcedurePlanLocatorCatchUpForTests);
+        }
+
+        Assert.Equal(2, Volatile.Read(ref entries));
+        Assert.True(ProcedurePlanLocator.CaughtUpThisProcess);
+        Assert.True(await rig.ScalarAsync<bool>(DoneStateSql, ct));
+        await rig.AssertDevEqualAsync("0x0F01", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x0F02", expectPlan: true, ct);
+    }
+
+    /* #10442: a catch-up that fails returns -1 and leaves the walk on; the next hourly pass launches it again and it finishes. */
+    [Fact]
+    public async Task AFailedCatchUp_IsRelaunchedByTheNextHourlyPass()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("x1", ct);
+        await rig.RawAsync(Base, "0x1001", digest: "x1", ct);
+        var worker = NewWorker(rig);
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        try
+        {
+            ProcedurePlanLocator.SliceHookForTests = _ => throw new InvalidOperationException("the held hook fails the slice");
+            Assert.Equal(-1, await ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync(Task.CompletedTask, rig.NewConnectionAsync, null, Clock, ct));
+            Assert.True(worker.TryStartProcedurePlanLocatorCatchUp(ct));
+            var failed = worker.ProcedurePlanLocatorCatchUpForTests!;
+            await failed.WaitAsync(ct);
+            ProcedurePlanLocator.SliceHookForTests = null;
+            Assert.False(ProcedurePlanLocator.CaughtUpThisProcess);
+            Assert.True(await rig.ScalarAsync<bool>("SELECT high_water IS NULL FROM collect.procedure_plan_locator_state WHERE id = 1", ct));
+            await rig.AssertDevEqualAsync("0x1001", expectPlan: true, ct);
+
+            await HourlyPassAsync(worker, ct);
+            var relaunched = worker.ProcedurePlanLocatorCatchUpForTests!;
+            Assert.NotSame(failed, relaunched);
+            await relaunched.WaitAsync(ct);
+        }
+        finally
+        {
+            ProcedurePlanLocator.SliceHookForTests = null;
+            await DrainAsync(worker.ProcedurePlanLocatorCatchUpForTests);
+        }
+
+        Assert.True(ProcedurePlanLocator.CaughtUpThisProcess);
+        Assert.True(await rig.ScalarAsync<bool>(DoneStateSql, ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1001", expectPlan: true, ct);
+    }
+
+    private const string CutStateSql = "SELECT high_water IS NULL AND backfill_cursor IS NOT NULL FROM collect.procedure_plan_locator_state WHERE id = 1";
+
+    private const string DoneStateSql = "SELECT high_water IS NOT NULL AND backfill_cursor IS NULL FROM collect.procedure_plan_locator_state WHERE id = 1";
+
+    /// <summary>A worker with no collectors, on the rig's store, so a test can drive its catch-up launcher and its hourly pass.</summary>
+    private static DarlingWorker NewWorker(Rig rig) => new(
+        NullLogger<DarlingWorker>.Instance,
+        NullLoggerFactory.Instance,
+        new McpRuntimeState(),
+        new WebRuntimeState(),
+        new MonitoredServerRegistryState(),
+        new CollectorRuntimeState(),
+        new WebTlsCertificateState(),
+        new BaselineCache(),
+        new ReadLatencyAccumulator())
+    {
+        StoreForTests = rig.DataSource,
+    };
+
+    /// <summary>
+    /// The worker's hourly store-object pass, as the first one after a start whose own pass ran every step, on a store without TimescaleDB, so
+    /// it runs no step and opens no connection for them: what is left is the pass's own tail, the catch-up relaunch among it.
+    /// </summary>
+    private static Task HourlyPassAsync(DarlingWorker worker, CancellationToken ct) =>
+        worker.RunFirstHourlyConvergenceForTestsAsync(DarlingWorker.StoreObjectConvergence.Select(s => s.Name), timescaleAvailable: false, ct);
 
     /// <summary>Waits out a catch-up a failed assertion left running, so the scratch database drops with no session on it.</summary>
     private static async Task DrainAsync(Task? run)

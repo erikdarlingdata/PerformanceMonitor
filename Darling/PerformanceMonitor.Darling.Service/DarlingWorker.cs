@@ -1358,10 +1358,14 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #9960: the in-flight recent module-map refresh tick and its next due time, same contract as the compose rollup's two above. */
     private Task? _moduleMapRecentTick;
 
-    /* #10442: the procedure plan locator's catch-up, once per start, and the signal it waits on. The sweep loop's first pass, which runs after
-       the collectors start, raises the signal and launches the run. Only the launch loop writes the task. */
+    /* #10442: the procedure plan locator's catch-up and the signal it waits on. The sweep loop's first pass, which runs after the collectors
+       start, raises the signal and launches the first run; the hourly pass launches it again while this process is not caught up and no run
+       is in flight. The task and the drained flag change only under the gate, so a launch either lands before the shutdown drain takes the
+       task or is refused. */
     private readonly TaskCompletionSource _collectorsStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _procedurePlanLocatorGate = new();
     private Task? _procedurePlanLocatorCatchUp;
+    private bool _procedurePlanLocatorDrained;
 
     /* #9993: the gate and the behind state of the query_stats hourly builders (the host rollup and the heatmap cells), and their catch-up run
        in flight. Only the launch loop writes the task. */

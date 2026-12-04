@@ -245,6 +245,9 @@ ORDER BY range_start
     /// </summary>
     internal static Func<CancellationToken, Task>? SliceHookForTests { get; set; }
 
+    /// <summary>Test seam: the slice limit <see cref="CatchUpAfterCollectorsStartAsync"/> passes, so a test can cut the service's catch-up.</summary>
+    internal static int? SliceLimitForTests { get; set; }
+
     /// <summary>Whether a catch-up has walked every slice in this process. Until one has, the hourly pass leaves the mark where it is.</summary>
     public static bool CaughtUpThisProcess => Interlocked.Read(ref _caughtUpThisProcess) == 1;
 
@@ -252,9 +255,9 @@ ORDER BY range_start
     /// The service's post-start catch-up: waits for <paramref name="collectorsStarted"/>, then runs <see cref="CatchUpAsync"/> on a connection of
     /// its own. The service launches it as a tracked background task once its collectors have started, the way the module map's refresh runs
     /// (#5578), so no collector waits on a walk of procedure_stats. A failure is logged and returns -1: the plan read keeps walking procedure_stats
-    /// while the mark is NULL, a locator row it cannot resolve takes the walk too, and the next start runs the catch-up again. Cancellation (the
-    /// service stopping) escapes to the caller, and a slice cut by it commits nothing, so the next start resumes at the last committed slice.
-    /// Returns the locator rows written.
+    /// while the mark is NULL, and a locator row it cannot resolve takes the walk too. A run its budget cuts, or one that failed, is launched
+    /// again by the next hourly pass and resumes at the last committed slice. Cancellation (the service stopping) escapes to the caller, and a
+    /// slice cut by it commits nothing. Returns the locator rows written.
     /// </summary>
     public static async Task<int> CatchUpAfterCollectorsStartAsync(
         Task collectorsStarted,
@@ -269,13 +272,13 @@ ORDER BY range_start
         try
         {
             await using var connection = await openConnection(cancellationToken);
-            return await CatchUpAsync(connection, logger, clock, cancellationToken);
+            return await CatchUpAsync(connection, logger, clock, cancellationToken, sliceLimit: SliceLimitForTests);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             logger?.LogWarning(
                 ex,
-                "Procedure plan locator catch-up (#10442) failed. The next start runs it again, and until the first full catch-up finishes the " +
+                "Procedure plan locator catch-up (#10442) failed. The next hourly pass runs it again, and until the first full catch-up finishes the " +
                 "plan read by sql_handle walks procedure_stats.");
             return -1;
         }
@@ -343,7 +346,7 @@ ORDER BY range_start
     /// the mark less <see cref="CatchUpOverlap"/>; without one it walks from <c>backfill_cursor</c>, or from the oldest row when that is NULL too,
     /// and sets the mark when the walk ends. One slice per
     /// TimescaleDB chunk (one day per slice on a plain table), each its own statement and commit, and the mark or cursor moves as each slice
-    /// commits, so a walk cut by <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes at the next start. The mark never
+    /// commits, so a walk cut by <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes at the next run. The mark never
     /// moves past the walk's own start time, so a row an older build writes later is still ahead of it. A walk that reaches its last slice sets
     /// <see cref="CaughtUpThisProcess"/>. Returns the locator rows written.
     /// </summary>
@@ -385,7 +388,7 @@ ORDER BY range_start
             if (left < 1 || (sliceLimit is int limit && done >= limit))
             {
                 logger?.LogWarning(
-                    "Procedure plan locator catch-up (#10442) stopped after {Done} of {Total} slices ({Reason}); the next start resumes it{Fallback}.",
+                    "Procedure plan locator catch-up (#10442) stopped after {Done} of {Total} slices ({Reason}); the next hourly pass resumes it{Fallback}.",
                     done, slices.Count, left < 1 ? $"budget of {budgetSeconds} s spent" : "slice limit", full ? ", and the plan read walks procedure_stats until then" : "");
                 return written;
             }

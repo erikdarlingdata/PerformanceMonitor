@@ -1353,6 +1353,11 @@ AND   j.hypertable_name = '{relation}'", connection))
                 StartPerfmonRegroupDrain(cancellationToken);
             }
 
+            /* #10442: the procedure plan locator's catch-up again, when this process's run was cut by its budget or failed and none is in
+               flight, so a first full walk longer than one budget finishes an hour at a time. Every store shape; this pass only launches the
+               tracked run and never waits on it. */
+            TryRelaunchProcedurePlanLocatorCatchUp(cancellationToken);
+
             if (selected.Count > 0)
             {
                 LogStoreObjectConvergence(tally, passClock.ElapsedMilliseconds, startup: false);
