@@ -27,8 +27,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// at that <c>collection_time</c> (rows written before #1767), and the read fetches that one row by <c>(server_id, collection_time)</c>.</para>
 ///
 /// <para><b>Writes.</b> <see cref="TryWriteBatchAsync"/> runs one upsert per procedure_stats batch on the COPY's transaction, behind a savepoint:
-/// a failure is logged and never fails the batch, and the catch-up the next hourly pass launches (<see cref="CatchUpAsync"/>) heals it. Until
-/// it has, the plan read walks procedure_stats. A handle is written only when its
+/// a failure is logged and never fails the batch. It counts as lost once the batch commits (<see cref="CountLostWrite"/>), and the catch-up
+/// the next hourly pass launches (<see cref="CatchUpAsync"/>) heals it. Until it has, the plan read walks procedure_stats. A handle is written only when its
 /// digest changed or its stored time is over <see cref="Heartbeat"/> older than the batch, so a steady batch writes almost nothing. Newest wins
 /// in every write order: the conflict arm updates only when the incoming <c>collection_time</c> is later than the stored one.</para>
 ///
@@ -245,6 +245,19 @@ ORDER BY range_start
     /// <summary>How many batch writes failed in this process. One a catch-up has not yet healed is outstanding (<see cref="LostWriteOutstanding"/>).</summary>
     public static long LostWrites => Interlocked.Read(ref _lostWrites);
 
+    /// <summary>
+    /// Counts one lost locator write in <see cref="LostWrites"/>. The batch writer calls it after the batch whose <see cref="TryWriteBatchAsync"/>
+    /// returned -1 commits, so a catch-up that starts before the commit, and cannot see the batch's rows, does not heal it. A batch whose commit
+    /// fails counts nothing, because none of its rows exist.
+    /// </summary>
+    public static void CountLostWrite() => Interlocked.Increment(ref _lostWrites);
+
+    /// <summary>
+    /// Test seam: awaited inside <see cref="TryWriteBatchAsync"/> after a failed locator write has rolled back to its savepoint and before
+    /// the caller commits, so a test can hold an open batch with a lost write. Reset it in a finally.
+    /// </summary>
+    internal static Func<CancellationToken, Task>? LostWriteHookForTests { get; set; }
+
     /// <summary>Test seam: clears <see cref="LostWrites"/> and the count a catch-up has healed.</summary>
     internal static void ResetLostWritesForTests()
     {
@@ -319,8 +332,8 @@ ORDER BY range_start
 
     /// <summary>
     /// The batch's locator write (<see cref="UpsertSql"/>) on the COPY's transaction, after the COPY and before the commit, behind
-    /// <see cref="SavepointName"/>. A fault rolls back to the savepoint, is logged and counted in <see cref="LostWrites"/>, and returns -1; the
-    /// batch commits either way. Only the caller's cancellation escapes. A <paramref name="rowsWritten"/> of 0 or less costs no round trip.
+    /// <see cref="SavepointName"/>. A fault rolls back to the savepoint, is logged, and returns -1; the batch commits either way, and the caller
+    /// counts the lost write with <see cref="CountLostWrite"/> once that commit succeeds. Only the caller's cancellation escapes. A <paramref name="rowsWritten"/> of 0 or less costs no round trip.
     /// Returns the locator rows written.
     /// </summary>
     public static async Task<int> TryWriteBatchAsync(
@@ -359,8 +372,6 @@ ORDER BY range_start
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            Interlocked.Increment(ref _lostWrites);
-
             /* Logged before the rollback, which is itself a round trip and throws on a broken connection. */
             logger?.LogWarning(
                 ex,
@@ -370,6 +381,11 @@ ORDER BY range_start
 
             await transaction.RollbackAsync(SavepointName, cancellationToken);
             await transaction.ReleaseAsync(SavepointName, cancellationToken);
+            if (LostWriteHookForTests is { } hook)
+            {
+                await hook(cancellationToken);
+            }
+
             return -1;
         }
     }

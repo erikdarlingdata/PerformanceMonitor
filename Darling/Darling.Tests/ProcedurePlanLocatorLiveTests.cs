@@ -620,6 +620,61 @@ public sealed class ProcedurePlanLocatorLiveTests
         await rig.AssertDevEqualAsync("0x1201", expectPlan: true, ct);
     }
 
+    /* #10442: a catch-up that runs to completion while a batch with a lost locator write is still open cannot see that batch's rows. The lost
+       write counts only once the batch commits, so that catch-up heals nothing: the read stays on dev's walk, and the next catch-up heals it. */
+    [Fact]
+    public async Task ACatchUpThatEndsBeforeALostWritesBatchCommits_LeavesItOutstanding_AndTheNextCatchUpHealsIt()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("c1", ct);
+        await rig.DimAsync("c2", ct);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base), ct);
+        Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(10), "0x1301", "c1", ct));
+
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            ProcedurePlanLocator.UpsertSqlOverride = "SELECT 1 / 0 WHERE $1::integer IS NOT NULL AND $2::timestamp IS NOT NULL";
+            ProcedurePlanLocator.LostWriteHookForTests = async token =>
+            {
+                failed.TrySetResult();
+                await release.Task.WaitAsync(token);
+            };
+            var batch = rig.BatchAsync(Base.AddMinutes(20), "0x1301", "c2", ct);
+            await failed.Task.WaitAsync(ct);
+
+            await using (var other = await rig.NewConnectionAsync(ct))
+            {
+                await ProcedurePlanLocator.CatchUpAsync(other, null, new FixedClock(Base.AddMinutes(30)), ct);
+            }
+
+            release.TrySetResult();
+            Assert.Equal(-1, await batch);
+        }
+        finally
+        {
+            release.TrySetResult();
+            ProcedurePlanLocator.LostWriteHookForTests = null;
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+        }
+
+        Assert.True(ProcedurePlanLocator.NeedsCatchUp);
+        Assert.Equal((Base.AddMinutes(10), "c1"), await rig.RowAsync("0x1301", ct));
+        Assert.False(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1301", expectPlan: true, ct);
+
+        Assert.Equal(1, await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base.AddHours(2)), ct));
+        Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+        Assert.Equal((Base.AddMinutes(20), "c2"), await rig.RowAsync("0x1301", ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1301", expectPlan: true, ct);
+    }
+
     /* #10442 review S3: a locator row whose digest has no dimension content is found but cannot be resolved; the read takes dev's walk, which
        answers with the older row's plan. */
     [Fact]
@@ -854,13 +909,21 @@ public sealed class ProcedurePlanLocatorLiveTests
         public Task RawAsync(DateTime time, string handle, string? digest, CancellationToken ct, string? inlineXml = null) =>
             InsertRawAsync(Connection, null, time, handle, digest, inlineXml, ct);
 
-        /// <summary>One batch of one row, then the product's locator write on the same transaction, then the commit.</summary>
+        /// <summary>
+        /// One batch of one row, then the product's locator write on the same transaction, then the commit, and a lost write counted after it,
+        /// as the runner's batch write does.
+        /// </summary>
         public async Task<int> BatchAsync(DateTime time, string handle, string digest, CancellationToken ct)
         {
             await using var transaction = await Connection.BeginTransactionAsync(ct);
             await InsertRawAsync(Connection, transaction, time, handle, digest, null, ct);
             var written = await ProcedurePlanLocator.TryWriteBatchAsync(Connection, transaction, ServerId, time, 1, 30, null, "srv", ct);
             await transaction.CommitAsync(ct);
+            if (written < 0)
+            {
+                ProcedurePlanLocator.CountLostWrite();
+            }
+
             return written;
         }
 

@@ -935,11 +935,12 @@ public sealed partial class DarlingCollectorRunner
 
                 /* #10442: the batch's handles into the procedure plan locator, on THIS transaction behind its own savepoint, after the totals.
                    A fault rolls back to the savepoint and is logged, and the batch commits either way: the plan read walks procedure_stats
-                   until the catch-up the next hourly pass launches (ProcedurePlanLocator.CatchUpAsync) heals the lost write. A batch of 0 rows
-                   writes nothing. */
+                   until the catch-up the next hourly pass launches (ProcedurePlanLocator.CatchUpAsync) heals the lost write. The lost write is
+                   counted after the commit below. A batch of 0 rows writes nothing. */
+                var locatorWritten = 0;
                 if (totalsBatch)
                 {
-                    await ProcedurePlanLocator.TryWriteBatchAsync(
+                    locatorWritten = await ProcedurePlanLocator.TryWriteBatchAsync(
                         pgConnection, transaction, server.ServerId, storedCollectionTime,
                         rowsWritten, ServiceCommandDeadlines.CollectionSweepSeconds,
                         _logger, server.StorageName, cancellationToken);
@@ -1000,6 +1001,13 @@ public sealed partial class DarlingCollectorRunner
 
                 commitSent = true;
                 await transaction.CommitAsync(cancellationToken);
+
+                /* #10442: a lost locator write counts once its batch has committed, so a catch-up that started before the commit, whose walk
+                   could not see the batch's rows, does not heal it. A batch whose commit fails counts nothing, because none of its rows exist. */
+                if (locatorWritten < 0)
+                {
+                    ProcedurePlanLocator.CountLostWrite();
+                }
             }
 
             /* Last statement: reaching it means the commit was acknowledged. Any exit before it leaves the write's
