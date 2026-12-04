@@ -915,14 +915,17 @@ finally:
 # The stale-socket retry connects inside the same per-call deadline (#10453): the connect gets the time left, not the whole limit.
 RETRY_DEADLINE = 1.0
 DROP_AFTER = 0.5  # how long the server holds the request before it closes the connection with no reply
-MARGIN = 0.25
-hold_connect = threading.Event()  # set once the first connections are made: the next connect is held until its own timeout
+SLACK = 0.05  # the script's floor on a connect timeout (max(remaining, 0.05)), and so the most the timeout may exceed the time left
+hold_connect = threading.Event()  # set once the first connections are made: the next connect records its timeout and fails at once
+connect_timeouts = []  # the timeout each held connect was given
 
 
 class HeldConnect(http.client.HTTPConnection):
     def connect(self):
         if hold_connect.is_set():
-            threading.Event().wait(self.timeout)  # a route that never completes the connect: the socket timeout is what ends it
+            # a route that never completes the connect: record the timeout the retry gave it and fail now, so the check reads the
+            # value and not the wall clock
+            connect_timeouts.append(self.timeout)
             raise socket.timeout("connect timed out")
         super().connect()
 
@@ -949,7 +952,11 @@ try:
         timed_out = True
     waited = time.monotonic() - began
     check("retry deadline: the retry connect timed out", timed_out, True)
-    check("retry deadline: the call ended at its deadline, not at a second full limit", waited < RETRY_DEADLINE + MARGIN, True)
+    check("retry deadline: the retry made one connect", len(connect_timeouts), 1)
+    given = connect_timeouts[0] if connect_timeouts else None
+    # the request was held DROP_AFTER before the drop, so the retry's connect may have at most what is left of the deadline
+    check("retry deadline: the retry connect got the time left, not the whole limit",
+          given is not None and given <= RETRY_DEADLINE - DROP_AFTER + SLACK and given < RETRY_DEADLINE, True)
     check("retry deadline: the dropped request was held first", waited >= DROP_AFTER, True)
 finally:
     module.http = real_module_http
