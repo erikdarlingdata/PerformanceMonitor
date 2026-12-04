@@ -304,7 +304,8 @@ with tempfile.TemporaryDirectory() as out:
     # a wall-clock deadline: an event stream that never goes idle still times out, long before the stream ends (3 s)
     dripped = [c for c in calls if c["tool"] == "get_drip"]
     check("event stream with keepalives times out", [c["outcome"] for c in dripped], ["timeout"])
-    check("event stream timeout comes at the deadline", all(c["first_ms"] < 2000 for c in dripped), True)
+    if not all(c["first_ms"] < 2000 for c in dripped):
+        failures.append("event stream timeout comes at the deadline: took %s ms, the stream lasts 3000" % [c["first_ms"] for c in dripped])
 
     # a malformed reply is recorded and the run goes on to write its files
     garbage = [c for c in calls if c["tool"] == "get_garbage"]
