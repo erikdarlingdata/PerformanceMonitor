@@ -4217,6 +4217,10 @@ END $$;";
            is NULL, and the start path's catch-up fills the locator and sets the mark (ProcedurePlanLocator). An older build neither reads nor writes
            them: see the rollback list. */
         new Migration(ProcedurePlanLocator.RungVersion, "procedure-plan-locator", ProcedurePlanLocator.CreateSql),
+        /* V336 (#10413): collect.plan_correction gains carried_from, the collection_time of the full ship a heartbeat row continues. Nullable timestamp with
+           no default (metadata-only, also on a compressed hypertable). Rows before this rung read NULL, and an older build ignores the column: see the
+           rollback list. */
+        new Migration(PlanCorrectionCarriedFrom.Version, "plan-correction-carried-from", PlanCorrectionCarriedFrom.AddColumnSql),
     };
 
     /// <summary>

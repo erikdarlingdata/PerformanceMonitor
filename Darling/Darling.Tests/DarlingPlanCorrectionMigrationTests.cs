@@ -62,6 +62,13 @@ public sealed class DarlingPlanCorrectionMigrationTests
         var generated = PgSchemaGenerator.CreateTable(PlanCorrectionCollector.Instance)
             .Replace("EXISTS plan_correction", "EXISTS collect.plan_correction", StringComparison.Ordinal);
 
+        /* V336 (#10413) adds carried_from to a table V46 already built, so the literal is the table as it stood before that rung: the generated
+           table minus its last column. DarlingPlanCorrectionLiveMigrationTests builds the table through the whole ladder and checks the column
+           lands last, so the two paths still agree. */
+        var carriedFrom = ",\n    carried_from timestamp\n);";
+        Assert.EndsWith(carriedFrom, generated, StringComparison.Ordinal);
+        generated = string.Concat(generated.AsSpan(0, generated.Length - carriedFrom.Length), "\n);");
+
         Assert.Contains(generated, Normalize(V46Sql), StringComparison.Ordinal);
 
         var index = PgSchemaGenerator.CreateIndex(PlanCorrectionCollector.Instance)!

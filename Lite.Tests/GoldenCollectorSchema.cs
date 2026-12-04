@@ -988,7 +988,8 @@ internal static class GoldenCollectorSchema
     revert_action_initiated_time TIMESTAMP,
     revert_action_start_time TIMESTAMP,
     revert_action_duration_seconds DOUBLE,
-    implementation_script VARCHAR
+    implementation_script VARCHAR,
+    carried_from TIMESTAMP
 )",
         ["pvs_stats"] = @"CREATE TABLE IF NOT EXISTS pvs_stats (
     collection_id BIGINT PRIMARY KEY,

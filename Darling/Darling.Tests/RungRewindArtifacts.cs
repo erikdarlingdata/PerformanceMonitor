@@ -1097,6 +1097,8 @@ END $$;"),
         new(334, "hasOverviewBaselineEntries", "DROP TABLE IF EXISTS collect.overview_baseline_entries;"),
         // V335 (#10442): the procedure plan locator and its state table. The state table is the probe's newest sentinel. The rewind drops both, so a re-run of V335 creates them again, empty, with a NULL mark.
         new(335, "hasProcedurePlanLocator", "DROP TABLE IF EXISTS collect.procedure_plan_locator_state; DROP TABLE IF EXISTS collect.procedure_plan_locator;"),
+        // V336 (#10413): the carried_from column on collect.plan_correction. It is the probe's newest sentinel. The rewind drops it, so a re-run of V336 adds it back, NULL.
+        new(336, "hasPlanCorrectionCarriedFrom", "ALTER TABLE IF EXISTS collect.plan_correction DROP COLUMN IF EXISTS carried_from;"),
     ];
 
     /// <summary>

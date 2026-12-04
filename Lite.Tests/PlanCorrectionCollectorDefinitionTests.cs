@@ -404,7 +404,8 @@ public sealed class PlanCorrectionCollectorDefinitionTests
 
         Assert.Equal("database_name", names[0]);
         Assert.Equal("query_text", names[15]);
-        Assert.Equal("implementation_script", names[^1]);
+        Assert.Equal("implementation_script", names[^2]);
+        Assert.Equal("carried_from", names[^1]);
 
         var writer = new RecordingCollectorRowWriter();
         PlanCorrectionCollector.Instance.WritePayload(
