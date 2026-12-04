@@ -158,8 +158,13 @@ public sealed class PgStatementsDeallocLiveTests
 
             /* The finding's read. Its snapshot anchor is the newest snapshot at or before the window end, so the two
                rows sit in ONE snapshot here: the same instant, the override listed second. */
+            /* #10391: the base row moves from now-30 to now-5 by delete and insert, not UPDATE. pg_server_config is a hypertable with daily chunks, and an
+               UPDATE that moves a row into another chunk is refused (23514), which it was when this ran between 00:05 and 00:30 UTC. */
             await DarlingMcpTestData.ExecAsync(connection, ct,
-                "UPDATE collect.pg_server_config SET collection_time = $1 WHERE server_id = $2", DarlingMcpTestData.Naive(now.AddMinutes(-5)), serverId);
+                "DELETE FROM collect.pg_server_config WHERE server_id = $1 AND role_name IS NULL", serverId);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES ($1, $2, $3, $4, 'pg_stat_statements.max', '5000')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-5)), serverId, ServerName);
             await using var cmd = new NpgsqlCommand(PerformanceMonitor.Darling.Analysis.PgTargetFactCollector.StatementsMaxEntriesSql, connection);
             cmd.Parameters.AddWithValue(serverId);
             cmd.Parameters.AddWithValue(DarlingMcpTestData.Naive(now));
