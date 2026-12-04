@@ -39,7 +39,8 @@ public sealed class DailySummaryAzureMasterScopeLiveTests
     private static readonly int PlainId = MasterId + 2;
     private static readonly int[] AllIds = { MasterId, LoneId, PlainId };
     private static readonly string[] Separate = { "GP" };
-    private static readonly DateTime Day1 = DateTime.UtcNow.Date.AddDays(-3);
+    /* #10403: the seed clock, so a run across 00:00 UTC moves neither day. The range reads below take Day2 as their as_of. */
+    private static readonly DateTime Day1 = LiveClock.Now().Date.AddDays(-3);
     private static readonly DateTime Day2 = Day1.AddDays(1);
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -181,7 +182,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
         }
 
         var json = JsonDocument.Parse(await DarlingMcpHealthTools.GetDailySummaryRange(
-            s.Postgres, Base + "-plain", 5, null, s.Registry, NullLogger.Instance, ct));
+            s.Postgres, Base + "-plain", 5, Day2.ToString("yyyy-MM-dd"), s.Registry, NullLogger.Instance, ct));
         Assert.Equal(1, json.RootElement.GetProperty("days")[0].GetProperty("deadlock_count").GetInt32());
     });
 
@@ -189,7 +190,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
     public async Task BothMcpTools_AndTheSweepRead_AreScoped_AndAFailedLookupReadsUnscoped() => await WithStoreAsync(async (s, ct) =>
     {
         var name = Base + "-master";
-        var range = JsonDocument.Parse(await DarlingMcpHealthTools.GetDailySummaryRange(s.Postgres, name, 5, null, s.Registry, NullLogger.Instance, ct));
+        var range = JsonDocument.Parse(await DarlingMcpHealthTools.GetDailySummaryRange(s.Postgres, name, 5, Day2.ToString("yyyy-MM-dd"), s.Registry, NullLogger.Instance, ct));
         var day1 = range.RootElement.GetProperty("days").EnumerateArray().Single(d => d.GetProperty("summary_date").GetString() == Day1.ToString("yyyy-MM-dd"));
         Assert.Equal(2, day1.GetProperty("deadlock_count").GetInt32());
         Assert.Equal(1, day1.GetProperty("blocking_events").GetInt32());
