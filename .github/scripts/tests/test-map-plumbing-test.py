@@ -110,12 +110,12 @@ BOOTSTRAP = list(TM.BOOTSTRAP_CLASSES)
 LATE = "LiveLateTests"  # a sixth member of the collection that did not visit the helper
 
 
-def class_source(cls, collection=None, guard=False):
+def class_source(cls, collection=None, guard=False, body=""):
     attrs = ('[Collection("%s")]\n' % collection if collection else "") + ('[Trait("Stage", "Guard")]\n' if guard else "")
-    return "namespace Darling.Tests;\n%spublic class %s { }\n" % (attrs, cls)
+    return "namespace Darling.Tests;\n%spublic class %s { %s }\n" % (attrs, cls, body)
 
 
-def build(missing=None, guard=None):
+def build(missing=None, guard=None, bodies=None):
     """build_map()'s answer for the fixture, with bootstrap class `missing` left out of the shard (it never ran) or `guard`
     declared a Stage=Guard class."""
     root = tempfile.mkdtemp(prefix="test-map-plumbing-")
@@ -131,7 +131,8 @@ def build(missing=None, guard=None):
         put(SETUP, "namespace Proj { public static class Setup { } }\n")
         put(HELPER, "namespace Darling.Tests { public static class LiveHelper { } }\n")
         for cls in plain + [LATE] + BOOTSTRAP:
-            put(f"Darling/Darling.Tests/{cls}.cs", class_source(cls, "live-postgres" if cls in plain + [LATE] else None, cls == guard))
+            put(f"Darling/Darling.Tests/{cls}.cs", class_source(cls, "live-postgres" if cls in plain + [LATE] else None, cls == guard,
+                                                                (bodies or {}).get(cls, "")))
             put(reader(cls), "namespace Proj { public static class R%s { } }\n" % cls)
             visited = [SETUP, HELPER, reader(cls)] if cls in plain else [reader(cls)]  # LATE visited neither
             if cls != missing:
@@ -165,6 +166,44 @@ for gone in BOOTSTRAP:
         except SystemExit as exc:
             raised = str(exc)
         check(f"a build where {gone} {how} fails and names it", raised is not None and gone in raised, True)
+
+# Part 2 (#10401): naming a plumbing file only through a reference most of the collection makes is set-up, not a test of the file.
+# Every member calls Setup.Migrate (the `PgMigrations.MigrateAsync` of the real store), one also calls Setup.Climb (a ladder test),
+# one mentions the type with no member (a doc comment, a type annotation).
+MIGRATE, CLIMB = "Setup.Migrate", "Setup.Climb"
+live2 = [f"Live{c}Tests" for c in "ABCDE"] + ["LiveClimbTests", "LiveBareTests", "LiveOnlyMigrateTests"]
+cov2 = {c: {SETUP, reader(c)} for c in live2}
+cov2["LiveOnlyMigrateTests"] = {SETUP, HELPER}  # nothing else to be selected by
+files2 = {c: set(v) for c, v in cov2.items()}
+named2 = {c: {SETUP} for c in live2}
+refs2 = {c: {MIGRATE: {SETUP}} for c in live2}
+refs2["LiveClimbTests"][CLIMB] = {SETUP}
+refs2["LiveBareTests"]["Setup"] = {SETUP}
+colls2 = {c: {"live-postgres"} for c in live2}
+d5, _, _ = TM.plumbing_edges(cov2, files2, named2, colls2, set(), bootstrap=(), share=0.5, refs=refs2, ref_share=0.5)
+check("a class that names the setup only through the call every member makes loses the edge",
+      [d5.get(f"Live{c}Tests") for c in "ABCDE"], [{SETUP}] * 5)
+check("a class that also names it through a call few make keeps it", "LiveClimbTests" in d5, False)
+check("a class that names the type with no member keeps it, the safe side", "LiveBareTests" in d5, False)
+check("a class left with nothing else keeps it, or it would be a hole", "LiveOnlyMigrateTests" in d5, False)
+d6, _, _ = TM.plumbing_edges(cov2, files2, named2, colls2, set(), bootstrap=(), share=0.5)
+check("without references naming the setup keeps the edge, as in part 1", d6, {})
+d7, _, _ = TM.plumbing_edges(cov2, files2, named2, colls2, set(), bootstrap=(), share=0.5, refs=refs2, ref_share=1.0)
+check("a reference made by every member is not over a share of 1.0, so nothing is dropped", d7, {})
+
+# The builder reads the sources: the references come from what the test source names, and a doc comment that says a class is not
+# in the collection is no membership.
+named_in_source = {c: "void Run() { Setup.Migrate(); }" for c in plain + [LATE]}
+named_in_source[plain[-1]] = "void Run() { Setup.Migrate(); Setup.Climb(); }"
+built2 = build(bodies=named_in_source)
+check("the builder drops the setup file from a class that only calls the shared set-up", [SETUP in built2[c] for c in plain[:-1]], [False] * 4)
+check("the builder drops it from a member that never visited it and only names it through that call", SETUP in built2[LATE], False)
+check("the builder keeps it for a class that also calls a member few call", SETUP in built2[plain[-1]], True)
+check("the builder still gives every bootstrap class the setup file", [SETUP in built2[c] for c in BOOTSTRAP], [True] * len(BOOTSTRAP))
+doc = '/// <summary>own-store: deliberately NOT <c>[Collection("live-postgres")]</c></summary>\npublic sealed class OwnStoreLiveTests { }\n'
+check("a collection named in a doc comment is not a membership", TM.class_collections(doc), {"OwnStoreLiveTests": set()})
+check("a collection attribute is", TM.class_collections('[Collection("live-postgres")] // the store\npublic class RealTests { }\n'),
+      {"RealTests": {"live-postgres"}})
 
 if failures:
     print("\n".join(failures))

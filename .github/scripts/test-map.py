@@ -61,9 +61,11 @@ FILE_EXT = {"cs", "js", "css", "xaml", "sql", "ps1", "yml", "yaml", "json", "htm
 MAX_BASENAME_MATCHES = 25
 MAX_TOOL_FILES = 6
 MEMBER_REF = re.compile(r"\b([A-Z][A-Za-z0-9_]{2,})\.([A-Z][A-Za-z0-9_]{2,})\b")
+REFERENCE = re.compile(r"\b([A-Z][A-Za-z0-9_]{2,})\b(?=(?:\.([A-Z][A-Za-z0-9_]{2,})\b)?)")  # a name, and the member after it
 MAX_MEMBER_FILES = 5 # `Type.Member` of a partial type: the files that declare the member, when there are this few
 MAX_NAMED_PARTIALS = 12
 COLLECTION_ATTR = re.compile(r'\[\s*Collection\(\s*"([^"]+)"')
+LINE_COMMENT = re.compile(r"//[^\n]*")
 # A xunit collection shares one fixture (the live-store tests share the store's schema setup). The fixture's set-up
 # runs once and a coverage run credits it to the one test that happened to start it, so most members never "visit"
 # the files it ran. A file that more than this share of a collection's classes visited was therefore run by the
@@ -82,6 +84,15 @@ COLLECTION_MIN_MEMBERS = 5
 #     fixture's own files (PgMigrations.cs, the connection and TLS helpers) are over 0.5, and the rest of what setup
 #     reaches (TimescaleSupport.cs, its partials, the whole collector catalog) is over 0.2.
 PLUMBING_SHARE = 0.2
+#   PLUMBING_REF_SHARE: part 2. Naming a plumbing file's type kept the edge, and most live classes name one for set-up:
+#     875 of 1041 call `PgMigrations.MigrateAsync` (a no-op on the clone of the migrated template, #7097), 417 call
+#     `CollectionIdGenerator.Next`, 269 `ServerIdHelper.GetDeterministicHashCode`, and 1028 carry a `[Fact]` that is also
+#     the analysis model `Fact`, 796 have `VALUES` in a SQL string that is also a type of PgIoStatsCollector.cs. A reference
+#     (`Type` or `Type.Member`) that more than this share of the collection's classes make is therefore shared set-up or a name
+#     that collides with a type, and a class keeps a plumbing file only through a reference fewer classes make
+#     (`PgMigrations.Scripts`, 77 classes, is a ladder test). On the nightly 47150481127 shards these five are the only
+#     references over 0.2 that reach a plumbing file, the next is 0.19, so any share from 0.2 to 0.25 selects the same edges.
+PLUMBING_REF_SHARE = 0.2
 PLUMBING_COLLECTIONS = ("live-postgres",)
 # What proves a fresh store builds and migrates: the template build and the empty-store ladder, the climb from a released
 # build's store, the catalog-name check that failed 531 classes behind the fixture, the fixture's own test, and the live
@@ -401,22 +412,37 @@ def analyze_source(text: str, repo: Repo, own_file: str, own_types: set[str]) ->
             "tree": walks and (bare_glob or not patterns)}
 
 
+def type_name_files(name: str, repo: Repo, own_file: str, max_files: int) -> set[str]:
+    """The files one type name maps to, by the type-name rule."""
+    files = repo.types.get(name)
+    if files and len(files) <= max_files:
+        return set(files)
+    if files:
+        # A partial type declared in many files: the files named after it (`Foo.cs`, `Foo.Plans.cs`) are the ones
+        # a test that names the type most plausibly pins; the rest come only through coverage or `Type.Member`.
+        named = {f for f in files if f.rsplit("/", 1)[-1].startswith(name + ".") and f != own_file}
+        return named if len(named) <= MAX_NAMED_PARTIALS else {f for f in named if f.endswith("/" + name + ".cs")}
+    return set()
+
+
 def type_files(text: str, repo: Repo, own_file: str, own_types: set[str], max_files: int) -> set[str]:
     """The type-name rule: a type named in the test source maps to the file(s) declaring it."""
     found: set[str] = set()
     for name in set(IDENT.findall(text)):
-        if name in own_types:
-            continue
-        files = repo.types.get(name)
-        if files and len(files) <= max_files:
-            found |= files
-        elif files:
-            # A partial type declared in many files: the files named after it (`Foo.cs`, `Foo.Plans.cs`) are the ones
-            # a test that names the type most plausibly pins; the rest come only through coverage or `Type.Member`.
-            named = {f for f in files if f.rsplit("/", 1)[-1].startswith(name + ".") and f != own_file}
-            found |= named if len(named) <= MAX_NAMED_PARTIALS else {f for f in named if f.endswith("/" + name + ".cs")}
+        if name not in own_types:
+            found |= type_name_files(name, repo, own_file, max_files)
     found.discard(own_file)
     return found
+
+
+def member_name_files(typ: str, member: str, repo: Repo, own_file: str, max_files: int) -> set[str]:
+    """The files one `Type.Member` maps to, by the member rule (empty unless Type is a partial type declared in more than
+    `max_files` files)."""
+    files = repo.types.get(typ)
+    if not files or len(files) <= max_files:
+        return set()
+    hits = {f for f in files if f != own_file and member in repo.cs_words.get(f, ())}
+    return hits if 0 < len(hits) <= MAX_MEMBER_FILES else set()
 
 
 def member_files(text: str, repo: Repo, own_file: str, max_files: int) -> set[str]:
@@ -425,13 +451,31 @@ def member_files(text: str, repo: Repo, own_file: str, max_files: int) -> set[st
     (`ViewerDataService.CollectionHealthSql`) runs no code in it, so coverage never sees the file."""
     found: set[str] = set()
     for typ, member in set(MEMBER_REF.findall(text)):
-        files = repo.types.get(typ)
-        if not files or len(files) <= max_files:
-            continue
-        hits = {f for f in files if f != own_file and member in repo.cs_words.get(f, ())}
-        if 0 < len(hits) <= MAX_MEMBER_FILES:
-            found |= hits
+        found |= member_name_files(typ, member, repo, own_file, max_files)
     return found
+
+
+def reference_files(text: str, repo: Repo, own_file: str, own_types: set[str], max_files: int) -> dict[str, set[str]]:
+    """What each reference of a test source maps to: {`Type` or `Type.Member`: the files it names}. Its values together
+    are type_files() | member_files(), so the key says which reference named a file (#10401: a reference most of a
+    collection makes is set-up, see PLUMBING_REF_SHARE). A `Type` that is also followed by a member somewhere has a
+    key for each, `Type` standing for the uses with no member."""
+    pairs = set(MEMBER_REF.findall(text))
+    out: dict[str, set[str]] = {}
+    by_name: dict[str, set[str]] = {}
+    for m in REFERENCE.finditer(text):
+        name, member = m.groups()
+        found: set[str] = set()
+        if name not in own_types:
+            if name not in by_name:
+                by_name[name] = type_name_files(name, repo, own_file, max_files)
+            found |= by_name[name]
+        if member and (name, member) in pairs:
+            found |= member_name_files(name, member, repo, own_file, max_files)
+        found.discard(own_file)
+        if found:
+            out.setdefault(name + "." + member if member else name, set()).update(found)
+    return out
 
 
 def overflow_type_files(text: str, repo: Repo, own_file: str, own_types: set[str], max_files: int) -> set[str]:
@@ -498,7 +542,8 @@ def class_collections(text: str) -> dict[str, set[str]]:
     for m in CLASS_DECL.finditer(text):
         window = text[max(0, m.start() - 800):m.start()]
         window = window[max(window.rfind("}"), window.rfind(";")) + 1:]
-        out[m.group(1)] = set(COLLECTION_ATTR.findall(window))
+        # A doc comment that says the class is NOT `[Collection("live-postgres")]` (an own-store class) is no membership (#10401).
+        out[m.group(1)] = set(COLLECTION_ATTR.findall(LINE_COMMENT.sub("", window)))
     return out
 
 
@@ -533,6 +578,7 @@ def plumbing_edges(coverage: dict[str, set[str]], files: dict[str, set[str]], na
                    collections_by_class: dict[str, set[str]], has_pattern: set[str],
                    bootstrap: tuple[str, ...] = BOOTSTRAP_CLASSES, share: float = PLUMBING_SHARE,
                    plumbing_collections: tuple[str, ...] = PLUMBING_COLLECTIONS, min_members: int = COLLECTION_MIN_MEMBERS,
+                   refs: "dict[str, dict[str, set[str]]] | None" = None, ref_share: float = PLUMBING_REF_SHARE,
                    ) -> "tuple[dict[str, set[str]], dict[str, set[str]], set[str]]":
     """The store-setup edges to drop and to add (#10401). Returns ({class: files to drop}, {class: files to add}, plumbing).
 
@@ -543,7 +589,10 @@ def plumbing_edges(coverage: dict[str, set[str]], files: dict[str, set[str]], na
     A file is plumbing when more than `share` of the classes of one of `plumbing_collections` (of at least `min_members`
     classes) visited it. A member loses a plumbing file it visited unless its source names it. A class outside those
     collections is not touched. A bootstrap class gains every plumbing file, so a change to a setup file always runs the
-    classes that prove a fresh store builds and migrates."""
+    classes that prove a fresh store builds and migrates.
+    `refs` is each class's references ({`Type` or `Type.Member`: the files it names}, reference_files()). With it, a
+    member also loses a plumbing file that only the collection's shared references name: one that more than `ref_share` of
+    its classes make is set-up, not a test of the file (see PLUMBING_REF_SHARE). Without it, naming a file keeps it."""
     members: dict[str, list[str]] = {}
     for cls, names in collections_by_class.items():
         if cls in coverage:
@@ -551,6 +600,7 @@ def plumbing_edges(coverage: dict[str, set[str]], files: dict[str, set[str]], na
                 if name in plumbing_collections:
                     members.setdefault(name, []).append(cls)
     plumbing: dict[str, set[str]] = {}  # class -> plumbing files of the collections it belongs to
+    shared: dict[str, set[str]] = {}  # class -> the references more than `ref_share` of its collections' classes make
     every: set[str] = set()
     for classes in members.values():
         if len(classes) < min_members:
@@ -561,11 +611,27 @@ def plumbing_edges(coverage: dict[str, set[str]], files: dict[str, set[str]], na
                 seen[f] = seen.get(f, 0) + 1
         hot = {f for f, n in seen.items() if n / len(classes) > share and not TEST_DIR.search(f)}
         every |= hot
+        made: dict[str, int] = {}
+        for cls in classes:
+            for key in (refs or {}).get(cls, ()):
+                made[key] = made.get(key, 0) + 1
+        common = {key for key, n in made.items() if n / len(classes) > ref_share}
         for cls in classes:
             plumbing.setdefault(cls, set()).update(hot)
+            shared.setdefault(cls, set()).update(common)
     drop: dict[str, set[str]] = {}
     for cls, hot in plumbing.items():
         gone = {f for f in hot if f in coverage[cls] and f not in named.get(cls, ())}
+        if refs is not None:
+            # A file named only through shared references (`PgMigrations.MigrateAsync`, a `[Fact]`) is set-up. A file no
+            # reference reaches is left alone: that cannot be a name the references list.
+            reached: set[str] = set()
+            specific: set[str] = set()
+            for key, named_files in refs.get(cls, {}).items():
+                reached |= named_files & hot
+                if key not in shared[cls]:
+                    specific |= named_files & hot
+            gone |= (reached - specific) & files[cls]
         if gone and cls not in bootstrap:
             if cls in has_pattern or any(not TEST_DIR.search(f) for f in files[cls] - gone):
                 drop[cls] = gone
@@ -609,11 +675,14 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
             guard = bool(GUARD_MARKER.search(text))
             info = analyze_source(text, repo, rel, own_types)
             idents = type_files(text, repo, rel, own_types, max_ident_files) | member_files(text, repo, rel, max_ident_files)
+            refs_of = reference_files(text, repo, rel, own_types, max_ident_files) if suite in PLUMBING_SUITES else {}
             over = overflow_type_files(text, repo, rel, own_types, max_ident_files)
             colls = class_collections(text)
             for cls in decls:
                 s = sources.setdefault(cls, {"own": set(), "ident": set(), "patterns": {}, "tree": False, "guard": False,
-                                             "overflow": set(), "collections": set()})
+                                             "overflow": set(), "collections": set(), "refs": {}})
+                for key, named_files in refs_of.items():
+                    s["refs"].setdefault(key, set()).update(named_files)
                 s["collections"] |= colls.get(cls, set())
                 s["own"].add(rel)
                 s["ident"] |= idents
@@ -700,7 +769,8 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
                 used.update(extra)
             drop, add, plumbing = plumbing_edges({c: coverage[c] for c in in_play}, {c: set(entries[c]["files"]) for c in in_play},
                                                  {c: named[c] for c in in_play}, collections_by_class,
-                                                 {c for c in in_play if patterns_out.get(c)})
+                                                 {c for c in in_play if patterns_out.get(c)},
+                                                 refs={c: sources[c]["refs"] for c in in_play})
             # A bootstrap class the map lacks (renamed, made a Guard class, never ran) would leave the setup edges dropped
             # with nothing to run in their place, the #5459 hole. No map is the safe side: every pull request runs FULL.
             # A suite where the rule dropped no edge (no live-postgres collection, as in a small test checkout) has no hole.
