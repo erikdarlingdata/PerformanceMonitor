@@ -112,12 +112,9 @@ public sealed class StatementScrubBlockingTimingTests
     private const double QuadraticMinimumAchievedGrowth = 2;
 
     /// <summary>How many times an unloaded run's own rate the load test adds to each loaded run, per megabyte. The load is a
-    /// busy-wait on the clock, and a run's two halves of the pair carry the same one, so what moves a pair's ratio is a
-    /// disturbance of one run over that run's length, and the load is most of that length: a disturbance that lands in the
-    /// wait ends it early and costs the run nothing, so only the share of the run that is work feels it. At 3 (#10271) a
-    /// 4 MB loaded run lasted about 0.3 s, a base run about 0.08 s, and on a host shared with other gates a pair after the
-    /// step read over the 2.0 veto, which is the failure of #10412. At 10 the same disturbance is spread over a run three
-    /// times as long, and about a tenth of it is work.</summary>
+    /// busy-wait on the clock and both runs of a pair carry the same load, so what moves a pair's ratio is a disturbance of
+    /// one run over that run's length. The load is most of that length, so a larger multiple spreads a disturbance over a
+    /// longer run, and one that lands in the wait ends it early and costs the run nothing (#10412).</summary>
     private const double LoadOverUnloadedRate = 10;
 
     /// <summary>The most the load test counts an unloaded run's rate at when it sizes a pair's load, so an unloaded run that a
