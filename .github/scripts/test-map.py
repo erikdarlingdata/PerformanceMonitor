@@ -84,10 +84,11 @@ COLLECTION_MIN_MEMBERS = 5
 PLUMBING_SHARE = 0.2
 PLUMBING_COLLECTIONS = ("live-postgres",)
 # What proves a fresh store builds and migrates: the template build and the empty-store ladder, the climb from a released
-# build's store, the catalog-name check that failed 531 classes behind the fixture, and the live Timescale setup. A change
+# build's store, the catalog-name check that failed 531 classes behind the fixture, the fixture's own test, and the live
+# Timescale setup. A change
 # that breaks the store setup for every live class breaks these first, so the pull request fails on its own run (#5459:
 # a PgMigrations.cs change broke 389 classes, 8 of them without a map edge). Keep this list small and fixed.
-BOOTSTRAP_CLASSES = ("CollectorTableCatalogShadowTests", "MigrationUpgradeLadderLiveTests",
+BOOTSTRAP_CLASSES = ("CollectorTableCatalogShadowTests", "LivePostgresStoreFixtureTests", "MigrationUpgradeLadderLiveTests",
                      "ScratchPostgresTemplateLiveTests", "TimescaleSupportTests")
 PLUMBING_SUITES = ("darling",)
 # Classes that keep a wide Darling text pattern (#5876). Before the fix every class of a test file that spelled

@@ -98,7 +98,7 @@ check("a Setup.cs change selects the bootstrap class, the class naming it, the h
       {"BootstrapTests", "LiveNamesSetupTests", "LiveOnlySetupTests", "OwnStoreTests"})
 check("it no longer selects a plain live class", sorted(picked & set(plain)), [])
 
-check("the fixed bootstrap list names four classes", len(TM.BOOTSTRAP_CLASSES), 4)
+check("the fixed bootstrap list names five classes", len(TM.BOOTSTRAP_CLASSES), 5)
 
 if failures:
     print("\n".join(failures))
