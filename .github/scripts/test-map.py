@@ -70,16 +70,19 @@ COLLECTION_ATTR = re.compile(r'\[\s*Collection\(\s*"([^"]+)"')
 # fixture, and every member depends on it (#5459: a PgMigrations.cs change broke 389 classes, 8 of them unmapped).
 COLLECTION_SHARE = 0.5
 COLLECTION_MIN_MEMBERS = 5
-# The Darling store's setup (#10401). The spread above made a change to a store setup file select most of the suite:
-# a file the shared fixture ran, or that every live class reaches through its own clone of the migrated store, became an
-# edge for every class, though almost none of them test it. For the Darling suite the builder now treats such a file as
-# plumbing: a class keeps a plumbing file only when its test source names the file's types or members (the type-name and
-# `Type.Member` rules, which are what "this class's own tests call setup code" looks like in source). Every other class
-# loses the edge, and BOOTSTRAP_CLASSES take every plumbing file in their place.
-#   PLUMBING_SHARE: a file more than this share of a xunit collection's classes (or of the whole suite, see
-#     PLUMBING_SUITE_SHARE) reached by coverage is plumbing for that population.
+# The Darling store's setup (#10401). The spread above made a change to a store setup file select most of the suite: the
+# files the shared store fixture ran, and the ones every live class reaches through its own clone of the migrated store,
+# became an edge for every member, though almost none of them test them. For the `live-postgres` collection the builder
+# now treats such a file as plumbing: a class keeps a plumbing file only when its test source names the file's types or
+# members (the type-name and `Type.Member` rules, which is what "this class's own tests call setup code" looks like in
+# source). Every other member loses the edge, and BOOTSTRAP_CLASSES take every plumbing file in their place. A class
+# outside the collection (an own-store class, which migrates its own database) keeps what coverage saw: it calls the
+# setup for itself, and a replay that dropped those edges too missed a failing class (DarlingStoreMeasureReadinessLiveTests).
+#   PLUMBING_SHARE: a file more than this share of the collection's classes reached by coverage is plumbing. The
+#     fixture's own files (PgMigrations.cs, the connection and TLS helpers) are over 0.5, and the rest of what setup
+#     reaches (TimescaleSupport.cs, its partials, the whole collector catalog) is over 0.2.
 PLUMBING_SHARE = 0.2
-PLUMBING_SUITE_SHARE = 0.1
+PLUMBING_COLLECTIONS = ("live-postgres",)
 # What proves a fresh store builds and migrates: the template build and the empty-store ladder, the climb from a released
 # build's store, the catalog-name check that failed 531 classes behind the fixture, and the live Timescale setup. A change
 # that breaks the store setup for every live class breaks these first, so the pull request fails on its own run (#5459:
@@ -526,7 +529,7 @@ def shared_fixture_files(files_by_class: dict[str, set[str]], collections_by_cla
 def plumbing_edges(coverage: dict[str, set[str]], files: dict[str, set[str]], named: dict[str, set[str]],
                    collections_by_class: dict[str, set[str]], has_pattern: set[str],
                    bootstrap: tuple[str, ...] = BOOTSTRAP_CLASSES, share: float = PLUMBING_SHARE,
-                   suite_share: float = PLUMBING_SUITE_SHARE, min_members: int = COLLECTION_MIN_MEMBERS,
+                   plumbing_collections: tuple[str, ...] = PLUMBING_COLLECTIONS, min_members: int = COLLECTION_MIN_MEMBERS,
                    ) -> "tuple[dict[str, set[str]], dict[str, set[str]], set[str]]":
     """The store-setup edges to drop and to add (#10401). Returns ({class: files to drop}, {class: files to add}, plumbing).
 
@@ -534,25 +537,26 @@ def plumbing_edges(coverage: dict[str, set[str]], files: dict[str, set[str]], na
     source names), `named` the files its test source names (type and member rules), `collections_by_class` its xunit
     collections, and `has_pattern` the classes with a text pattern. A class left with no product file and no pattern
     would be a hole nothing selects, so it keeps what it has.
-    A file is plumbing for a population (a xunit collection of at least `min_members` classes, or the whole suite) when
-    more than `share` (`suite_share` for the suite) of that population's classes visited it. A class loses a plumbing
-    file it visited unless its source names it. A bootstrap class gains every plumbing file, so a change to a setup file
-    always runs the classes that prove a fresh store builds and migrates."""
-    populations: list[tuple[list[str], float]] = [(sorted(coverage), suite_share)]
+    A file is plumbing when more than `share` of the classes of one of `plumbing_collections` (of at least `min_members`
+    classes) visited it. A member loses a plumbing file it visited unless its source names it. A class outside those
+    collections is not touched. A bootstrap class gains every plumbing file, so a change to a setup file always runs the
+    classes that prove a fresh store builds and migrates."""
     members: dict[str, list[str]] = {}
     for cls, names in collections_by_class.items():
         if cls in coverage:
             for name in names:
-                members.setdefault(name, []).append(cls)
-    populations += [(sorted(classes), share) for classes in members.values() if len(classes) >= min_members]
-    plumbing: dict[str, set[str]] = {}  # class -> plumbing files of the populations it belongs to
+                if name in plumbing_collections:
+                    members.setdefault(name, []).append(cls)
+    plumbing: dict[str, set[str]] = {}  # class -> plumbing files of the collections it belongs to
     every: set[str] = set()
-    for classes, limit in populations:
+    for classes in members.values():
+        if len(classes) < min_members:
+            continue
         seen: dict[str, int] = {}
         for cls in classes:
             for f in coverage[cls]:
                 seen[f] = seen.get(f, 0) + 1
-        hot = {f for f, n in seen.items() if n / len(classes) > limit and not TEST_DIR.search(f)}
+        hot = {f for f, n in seen.items() if n / len(classes) > share and not TEST_DIR.search(f)}
         every |= hot
         for cls in classes:
             plumbing.setdefault(cls, set()).update(hot)
@@ -676,7 +680,13 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
         in_play = {c for c in entries if c in sources and not sources[c]["guard"]}
         collections_by_class = {c: sources[c]["collections"] for c in in_play}
         if suite in PLUMBING_SUITES:
-            # The store's setup files are plumbing, not an edge for every class that ran them (#10401, see PLUMBING_SHARE).
+            # The live store's setup files are plumbing, not an edge for every class that ran them (#10401, see PLUMBING_SHARE).
+            # The spread still serves every other collection, so it runs first, on the collections the plumbing rule leaves out.
+            others = {c: names - set(PLUMBING_COLLECTIONS) for c, names in collections_by_class.items()}
+            shared = shared_fixture_files({c: set(e["files"]) for c, e in entries.items()}, others, all_own)
+            for cls, extra in shared.items():
+                entries[cls]["files"] = sorted(set(entries[cls]["files"]) | extra)
+                used.update(extra)
             drop, add, plumbing = plumbing_edges({c: coverage[c] for c in in_play}, {c: set(entries[c]["files"]) for c in in_play},
                                                  {c: named[c] for c in in_play}, collections_by_class,
                                                  {c for c in in_play if patterns_out.get(c)})

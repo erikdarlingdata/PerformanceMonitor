@@ -55,7 +55,7 @@ live = set(plain) | {"LiveNamesSetupTests", "LiveOnlySetupTests", "LiveWithPatte
 colls = {c: ({"live-postgres"} if c in live else set()) for c in coverage}
 
 drop, add, plumbing = TM.plumbing_edges(coverage, files, named, colls, {"LiveWithPatternTests"}, bootstrap=("BootstrapTests",),
-                                        share=0.5, suite_share=1.0)
+                                        share=0.5)
 
 check("the setup file is plumbing, the test helper and the readers are not", plumbing, {SETUP})
 check("a plain live class loses the setup edge", [drop.get(c) for c in plain], [{SETUP}] * len(plain))
@@ -69,18 +69,17 @@ check("a class outside the collection keeps its own edge", "OwnStoreTests" in dr
 few = {c: {reader(c)} for c in plain}
 few["LiveANames"] = {"Darling/Proj.Storage/Rare.cs"}
 d2, a2, p2 = TM.plumbing_edges(few, {c: set(v) for c, v in few.items()}, {c: set() for c in few},
-                               {c: {"live-postgres"} for c in few}, set(), bootstrap=(), share=0.5, suite_share=1.0)
+                               {c: {"live-postgres"} for c in few}, set(), bootstrap=(), share=0.5)
 check("a file few classes visited is not plumbing", (d2, a2, p2), ({}, {}, set()))
 
-# The suite as a population (no collection): a file more than suite_share of every class visited.
-wide = {f"C{i}Tests": {SETUP, reader(f"C{i}")} for i in range(10)}
-d3, a3, p3 = TM.plumbing_edges(wide, {c: set(v) for c, v in wide.items()}, {c: set() for c in wide}, {}, set(),
-                               bootstrap=("C0Tests",), share=0.5, suite_share=0.5)
-check("suite-wide plumbing is dropped from every class but the bootstrap one", sorted(d3), sorted(f"C{i}Tests" for i in range(1, 10)))
-check("the bootstrap class keeps its own edge and gains nothing it already has", a3, {})
+# Another collection is not plumbing: its members keep every file coverage saw (the spread serves it, not this rule).
+other = {f"Theme{i}Tests": {SETUP, reader(f"Theme{i}")} for i in range(10)}
+d3, a3, p3 = TM.plumbing_edges(other, {c: set(v) for c, v in other.items()}, {c: set() for c in other},
+                               {c: {"application-theme"} for c in other}, set(), bootstrap=("Theme0Tests",), share=0.5)
+check("a collection the rule does not name loses nothing", (d3, a3, p3), ({}, {}, set()))
 
 # A bootstrap class that did not run (absent from the coverage) is skipped, not invented.
-d4, a4, _ = TM.plumbing_edges(coverage, files, named, colls, set(), bootstrap=("NoSuchTests",), share=0.5, suite_share=1.0)
+d4, a4, _ = TM.plumbing_edges(coverage, files, named, colls, set(), bootstrap=("NoSuchTests",), share=0.5)
 check("an unknown bootstrap class adds nothing", a4, {})
 
 # The #5459 question, end to end: build the map the builder would write and ask what a change to Setup.cs selects.
