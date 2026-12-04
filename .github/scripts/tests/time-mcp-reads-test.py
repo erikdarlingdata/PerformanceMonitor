@@ -674,7 +674,7 @@ with tempfile.TemporaryDirectory() as out:
         sent = [c[1] for c in state["calls"] if c[0] == t["name"]]
         check("odd hours_back: %s is called twice with no hours_back" % t["name"], [("hours_back" in a) for a in sent], [False, False])
     check("odd hours_back: the run went on to the next tool", any(c[0] == "get_wait_stats" for c in state["calls"]), True)
-    check("odd hours_back: each is noted", sorted(n["tool"] for n in document(out)["notes"]), sorted(t["name"] for t in odd_hours))
+    check("odd hours_back: each is noted", sorted(n["tool"] for n in document(out).get("notes", [])), sorted(t["name"] for t in odd_hours))
     check("odd hours_back: the note is in the Markdown", "## Notes" in open(glob.glob(os.path.join(out, "*.md"))[0], encoding="utf-8").read(), True)
     httpd.shutdown()
 
@@ -683,6 +683,7 @@ with tempfile.TemporaryDirectory() as out:
 # ---------------------------------------------------------------------------------------------------------------------------------
 import http.client
 import importlib.util
+import types
 
 spec = importlib.util.spec_from_file_location("time_mcp_reads", script)
 module = importlib.util.module_from_spec(spec)
@@ -690,19 +691,19 @@ spec.loader.exec_module(module)
 made = []
 
 
-def recording(base):
-    class Recording(base):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            made.append((self.host, self.port))
+def recording(real):
+    # Builds the real connection, which is what reads the host and the port, then records what it understood and stops. The module
+    # under test gets these through a stand-in for its http name, so http.client itself (HTTPSConnection looks itself up there) is untouched.
+    def build(*a, **k):
+        connection = real(*a, **k)
+        made.append((connection.host, connection.port))
+        raise OSError("recorded, no connection is made")
+    return build
 
-        def connect(self):
-            raise OSError("recorded, no connection is made")
-    return Recording
 
-
-real_http, real_https = http.client.HTTPConnection, http.client.HTTPSConnection
-http.client.HTTPConnection, http.client.HTTPSConnection = recording(real_http), recording(real_https)
+real_module_http = module.http
+module.http = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=recording(http.client.HTTPConnection),
+                                                                 HTTPSConnection=recording(http.client.HTTPSConnection)))
 try:
     for address, host, port in (("http://[::1]/", "::1", 80), ("https://[::1]/", "::1", 443), ("http://[::1]:5152/", "::1", 5152),
                                 ("http://[2001:db8::7]/", "2001:db8::7", 80), ("http://127.0.0.1/", "127.0.0.1", 80),
@@ -714,7 +715,7 @@ try:
             pass
         check("connection for %s" % address, made, [(host, port)])
 finally:
-    http.client.HTTPConnection, http.client.HTTPSConnection = real_http, real_https
+    module.http = real_module_http
 
 # ---------------------------------------------------------------------------------------------------------------------------------
 # A lost session (#10411): HTTP 400 or 404 on a call after the server set up a session is a failed call, so three of them stop the run
