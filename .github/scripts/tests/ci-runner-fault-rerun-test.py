@@ -71,9 +71,10 @@ RUN_ID = 500
 WORKFLOW_ID = 77
 
 
-def run_object(run_id=RUN_ID, conclusion="failure", attempt=1, branch="fix/x", head_repo=HEAD_REPO, name="PR CI"):
-    return {"id": run_id, "name": name, "conclusion": conclusion, "run_attempt": attempt, "head_branch": branch, "workflow_id": WORKFLOW_ID,
-            "head_repository": {"full_name": head_repo}}
+def run_object(run_id=RUN_ID, conclusion="failure", attempt=1, branch="fix/x", head_repo=HEAD_REPO, name="PR CI", path=".github/workflows/pr.yml"):
+    # The REST workflow run object: `path` is the workflow file, `name` the display name, `repository` the base repository.
+    return {"id": run_id, "name": name, "path": path, "conclusion": conclusion, "run_attempt": attempt, "head_branch": branch,
+            "workflow_id": WORKFLOW_ID, "head_repository": {"full_name": head_repo}, "repository": {"full_name": REPO}}
 
 
 def job(job_id, name, conclusion="failure"):
@@ -174,6 +175,17 @@ d = s.decide()
 check("a faulted job whose log says it exceeded the maximum execution time: no re-run", d.rerun, False)
 check("an exceeded execution time: the reason says so", "exceeded the maximum execution time" in d.reason, True)
 
+# A step that hits its timeout-minutes logs the runner's "has timed out after N minutes" line (actions/runner StepsRunner.cs), has
+# no exit-code line, and its job concludes `failure`. Beside a faulted step of the same job it must not be re-run.
+STEP_TIMEOUT_LINE = "2026-12-02T16:30:00.0000000Z ##[error]The action 'Run the live tests' has timed out after 30 minutes.
+"
+s = Stub(logs={1: FAULT_LOG_46923247353 + STEP_TIMEOUT_LINE})
+d = s.decide()
+check("a faulted job with a step that timed out: no re-run", d.rerun, False)
+check("a step timeout: the reason says a step timed out", "step that timed out" in d.reason, True)
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(2, "Test leg 2/12")], logs={1: FAULT_LOG_46923247353, 2: FAULT_LOG_47211334069 + STEP_TIMEOUT_LINE})
+check("a step timeout in the second failed job: no re-run", s.decide().rerun, False)
+
 # ---- a fault next to a failed test, or another exit code, does not re-run ----
 s = Stub(logs={1: FAULT_LOG_46923247353 + FAIL_TEST_LINE})
 d = s.decide()
@@ -204,14 +216,35 @@ check("the fault code printed after text on a ##[error] line: not counted",
 s = Stub(logs={1: "##[error]Process completed with exit code -1073741502.\n"})
 check("a bare ##[error] fault line without a timestamp is counted", s.decide().rerun, True)
 
-# ---- only a PR CI run is re-run (nightly.yml's publish job refuses every attempt but the first) ----
-s = Stub(run=run_object(name="Nightly Build"))
+# ---- only a pr.yml run is re-run (nightly.yml's publish job refuses every attempt but the first), judged by the run's path ----
+NIGHTLY = dict(name="Nightly Build", path=".github/workflows/nightly.yml")
+s = Stub(run=run_object(**NIGHTLY))
 d = s.decide()
-check("a Nightly Build run with a runner fault: no re-run", d.rerun, False)
-check("a Nightly Build run: the reason names the workflow", "Nightly Build" in d.reason, True)
-check("a Nightly Build run: nothing else is read", [c[0] for c in s.calls], [f"repos/{REPO}/actions/runs/{RUN_ID}"])
-s = Stub(run=run_object(name=None))
-check("a run with no workflow name: no re-run", s.decide().rerun, False)
+check("a nightly.yml run with a runner fault: no re-run", d.rerun, False)
+check("a nightly.yml run: the reason names the workflow file", "nightly.yml" in d.reason, True)
+check("a nightly.yml run: nothing else is read", [c[0] for c in s.calls], [f"repos/{REPO}/actions/runs/{RUN_ID}"])
+s = Stub(run=run_object(path=None))
+check("a run with no workflow path: no re-run", s.decide().rerun, False)
+# A future `run-name:` in pr.yml changes the display name, not the path. The run is still a pr.yml run.
+s = Stub(run=run_object(name="Fix the thing (#123)"))
+check("a pr.yml run with a custom display name: re-runs", s.decide().rerun, True)
+s = Stub(run=run_object(name="PR CI", path=".github/workflows/other.yml"))
+d = s.decide()
+check("another workflow's path with the display name PR CI: no re-run", d.rerun, False)
+check("another workflow's path: the reason names the path", "other.yml" in d.reason, True)
+s = Stub(run=run_object(path=".github/workflows/pr.yml@refs/pull/9/merge"))
+check("a pr.yml path with an @ref suffix: re-runs", s.decide().rerun, True)
+
+# ---- a fork's run is not re-run: a re-run started with GITHUB_TOKEN may not fire workflow_run, which relays a fork PR's result ----
+s = Stub(run=run_object(head_repo="someone/fork"))
+d = s.decide()
+check("a run from a fork with a runner fault: no re-run", d.rerun, False)
+check("a run from a fork: the reason names the fork rule and the fork", "fork rule" in d.reason and "someone/fork" in d.reason, True)
+check("a run from a fork: no job or log is read", [c[0] for c in s.calls if "/jobs" in c[0] or c[0].startswith("log:")], [])
+s = Stub(run=run_object(head_repo=REPO))
+check("a same-repository run is not refused by the fork rule", "fork rule" in s.decide().reason, False)
+s = Stub()
+check("a same-repository run: re-runs", s.decide().rerun, True)
 
 # ---- the run's own facts ----
 s = Stub(run=run_object(attempt=2))
@@ -358,11 +391,15 @@ s = Stub()
 code, summary = run_main(s, {"inputs": {"run_id": "500", "dry_run": False}})
 check("main: a dispatch with dry_run off re-runs", s.reruns, [(REPO, RUN_ID)])
 
-s = Stub(run=run_object(name="Nightly Build"))
+s = Stub(run=run_object(**NIGHTLY))
 code, summary = run_main(s, {"inputs": {"run_id": "500", "dry_run": False}})
 check("main: a dispatch with a nightly run id does not re-run and exits 0", (s.reruns, code), ([], 0))
-check("main: a dispatch with a nightly run id says why", "nothing done for run 500" in summary and "Nightly Build" in summary, True)
-s = Stub(run=run_object(name="Nightly Build"))
+check("main: a dispatch with a nightly run id says why", "nothing done for run 500" in summary and "nightly.yml" in summary, True)
+s = Stub(run=run_object(head_repo="someone/fork"))
+code, summary = run_main(s, WORKFLOW_RUN_EVENT)
+check("main: a fork run is not re-run and exits 0", (s.reruns, code), ([], 0))
+check("main: a fork run's summary names the fork rule", "fork rule" in summary, True)
+s = Stub(run=run_object(**NIGHTLY))
 code, summary = run_main(s, {"workflow_run": {"id": RUN_ID, "conclusion": "failure", "run_attempt": 1}})
 check("main: a nightly workflow_run event does not re-run", s.reruns, [])
 

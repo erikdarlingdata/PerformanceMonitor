@@ -6,15 +6,20 @@ and every later process on that runner fails the same way, so a retry on the sam
 saves nothing. Re-running the failed jobs gets new runners.
 
 This script decides, from the GitHub API only, and re-runs only when ALL of these hold:
-  - the run is a `PR CI` run (a re-run of a `Nightly Build` run could never publish, because nightly.yml's publish job refuses every
-    attempt but the first, so a faulted nightly needs a fresh dispatch);
+  - the run is a run of .github/workflows/pr.yml, judged by the run's `path` and not its display name, which a `run-name:` would
+    change (a re-run of a `Nightly Build` run could never publish, because nightly.yml's publish job refuses every attempt but the
+    first, so a faulted nightly needs a fresh dispatch);
+  - the run is not from a fork (`head_repository` differs from the repository): a re-run started with GITHUB_TOKEN may not fire the
+    `workflow_run` completed event that fork-ci-result.yml relays a fork PR's result from, so a passing second attempt could leave
+    the stale failure status;
   - the run concluded `failure` and is attempt 1 (one re-run per run, never a second);
   - no newer run of the same workflow exists for the same head branch and head repository (a newer push replaced this run);
   - at least one job failed (the `CI verdict` job, which fails only because another job did, is not counted), and every failed
     job's log has a step that ended with exit code -1073741502 and no step that ended with any other exit code;
   - no failed job's log has a `[FAIL]` test line (a test failed: a re-run could only hide it);
   - no other job was cancelled (a job that hit its timeout-minutes is recorded as cancelled, and a re-run could hide the hang), and
-    no failed job's log says it exceeded the maximum execution time;
+    no failed job's log says it exceeded the maximum execution time or that a step timed out (a step that hits its timeout-minutes
+    logs `has timed out after N minutes`, ends with no exit-code line and fails its job, so it could sit beside a faulted step);
   - no newer run appeared while the logs were read (checked again right before the re-run).
 Otherwise it prints why it did nothing and exits 0, except that a re-run GitHub refuses (a 403, a rejected token) exits 1. A log is read as text to be matched, never evaluated or executed.
 
@@ -36,8 +41,9 @@ FAULT_EXIT_CODE = "-1073741502"
 # The runner's own line for a step that ended with a non-zero exit code. Anchored to the runner's `##[error]` marker and used
 # with match, so a step that prints the same words to its own output is not read as a step end.
 EXIT_CODE_LINE = re.compile(r"^(?:\S+Z\s+)?##\[error\]Process completed with exit code (-?\d+)\.?\s*$")
-# The only workflow whose failed jobs are re-run here.
-RERUN_WORKFLOW = "PR CI"
+# The only workflow whose failed jobs are re-run here, by the run's `path`. The display name is not used: a `run-name:` in pr.yml
+# would change it and refuse every run with nothing red.
+RERUN_WORKFLOW_PATH = ".github/workflows/pr.yml"
 # xunit's console line for a failed test, as the runner prints it: optional timestamp, the test's display name, " [FAIL]".
 FAIL_LINE = re.compile(r"^(?:\S+Z\s+)?\s*(?P<test>\S.*?)\s+\[FAIL\]\s*$")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -50,6 +56,9 @@ VERDICT_JOB = "CI verdict"
 # cancelled job (the verdict job aside) therefore blocks the re-run, and so does a log that says the job exceeded its time.
 FAILED_CONCLUSIONS = frozenset({"failure", "timed_out"})
 TIMEOUT_TEXT = "exceeded the maximum execution time"
+# The runner's line when a step hits its timeout-minutes (actions/runner StepsRunner.cs: "The action '<step>' has timed out after
+# <N> minutes."). The step ends with no exit-code line and the job concludes `failure`, so TIMEOUT_TEXT and the cancelled check miss it.
+STEP_TIMEOUT_TEXT = "has timed out after"
 
 
 class FetchError(Exception):
@@ -137,9 +146,16 @@ def newer_run(repo: str, run: dict, fetch) -> "int | None":
 
 def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
     run = fetch(f"repos/{repo}/actions/runs/{run_id}")
-    if run.get("name") != RERUN_WORKFLOW:
-        return no(f"it is a {run.get('name')!r} run, and only {RERUN_WORKFLOW!r} runs are re-run (a re-run cannot publish a nightly, "
-                  f"so a faulted nightly needs a fresh dispatch)")
+    # A run's path can carry an `@ref` suffix (a run started from a reusable workflow), so compare the part before it.
+    path = str(run.get("path") or "").split("@")[0]
+    if path != RERUN_WORKFLOW_PATH:
+        return no(f"it is a run of {run.get('path')!r}, and only {RERUN_WORKFLOW_PATH!r} runs are re-run (a re-run cannot publish a "
+                  f"nightly, so a faulted nightly needs a fresh dispatch)")
+    head_repo = (run.get("head_repository") or {}).get("full_name")
+    base_repo = (run.get("repository") or {}).get("full_name") or repo
+    if head_repo != base_repo:
+        return no(f"fork rule: it is a run from {head_repo!r}, not {base_repo!r}, and a re-run may not fire the workflow_run event "
+                  f"that relays a fork PR's result, so a passing second attempt could leave a stale failure status")
     if run.get("conclusion") != "failure":
         return no(f"it concluded {run.get('conclusion')!r}, not 'failure'")
     attempt = run.get("run_attempt")
@@ -165,6 +181,8 @@ def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
         lines = log_lines(fetch_log(repo, job_id))
         if any(TIMEOUT_TEXT in line for line in lines):
             return no(f"job {name!r} {TIMEOUT_TEXT}, so this is not only a runner fault")
+        if any(STEP_TIMEOUT_TEXT in line for line in lines):
+            return no(f"job {name!r} has a step that timed out (its log says {STEP_TIMEOUT_TEXT!r}), so this is not only a runner fault")
         tests = failing_tests_of(lines)
         if tests:
             return no(f"job {name!r} failed a test ({tests[0]}), so this is not a runner fault")
