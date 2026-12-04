@@ -912,6 +912,51 @@ finally:
     client.close()
     httpd.shutdown()
 
+# The stale-socket retry connects inside the same per-call deadline (#10453): the connect gets the time left, not the whole limit.
+RETRY_DEADLINE = 1.0
+DROP_AFTER = 0.5  # how long the server holds the request before it closes the connection with no reply
+MARGIN = 0.25
+hold_connect = threading.Event()  # set once the first connections are made: the next connect is held until its own timeout
+
+
+class HeldConnect(http.client.HTTPConnection):
+    def connect(self):
+        if hold_connect.is_set():
+            threading.Event().wait(self.timeout)  # a route that never completes the connect: the socket timeout is what ends it
+            raise socket.timeout("connect timed out")
+        super().connect()
+
+
+def drops_unanswered(handler, mid, arguments, n):
+    # the request reaches the server, which holds it and then closes the connection without a byte of reply: the client reads a stale socket
+    handler.server.release.wait(DROP_AFTER)
+    handler.close_connection = True
+    return True
+
+
+httpd, state = make_server([tool("get_a"), tool("get_drop")], keepalive=True, behave={"get_drop": drops_unanswered})
+client = module.McpClient(url_of(httpd), TOKEN, RETRY_DEADLINE)
+module.http = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=HeldConnect, HTTPSConnection=http.client.HTTPSConnection))
+try:
+    client.initialize()
+    client.request("tools/call", {"name": "get_a", "arguments": {}})
+    check("retry deadline: the first calls shared one connection", state["connections"], 1)
+    hold_connect.set()
+    began, timed_out = time.monotonic(), False
+    try:
+        client.request("tools/call", {"name": "get_drop", "arguments": {}})
+    except socket.timeout:
+        timed_out = True
+    waited = time.monotonic() - began
+    check("retry deadline: the retry connect timed out", timed_out, True)
+    check("retry deadline: the call ended at its deadline, not at a second full limit", waited < RETRY_DEADLINE + MARGIN, True)
+    check("retry deadline: the dropped request was held first", waited >= DROP_AFTER, True)
+finally:
+    module.http = real_module_http
+    hold_connect.clear()
+    client.close()
+    httpd.shutdown()
+
 
 print("time-mcp-reads-test: deadline %g s, timeouts at %s ms (allowed %g to %g), slowest answered call %s ms, cooldown run %s s "
       "(at least %g)" % (TIMEOUT, timings.get("timeouts_ms"), TIMEOUT * 1000 * 0.9, TIMEOUT * 1000 * 1.75, timings.get("slowest_answered_ms"),

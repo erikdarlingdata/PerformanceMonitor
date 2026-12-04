@@ -230,9 +230,15 @@ class McpClient:
         while True:
             reused = self._conn is not None
             if not reused:
-                self._connect(limit)
+                # the stale-socket retry connects too: it gets the time left, not the whole limit, or the call runs to twice its deadline
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout("per-call deadline")
+                self._connect(max(remaining, 0.05))
             conn = self._conn
             try:
+                if reused:
+                    left(conn.sock)  # the previous call's last read left a timeout that may be a few ms: this call's send gets its own time left
                 conn.request("POST", self.path, body=body, headers=headers)
                 sock = conn.sock  # kept: a reply that closes the connection hands it to the response and clears conn.sock
                 left(sock)
