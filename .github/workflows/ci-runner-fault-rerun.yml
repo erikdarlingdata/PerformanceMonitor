@@ -1,0 +1,67 @@
+name: CI runner fault re-run
+
+# #10399: a hosted Windows runner sometimes dies under a job. A step ends with `exit code -1073741502` (0xC0000142), no test ran or
+# failed, and every later process on that runner fails the same way (the next step, hashFiles), so the run goes red with nothing
+# for anyone to fix and a retry on the same runner faults again. This workflow runs when a PR CI or Nightly Build run completes
+# with a failure, and re-runs that run's failed jobs once, which starts them on new runners.
+#
+# It re-runs only when the facts say the runner was the whole story (ci-runner-fault-rerun.py): the run failed on attempt 1, no
+# newer run of the workflow replaced it on the same branch and head repository, every failed job's log has a step that ended with
+# exit code -1073741502 and no step that ended any other way, and no failed job's log has a `[FAIL]` test line. A test that failed
+# is never re-run here, so a flaky test is never hidden. The re-run is attempt 2, and attempt 2 is never re-run again.
+#
+# What keeps a pull request's code away from the write token:
+# - the only checkout is this repository's default branch at github.sha (the commit GitHub started this workflow from), never the
+#   pull request's head; nothing of the run is downloaded, built or executed;
+# - the one write is `rerun-failed-jobs` on the finished run. The run's job logs are read as text and matched, never evaluated;
+# - untrusted fields (the branch name, the head repository, a job name, a test name) reach no `run:` line: the script reads the
+#   run id from the event payload and the rest from the API, and the run id is checked against ^[0-9]+$ first.
+#
+# GitHub starts a workflow_run workflow from the default branch's copy of this file, so it starts working once main carries it
+# (the same holds for PR CI fork result). The dispatch is for trying it by hand: run it on the dev ref with a run id and dry_run
+# on, and the job summary says what it would do for that run. Only a user with write access can dispatch, and the dispatched
+# workflow is the default branch's copy too.
+
+on:
+  workflow_run:
+    workflows: [PR CI, Nightly Build]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The id of the completed run to judge (the number in its URL)
+        required: true
+        type: string
+      dry_run:
+        description: Decide and report in the job summary, but do not re-run
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  rerun:
+    name: Re-run the failed jobs of a runner fault
+    # One re-run per run: attempt 1 only. The script repeats these checks against the API, and the rest of the decision.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # rerun-failed-jobs on the finished run, and reading its jobs and logs
+      contents: read # the checkout of this repository's default branch, for the decision script
+    steps:
+      # No ref: on workflow_run, github.sha is the default branch's commit, so this is this repository's code, never a pull request's.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Decide from the finished run's facts, and re-run when it was a runner fault
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "${RUN_ID}" =~ ^[0-9]+$ ]] || { echo "::error title=Runner fault re-run not run::The run id is not a number."; exit 1; }
+          python -I .github/scripts/ci-runner-fault-rerun.py --event "${GITHUB_EVENT_PATH}"
