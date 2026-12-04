@@ -9,8 +9,12 @@
   start-test-pg.ps1 started the clusters. The workflow decides N from the test-minutes and passes the same
   -LegCount and -Areas to every leg, so the N slices partition the classes.
 
-  Every class runs, Stage=Guard ones included: nothing is left out for a Guard job, a test map, a Cost=Slow skip or a
-  quarantine, because none of them exist on this path. Weights are the committed tables (darling-shard-weights.json and
+  Every class runs, Stage=Guard ones included: nothing is left out for a Guard job, a test map or a Cost=Slow skip,
+  because none of them exist on this path. The CI quarantine (#10400) is the one exception, and it comes from the plan, not
+  from this script: with -QuarantineJson, a pull request run leaves each honored test out of its runner calls (`-method-`
+  arguments, quarantine-leg.ps1), and a dev run runs the test and tolerates a failed chunk only when its own result names
+  honored quarantined tests and nothing else, printing each such failure to the job summary. Without -QuarantineJson nothing
+  is left out and nothing is tolerated. Weights are the committed tables (darling-shard-weights.json and
   lite-shard-weights.json), packed by darling-shard-pack.py, which proves every class lands in exactly one slice. The
   assignment is deterministic, and this script prints the slice before running it.
 
