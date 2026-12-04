@@ -252,6 +252,8 @@ with tempfile.TemporaryDirectory() as out:
     httpd, state = make_server(READS + WRITES, behave={"get_second_slow": slow_on_repeat, "get_drip": drip})
     proc = run_script(url_of(httpd), out, ["--timeout", "0.5", "--allow-served-writes"])
     check("exit code", proc.returncode, 0)
+    if proc.returncode != 0:
+        print("main run output tail:\n" + (proc.stdout + proc.stderr)[-1500:])
     names = [c[0] for c in state["calls"]]
     check("one json file", len(glob.glob(os.path.join(out, "*.json"))), 1)
     data = document(out)
