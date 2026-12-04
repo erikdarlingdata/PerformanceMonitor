@@ -29,6 +29,10 @@ when the server closed the old one or a call failed, and the run summary gives t
 Each call is made twice in a row, the first call and the repeat. For a cold first call restart the store service (and Lite) just
 before the run. The script does not try to clear any cache.
 
+Seeds: a tool whose arguments CHAIN cannot fill (a pattern, a metric, a view, a plan XML, a saved rule) has call variants in SEEDS. Each
+variant is timed like any call and written to the JSON with its arguments and a "seed" label; seeded tools run after every read they take
+values from. get_command_result and get_compiles_after_evict key off a server action or an evict, so they are never called (NEVER_CALL).
+
 Output: one JSON file with every call and a Markdown table ranked by time, each call over 5 seconds marked.
 Exit code: 0 when the run finished, 2 when it refused to start (a write tool served, no hints, a bad option), 3 when the tool list could
 not be read or the run stopped early for any reason (a stop rule, an unexpected error). A run that stopped early still writes both files.
@@ -40,7 +44,9 @@ import fnmatch
 import http.client
 import json
 import os
+import re
 import socket
+import string
 import sys
 import time
 import urllib.parse
@@ -61,6 +67,9 @@ NEVER_CALL = {
     "measure_store_table": "its table argument is optional and a call without one is only safe while the server refuses it before scanning",
     "get_personal_tokens": "lists personal tokens, a server admin read",
     "get_web_access_groups": "reads the web access groups' secrets columns, a server admin read",
+    # Their keys exist only after a server action or an evict, which a read-only run never makes (so there is nothing to seed them from).
+    "get_command_result": "keys off a server action or an evict, which a read-only run never makes",
+    "get_compiles_after_evict": "keys off a server action or an evict, which a read-only run never makes",
 }
 # A second gate by name, on top of the hint: every write tool either app registers. It is Darling's DarlingMcpWritePolicy.WriteTools and
 # Lite's McpWritePolicy.WriteTools (Lite's is a subset of Darling's) plus InvestigationToolNames.StateChanging (the investigation tools
@@ -102,17 +111,236 @@ CHAIN = [
     # The store's own statements: query_id is optional, so the ranking half (no id) and the series half (with an id) are both timed.
     {"tools": {"get_store_query_history"}, "bind": {"query_id": "query_id"}, "source": "get_store_query_stats", "per_server": False},
     # A Query Store query: one row gives a matching database_name, query_id and plan_id (the tools may take query_id and plan_id as optional).
+    # get_query_trend takes query_hash AND database_name (DarlingMcpTrendTools.GetQueryTrend). These two entries pair the hash with the
+    # database of the SAME row: the plan cache row first, a Query Store row when the plan cache has none, so a server with no Query Store
+    # rows still fills database_name.
+    {"tools": {"get_query_trend"}, "bind": {"query_hash": "query_hash", "database_name": "database_name"},
+     "source": "get_top_queries_by_cpu", "per_server": True},
+    {"tools": {"get_query_trend"}, "bind": {"query_hash": "query_hash", "database_name": "database_name"},
+     "source": "get_query_store_top", "per_server": True},
     {"tools": "*", "bind": {"database_name": "database_name", "query_id": "query_id", "plan_id": "plan_id"},
      "source": "get_query_store_top", "per_server": True},
     {"tools": "*", "bind": {"query_hash": "query_hash"}, "source": "get_top_queries_by_cpu", "per_server": True},
     {"tools": "*", "bind": {"sql_handle": "sql_handle"}, "source": "get_top_procedures_by_cpu", "per_server": True},
-    # rule_id means a query tag rule for one tool and a custom alert rule for another: each source feeds only its own readers.
-    {"tools": {"test_query_tag_rule"}, "bind": {"rule_id": "id"}, "source": "list_query_tag_rules", "per_server": False},
-    {"tools": {"get_custom_alert_rule", "test_custom_alert_rule"}, "bind": {"rule_id": "id"}, "source": "list_custom_alert_rules",
-     "per_server": False},
     {"tools": {"get_custom_view"}, "bind": {"view_id": "id"}, "source": "list_custom_views", "per_server": False},
 ]
 SOURCE_TOOLS = {c["source"] for c in CHAIN} | {"list_servers"}
+
+# Tools CHAIN cannot fill: a tool here is not timed by the generic walk. Each entry is a list of call VARIANTS, each timed like any call
+# (first call and repeat) and written to "calls" with its arguments and a "seed" label. A variant is a dict:
+#   server      True: one run per enabled server, with server_name set. False/absent: no server_name (a fleet form).
+#   args        literal arguments.
+#   hours       list of hours_back values, one call each (absent: the tool's own default).
+#   window      True: also fill a 24 h window the schema names (start_utc/end_utc) instead of hours_back.
+#   from        where values come from: a spec dict, or a list of specs tried in order. A spec is
+#                 tool       the earlier read whose payload holds the row,
+#                 per_server True: that read ran once per server (a server-run variant uses its own server's read, a fleet variant the
+#                            first server whose read has a row),
+#                 bind       {argument: field of the first row, or a "{a}.{b}" template over row fields},
+#                 optional   {argument: field}, taken from the same row only when the row has it,
+#                 also       fields the row must hold as well (to pick the row shape, such as a databases[] entry),
+#                 exclude    {field: [values]} rows to pass over, exclude_match {field: regex} rows whose whole field matches,
+#                 min_len    {field: n} rows whose field is shorter than n.
+#   engine      "sqlserver" or "postgresql": a fleet variant timed only when the store holds a server of that engine, whose builder
+#               takes that engine's values. A per-server variant takes its own server's engine.
+#   build       a Run method (build_<name>) for values that need more than one field or a whole payload; needs lists the reads it uses.
+#   no_row_reason  True: a source read that answered but held no row records "no row to key from" instead of the generic reason.
+# Argument names below are checked against the Darling MCP tool definitions at dcb105272 (Darling/PerformanceMonitor.Darling.Service/Mcp/):
+#   find_queries_by_text DarlingMcpFindQueriesByTextTools.cs (pattern, server_name, database_name); get_wait_trend DarlingMcpDataTools.cs
+#   (wait_type, server_name, hours_back); get_server_trend DarlingMcpServerTrendTools.cs (metric); get_perfmon_trend DarlingMcpTrendTools.cs
+#   (counter_name); get_query_fleet_summary DarlingMcpQueryFleetSummaryTools.cs (query_hash, hours_back, no server_name); get_finops
+#   DarlingMcpFinOpsTools.cs (view; views from DarlingMcpFinOpsTools.*.cs); get_finops_inventory DarlingMcpFinOpsInventoryTools.cs (view);
+#   find_database DarlingMcpFindDatabaseTools.cs (database_name, no server_name); get_object_definition DarlingMcpSchemaTools.cs
+#   (database_name, object_name, server_name); get_query_repro_script, analyze_plan_xml (plan_xml), get_active_query_plan_xml
+#   (collection_time, session_id, request_id), get_blocking_plan_xml (event_time, blocked_spid, blocking_spid, blocked_ecid, blocking_ecid,
+#   database_name), get_deadlock_plan_xml (collection_time, deadlock_time, victim_process_id, database_name) all DarlingMcpPlanTools.cs;
+#   find_tools DarlingMcpToolSearchTools.cs (query); validate_custom_view (definition) and run_custom_view_panel (spec: JSON text of
+#   {"panel": ..., "hours": N}) DarlingMcpCustomViewTools.cs; get_custom_alert_rule (rule_id) and validate_custom_alert_rule (definition)
+#   DarlingMcpCustomAlertTools.cs; get_investigation_evidence (request_id) DarlingMcpInvestigationTools.cs; find_hotspots (area, hours_back) and
+#   analyze_window (area, start_utc, end_utc: it takes no hours_back) DarlingMcpHotspotTools.cs.
+_TABLE_ROW = {"tool": "get_table_index_sizes", "per_server": True, "min_len": {"table_name": 3}}  # DarlingMcpObjectStatsTools.cs: database_name, schema_name, table_name
+# On a PostgreSQL target get_table_index_sizes and get_database_sizes answer not_collected (SQL Server collectors), so the table and
+# database seeds fall back to the PostgreSQL reads: get_pg_column_stats rows carry the same database_name, schema_name and table_name
+# fields, and get_pg_top_queries rows carry database_name.
+_PG_TABLE_ROW = {"tool": "get_pg_column_stats", "per_server": True, "min_len": {"table_name": 3}}
+
+
+def _table_rows(bind):
+    return [{**_TABLE_ROW, "bind": bind}, {**_PG_TABLE_ROW, "bind": bind}]
+
+
+# The PostgreSQL system and cloud admin databases a database seed passes over. get_pg_top_queries answers "database <oid>" for a
+# database whose name is not collected (DarlingMcpPgStatementTools), which names no database, so it is passed over too.
+PG_SYSTEM_DATABASES = ["postgres", "template0", "template1", "rdsadmin", "cloudsqladmin", "azure_maintenance", "azure_sys"]
+PG_UNNAMED_DATABASE = r"database \d+"
+
+
+def _db_rows(bind):
+    # get_database_sizes answers databases[] entries with total_size_mb; the top level also echoes a database_name, so also= picks the entry.
+    return [{"tool": "get_database_sizes", "per_server": True, "bind": bind, "also": ["total_size_mb"]},
+            {"tool": "get_pg_top_queries", "per_server": True, "bind": bind, "exclude": {"database_name": PG_SYSTEM_DATABASES},
+             "exclude_match": {"database_name": PG_UNNAMED_DATABASE}}]
+_SERVER_TREND_METRICS = ["total_waits", "cpu_scheduler", "memory_clerks", "plan_cache", "latch", "spinlock", "session_stats",
+                         "collector_duration", "tempdb_file_io", "tempdb_size", "file_io_throughput"]
+_FINOPS_VIEWS = ["utilization", "index_analysis", "high_impact", "database_resources", "application_connections", "optimization",
+                 "storage_growth", "database_sizes"]
+ENGINES = ("sqlserver", "postgresql")
+SEEDS = {
+    "find_queries_by_text": [
+        {"server": True, "args": {"pattern": "SELECT"}},
+        {"server": True, "from": _table_rows({"pattern": "table_name", "database_name": "database_name"})},
+        {"server": False, "from": _table_rows({"pattern": "table_name"})},  # the fleet form: a refusal is a recorded answer
+    ],
+    "get_wait_trend": [
+        # get_wait_stats rows carry wait_type (DarlingMcpDataTools.GetWaitStats), heaviest first.
+        {"server": True, "hours": [24, 168], "from": {"tool": "get_wait_stats", "per_server": True, "bind": {"wait_type": "wait_type"}}},
+    ],
+    "get_server_trend": [{"server": True, "args": {"metric": m}, "hours": [24]} for m in _SERVER_TREND_METRICS]
+                        + [{"server": True, "args": {"metric": "total_waits"}, "hours": [168]}],
+    "get_perfmon_trend": [
+        {"server": True, "hours": [24, 168], "args": {"counter_name": "Batch Requests/sec"}},
+        # get_perfmon_stats rows carry counter_name (TrendPayloads.PerfmonLatestRow); the second counter is the first one that is not the first.
+        {"server": True, "hours": [24, 168], "from": {"tool": "get_perfmon_stats", "per_server": True, "bind": {"counter_name": "counter_name"},
+                                                      "exclude": {"counter_name": ["Batch Requests/sec"]}}},
+    ],
+    "get_query_fleet_summary": [
+        {"server": False, "hours": [168], "from": {"tool": "get_top_queries_by_cpu", "per_server": True, "bind": {"query_hash": "query_hash"}}},
+    ],
+    "get_finops": [{"server": True, "args": {"view": v}} for v in _FINOPS_VIEWS],
+    "get_finops_inventory": [{"server": False, "args": {"view": "server_inventory"}}],
+    "find_database": [{"server": False, "from": _db_rows({"database_name": "database_name"})}],
+    "get_object_definition": [
+        {"server": True, "from": {**_TABLE_ROW, "bind": {"database_name": "database_name", "object_name": "{schema_name}.{table_name}"}}},
+    ],
+    "get_query_repro_script": [
+        {"server": True, "args": {"kind": "query_hash"},
+         "from": {"tool": "get_top_queries_by_cpu", "per_server": True, "bind": {"query_hash": "query_hash"}}},
+        {"server": True, "args": {"kind": "query_store"},
+         "from": {"tool": "get_query_store_top", "per_server": True, "bind": {"query_id": "query_id", "database_name": "database_name"}}},
+    ],
+    "analyze_plan_xml": [{"server": False, "build": "plan_xml", "needs": ["get_plan_xml"]}],
+    "find_tools": [{"server": False, "args": {"query": "blocking"}}],
+    "run_custom_view_panel": [{"server": False, "build": "view_panel", "needs": ["list_custom_views", "get_custom_view"]}],
+    "validate_custom_view": [{"server": False, "build": "view_definition", "needs": ["list_custom_views", "get_custom_view"]}],
+    # rule_id means a custom alert rule here and a query tag rule for test_query_tag_rule: each list feeds only its own readers.
+    "get_custom_alert_rule": [
+        {"server": False, "from": {"tool": "list_custom_alert_rules", "bind": {"rule_id": "id"}}},
+    ],
+    # The alert-rule dry runs take a starter template's definition, so they need no saved rule. Their schemas: validate (definition), test
+    # (rule_id OR definition, no server argument), backtest (definition, servers comma list, hours default 24, over 168 refused). A
+    # template is the first one for its engine (pg-* keys for PostgreSQL, the rest for SQL Server), so the rule has servers in scope:
+    # validate and test time one variant per engine the store holds, and backtest takes its own server's engine.
+    "validate_custom_alert_rule": [{"server": False, "engine": e, "build": "template_definition", "needs": ["list_custom_alert_templates"]}
+                                   for e in ENGINES],
+    "test_custom_alert_rule": [{"server": False, "engine": e, "build": "template_definition", "needs": ["list_custom_alert_templates"]}
+                               for e in ENGINES]
+                              + [{"server": False, "from": {"tool": "list_custom_alert_rules", "bind": {"rule_id": "id"}}}],
+    "backtest_custom_alert_rule": [{"server": True, "build": "template_backtest", "needs": ["list_custom_alert_templates"]}],
+    # compare_analysis refuses a baseline under 2 x hours_back, and its default baseline is hours_back + 24, so 84 needs 168 set by hand.
+    "compare_analysis": [{"server": True, "hours": [24], "args": {"baseline_hours_back": 48}},
+                         {"server": True, "hours": [84], "args": {"baseline_hours_back": 168}}],
+    "find_schema_objects": [
+        {"server": True, "from": _table_rows({"name_contains": "table_name"})},
+        {"server": True, "args": {"column_name": "id"}},  # the wide case
+    ],
+    # get_object_usage has no hours_back: its window is days_back (default 90). 24 h and 168 h become days_back 1 and 7, plus the default.
+    "get_object_usage": [
+        {"server": True, "args": {"days_back": d}, "from": _db_rows({"database_name": "database_name"})} for d in (1, 7)] + [
+        {"server": True, "from": _db_rows({"database_name": "database_name"})}],
+    # test_query_tag_rule draft: field database, pattern a real database name. It takes server_id, not server_name, so it runs once, fleet
+    # wide. tag_id comes from list_query_tags when a tag exists; with none the draft goes without one and the answer is recorded.
+    # Every field but text_tag refuses a draft without tag_id, so with no saved tag a text_tag draft (no pattern, no tag_id) is the one that
+    # runs the matcher. A saved query tag rule is timed by its rule_id, from list_query_tag_rules only.
+    "test_query_tag_rule": [{"server": False, "build": "tag_rule_draft", "needs": ["get_database_sizes", "get_pg_top_queries", "list_query_tags"]},
+                            {"server": False, "args": {"field": "text_tag"}},
+                            {"server": False, "args": {"field": "text_tag", "window_hours": 24}},
+                            {"server": False, "from": {"tool": "list_query_tag_rules", "bind": {"rule_id": "id"}}}],
+    "get_identity_capacity": [{"server": True, "hours": [24, 168]}],
+    "get_investigation_evidence": [
+        # The request's key is request_id in the investigation payloads (InvestigationRequestRow.RequestId); the list tool's text says id.
+        {"server": False, "from": [{"tool": "list_investigation_requests", "bind": {"request_id": "request_id"}},
+                                   {"tool": "list_investigation_requests", "bind": {"request_id": "id"}},
+                                   {"tool": "get_investigation_reports", "bind": {"request_id": "request_id"}}]},
+    ],
+    "get_active_query_plan_xml": [
+        {"server": True, "no_row_reason": True,
+         "from": {"tool": "get_active_queries", "per_server": True, "bind": {"collection_time": "collection_time", "session_id": "session_id"},
+                  "optional": {"request_id": "request_id"}}},
+    ],
+    "get_blocking_plan_xml": [
+        {"server": True, "no_row_reason": True,
+         "from": {"tool": "get_blocking", "per_server": True,
+                  "bind": {"event_time": "event_time", "blocked_spid": "blocked_spid", "blocking_spid": "blocking_spid"},
+                  "optional": {"blocked_ecid": "blocked_ecid", "blocking_ecid": "blocking_ecid", "database_name": "database_name"}}},
+    ],
+    "get_deadlock_plan_xml": [
+        {"server": True, "no_row_reason": True,
+         "from": {"tool": "get_deadlocks", "per_server": True, "bind": {"collection_time": "collection_time", "deadlock_time": "deadlock_time"},
+                  "optional": {"victim_process_id": "victim_process_id", "database_name": "database_name"}}},
+    ],
+    # analyze_window and find_hotspots: area is a free string whose only valid value is tempdb (the tool text), so it is a literal. analyze_window
+    # takes start_utc and end_utc, find_hotspots takes hours_back: window=True fills whichever the schema names, over 24 h.
+    "find_hotspots": [{"server": True, "args": {"area": "tempdb"}, "hours": [24], "window": True}],
+    "analyze_window": [{"server": True, "args": {"area": "tempdb"}, "hours": [24], "window": True}],
+}
+NO_ROW_REASON = "no row to key from"
+# Reads whose payload a seed uses, so keep_payload holds it and the ordering puts them before every seeded tool.
+SEED_SOURCES = ({s["tool"] for v in SEEDS.values() for x in v for s in ([x["from"]] if isinstance(x.get("from"), dict) else x.get("from") or [])}
+                | {n for v in SEEDS.values() for x in v for n in x.get("needs", [])})
+# A read whose answer is raw text, not JSON (get_plan_xml answers the XML itself): run_call keeps the text for the seeds that use it.
+RAW_TEXT_TOOLS = {"get_plan_xml"}
+
+
+def seed_label(variant):
+    parts = ["%s=%s" % (k, json.dumps(v)) for k, v in (variant.get("args") or {}).items()]
+    specs = variant.get("from") or []
+    for spec in ([specs] if isinstance(specs, dict) else specs):
+        parts.append("%s from %s" % (",".join(spec["bind"]), spec["tool"]))
+    if variant.get("build"):
+        parts.append("%s built from %s" % (variant["build"], ",".join(variant.get("needs", []))))
+    if variant.get("hours"):
+        parts.append("hours_back=" + "/".join(str(h) for h in variant["hours"]))
+    if variant.get("engine"):
+        parts.append("engine=" + variant["engine"])
+    parts.append("per server" if variant.get("server") else "no server_name")
+    return "; ".join(parts)
+
+
+def find_row_where(node, fields, accept):
+    """find_row with a test on the row: first object holding every field (non-null scalar) for which accept(row) is true."""
+    if isinstance(node, dict):
+        if all(f in node and node[f] is not None and not isinstance(node[f], (dict, list)) for f in fields) and accept(node):
+            return node
+        for value in node.values():
+            found = find_row_where(value, fields, accept)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = find_row_where(value, fields, accept)
+            if found is not None:
+                return found
+    return None
+
+
+def template_fields(text):
+    return [f for _, f, _, _ in string.Formatter().parse(text) if f]
+
+
+def stand_in_detail(detail, arguments, shown):
+    """The error detail of a call whose arguments the output shows as stand-ins. A server error can quote its input, so the hidden text
+    becomes its stand-in, and a detail that still holds 24 characters in a row of it is not kept. Both the raw text and its JSON-escaped
+    form are checked, since an error body that is JSON quotes its input escaped."""
+    if not detail:
+        return detail
+    for arg, value in arguments.items():
+        if not isinstance(value, str) or not value or shown.get(arg) == value:
+            continue
+        for form in (value, json.dumps(value)[1:-1]):
+            detail = detail.replace(form, str(shown.get(arg)))
+            if any(detail[i:i + 24] in form for i in range(len(detail) - 23)):
+                return "<the error text quotes %s, so it is not kept>" % shown.get(arg)
+    return detail
 # Outcomes that count as a failed call for the stop after MAX_FAILURES_IN_A_ROW. An answer, even an error answer, is not one.
 # session_lost: HTTP 400 or 404 on a call after the server gave this client a session id, which is how a server that dropped the session
 # answers (every call after it gets the same answer).
@@ -409,7 +637,7 @@ def count_rows(payload):
 def run_call(client, name, arguments):
     """One timed call. The clock covers the request and the whole response body, and not a connect the call had to make. No transport error text is kept: a library's
     message can carry the request it failed on, so a failed transport records its class name only."""
-    record = {"ms": None, "outcome": None, "status": None, "rows": None, "bytes": None, "detail": None}
+    record = {"ms": None, "outcome": None, "status": None, "rows": None, "bytes": None, "detail": None, "text": None}
     payload = None
     started = time.perf_counter()
     connect_before = client.connect_ms_total
@@ -433,6 +661,8 @@ def run_call(client, name, arguments):
             content = result.get("content")
             text = "".join(c.get("text", "") for c in (content if isinstance(content, list) else [])
                            if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text", ""), str))
+            if name in RAW_TEXT_TOOLS:
+                record["text"] = text  # never written to the output: time_pair builds the output row from named fields
             try:
                 payload = json.loads(text) if text.strip() else None
             except ValueError:
@@ -480,6 +710,7 @@ class Run:
         self.not_timed = []
         self.notes = []  # a tool timed in a changed way because its schema was malformed
         self.payloads = {}
+        self.raw_text = {}  # (tool, server) -> raw text answer of a RAW_TEXT_TOOLS read (the plan XML), first one per server
         self.aborted = None
         self.failures_in_a_row = 0
         self.stop_at = time.monotonic() + args.max_minutes * 60
@@ -527,10 +758,17 @@ class Run:
         return payload
 
     def keep_payload(self, tool, server, hours, payload):
-        if tool not in SOURCE_TOOLS or payload is None:
+        if (tool not in SOURCE_TOOLS and tool not in SEED_SOURCES) or payload is None:
             return
         key = (tool, server)
-        if key not in self.payloads or hours == 24:
+        old = self.payloads.get(key)
+
+        def has_rows(p):
+            return bool(count_rows(p))
+
+        # The 24 hour answer is the one kept, but an answer that holds rows is never replaced by one that holds none: a
+        # server with no rows in 24 hours and rows in 168 would otherwise leave every id read keyed to this source unfilled.
+        if old is None or (has_rows(payload) and (hours == 24 or not has_rows(old))) or (hours == 24 and not has_rows(old)):
             self.payloads[key] = payload
 
     def resolve(self, tool_name, props, required, server):
@@ -563,6 +801,222 @@ class Run:
 
     def add_not_timed(self, tool, reason, needs=None, server=None):
         self.not_timed.append({"tool": tool, "server": server, "reason": reason, "needs": needs or []})
+
+    # ---- seeds -------------------------------------------------------------------------------------------------------------------------
+
+    def seed_from(self, specs, server, servers, props):
+        """Values for one variant from its source reads. Returns (values or None, "ok" | "no_row" | "unread")."""
+        answered = False
+        for spec in ([specs] if isinstance(specs, dict) else specs):
+            if spec.get("per_server"):
+                sources = [server] if server else [s["server_name"] for s in servers]  # a fleet variant takes the first server with a row
+            else:
+                sources = [None]
+            fields = []
+            for v in spec["bind"].values():
+                fields += template_fields(v) if "{" in v else [v]
+            fields += spec.get("also", [])
+            exclude, min_len = spec.get("exclude", {}), spec.get("min_len", {})
+            exclude_match = spec.get("exclude_match", {})
+
+            def accept(row):
+                return (all(row.get(f) not in vals for f, vals in exclude.items())
+                        and all(not re.fullmatch(rx, str(row.get(f, ""))) for f, rx in exclude_match.items())
+                        and all(len(str(row.get(f, ""))) >= n for f, n in min_len.items()))
+
+            for src in sources:
+                payload = self.source_payload(spec["tool"], src)
+                if payload is None:
+                    continue
+                answered = True
+                row = find_row_where(payload, fields, accept)
+                if row is None:
+                    continue
+                values = {}
+                for arg, v in spec["bind"].items():
+                    values[arg] = coerce(v.format_map(row) if "{" in v else row[v], props.get(arg))
+                for arg, f in spec.get("optional", {}).items():
+                    if f in row and row[f] is not None and not isinstance(row[f], (dict, list)):
+                        values[arg] = coerce(row[f], props.get(arg))
+                return values, "ok"
+        return None, "no_row" if answered else "unread"
+
+    def saved_object(self, list_tool, get_tool, id_arg):
+        """A saved view or rule in full: the get_ payload the run already holds, else read it once through the same gate."""
+        held = self.payloads.get((get_tool, None))
+        if isinstance(held, dict) and "definition" in held:
+            return held, "ok"
+        listing = self.source_payload(list_tool, None)
+        if listing is None:
+            return None, "unread"
+        row = find_row(listing, ["id"])
+        if row is None:
+            return None, "no_row"
+        _, fetched = self.call(get_tool, {id_arg: row["id"]})
+        if not isinstance(fetched, dict) or "definition" not in fetched:
+            return None, "unread" if fetched is None else "no_row"
+        return fetched, "ok"
+
+    @staticmethod
+    def definition_text(definition):
+        return definition if isinstance(definition, str) else json.dumps(definition)
+
+    # A builder takes (server, servers, props, pg), pg being the engine of the variant or of its server, and returns (arguments or None,
+    # "ok" | "no_row" | "unread", shown arguments or None). Shown arguments stand in for store text in the output: a plan, a saved view or
+    # a template definition is never written there.
+
+    def build_plan_xml(self, server, servers, props, pg):
+        """The plan XML get_plan_xml answered earlier in this run (the first server that had one)."""
+        for (tool, srv), text in self.raw_text.items():
+            if tool == "get_plan_xml":
+                return {"plan_xml": text}, "ok", {"plan_xml": "<%d characters of showplan XML from get_plan_xml on %s>" % (len(text), srv)}
+        return None, "unread", None
+
+    def build_view_definition(self, server, servers, props, pg):
+        view, status = self.saved_object("list_custom_views", "get_custom_view", "view_id")
+        if not view:
+            return None, status, None
+        text = self.definition_text(view["definition"])
+        return {"definition": text}, "ok", {"definition": "<%d characters of the definition of saved view %s>" % (len(text), view.get("id"))}
+
+    def build_view_panel(self, server, servers, props, pg):
+        view, status = self.saved_object("list_custom_views", "get_custom_view", "view_id")
+        if not view:
+            return None, status, None
+        definition = view["definition"]
+        if isinstance(definition, str):
+            try:
+                definition = json.loads(definition)
+            except ValueError:
+                definition = None
+        panels = []
+        if isinstance(definition, dict):
+            panels = [p for p in (definition.get("panels") or []) if isinstance(p, dict)]
+            # A notebook cell is flat and carries the panel's own keys (DarlingMcpCustomViewTools.RunCustomViewPanel's text says a panel
+            # and a notebook panel cell have the same shape), so the cell goes in as it is.
+            panels += [c for c in (definition.get("cells") or []) if isinstance(c, dict) and c.get("type") == "panel"]
+        if not panels:
+            return None, "no_row", None
+        return ({"spec": json.dumps({"panel": panels[0], "hours": 24})}, "ok",
+                {"spec": "<panel 1 of saved view %s, hours 24>" % view.get("id")})
+
+    def _template(self, pg):
+        """The first starter template for one engine: pg-* keys for PostgreSQL, the rest for SQL Server. A template of the other engine
+        is never taken, since its rule would have no server in scope."""
+        listing = self.source_payload("list_custom_alert_templates", None)
+        if listing is None:
+            return None, "unread"
+        rows = [t for t in (listing.get("templates") or []) if isinstance(t, dict) and t.get("definition")] if isinstance(listing, dict) else []
+        pick = [t for t in rows if str(t.get("key", "")).startswith("pg-") == pg]
+        return (pick[0], "ok") if pick else (None, "no_row")
+
+    def build_template_definition(self, server, servers, props, pg):
+        t, status = self._template(pg)
+        if not t:
+            return None, status, None
+        return {"definition": self.definition_text(t["definition"])}, "ok", {"definition": "<template %s>" % t.get("key")}
+
+    def build_template_backtest(self, server, servers, props, pg):
+        t, status = self._template(pg)
+        if not t:
+            return None, status, None
+        args = {"definition": self.definition_text(t["definition"]), "hours": 24}
+        if server:
+            args["servers"] = server
+        return args, "ok", {**args, "definition": "<template %s>" % t.get("key")}
+
+    def build_tag_rule_draft(self, server, servers, props, pg):
+        values, status = self.seed_from(_db_rows({"pattern": "database_name"}), None, servers, props)
+        if values is None:
+            return None, status, None
+        args = {"field": "database", **values}
+        tags = self.source_payload("list_query_tags", None)
+        row = find_row(tags, ["tag_id"]) or find_row(tags, ["id"]) if tags is not None else None
+        if row:
+            args["tag_id"] = coerce(row.get("tag_id", row.get("id")), props.get("tag_id"))
+        return args, "ok", None
+
+    def seed_arguments(self, variant, server, servers, props):
+        """(arguments without the server and hours, reason key, shown arguments) for one variant on one server."""
+        values, status, shown = {}, "ok", None
+        if variant.get("from"):
+            values, status = self.seed_from(variant["from"], server, servers, props)
+        elif variant.get("build"):
+            if variant.get("engine"):
+                pg = variant["engine"] == "postgresql"
+            else:
+                pg = any(s["is_pg"] for s in servers if s["server_name"] == server)
+            values, status, shown = getattr(self, "build_" + variant["build"])(server, servers, props, pg)
+        if values is None:
+            return None, status, None
+        arguments = {**(variant.get("args") or {}), **values}
+        return arguments, "ok", ({**arguments, **shown} if shown else None)
+
+    def time_seeded(self, tool, servers):
+        """Times a tool that has SEEDS, one variant at a time: first call and repeat, like time_tool."""
+        name = tool["name"]
+        schema = tool.get("inputSchema") or {}
+        props = schema.get("properties") or {}
+        required = [a for a in (schema.get("required") or []) if a != "as_of"]
+        skip_servers = set()  # a server this tool is not applicable to (an engine refusal) is asked no further variant
+        for variant in SEEDS[name]:
+            if variant.get("engine") and not any(s["is_pg"] == (variant["engine"] == "postgresql") for s in servers):
+                self.add_not_timed(name, "the store holds no enabled %s server" % variant["engine"], ["server_name"])
+                continue
+            label = seed_label(variant)
+            targets = list(servers) if variant.get("server") else [None]
+            if variant.get("server") and not targets:
+                self.add_not_timed(name, "no enabled monitored server (list_servers gave none, or it was not read)", ["server_name"])
+                continue
+            for target in targets:
+                server = target["server_name"] if target else None
+                if server in skip_servers and server:
+                    continue
+                arguments, status, shown = self.seed_arguments(variant, server, servers, props)
+                if arguments is None:
+                    reason = NO_ROW_REASON if status == "no_row" and variant.get("no_row_reason") else \
+                        "required argument(s) not filled by any earlier read"
+                    src = variant.get("from")
+                    needs = sorted({a for s in ([src] if isinstance(src, dict) else src or []) for a in s["bind"]}) or variant.get("needs", [])
+                    self.add_not_timed(name, reason, needs, server)
+                    continue
+                hours_list = variant.get("hours") or [None]
+                hb = props.get("hours_back")
+                if isinstance(hb, dict) and variant.get("hours"):
+                    lo, hi = hb.get("minimum"), hb.get("maximum")
+                    hours_list = [h for h in hours_list if (lo is None or h >= lo) and (hi is None or h <= hi)]
+                    if not hours_list:
+                        self.add_not_timed(name, "no seeded hours_back fits the schema's minimum and maximum", ["hours_back"], server)
+                        continue
+                for hours in hours_list:
+                    call_args = dict(arguments)
+                    shown_args = dict(shown) if shown else None
+                    extra = {}
+                    if server and (not props or "server_name" in props):
+                        extra["server_name"] = server
+                    if hours is not None and ("hours_back" in props or not props or not variant.get("window")):
+                        extra["hours_back"] = hours
+                    if variant.get("window") and "start_utc" in props and "end_utc" in props:
+                        end = datetime.datetime.now(datetime.timezone.utc).replace(second=0, microsecond=0)
+                        extra["start_utc"] = (end - datetime.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        extra["end_utc"] = end.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    call_args.update(extra)
+                    if shown_args is not None:
+                        shown_args.update(extra)
+                    unknown = [a for a in call_args if props and a not in props]
+                    if unknown:
+                        self.add_not_timed(name, "seed argument(s) not in the tool's inputSchema", unknown, server)
+                        break
+                    missing = [a for a in required if a not in call_args]
+                    if missing:
+                        self.add_not_timed(name, "required argument(s) not filled by any earlier read", missing, server)
+                        break
+                    result = self.time_pair(name, server, call_args, hours, bool(target) and target["is_pg"], label, shown_args)
+                    if self.aborted:
+                        return
+                    if result == "not_applicable":
+                        skip_servers.add(server)
+                        break
 
     def time_tool(self, tool, servers, hours_list):
         name = tool["name"]
@@ -623,11 +1077,14 @@ class Run:
                 if result == "not_applicable":
                     break
 
-    def time_pair(self, name, server, arguments, hours, cross=False):
+    def time_pair(self, name, server, arguments, hours, cross=False, seed=None, shown_arguments=None):
         first, payload = self.call(name, arguments)
         if first is None:
             return "stopped"
         self.keep_payload(name, server, hours, payload)
+        if first.get("text") and (name, server) not in self.raw_text and first["text"].lstrip().startswith("<"):
+            self.raw_text[(name, server)] = first["text"]
+        first["text"] = None
         not_applicable = cross and first["outcome"] in ("invalid", "not_collected")
         repeat = None
         if (not self.aborted and not not_applicable and first["outcome"] not in FAILED_OUTCOMES
@@ -635,12 +1092,15 @@ class Run:
             repeat, _ = self.call(name, arguments)
         outcome = "not_applicable" if not_applicable else first["outcome"]
         row = {
-            "tool": name, "server": server, "arguments": arguments,
+            "tool": name, "server": server, "arguments": shown_arguments if shown_arguments is not None else arguments,
             "first_ms": first["ms"], "repeat_ms": repeat["ms"] if repeat else None,
             "outcome": outcome, "repeat_outcome": repeat["outcome"] if repeat else None,
-            "status": first["status"], "rows": first["rows"], "bytes": first["bytes"], "detail": first["detail"],
+            "status": first["status"], "rows": first["rows"], "bytes": first["bytes"],
+            "detail": stand_in_detail(first["detail"], arguments, shown_arguments) if shown_arguments is not None else first["detail"],
             "not_applicable": not_applicable,
         }
+        if seed:
+            row["seed"] = seed
         row["worst_ms"] = max(v for v in (row["first_ms"], row["repeat_ms"]) if v is not None)
         # A timeout is over the bar whatever --timeout is, on the first call or on the repeat.
         row["over_bar"] = row["worst_ms"] > BAR_MS or first["outcome"] == "timeout" or (repeat is not None and repeat["outcome"] == "timeout")
@@ -823,10 +1283,15 @@ def run_main(args, client):
                 continue
             (callable_tools if ok else skipped).append(tool if ok else {"tool": name, "reason": reason})
         # Reads that other tools take ids from run first, so a dependent tool finds its row and the source keeps its cold first call.
-        callable_tools.sort(key=lambda t: (0 if t["name"] in SOURCE_TOOLS else 1, t["name"]))
+        # Seeded tools run last: every id source, and every read a seed takes its values from, has run before them.
+        callable_tools.sort(key=lambda t: (0 if t["name"] in SOURCE_TOOLS else 2 if t["name"] in SEEDS else 1, t["name"]))
         if args.list:
             for t in callable_tools:
-                say("would call  " + t["name"])
+                if t["name"] in SEEDS:
+                    for variant in SEEDS[t["name"]]:
+                        say("would call  %s [seed: %s]" % (t["name"], seed_label(variant)))
+                else:
+                    say("would call  " + t["name"])
             for s in skipped:
                 say("skipped     %s  (%s)" % (s["tool"], s["reason"]))
             return 0
@@ -851,7 +1316,10 @@ def run_main(args, client):
                 break
             if tool["name"] == "list_servers":
                 continue
-            run.time_tool(tool, servers, args.hours_list)
+            if tool["name"] in SEEDS:
+                run.time_seeded(tool, servers)
+            else:
+                run.time_tool(tool, servers, args.hours_list)
     except KeyboardInterrupt:
         run.aborted = "interrupted, the files hold the calls made so far"
     except Exception as ex:
