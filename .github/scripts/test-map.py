@@ -70,6 +70,23 @@ COLLECTION_ATTR = re.compile(r'\[\s*Collection\(\s*"([^"]+)"')
 # fixture, and every member depends on it (#5459: a PgMigrations.cs change broke 389 classes, 8 of them unmapped).
 COLLECTION_SHARE = 0.5
 COLLECTION_MIN_MEMBERS = 5
+# The Darling store's setup (#10401). The spread above made a change to a store setup file select most of the suite:
+# a file the shared fixture ran, or that every live class reaches through its own clone of the migrated store, became an
+# edge for every class, though almost none of them test it. For the Darling suite the builder now treats such a file as
+# plumbing: a class keeps a plumbing file only when its test source names the file's types or members (the type-name and
+# `Type.Member` rules, which are what "this class's own tests call setup code" looks like in source). Every other class
+# loses the edge, and BOOTSTRAP_CLASSES take every plumbing file in their place.
+#   PLUMBING_SHARE: a file more than this share of a xunit collection's classes (or of the whole suite, see
+#     PLUMBING_SUITE_SHARE) reached by coverage is plumbing for that population.
+PLUMBING_SHARE = 0.2
+PLUMBING_SUITE_SHARE = 0.1
+# What proves a fresh store builds and migrates: the template build and the empty-store ladder, the climb from a released
+# build's store, the catalog-name check that failed 531 classes behind the fixture, and the live Timescale setup. A change
+# that breaks the store setup for every live class breaks these first, so the pull request fails on its own run (#5459:
+# a PgMigrations.cs change broke 389 classes, 8 of them without a map edge). Keep this list small and fixed.
+BOOTSTRAP_CLASSES = ("CollectorTableCatalogShadowTests", "MigrationUpgradeLadderLiveTests",
+                     "ScratchPostgresTemplateLiveTests", "TimescaleSupportTests")
+PLUMBING_SUITES = ("darling",)
 # Classes that keep a wide Darling text pattern (#5876). Before the fix every class of a test file that spelled
 # `ReadRepoFile("Darling", ...)` got `Darling/**`: 685 classes, so a one-file test change selected about 650 of them.
 # These classes failed on pull requests whose change the narrower map did not select (`ci-select.py --replay --map`
@@ -506,6 +523,49 @@ def shared_fixture_files(files_by_class: dict[str, set[str]], collections_by_cla
     return out
 
 
+def plumbing_edges(coverage: dict[str, set[str]], files: dict[str, set[str]], named: dict[str, set[str]],
+                   collections_by_class: dict[str, set[str]], has_pattern: set[str],
+                   bootstrap: tuple[str, ...] = BOOTSTRAP_CLASSES, share: float = PLUMBING_SHARE,
+                   suite_share: float = PLUMBING_SUITE_SHARE, min_members: int = COLLECTION_MIN_MEMBERS,
+                   ) -> "tuple[dict[str, set[str]], dict[str, set[str]], set[str]]":
+    """The store-setup edges to drop and to add (#10401). Returns ({class: files to drop}, {class: files to add}, plumbing).
+
+    `coverage` is what each class's tests visited, `files` every file the class maps to (coverage plus the files its
+    source names), `named` the files its test source names (type and member rules), `collections_by_class` its xunit
+    collections, and `has_pattern` the classes with a text pattern. A class left with no product file and no pattern
+    would be a hole nothing selects, so it keeps what it has.
+    A file is plumbing for a population (a xunit collection of at least `min_members` classes, or the whole suite) when
+    more than `share` (`suite_share` for the suite) of that population's classes visited it. A class loses a plumbing
+    file it visited unless its source names it. A bootstrap class gains every plumbing file, so a change to a setup file
+    always runs the classes that prove a fresh store builds and migrates."""
+    populations: list[tuple[list[str], float]] = [(sorted(coverage), suite_share)]
+    members: dict[str, list[str]] = {}
+    for cls, names in collections_by_class.items():
+        if cls in coverage:
+            for name in names:
+                members.setdefault(name, []).append(cls)
+    populations += [(sorted(classes), share) for classes in members.values() if len(classes) >= min_members]
+    plumbing: dict[str, set[str]] = {}  # class -> plumbing files of the populations it belongs to
+    every: set[str] = set()
+    for classes, limit in populations:
+        seen: dict[str, int] = {}
+        for cls in classes:
+            for f in coverage[cls]:
+                seen[f] = seen.get(f, 0) + 1
+        hot = {f for f, n in seen.items() if n / len(classes) > limit and not TEST_DIR.search(f)}
+        every |= hot
+        for cls in classes:
+            plumbing.setdefault(cls, set()).update(hot)
+    drop: dict[str, set[str]] = {}
+    for cls, hot in plumbing.items():
+        gone = {f for f in hot if f in coverage[cls] and f not in named.get(cls, ())}
+        if gone and cls not in bootstrap:
+            if cls in has_pattern or any(not TEST_DIR.search(f) for f in files[cls] - gone):
+                drop[cls] = gone
+    add = {cls: every - coverage[cls] for cls in bootstrap if cls in coverage and every - coverage[cls]}
+    return drop, add, every
+
+
 def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha: str, built_at: str, tool: str,
               max_ident_files: int) -> tuple[dict, dict]:
     """Returns (the map, the facts the summary prints)."""
@@ -556,6 +616,8 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
                 for pat in info["patterns"]:
                     s["patterns"][pat] = None
         entries: dict[str, dict] = {}
+        coverage: dict[str, set[str]] = {}
+        named: dict[str, set[str]] = {}
         covered = holes = guards = 0
         for cls, m in sorted(merged.items()):
             src = sources.get(cls)
@@ -569,6 +631,8 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
                     files |= xaml_siblings(f, repo)
             own = sorted(src["own"]) if src else []
             ident = set(src["ident"]) if src else set()
+            coverage[cls] = files - set(own)  # what the tests visited, before the files the source names are added
+            named[cls] = ident
             files |= ident
             files -= set(own)
             pats: "list[str] | str" = []
@@ -608,14 +672,26 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
                                        else "no test context" if not m["seen"] else "no product file"))
             if m["tests"] and m["skipped"] == m["tests"]:
                 facts["skipped_all"].append((suite, cls))
-        # A class of a big xunit collection depends on what the collection's fixture ran (see COLLECTION_SHARE).
         all_own = {f for e in entries.values() for f in e["own"]}
-        shared = shared_fixture_files({c: set(e["files"]) for c, e in entries.items()},
-                                      {c: sources[c]["collections"] for c in entries
-                                       if c in sources and not sources[c]["guard"]}, all_own)
-        for cls, add in shared.items():
-            entries[cls]["files"] = sorted(set(entries[cls]["files"]) | add)
-            used.update(add)
+        in_play = {c for c in entries if c in sources and not sources[c]["guard"]}
+        collections_by_class = {c: sources[c]["collections"] for c in in_play}
+        if suite in PLUMBING_SUITES:
+            # The store's setup files are plumbing, not an edge for every class that ran them (#10401, see PLUMBING_SHARE).
+            drop, add, plumbing = plumbing_edges({c: coverage[c] for c in in_play}, {c: set(entries[c]["files"]) for c in in_play},
+                                                 {c: named[c] for c in in_play}, collections_by_class,
+                                                 {c for c in in_play if patterns_out.get(c)})
+            for cls, gone in drop.items():
+                entries[cls]["files"] = sorted(set(entries[cls]["files"]) - gone)
+            for cls, extra in add.items():
+                entries[cls]["files"] = sorted(set(entries[cls]["files"]) | extra)
+            facts["plumbing"] = {"files": len(plumbing), "dropped_edges": sum(len(g) for g in drop.values()),
+                                 "classes_losing": len(drop), "bootstrap": sorted(add)}
+        else:
+            # A class of a big xunit collection depends on what the collection's fixture ran (see COLLECTION_SHARE).
+            shared = shared_fixture_files({c: set(e["files"]) for c, e in entries.items()}, collections_by_class, all_own)
+            for cls, extra in shared.items():
+                entries[cls]["files"] = sorted(set(entries[cls]["files"]) | extra)
+                used.update(extra)
         suites[suite] = entries
         facts["suites"][suite] = {"classes": len(entries), "covered": covered, "guard": guards, "holes": holes,
                                   "shards": len(parts), "tests_exit": [p.get("tests_exit") for p in parts],
