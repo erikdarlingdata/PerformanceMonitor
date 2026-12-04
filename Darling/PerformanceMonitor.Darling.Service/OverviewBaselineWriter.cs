@@ -33,7 +33,12 @@ namespace PerformanceMonitor.Darling.Service;
 /// </summary>
 internal static class OverviewBaselineWriter
 {
-    /// <summary>How long after the UTC midnight the first write of the day waits, so the collection lag of the day's last rows has passed.</summary>
+    /// <summary>
+    /// How long after the UTC midnight the first write of the day waits, so the collection lag of the day's last rows has passed for an
+    /// entry the writer computes itself. The compute goes through the service's shared baseline cache, so when the web Overview or the
+    /// analysis pass computed today's key before the write, the writer stores that cached entry: the stored entry is the answer the service
+    /// serves all day, not necessarily one computed after the margin.
+    /// </summary>
     internal static readonly TimeSpan WriteMargin = TimeSpan.FromMinutes(15);
 
     /// <summary>How long one tick may start new entries for. The rest carry to the next tick.</summary>

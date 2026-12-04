@@ -277,7 +277,10 @@ public sealed class OverviewBaselineEntriesLiveTests
         }
     }
 
-    /// <summary>The retention sweep keeps the last two key days of entries and drops the older ones. It runs on the real clock.</summary>
+    /// <summary>
+    /// The retention sweep keeps the last two key days of entries and drops the older ones. The seed and the sweep read one instant, so a
+    /// run across a UTC midnight cannot move the cutoff past yesterday's key day.
+    /// </summary>
     [Fact]
     public async Task TheRetentionSweep_DropsKeyDaysPastTwoDays_AndKeepsTheRecentOnes()
     {
@@ -285,7 +288,8 @@ public sealed class OverviewBaselineEntriesLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = await OpenStoreAsync(scratch, ct);
-        var today = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+        var sweepNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var today = sweepNow.Date;
         foreach (var keyDay in new[] { today, today.AddDays(-1), today.AddDays(-3), today.AddDays(-9) })
         {
             await ExecAsync(connection, ct,
@@ -297,7 +301,7 @@ public sealed class OverviewBaselineEntriesLiveTests
         }
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, NullLogger.Instance, ct);
+        await DarlingRetention.PurgeWithPacerAsync(postgres, timescaleAvailable: false, NullLogger.Instance, ct, nowUtc: sweepNow);
 
         Assert.Equal(2L, await ScalarAsync(connection, ct, "SELECT count(*) FROM collect.overview_baseline_entries"));
         Assert.Equal(2L, await ScalarAsync(connection, ct,
