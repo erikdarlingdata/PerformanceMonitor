@@ -183,19 +183,9 @@ elseif ($EventName -eq 'pull_request') {
     if ($mine.Count -eq 0) { Write-Host "shard ${Shard}: every class of this shard is a skipped Cost=Slow class, so nothing runs"; exit 0 }
 }
 
-# #5942 the CI quarantine: a test that dev's own latest push broke is left out of an unrelated pull request. The
-# test-map-select job decided it once and put quarantine.json beside the selection (ci-select.py quarantine); the
-# honored tests of this suite become `-method- <test>` arguments on every chunk below. A missing or unreadable decision
-# leaves nothing out, so every doubt runs the test.
+# #10400 the CI quarantine is applied by run-ci-leg.ps1, the script every pull request and dev leg runs. The nightly runs every test and
+# honors no entry, so this script leaves nothing out.
 $quarantineArgs = @()
-if ($EventName -eq 'pull_request' -and $SelectionFile) {
-    $quarantineFile = Join-Path (Split-Path -Parent $SelectionFile) 'quarantine.json'
-    if (Test-Path -LiteralPath $quarantineFile) {
-        $quarantineArgs = @(python .github/scripts/ci-select.py quarantine-args --quarantine $quarantineFile --suite lite | Where-Object { $_ })
-        if ($LASTEXITCODE -ne 0) { $quarantineArgs = @() }
-        if ($quarantineArgs.Count -gt 0) { Write-Host "shard ${Shard}: the CI quarantine leaves out $($quarantineArgs.Count / 2) test(s): $(($quarantineArgs | Where-Object { $_ -ne '-method-' }) -join ', ')" }
-    }
-}
 
 # One runner invocation per chunk, never one for the whole shard: Windows CreateProcess caps the
 # complete command line at 32,767 characters, and a Darling PG shard's -class list alone reached ~32,660
