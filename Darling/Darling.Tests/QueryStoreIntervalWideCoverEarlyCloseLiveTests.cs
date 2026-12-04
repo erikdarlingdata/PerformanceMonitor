@@ -53,6 +53,15 @@ public sealed class QueryStoreIntervalWideCoverEarlyCloseLiveTests
 INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes)
 VALUES ((SELECT COALESCE(MAX(config_id), 0) + 1 FROM collect.query_store_health), timestamp '{captured:yyyy-MM-dd HH:mm:ss}', {serverId}, 'srv{serverId}', '{database}', '{actualState}', {intervalMinutes})"), ct);
 
+    /* A database's captures from the 5th 12:00 through the 8th 02:00, so they reach a day or more below the oldest leaf the early
+       reach can close at every clock the tests use (the 7th's leaf through the 9th 01:59, the 8th's from the 9th 02:00). */
+    private static async Task HealthHistoryAsync(NpgsqlConnection connection, int serverId, string database, long intervalMinutes, CancellationToken ct)
+    {
+        await HealthAsync(connection, serverId, database, intervalMinutes, "READ_WRITE", At(5, 12, 0), ct);
+        await HealthAsync(connection, serverId, database, intervalMinutes, "READ_WRITE", At(6, 12, 0), ct);
+        await HealthAsync(connection, serverId, database, intervalMinutes, "READ_WRITE", At(8, 2, 0), ct);
+    }
+
     /* A migrated store promoted as of twelve days ago, with a day leaf for every day from the retention floor through three days ahead
        of Now, and two servers' rows round-robin on every leaf from the oldest closed day through today. It names no Viewer type, so the
        Linux build compiles it. */
@@ -107,9 +116,8 @@ FROM (SELECT d.day + g * interval '36 minutes' AS f, g
         Assert.Equal(TimeSpan.FromHours(26), QueryStoreIntervalWideCoverIndex.EarlyCloseReach(TimeSpan.Zero));
         Assert.Equal(TimeSpan.FromHours(26), QueryStoreIntervalWideCoverIndex.EarlyCloseReach(TimeSpan.FromDays(3)));
 
-        /* The purge's margin and the two-argument rule stay where they were. */
+        /* The purge's margin and the two-argument rule are 26 hours. */
         Assert.Equal(TimeSpan.FromHours(26), QueryStoreIntervalWide.PurgeEdgeMargin);
-        Assert.Equal("interval '1560 minutes'", QueryStoreIntervalWide.PurgeEdgeMarginSql);
         Assert.Equal(TimeSpan.FromHours(26), QueryStoreIntervalWideCoverIndex.UpsertReach);
         Assert.False(QueryStoreIntervalWideCoverIndex.IsClosed(DayLeaf(Yesterday), At(9, 1, 59)));
         Assert.True(QueryStoreIntervalWideCoverIndex.IsClosed(DayLeaf(Yesterday), At(9, 2, 0)));
@@ -142,8 +150,8 @@ FROM (SELECT d.day + g * interval '36 minutes' AS f, g
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
         await using var connection = await OpenSeededStoreAsync(scratch, logger, ct);
-        await HealthAsync(connection, 1, "db", 60, "READ_WRITE", At(8, 2, 0), ct);
-        await HealthAsync(connection, 2, "db", 60, "READ_WRITE", At(8, 2, 0), ct);
+        await HealthHistoryAsync(connection, 1, "db", 60, ct);
+        await HealthHistoryAsync(connection, 2, "db", 60, ct);
 
         Assert.Equal(TimeSpan.FromMinutes(60), await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, At(8, 3, 0), ct));
 
@@ -173,8 +181,8 @@ FROM (SELECT d.day + g * interval '36 minutes' AS f, g
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
         await using var connection = await OpenSeededStoreAsync(scratch, logger, ct);
-        await HealthAsync(connection, 1, "db", 60, "READ_WRITE", At(8, 2, 0), ct);
-        await HealthAsync(connection, 2, "db", 1440, "READ_WRITE", At(8, 2, 0), ct);
+        await HealthHistoryAsync(connection, 1, "db", 60, ct);
+        await HealthHistoryAsync(connection, 2, "db", 1440, ct);
 
         Assert.Equal(TimeSpan.FromMinutes(1440), await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, At(8, 3, 0), ct));
 
@@ -205,32 +213,75 @@ FROM (SELECT d.day + g * interval '36 minutes' AS f, g
         /* No health row at all. */
         Assert.Null(await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
 
-        /* Server 2 has rows on yesterday's leaf and no health row: its length is unknown. */
+        /* Both servers report 60 minutes, but only from the 8th 02:00: the captures do not reach a day below the 7th, the oldest leaf
+           the early reach can close, so an interval that began under a setting no capture saw may still be re-read. */
         await HealthAsync(connection, 1, "db", 60, "READ_WRITE", At(8, 2, 0), ct);
+        await HealthAsync(connection, 2, "db", 60, "READ_WRITE", At(8, 2, 0), ct);
         Assert.Null(await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
 
-        /* A health row older than a day before the oldest leaf the early reach can close does not count: the 6th 00:00 is the floor. */
-        await HealthAsync(connection, 2, "db", 60, "READ_WRITE", At(5, 23, 0), ct);
+        /* A capture before the range, two days below the 7th (the 5th 00:00), does not count. One at the 5th 12:00 reaches back. */
+        await HealthAsync(connection, 1, "db", 60, "READ_WRITE", At(4, 23, 0), ct);
+        Assert.Null(await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
+        await HealthAsync(connection, 1, "db", 60, "READ_WRITE", At(5, 12, 0), ct);
+        Assert.Equal(TimeSpan.FromMinutes(60), await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
+
+        /* Server 1's second database has rows on yesterday's leaf and no health row, while its other database has one: unknown. */
+        await ExecAsync(connection, @"
+INSERT INTO collect.query_store_interval_wide
+    (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+     query_text, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes,
+     avg_physical_io_reads, runtime_stats_interval_id, interval_start_time_utc)
+SELECT f + interval '30 minutes', 1, 'db2', g, g, 'Regular', f, f, 'x', md5(g::text), 1, 1000, 500, 10, 1, 1, g, date_trunc('hour', f)
+FROM (SELECT timestamp '2026-10-07' + g * interval '36 minutes' AS f, g FROM generate_series(0, 9) AS g) AS s", ct);
         Assert.Null(await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
 
         /* The pass at 03:00 keeps yesterday's leaf plain. */
         await BuildAllAsync(connection, clock, logger, ct);
         Assert.False(await HasCoverAsync(connection, Yesterday, ct));
         Assert.True(await HasCoverAsync(connection, Yesterday.AddDays(-1), ct));
+        await HealthAsync(connection, 1, "db2", 60, "READ_WRITE", At(8, 2, 0), ct);
+        Assert.Equal(TimeSpan.FromMinutes(60), await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
 
-        /* Both servers known: 60 minutes. Each database's LATEST row counts, so server 2's day-long length of the 7th is replaced. */
+        /* A length lowered inside the range still counts: server 2 reported 1440 minutes on the 7th and 60 since, so an interval of a
+           day that began on yesterday's leaf may still be re-read, the reach stays 26 hours and the pass keeps yesterday's leaf plain. */
         await HealthAsync(connection, 2, "db", 1440, "READ_WRITE", At(7, 2, 0), ct);
         Assert.Equal(TimeSpan.FromMinutes(1440), await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
-        await HealthAsync(connection, 2, "db", 60, "READ_WRITE", At(8, 2, 0), ct);
-        Assert.Equal(TimeSpan.FromMinutes(60), await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
+        Assert.Equal(0, await BuildAllAsync(connection, clock, logger, ct));
+        Assert.False(await HasCoverAsync(connection, Yesterday, ct));
 
         /* A database with Query Store OFF and no length bounds nothing; one that is on and reports no length is unknown. */
         await HealthAsync(connection, 1, "tempdb", 0, "OFF", At(8, 2, 0), ct);
-        Assert.Equal(TimeSpan.FromMinutes(60), await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
+        Assert.Equal(TimeSpan.FromMinutes(1440), await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
         await HealthAsync(connection, 2, "other", 0, "READ_WRITE", At(8, 2, 0), ct);
         Assert.Null(await QueryStoreIntervalWideCoverIndex.ResolveLongestIntervalAsync(connection, clock, ct));
         Assert.Equal(0, await BuildAllAsync(connection, clock, logger, ct));
         Assert.False(await HasCoverAsync(connection, Yesterday, ct));
         Assert.DoesNotContain(logger.Lines, line => line.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task AFailedLengthRead_IsOneWarning_AndThePassStillCoversTheLeavesThe26HourRuleCloses()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        var logger = new ListLogger();
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        await using var connection = await OpenSeededStoreAsync(scratch, logger, ct);
+        await HealthHistoryAsync(connection, 1, "db", 60, ct);
+        await HealthHistoryAsync(connection, 2, "db", 60, ct);
+
+        /* The read fails with 42P01 and the connection stays open. Read, it would close yesterday's leaf at 03:00. */
+        await ExecAsync(connection, "ALTER TABLE collect.query_store_health RENAME TO query_store_health_moved", ct);
+
+        var step = await QueryStoreIntervalWideCoverIndex.EnsureAsync(connection, QueryStoreIntervalPartitions.Wide, At(8, 3, 0), logger, ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, step.Outcome);
+        Assert.True(await HasCoverAsync(connection, Yesterday.AddDays(-1), ct));
+        Assert.False(await HasCoverAsync(connection, Yesterday, ct));
+        Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+        var warning = Assert.Single(logger.Lines, line => line.Level >= LogLevel.Warning);
+        Assert.Contains("SQLSTATE 42P01", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("26-hour rule", warning.Message, StringComparison.Ordinal);
     }
 }
