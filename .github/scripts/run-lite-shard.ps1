@@ -226,6 +226,7 @@ New-Item -ItemType Directory -Force -Path TestResults | Out-Null
 # recorded there. A caller that set the dump variables itself keeps its own.
 . (Join-Path $PSScriptRoot 'crash-dumps.ps1')
 Enable-CrashDumps
+. (Join-Path $PSScriptRoot 'chunk-retry.ps1')
 $failedChunks = 0
 $chunkNumber = 0
 foreach ($chunk in $chunks) {
@@ -234,7 +235,15 @@ foreach ($chunk in $chunks) {
     $chunkLength = ($chunk | ForEach-Object { '-class'.Length + 1 + $_.Length + 1 } | Measure-Object -Sum).Sum
     Write-Host "shard ${Shard} chunk $chunkNumber of $($chunks.Count): $($chunk.Count) classes, $chunkLength characters"
     # -xml: per-test durations for the lite-tests-timing artifact (#5208).
-    dotnet run --project Lite.Tests/Lite.Tests.csproj -c Release --no-build -- @chunkArgs @quarantineArgs -xml TestResults/lite-timing-${Shard}-$chunkNumber-a${RunAttempt}.xml -longRunning 300 | Tee-Object -FilePath TestResults/lite-runner-${Shard}.log -Append
+    # #10399: a host that dies at start with a runner fault (0xC0000142) and left no failed test is run once more, into its own
+    # -r1 timing file. The chunk's final exit code is what the check below reads.
+    Invoke-TestChunk "lite shard $Shard chunk $chunkNumber" {
+        param($attempt)
+        dotnet run --project Lite.Tests/Lite.Tests.csproj -c Release --no-build -- @chunkArgs @quarantineArgs -xml TestResults/lite-timing-${Shard}-$chunkNumber-a${RunAttempt}$attempt.xml -longRunning 300 | Tee-Object -FilePath TestResults/lite-runner-${Shard}.log -Append
+    } {
+        param($attempt)
+        "TestResults/lite-timing-${Shard}-$chunkNumber-a${RunAttempt}$attempt.xml"
+    }
     if ($LASTEXITCODE -ne 0) {
         $failedChunks++
         Write-Host "shard ${Shard} chunk $chunkNumber of $($chunks.Count) failed with exit code $LASTEXITCODE"

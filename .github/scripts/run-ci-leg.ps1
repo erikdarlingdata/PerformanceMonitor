@@ -249,6 +249,7 @@ Write-Host "leg $Leg of ${LegCount}: areas $Areas, shard $shard"
 # minidump under TestResults/crash-dumps for the workflow to upload. The shard script marks its own chunks; the Lite loop below marks its.
 . (Join-Path $scripts 'crash-dumps.ps1')
 Enable-CrashDumps
+. (Join-Path $scripts 'chunk-retry.ps1')
 
 # The slices first, so a log that dies early still names what the leg was to run. The Darling list is handed to the shard
 # script below, which would otherwise list the classes again (one test host start each, 10 s a listing, #7098); both cut it
@@ -341,7 +342,15 @@ if ($runLite) {
             $n++
             $chunkArgs = foreach ($class in $chunk) { '-class'; $class }
             Write-Host "lite shard $shard chunk $n of $($chunks.Count): $($chunk.Count) classes"
-            & $liteExe @chunkArgs -xml "TestResults/lite-timing-$shard-$n-a$RunAttempt.xml" -longRunning 300 | Tee-Object -FilePath "TestResults/lite-runner-$shard.log" -Append
+            # #10399: a host that dies at start with a runner fault (0xC0000142) and left no failed test is run once more, into its
+            # own -r1 timing file. The chunk's final exit code is what the check below reads.
+            Invoke-TestChunk "lite shard $shard chunk $n" {
+                param($attempt)
+                & $liteExe @chunkArgs -xml "TestResults/lite-timing-$shard-$n-a$RunAttempt$attempt.xml" -longRunning 300 | Tee-Object -FilePath "TestResults/lite-runner-$shard.log" -Append
+            } {
+                param($attempt)
+                "TestResults/lite-timing-$shard-$n-a$RunAttempt$attempt.xml"
+            }
             if ($LASTEXITCODE -ne 0) { $failedChunks++; Write-Host "lite shard $shard chunk $n failed with exit code $LASTEXITCODE" }
             Write-CrashMarker "lite shard $shard chunk $n" $LASTEXITCODE
         }
