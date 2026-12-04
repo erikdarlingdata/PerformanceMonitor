@@ -358,6 +358,7 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
                              now=selection.get("now"), max_age_days=MAP_MAX_AGE_HOURS / 24.0, named=selection.get("named"),
                              shared_diff=selection.get("shared_diff"), listed=catalog.get("listed"), quiet=set(quiet or ()),
                              **_CS.selection_args(rules))
+        selection["sel"] = sel  # #10400: the quarantine decision reads which classes the change reaches, and why
         if sel["full"]:
             return None, f"{sel['reason']} ({age})"
         table = catalog.get("files") or {}
@@ -830,6 +831,36 @@ def write_class_lists(directory: str, out: "dict[str, str]") -> "list[str]":
             f"lite_class_count={counts['lite']}"]
 
 
+def quarantine_for_run(event: str, dev_run: bool, list_path: str, selection: "dict | None", now=None) -> "tuple[str, list[str]]":
+    """(decision JSON on one line, job summary lines) of the CI quarantine for this run (#10400), or ("", []) when the run
+    honors nothing and has nothing to say. A pull request leaves a quarantined test out unless its own selection reaches the
+    test (mode pull_request). A push to dev, and the hourly full run on dev (`dev_run`), run it and tolerate its failure (mode
+    dev). Any other run (a manual full run of another branch) ignores the file. Every honored entry is listed in the summary."""
+    mode = "pull_request" if event == "pull_request" else "dev" if dev_run and event in ("push", "workflow_dispatch") else ""
+    if not mode:
+        return "", []
+    try:
+        with open(list_path, encoding="utf-8") as fh:
+            entries, bad = _CS.parse_quarantine(fh.read())
+    except OSError:
+        return "", []
+    when = now or _CS.datetime.datetime.now(_CS.datetime.timezone.utc)
+    sel = selection.get("sel") if isinstance(selection, dict) else None
+    decided = _CS.quarantine_decide(entries, when, sel, mode)
+    lines: "list[str]" = []
+    if entries or bad:
+        lines.append("### CI quarantine")
+        verb = ("left out of this pull request's run" if mode == "pull_request"
+                else "run here, and a failure of it alone does not fail this dev run")
+        for h in decided["honored"]:
+            lines.append(f"- {h['name']} ({h['issue']}): {verb}")
+        for i in decided["ignored"]:
+            lines.append(f"- not honored: {i['name']}: {i['reason']}")
+        for b in bad:
+            lines.append(f"- not honored: {b}: malformed line (expected: test | run id | UTC time | #issue)")
+    return (json.dumps(decided, separators=(",", ":")) if decided["honored"] else ""), lines
+
+
 def main(argv: "list[str]") -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--event", required=True, choices=["pull_request", "push", "workflow_dispatch"])
@@ -847,6 +878,10 @@ def main(argv: "list[str]") -> int:
     ap.add_argument("--class-lists-dir", default=None,
                     help="write the selected class lists here, one name a line, as darling-classes.txt and lite-classes.txt (#7734), "
                          "and leave the lists out of the outputs; without it the outputs carry the comma lists")
+    ap.add_argument("--quarantine-file", default=None,
+                    help="the text of the CI quarantine list this run reads (a pull request run reads its base's copy, #10400)")
+    ap.add_argument("--dev-run", default="false", help="true when the run is on the dev branch (a push or the hourly full run)")
+    ap.add_argument("--summary-file", default=None, help="append the quarantine summary lines here ($GITHUB_STEP_SUMMARY)")
     args = ap.parse_args(argv)
 
     if args.files_file:
@@ -882,6 +917,14 @@ def main(argv: "list[str]") -> int:
 
     out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files,
                _CS.Rules(), selection=selection, self_test_map=self_test_map)
+    if args.quarantine_file:
+        decision, summary = quarantine_for_run(args.event, parse_bool(args.dev_run), args.quarantine_file, selection)
+        out["quarantine"] = decision
+        for line in summary:
+            print(line)
+        if summary and args.summary_file:
+            with open(args.summary_file, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write("\n".join(summary) + "\n")
     lines = [f"{k}={v}" for k, v in out.items()]
     if args.class_lists_dir is not None:
         lines = [f"{k}={v}" for k, v in out.items() if k not in CLASS_LIST_KEYS]

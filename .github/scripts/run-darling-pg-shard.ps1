@@ -19,6 +19,7 @@
   -SelectionFile         the test map selection the pull request's test-map-select job wrote (#5459); empty or
                          missing: no selection. A usable one replaces the Cost=Slow skip and keeps only the
                          classes it names; FULL, unreadable or empty means every class this leg was cut runs.
+  -QuarantineFile        the plan's CI quarantine decision as a JSON file (#10400); empty: nothing is left out or tolerated.
   -ScopeFilter           extra runner arguments for the class listing, for a caller that runs part of the suite
                          (the build job's Lite-reads pass: '-trait Stage=Guard -trait Reads=Lite'). Empty: all.
   -OnlyClasses           comma list of simple class names (#6734): keep only those classes of the listing, before the
@@ -41,6 +42,7 @@ param(
     [string] $ResultPrefix = 'darling-pr',
     [string] $RunAttempt = '1',
     [string] $SelectionFile = '',
+    [string] $QuarantineFile = '',
     [string] $ScopeFilter = '',
     [string] $OnlyClasses = '',
     [string[]] $ClassList = @(),
@@ -164,19 +166,11 @@ elseif ($EventName -eq 'pull_request') {
     if ($mine.Count -eq 0) { Write-Host "shard ${Shard}: every class of this shard is a skipped Cost=Slow class, so nothing runs"; exit 0 }
 }
 
-# #5942 the CI quarantine: a test that dev's own latest push broke is left out of an unrelated pull request. The
-# test-map-select job decided it once and put quarantine.json beside the selection (ci-select.py quarantine); the
-# honored tests of this suite become `-method- <test>` arguments on every chunk below. A missing or unreadable decision
-# leaves nothing out, so every doubt runs the test.
-$quarantineArgs = @()
-if ($EventName -eq 'pull_request' -and $SelectionFile) {
-    $quarantineFile = Join-Path (Split-Path -Parent $SelectionFile) 'quarantine.json'
-    if (Test-Path -LiteralPath $quarantineFile) {
-        $quarantineArgs = @(python .github/scripts/ci-select.py quarantine-args --quarantine $quarantineFile --suite darling | Where-Object { $_ })
-        if ($LASTEXITCODE -ne 0) { $quarantineArgs = @() }
-        if ($quarantineArgs.Count -gt 0) { Write-Host "shard ${Shard}: the CI quarantine leaves out $($quarantineArgs.Count / 2) test(s): $(($quarantineArgs | Where-Object { $_ -ne '-method-' }) -join ', ')" }
-    }
-}
+# #10400 the CI quarantine, decided once by the plan job and saved by run-ci-leg.ps1 as -QuarantineFile: a pull request leaves the
+# honored tests out (`-method- <test>` on every chunk below), and a dev run runs them and tolerates a shard that failed only on
+# them (see the end). Without a decision nothing is left out and nothing is tolerated.
+. (Join-Path $PSScriptRoot 'quarantine-leg.ps1')
+$quarantineArgs = @(Get-QuarantineArgs $QuarantineFile 'darling')
 
 # One runner invocation per chunk, never one for the whole shard: Windows CreateProcess caps the
 # complete command line at 32,767 characters, and a Darling PG shard's -class list alone reached ~32,660
@@ -223,5 +217,6 @@ foreach ($chunk in $chunks) {
     }
     Write-CrashMarker "darling shard $Shard chunk $chunkNumber" $LASTEXITCODE
 }
+if ($failedChunks -gt 0 -and (Resolve-QuarantinedFailure $QuarantineFile 'darling' "TestResults/darling-runner-${Shard}.log" $chunks.Count)) { $failedChunks = 0 }
 if ($failedChunks -gt 0) { Write-Host "shard ${Shard}: $failedChunks of $($chunks.Count) chunks failed"; exit 1 }
 exit 0

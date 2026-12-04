@@ -51,6 +51,8 @@ param(
     # than about 980 Darling classes does not fit the 32,767 characters of a Windows environment variable; a file has no limit.
     [string] $OnlyDarlingClassesFile = '',
     [string] $OnlyLiteClassesFile = '',
+    # #10400: the plan's CI quarantine decision (JSON). Empty: nothing is quarantined.
+    [string] $QuarantineJson = '',
     [string] $RunAttempt = '1',
     [string] $ResultPrefix = 'darling-ci',
     [switch] $DryRun,
@@ -266,6 +268,16 @@ if ($runLite) {
     Write-Slice "Lite.Tests slice, leg $Leg" $liteSlice $liteClasses.Count
 }
 
+# #10400 the CI quarantine: the plan decided once which live entries of .github/ci-quarantine.txt this run honors. A pull request
+# leaves them out (-method- arguments below). A dev run runs them, and a shard that failed only on them does not fail the leg
+# (quarantine-leg.ps1). Without a decision nothing is left out and nothing is tolerated.
+. (Join-Path $scripts 'quarantine-leg.ps1')
+$quarantineFile = ''
+if ($QuarantineJson) {
+    $quarantineFile = Join-Path (Get-Location).Path 'TestResults/quarantine.json'
+    Set-Content -LiteralPath $quarantineFile -Value $QuarantineJson -Encoding utf8
+}
+
 # Runs one piece without letting its failure (a throw or a non-zero exit) skip the pieces after it.
 function Invoke-Piece([string] $name, [scriptblock] $body) {
     Write-Host "::group::$name"
@@ -311,6 +323,7 @@ if ($runDarling) {
     Invoke-Piece "Darling.Tests slice $Leg of $LegCount" {
         $shardParams = @{ Shard = $shard; ShardCount = $LegCount; ResultPrefix = $ResultPrefix; RunAttempt = $RunAttempt; ClassList = $darlingClasses }
         if ($darlingScopeFilter) { $shardParams.ScopeFilter = $darlingScopeFilter }
+        if ($quarantineFile) { $shardParams.QuarantineFile = $quarantineFile }
         if ($Areas -eq 'classes') { $shardParams.OnlyClasses = $OnlyDarlingClasses }
         & (Join-Path $scripts 'run-darling-pg-shard.ps1') @shardParams
     }
@@ -335,16 +348,18 @@ if ($runLite) {
             if ($Areas -ne 'classes') { throw "lite shard $shard has no class to run" }
             Write-Host "lite shard ${shard}: no named class in this slice, so it runs no test. The other legs run them."
         }
+        $quarantineArgs = @(Get-QuarantineArgs $quarantineFile 'lite')
         $failedChunks = 0
         $n = 0
         foreach ($chunk in $chunks) {
             $n++
             $chunkArgs = foreach ($class in $chunk) { '-class'; $class }
             Write-Host "lite shard $shard chunk $n of $($chunks.Count): $($chunk.Count) classes"
-            & $liteExe @chunkArgs -xml "TestResults/lite-timing-$shard-$n-a$RunAttempt.xml" -longRunning 300 | Tee-Object -FilePath "TestResults/lite-runner-$shard.log" -Append
+            & $liteExe @chunkArgs @quarantineArgs -xml "TestResults/lite-timing-$shard-$n-a$RunAttempt.xml" -longRunning 300 | Tee-Object -FilePath "TestResults/lite-runner-$shard.log" -Append
             if ($LASTEXITCODE -ne 0) { $failedChunks++; Write-Host "lite shard $shard chunk $n failed with exit code $LASTEXITCODE" }
             Write-CrashMarker "lite shard $shard chunk $n" $LASTEXITCODE
         }
+        if ($failedChunks -gt 0 -and (Resolve-QuarantinedFailure $quarantineFile 'lite' "TestResults/lite-runner-$shard.log" $chunks.Count)) { $failedChunks = 0 }
         # Piece-level exit status: the Invoke-Piece check reads $LASTEXITCODE.
         $global:LASTEXITCODE = if ($failedChunks -gt 0) { 1 } else { 0 }
     }

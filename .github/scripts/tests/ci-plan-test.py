@@ -977,6 +977,31 @@ check("decide_only: a train-blocked run neither runs nor builds", (blocked["run"
 odd = cp.plan("pull_request", "dev", "feature/x", [], ["README.md", UNKNOWN], live, sc_cat, decide_only=True)
 check("decide_only: documentation plus a file no area knows builds (the plan may not)", odd["build"], "true")
 
+# #10400: the CI quarantine decision the plan makes for a run. A pull request leaves a live entry out unless its own selection
+# reaches the test; a dev run (a push or the hourly full run on dev) honors it; any other run ignores the file; every honored
+# entry is listed in the summary lines.
+import datetime as _dt
+_now = _dt.datetime(2026, 12, 4, 12, 0, tzinfo=_dt.timezone.utc)
+_q_test = "Lite.Tests.OwnTests.Runs"
+with tempfile.TemporaryDirectory() as _qd:
+    _qfile = os.path.join(_qd, "q.txt")
+    with open(_qfile, "w", encoding="utf-8") as _fh:
+        _fh.write(f"{_q_test} | 1 | 2026-12-04T10:00:00Z | #5999\nLite.Tests.OldTests.Runs | 1 | 2026-11-30T10:00:00Z | #5998\nnot an entry\n")
+    _unrelated = {"sel": {"full": False, "why": {"lite": {"OtherTests": "covers a changed file"}}}}
+    _reached = {"sel": {"full": False, "why": {"lite": {"OwnTests": "own file changed"}}}}
+    _pr, _lines = cp.quarantine_for_run("pull_request", False, _qfile, _unrelated, _now)
+    check("quarantine plan: a pull request honors the live entry and leaves the test out", json.loads(_pr)["mode"], "pull_request")
+    check("quarantine plan: the honored test", [h["name"] for h in json.loads(_pr)["honored"]], [_q_test])
+    check("quarantine plan: the summary names the honored entry", any(_q_test in l and "#5999" in l for l in _lines), True)
+    check("quarantine plan: the summary names the expired and malformed lines", sum(1 for l in _lines if "not honored" in l), 2)
+    check("quarantine plan: a pull request that reaches the test runs it", cp.quarantine_for_run("pull_request", False, _qfile, _reached, _now)[0], "")
+    check("quarantine plan: a pull request with no selection runs it", cp.quarantine_for_run("pull_request", False, _qfile, None, _now)[0], "")
+    for _event in ("push", "workflow_dispatch"):
+        _dev = cp.quarantine_for_run(_event, True, _qfile, None, _now)[0]
+        check(f"quarantine plan: a {_event} on dev honors the entry in dev mode", (json.loads(_dev)["mode"], len(json.loads(_dev)["honored"])), ("dev", 1))
+    check("quarantine plan: a run on another branch ignores the file", cp.quarantine_for_run("workflow_dispatch", False, _qfile, None, _now), ("", []))
+    check("quarantine plan: an unreadable list honors nothing", cp.quarantine_for_run("push", True, os.path.join(_qd, "none.txt"), None, _now), ("", []))
+
 if failures:
     print("\\n".join(failures))
     sys.exit(1)

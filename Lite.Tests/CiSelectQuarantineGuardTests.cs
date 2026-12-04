@@ -18,15 +18,17 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// The CI quarantine (#5942): <c>ci-select.py quarantine</c> decides which entries of .github/ci-quarantine.txt a pull
-/// request honors, and <c>quarantine-args</c> turns the decision into the runner arguments that leave them out.
+/// The CI quarantine (#5942, #10400): <c>ci-select.py quarantine</c> decides which live entries of .github/ci-quarantine.txt a
+/// run honors, <c>quarantine-args</c> turns a pull request's decision into the runner arguments that leave them out, and
+/// <c>quarantine-verdict</c> tells a dev run's failing shard whether only honored tests failed.
 ///
-/// <para><b>Why.</b> A test that dev's own push broke fails every unrelated pull request until a fix merges. The list
-/// sets such a test aside, but a wrong entry hides a real regression, so every doubt must fail open: the test runs. These
-/// cases pin that rule on fixture files and a fixed clock: an honored entry leaves its test out, and an expired entry,
-/// an entry the latest dev run did not fail, an entry the pull request reaches, an unreadable dev result and an unusable
-/// selection each leave it in. One case chains the real <c>map-select</c> into <c>quarantine</c>, so a rename of a
-/// selection reason cannot quietly turn the reach check off.</para>
+/// <para><b>Why.</b> A test that fails intermittently, or that dev's own push broke, fails unrelated pull requests and turns
+/// dev red until a fix merges. A live entry sets it aside, but a wrong entry hides a real regression, so every doubt must
+/// fail open: the test runs. These cases pin that rule on fixture files and a fixed clock: a live entry leaves its test out of
+/// a pull request whether or not dev failed it, and an expired entry, an entry the pull request reaches, an unusable
+/// selection and a malformed line each leave it in. A dev run runs the test and tolerates a failure of honored tests alone,
+/// and nothing else. One case chains the real <c>map-select</c> into <c>quarantine</c>, so a rename of a selection reason
+/// cannot quietly turn the reach check off.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class CiSelectQuarantineGuardTests : IDisposable
@@ -96,15 +98,10 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
 
     /// <summary>Runs <c>quarantine</c> at the fixed clock and returns the honored test names and the ignored ones with their reasons.</summary>
     private (List<string> Honored, Dictionary<string, string> Ignored, string Out) Decide(
-        string file, string? devFailures, string? selection)
+        string file, string? selection, string mode = "pull_request")
     {
         var outPath = Path.Combine(_dir, "decided-" + Guid.NewGuid().ToString("N") + ".json");
-        var args = new List<string> { "quarantine", "--file", file, "--now", Now.ToString("o", CultureInfo.InvariantCulture), "--out", outPath };
-        if (devFailures is not null)
-        {
-            args.Add("--dev-failures-file");
-            args.Add(devFailures);
-        }
+        var args = new List<string> { "quarantine", "--file", file, "--mode", mode, "--now", Now.ToString("o", CultureInfo.InvariantCulture), "--out", outPath };
 
         if (selection is not null)
         {
@@ -121,13 +118,11 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
         return (honored, ignored, outPath);
     }
 
-    private string DevFailed(params string[] names) => Write("dev-" + Guid.NewGuid().ToString("N") + ".txt", names);
-
     [Fact]
     public void HonoredEntry_LeavesItsTestOut_OfTheRunnerArguments()
     {
         var file = Write("q.txt", "# a comment", "", Line(Test, Now.AddHours(-5)));
-        var (honored, ignored, outPath) = Decide(file, DevFailed(Test, "Lite.Tests.Other.Failing"), Selection(null));
+        var (honored, ignored, outPath) = Decide(file, Selection(null));
 
         Assert.Equal([Test], honored);
         Assert.Empty(ignored);
@@ -141,20 +136,116 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
     public void AnEntryRunsWhenItIsOlderThanSeventyTwoHours_AndNotBefore()
     {
         var file = Write("q.txt", Line(Test, Now.AddHours(-73)), Line("Lite.Tests.OtherTests.Runs", Now.AddHours(-71)));
-        var (honored, ignored, _) = Decide(file, DevFailed(Test, "Lite.Tests.OtherTests.Runs"), Selection(null));
+        var (honored, ignored, _) = Decide(file, Selection(null));
 
         Assert.Equal(["Lite.Tests.OtherTests.Runs"], honored);
         Assert.Contains("expired", ignored[Test], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void AnEntryTheLatestDevRunDidNotFail_IsIgnored()
+    public void ALiveEntry_LeavesTheTestOutOfAPullRequest_WhileDevIsGreen()
     {
+        // #10400: nothing about dev's latest push is read any more. The entry alone, live and unreached, leaves the test out.
         var file = Write("q.txt", Line(Test, Now.AddHours(-1)));
-        var (honored, ignored, _) = Decide(file, DevFailed("Lite.Tests.SomethingElse.Fails"), Selection(null));
+        var (honored, ignored, outPath) = Decide(file, Selection(null));
+
+        Assert.Equal([Test], honored);
+        Assert.Empty(ignored);
+        Assert.Equal(["-method-", Test], Python("quarantine-args", "--quarantine", outPath, "--suite", "lite").Output
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToArray());
+    }
+
+    [Fact]
+    public void ALineWithNoIssue_AMalformedLine_AndAnExpiredEntry_AreNeverHonored()
+    {
+        var file = Write("q.txt",
+            Test + " | 38903116863 | " + Now.AddHours(-1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            "Lite.Tests.OtherTests.Runs | 38903116863 | not a time | #5999",
+            Line("Lite.Tests.ThirdTests.Runs", Now.AddHours(-80)));
+        var (honored, ignored, _) = Decide(file, Selection(null));
 
         Assert.Empty(honored);
-        Assert.Contains("did not fail this test", ignored[Test], StringComparison.Ordinal);
+        Assert.Equal(3, ignored.Count);
+        Assert.Equal(2, ignored.Keys.Count(k => k.Contains(" | ", StringComparison.Ordinal)));
+        Assert.Contains("expired", ignored["Lite.Tests.ThirdTests.Runs"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADevRun_HonorsALiveEntryWithNoSelection_AndLeavesNothingOut()
+    {
+        var file = Write("q.txt", Line(Test, Now.AddHours(-1)), Line("Lite.Tests.OtherTests.Runs", Now.AddHours(-73)));
+        var (honored, ignored, outPath) = Decide(file, null, "dev");
+
+        Assert.Equal([Test], honored);
+        Assert.Contains("expired", ignored["Lite.Tests.OtherTests.Runs"], StringComparison.Ordinal);
+        // A dev run runs the test: no `-method-` argument is made for it.
+        Assert.Equal(string.Empty, Python("quarantine-args", "--quarantine", outPath, "--suite", "lite").Output.Trim());
+    }
+
+    private string RunnerLog(int chunks, params string[] failed)
+    {
+        var lines = new List<string>();
+        foreach (var f in failed)
+        {
+            lines.Add("2026-12-04T03:00:00.1000000Z     " + f + " [FAIL]");
+            lines.Add("2026-12-04T03:00:00.1000001Z       Assert.True() Failure");
+            lines.Add("2026-12-04T03:00:00.1000002Z     " + f + " [FAIL]");
+        }
+
+        for (var i = 0; i < chunks; i++)
+        {
+            lines.Add("2026-12-04T03:00:01.0000000Z    Lite.Tests  Total: 40, Errors: 0, Failed: " + (i == 0 ? failed.Length : 0)
+                + ", Skipped: 0, Not Run: 0, Time: 4.2s");
+        }
+
+        return Write("runner-" + Guid.NewGuid().ToString("N") + ".log", [.. lines]);
+    }
+
+    private (int ExitCode, string Output) Verdict(string decision, string log, int chunks) =>
+        Python("quarantine-verdict", "--quarantine", decision, "--suite", "lite", "--log", log, "--chunks", chunks.ToString(CultureInfo.InvariantCulture));
+
+    [Fact]
+    public void ADevRunWhoseOnlyFailureIsAQuarantinedTest_IsTolerated_AndPrintsTheFailure()
+    {
+        var file = Write("q.txt", Line(Test, Now.AddHours(-1)));
+        var (_, _, devDecision) = Decide(file, null, "dev");
+
+        var (exit, output) = Verdict(devDecision, RunnerLog(2, Test), 2);
+
+        Assert.Equal(0, exit);
+        Assert.Contains(Test, output, StringComparison.Ordinal);
+        Assert.Contains("#5999", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADevRun_StillFails_OnAnyFailureThatIsNotAHonoredQuarantinedTest()
+    {
+        var file = Write("q.txt", Line(Test, Now.AddHours(-1)), Line("Lite.Tests.OtherTests.Runs", Now.AddHours(-80)));
+        var (_, _, devDecision) = Decide(file, null, "dev");
+
+        // A live failure beside the quarantined one, a failure whose entry expired, and a failure of no entry at all.
+        Assert.Equal(1, Verdict(devDecision, RunnerLog(1, Test, "Lite.Tests.Real.Broken"), 1).ExitCode);
+        Assert.Equal(1, Verdict(devDecision, RunnerLog(1, "Lite.Tests.OtherTests.Runs"), 1).ExitCode);
+        // No test failed by name (a crash or a runner fault) and a chunk that never summarized: the failure may be hidden.
+        Assert.Equal(1, Verdict(devDecision, RunnerLog(1), 1).ExitCode);
+        Assert.Equal(1, Verdict(devDecision, RunnerLog(1, Test), 2).ExitCode);
+        // A runner summary that reports errors.
+        var errors = Write("errors.log", "2026-12-04T03:00:00.1000000Z     " + Test + " [FAIL]",
+            "2026-12-04T03:00:01.0000000Z    Lite.Tests  Total: 40, Errors: 1, Failed: 1, Skipped: 0, Not Run: 0, Time: 4.2s");
+        Assert.Equal(1, Verdict(devDecision, errors, 1).ExitCode);
+        // The other suite's entry says nothing about a Lite failure, and a missing decision tolerates nothing.
+        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", devDecision, "--suite", "darling", "--log", RunnerLog(1, Test), "--chunks", "1").ExitCode);
+        Assert.Equal(1, Verdict(Path.Combine(_dir, "no-decision.json"), RunnerLog(1, Test), 1).ExitCode);
+    }
+
+    [Fact]
+    public void APullRequestDecision_ToleratesNoFailure()
+    {
+        // The test was left out of the pull request's run, so a failure of it there is a contradiction, never a pass.
+        var file = Write("q.txt", Line(Test, Now.AddHours(-1)));
+        var (_, _, prDecision) = Decide(file, Selection(null));
+
+        Assert.Equal(1, Verdict(prDecision, RunnerLog(1, Test), 1).ExitCode);
     }
 
     [Theory]
@@ -166,7 +257,7 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
     public void APullRequestThatReachesTheTest_RunsIt(string reason)
     {
         var file = Write("q.txt", Line(Test, Now.AddHours(-1)));
-        var (honored, ignored, _) = Decide(file, DevFailed(Test), Selection(reason));
+        var (honored, ignored, _) = Decide(file, Selection(reason));
 
         Assert.Empty(honored);
         Assert.Contains("reaches it", ignored[Test], StringComparison.Ordinal);
@@ -178,7 +269,7 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
     public void ATestSelectedForEveryChange_IsStillQuarantinedOnAnUnrelatedPullRequest(string reason)
     {
         var file = Write("q.txt", Line(Test, Now.AddHours(-1)));
-        var (honored, _, _) = Decide(file, DevFailed(Test), Selection(reason));
+        var (honored, _, _) = Decide(file, Selection(reason));
 
         Assert.Equal([Test], honored);
     }
@@ -187,17 +278,12 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
     public void WhenAnythingIsUnknown_TheTestRuns()
     {
         var file = Write("q.txt", Line(Test, Now.AddHours(-1)), "this line is not an entry");
-
-        // The dev run's failures could not be read (the Actions API failed): fail open.
-        var (honored, ignored, _) = Decide(file, Path.Combine(_dir, "no-such-file.txt"), Selection(null));
-        Assert.Empty(honored);
-        Assert.Contains("could not be read", ignored[Test], StringComparison.Ordinal);
-        Assert.Contains(ignored.Keys, k => k.StartsWith("this line", StringComparison.Ordinal));
+        Assert.Contains(Decide(file, Selection(null)).Ignored.Keys, k => k.StartsWith("this line", StringComparison.Ordinal));
 
         // No selection, an unreadable one, and a FULL one say nothing about what the pull request reaches.
         foreach (var selection in new string?[] { null, Write("bad.json", "not json"), Selection(null, full: true) })
         {
-            var (h, i, _) = Decide(file, DevFailed(Test), selection);
+            var (h, i, _) = Decide(file, selection);
             Assert.Empty(h);
             Assert.Contains("no usable test map selection", i[Test], StringComparison.Ordinal);
         }
@@ -206,8 +292,8 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
     [Fact]
     public void AnEmptyOrMissingFile_HonorsNothing_AndNeverFails()
     {
-        Assert.Empty(Decide(Write("empty.txt"), null, null).Honored);
-        Assert.Empty(Decide(Path.Combine(_dir, "missing.txt"), null, null).Honored);
+        Assert.Empty(Decide(Write("empty.txt"), null).Honored);
+        Assert.Empty(Decide(Path.Combine(_dir, "missing.txt"), null).Honored);
     }
 
     [Fact]
@@ -237,10 +323,10 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
         }
 
         // Lite/B.cs reaches OtherTests only: the unrelated pull request leaves the quarantined test out.
-        Assert.Equal([Test], Decide(file, DevFailed(Test), SelectionFor("Lite/B.cs")).Honored);
+        Assert.Equal([Test], Decide(file, SelectionFor("Lite/B.cs")).Honored);
         // Lite/A.cs is covered by OwnTests, and the test's own file is OwnTests: both pull requests run it.
-        Assert.Empty(Decide(file, DevFailed(Test), SelectionFor("Lite/A.cs")).Honored);
-        Assert.Empty(Decide(file, DevFailed(Test), SelectionFor("Lite.Tests/Own.cs")).Honored);
+        Assert.Empty(Decide(file, SelectionFor("Lite/A.cs")).Honored);
+        Assert.Empty(Decide(file, SelectionFor("Lite.Tests/Own.cs")).Honored);
     }
 
     [Fact]

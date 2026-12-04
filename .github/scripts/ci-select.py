@@ -23,9 +23,9 @@ These readers use the same code:
   classes that name a changed symbol, which CI selects too. A note on stderr says which. A suite with more than 40
   classes gets one filter line per 40. Run it as
   `python .github/scripts/ci-select.py local-filter [--base origin/dev] [--map test-map.json.gz]`.
-* `quarantine` (#5942) decides, once per pull request run in the test-map-select job, which entries of
-  .github/ci-quarantine.txt the run honors, and `quarantine-args` turns the decision into `-method- <test>` runner
-  arguments for the Guard job and the two shard runners. See quarantine_decide() for the rule.
+* `quarantine` (#5942, #10400) decides, once per run in the plan job (ci-plan.py calls quarantine_decide()), which entries of
+  .github/ci-quarantine.txt the run honors. `quarantine-args` turns a pull request's decision into `-method- <test>` runner
+  arguments, and `quarantine-verdict` tells a dev run's failing shard whether only honored tests failed. See quarantine_decide().
 * `--replay` reads .github/ci-history/failures.jsonl (a trimmed record of every run with a real test failure)
   and checks that each failing class would have been selected for that run's changed files. A cut to the rules
   lands only while the replay finds 0 misses. A Guard-tagged test runs it on every pull request.
@@ -2587,7 +2587,8 @@ def local_filter(root: str, base: str, map_path: "str | None" = None, cap: "int 
 
 
 # ---------------------------------------------------------------------------------------------------------
-# The CI quarantine (#5942): a test that dev's own latest push broke is left out of an unrelated pull request.
+# The CI quarantine (#5942, #10400): a test with a live line in .github/ci-quarantine.txt (an open issue, under 72 hours) is left
+# out of an unrelated pull request, and a failure of it alone does not fail a dev run.
 # ---------------------------------------------------------------------------------------------------------
 
 QUARANTINE_FILE = os.path.join(ROOT, ".github", "ci-quarantine.txt")
@@ -2634,65 +2635,21 @@ def failed_tests_of_log(text: str) -> set[str]:
     return out
 
 
-def _gh_text(args: list[str], timeout: int = 120) -> "str | None":
-    try:
-        r = subprocess.run(["gh", "api", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout)
-    except (OSError, subprocess.SubprocessError) as e:
-        print(f"quarantine: gh api {args[0]} failed ({e})", file=sys.stderr)
-        return None
-    if r.returncode != 0:
-        print(f"quarantine: gh api {args[0]} exited {r.returncode}", file=sys.stderr)
-        return None
-    return r.stdout
-
-
-def dev_failures(repo: str, max_jobs: int = 30) -> "tuple[str, set[str] | None]":
-    """(run id, failed tests) of the latest COMPLETED push run of build.yml on dev that ended success or failure (a
-    cancelled or skipped run says nothing). The tests come from the `[FAIL]` lines of that run's failed jobs. None for
-    the tests when anything could not be read: the caller then honors nothing and every test runs (fail open)."""
-    listing = _gh_text([f"repos/{repo}/actions/workflows/build.yml/runs?branch=dev&event=push&status=completed&per_page=10"])
-    try:
-        runs = json.loads(listing or "")["workflow_runs"]
-    except (ValueError, KeyError, TypeError):
-        return "", None
-    latest = next((r for r in runs if isinstance(r, dict) and r.get("conclusion") in ("success", "failure")), None)
-    if latest is None:
-        return "", None
-    run_id = str(latest.get("id"))
-    if latest.get("conclusion") == "success":
-        return run_id, set()
-    jobs_text = _gh_text([f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"])
-    try:
-        jobs = json.loads(jobs_text or "")["jobs"]
-    except (ValueError, KeyError, TypeError):
-        return run_id, None
-    failed = [j for j in jobs if isinstance(j, dict) and j.get("conclusion") == "failure"]
-    if len(failed) > max_jobs:
-        return run_id, None
-    found: set[str] = set()
-    for j in failed:
-        log = _gh_text([f"repos/{repo}/actions/jobs/{j.get('id')}/logs"], timeout=300)
-        if log is None:
-            return run_id, None
-        found |= failed_tests_of_log(log)
-    return run_id, found
-
-
-def quarantine_decide(entries: list[dict], now: "datetime.datetime", dev_failed: "set[str] | None",
-                      selection: object, hours: float = QUARANTINE_HOURS) -> dict:
-    """Which quarantine entries a pull request honors. Pure. An entry is HONORED only when all of these hold; any
-    other state is IGNORED (the test runs), so every doubt fails open:
+def quarantine_decide(entries: list[dict], now: "datetime.datetime", selection: object, mode: str = "pull_request",
+                      hours: float = QUARANTINE_HOURS) -> dict:
+    """Which quarantine entries a run honors (#10400). Pure. `mode` is "pull_request" (the test is left out of the run) or
+    "dev" (a push to dev, or the hourly full run on dev: the test still runs and its failure alone does not fail the run).
+    An entry is HONORED only when all of these hold; any other state is IGNORED (the test runs and counts as usual), so
+    every doubt fails open:
 
     * it is younger than `hours` from its timestamp, whatever else is true (it never renews itself);
-    * `dev_failed`, the tests the latest completed dev push run failed, holds this exact test (None: the Actions API
-      could not be read);
-    * `selection`, map_select()'s answer for this pull request, is usable (not FULL) and no class named in the test's
-      name is selected for a reason in QUARANTINE_REACH: the pull request touches the test's own file or a file the
-      map says reaches it, so it runs the test;
-    * the name says which suite it belongs to.
+    * the name says which suite it belongs to;
+    * in "pull_request" mode only: `selection`, map_select's answer for this pull request, is usable (not FULL) and no
+      class named in the test's name is selected for a reason in QUARANTINE_REACH, so the pull request touches the test's
+      own file or a file the map says reaches it, and runs the test. Whether dev's latest push failed the test no longer
+      matters (#10400: an intermittent test is dev-green most of the time).
 
-    Returns {"honored": [{name, suite, issue, run}], "ignored": [{name, reason}]}."""
+    Returns {"mode", "honored": [{name, suite, issue, run}], "ignored": [{name, reason}]}."""
     honored: list[dict] = []
     ignored: list[dict] = []
     why = selection.get("why") if isinstance(selection, dict) and not selection.get("full") else None
@@ -2714,43 +2671,72 @@ def quarantine_decide(entries: list[dict], now: "datetime.datetime", dev_failed:
         if age < datetime.timedelta(minutes=-5):
             no("its timestamp is in the future")
             continue
-        if dev_failed is None:
-            no("the latest dev run's failures could not be read, so the test runs")
-            continue
-        if name not in dev_failed:
-            no("the latest completed dev push run did not fail this test")
-            continue
         suite = next((s for prefix, s in QUARANTINE_SUITES if name.startswith(prefix)), "")
         if not suite:
             no("the name does not start with Darling.Tests. or Lite.Tests.")
             continue
-        if not isinstance(why, dict):
-            no("no usable test map selection, so the pull request's reach is unknown and the test runs")
-            continue
-        segments = set(re.split(r"[.+/]", name))
-        hit = next(((cls, reason) for per in why.values() if isinstance(per, dict) for cls, reason in per.items()
-                    if cls in segments and reason in QUARANTINE_REACH), None)
-        if hit:
-            no(f"this pull request reaches it ({hit[0]}: {hit[1]}), so it runs the test")
-            continue
+        if mode == "pull_request":
+            if not isinstance(why, dict):
+                no("no usable test map selection, so the pull request's reach is unknown and the test runs")
+                continue
+            segments = set(re.split(r"[.+/]", name))
+            hit = next(((cls, reason) for per in why.values() if isinstance(per, dict) for cls, reason in per.items()
+                        if cls in segments and reason in QUARANTINE_REACH), None)
+            if hit:
+                no(f"this pull request reaches it ({hit[0]}: {hit[1]}), so it runs the test")
+                continue
         honored.append({"name": name, "suite": suite, "issue": e["issue"], "run": e["run"]})
-    return {"honored": honored, "ignored": ignored}
+    return {"mode": mode, "honored": honored, "ignored": ignored}
+
+
+def _decided(path: str) -> "dict | None":
+    try:
+        with open(path, encoding="utf-8") as fh:
+            decided = json.load(fh)
+        return decided if isinstance(decided["honored"], list) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _honored_names(decided: "dict | None", suite: str) -> "set[str]":
+    if not decided:
+        return set()
+    return {h["name"] for h in decided["honored"] if isinstance(h, dict) and h.get("suite") == suite
+            and isinstance(h.get("name"), str)}
 
 
 def quarantine_args(path: str, suite: str) -> list[str]:
     """The runner arguments that leave a suite's honored tests out: `-method- <name>` for each. [] when the decision
-    file is missing or unreadable (nothing is left out)."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            decided = json.load(fh)
-        honored = [h for h in decided["honored"] if isinstance(h, dict) and h.get("suite") == suite
-                   and isinstance(h.get("name"), str)]
-    except (OSError, ValueError, KeyError, TypeError):
+    file is missing or unreadable, or the run is a dev run (mode "dev": the test runs, #10400)."""
+    decided = _decided(path)
+    if not decided or decided.get("mode") != "pull_request":
         return []
     out: list[str] = []
-    for h in honored:
-        out += ["-method-", h["name"]]
+    for name in sorted(_honored_names(decided, suite)):
+        out += ["-method-", name]
     return out
+
+
+_SUMMARY_LINE = re.compile(r"Total:\s*\d+,\s*Errors:\s*(?P<errors>\d+),\s*Failed:\s*(?P<failed>\d+)")
+
+
+def quarantine_verdict(decided: "dict | None", suite: str, log_text: str, chunks: int) -> "tuple[bool, list[str]]":
+    """(tolerated, summary lines) for a dev run's shard whose runner exited non-zero (#10400). tolerated is True only when
+    the run is a dev run and EVERY failure is an honored quarantined test of this suite, which is then reported and does not
+    fail the run. Anything else is a real failure, so every doubt fails closed: no decision, a pull request run, no `[FAIL]`
+    line, a failed test that is not an honored entry, a runner summary with errors, or a log that does not hold one summary
+    line per chunk (a chunk whose host died before it summarized, so its failure is not in the log)."""
+    names = _honored_names(decided, suite)
+    if not decided or decided.get("mode") != "dev" or not names:
+        return False, []
+    failed = failed_tests_of_log(log_text)
+    summaries = [m for m in (_SUMMARY_LINE.search(_ANSI.sub("", ln)) for ln in log_text.splitlines()) if m]
+    if not failed or len(summaries) != chunks or any(int(m.group("errors")) for m in summaries):
+        return False, []
+    if not failed <= names:
+        return False, []
+    issues = {h["name"]: h.get("issue", "") for h in decided["honored"] if isinstance(h, dict)}
+    return True, [f"quarantined and tolerated on this dev run: {n} failed ({issues.get(n, '')})" for n in sorted(failed)]
 
 
 # #8753: the pinned-hour pass of a pull request. A live test that seeds against the real clock can pass at one hour of the UTC
@@ -2878,11 +2864,11 @@ def main(argv: list[str]) -> int:
     mk.add_argument("--selection", required=True, help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
     mk.add_argument("--suite", required=True, choices=("darling", "lite"))
 
-    qr = sub.add_parser("quarantine", help="which entries of the CI quarantine file this pull request honors (test-map-select job, #5942)")
+    qr = sub.add_parser("quarantine", help="which entries of the CI quarantine file a run honors (plan job, #5942, #10400)")
     qr.add_argument("--file", default=QUARANTINE_FILE, help="the quarantine file (default: .github/ci-quarantine.txt)")
-    qr.add_argument("--repo", default="", help="owner/name: the repository whose latest completed dev push run is read")
-    qr.add_argument("--selection", help="the JSON map-select --out wrote; missing, unreadable or FULL honors nothing")
-    qr.add_argument("--dev-failures-file", help="instead of the Actions API: one failed test per line (a missing file counts as unreadable)")
+    qr.add_argument("--mode", default="pull_request", choices=("pull_request", "dev"),
+                    help="pull_request leaves a test out unless the selection reaches it; dev runs it and tolerates its failure")
+    qr.add_argument("--selection", help="the JSON map-select --out wrote; missing, unreadable or FULL honors nothing (pull_request mode)")
     qr.add_argument("--now", help="the clock as ISO 8601 UTC (default: now)")
     qr.add_argument("--out", help="also write the decision JSON to this file")
 
@@ -2895,6 +2881,12 @@ def main(argv: list[str]) -> int:
     qa = sub.add_parser("quarantine-args", help="the runner arguments that leave a suite's honored quarantined tests out (workflow step)")
     qa.add_argument("--quarantine", required=True, help="the JSON `quarantine --out` wrote; missing or unreadable leaves nothing out")
     qa.add_argument("--suite", required=True, choices=("darling", "lite"))
+
+    qv = sub.add_parser("quarantine-verdict", help="whether a dev run's failing shard failed only on honored quarantined tests (#10400)")
+    qv.add_argument("--quarantine", required=True, help="the decision JSON; missing or unreadable tolerates nothing")
+    qv.add_argument("--suite", required=True, choices=("darling", "lite"))
+    qv.add_argument("--log", required=True, help="the shard's runner log")
+    qv.add_argument("--chunks", required=True, type=int, help="how many runner invocations the shard made")
 
     sc = sub.add_parser("shadow-check", help="classes that failed but a map selection would not have run (workflow step)")
     sc.add_argument("--selection", help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
@@ -3011,18 +3003,8 @@ def main(argv: list[str]) -> int:
         except OSError:
             entries, bad = [], []
         clock = _parse_time(args.now) if args.now else datetime.datetime.now(datetime.timezone.utc)
-        decided: dict = {"honored": [], "ignored": []}
+        decided: dict = {"mode": args.mode, "honored": [], "ignored": []}
         if entries and clock is not None:
-            dev_run = ""
-            dev_failed: "set[str] | None" = None
-            if args.dev_failures_file:
-                try:
-                    with open(args.dev_failures_file, encoding="utf-8") as fh:
-                        dev_failed = {ln.strip() for ln in fh if ln.strip()}
-                except OSError:
-                    dev_failed = None
-            elif args.repo:
-                dev_run, dev_failed = dev_failures(args.repo)
             selection = None
             if args.selection:
                 try:
@@ -3030,15 +3012,15 @@ def main(argv: list[str]) -> int:
                         selection = json.load(fh)
                 except (OSError, ValueError):
                     selection = None
-            decided = quarantine_decide(entries, clock, dev_failed, selection)
-            decided["dev_run"] = dev_run
+            decided = quarantine_decide(entries, clock, selection, args.mode)
         elif entries:
             decided["ignored"] = [{"name": e["name"], "reason": "the clock could not be read"} for e in entries]
         for b in bad:
-            decided["ignored"].append({"name": b, "reason": "malformed line (expected: test | dev run id | UTC time | #issue)"})
+            decided["ignored"].append({"name": b, "reason": "malformed line (expected: test | run id | UTC time | #issue)"})
         for h in decided["honored"]:
-            print(f"::notice title=CI quarantine honored::{h['name']} is left out of the {h['suite']} run on this pull request "
-                  f"(dev run {h['run']} failed it; {h['issue']})")
+            what = ("is left out of the {suite} run on this pull request" if args.mode == "pull_request"
+                    else "runs on this dev run and a failure of it alone does not fail the run").format(suite=h["suite"])
+            print(f"::notice title=CI quarantine honored::{h['name']} {what} ({h['issue']})")
         for i in decided["ignored"]:
             print(f"::notice title=CI quarantine ignored::{i['name']}: {i['reason']}")
         print(f"quarantine: {len(decided['honored'])} honored, {len(decided['ignored'])} ignored, {len(entries)} entries")
@@ -3046,6 +3028,15 @@ def main(argv: list[str]) -> int:
             with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(decided, fh)
         return 0
+    if args.cmd == "quarantine-verdict":
+        try:
+            with open(args.log, encoding="utf-8", errors="replace") as fh:
+                log_text = fh.read()
+        except OSError:
+            log_text = ""
+        tolerated, lines = quarantine_verdict(_decided(args.quarantine), args.suite, log_text, args.chunks)
+        print("\n".join(lines))
+        return 0 if tolerated else 1
     if args.cmd == "reads-classes":
         names = sorted(reads_classes(args.root, (args.suite,))[args.suite])
         lines = [t for n in names for t in (("-class", n) if args.args else (n,))]
