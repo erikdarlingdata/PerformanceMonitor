@@ -36,7 +36,7 @@ The coordinator fills these per wave, in every brief:
 2. Check that the shared checkout is clean.
 3. Read the PR's core product diff against the checklist below. Lane PRs arrive as drafts, which can't be merged from the UI, but a lane can open one ready instead, so read the diff before anything can merge. Check every sentence of the PR body against the diff, and that it has one "Release note:" line.
 4. A security PR, or an irreversible data rewrite, gets a review round before it leaves draft.
-5. Mark it ready (`gh pr ready <n>`). Wait for the run after "ready" to go green. Then merge by hand: `gh pr merge <n> --merge --admin --match-head-commit <full sha>`. Never use `--auto`.
+5. Mark it ready (`gh pr ready <n>`). Marking it ready starts no CI run (#10387): every push already runs the merge-grade checks. Wait for the run on the head commit to go green. Marking it ready does not re-merge against current dev, so a PR whose green run is old merges `origin/dev` first, and that push is the re-test. Then merge by hand: `gh pr merge <n> --merge --admin --match-head-commit <full sha>`. Never use `--auto`.
 6. The release builds its changelog entries from `git log --merges`. Nobody splices `CHANGELOG.md` per PR.
 
 ## Verification checklist

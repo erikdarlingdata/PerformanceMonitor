@@ -136,4 +136,22 @@
     <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
   </PropertyGroup>
 
+  <!--
+    #10384: the same analyzer rules and the same warning level on every SDK. global.json lets any SDK from 10.0.404
+    up build this tree, and TreatWarningsAsErrors above turns each new warning into an error. The projects that
+    ask for the recommended rule set write their level as the property below plus -recommended instead of
+    latest-recommended, because latest means whatever analyzers the installed SDK ships, so a .NET 11 SDK would
+    switch on rules this code was never checked against.
+
+    A project that sets no level needs nothing: MS Learn says its level matches the target framework (net10.0,
+    so 10) unless that framework is the newest one the SDK supports. The compiler warning level and the C#
+    language version follow the target framework the same way, so no project sets LangVersion to latest.
+
+    When global.json moves to a new major SDK and the target framework moves with it, raise the value here once.
+    The newest-sdk-build workflow builds on the newest SDK and is the check that this still holds.
+  -->
+  <PropertyGroup>
+    <PinnedAnalysisLevel>10.0</PinnedAnalysisLevel>
+  </PropertyGroup>
+
 </Project>

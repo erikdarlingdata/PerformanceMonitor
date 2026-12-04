@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The plan job of the pull-request workflow pr.yml (#6656): what a run does, from the event and the changed files.
 
-Inputs: the event (pull_request, push or workflow_dispatch), the base branch, the head branch, the draft flag, the labels and
+Inputs: the event (pull_request, push or workflow_dispatch), the base branch, the head branch, the labels and
 the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT when --github-output is given):
 
   run              true when the run does any work; false for a merge-train PR
@@ -43,7 +43,7 @@ Rules, in order:
   3. A `merge-train` label does not run; the verdict job turns that into a failed `CI result` (today's rule: only an
      admin merges it, after the train covered it).
   4. A draft runs (#7717): agent pull requests open as drafts and need their first build and test run on CI, not on the
-     laptop. The draft flag does not gate the run. It narrows the scope (rule 7).
+     laptop. The draft flag gates nothing and narrows nothing (#10387, rule 7): a draft plans as a ready pull request does.
   5. Areas: base other than dev, a push, a build input or CI file no area knows (rule 11), an empty list, or a list the API may have cut: all.
      Only documentation: docs-only. Otherwise Darling files give the Darling suite, Lite files the Lite suite, and
      each side keeps its cross-reading classes of the other.
@@ -52,17 +52,14 @@ Rules, in order:
      in its scope (#8355: most Guard classes scan the test sources, so a change to a test file is one that can trip
      them; the selection is already narrow, so they only add to it). Any other file (a product file, a helper, a
      fixture, a .csproj, a lock file), a file the test map does not know, or a missing map: rule 5.
-  7. A draft that changes product files (#7727): rule 5 would give the full Darling suite (12 to 15 legs), so a draft
-     runs only the test classes in the test files it changed (the rule 6 file table) plus the Stage=Guard classes of
-     each suite whose scope is not none (Darling's, and Lite's, #8355), as areas classes. A draft that changed no test
-     file runs the build and the Guard classes only. The Lite Guard classes join only a selection that is already narrow
-     (a changed class, a named class or a Darling pick) and never narrow a draft on their own: a draft that changes only
-     a Lite file no test class or Darling class answers for (a manifest, a config file) runs the Lite suite in full. When
-     a changed test file is not safe in the file table (a helper, a fixture, a base class, a .csproj, a file the map does
-     not know), the whole pull request runs as rule 5 says, and `why` says so. The full suite runs when the pull
-     request is marked ready for review (`ready_for_review` starts a run), so every merge still has a full green run
-     behind it. A dev push and a docs-only change are as before; a test-only change is rule 6.
-  8. A pull request that is ready for review and changes product files (#7728): the test classes the newest nightly
+  7. A draft plans exactly as a ready pull request does (#10387). Drafts used to be narrowed (#7717, #7727): a draft that
+     changed product files ran only its own test classes and the Stage=Guard classes, because agents iterated on CI, and the
+     full set ran when the pull request was marked ready, so every merge had a full green run behind it. Agents now run the
+     pre-push gate before they push, and marking a pull request ready for review starts no run (`ready_for_review` is not
+     a `pull_request` type of pr.yml or the darling-* workflows), so the run on the head commit is the one a merge relies on and
+     it must be merge-grade from the first push: rule 8's map selection, or rule 5's full suite where that applies. The
+     `draft` input of plan() and `--draft` are accepted and ignored.
+  8. A pull request that changes product files (#7728, a draft too, rule 7): the test classes the newest nightly
      `test-map` selects (ci-select.py's map_select), plus the classes of its changed test files, plus the Darling
      Stage=Guard classes, as areas classes. FULL (rule 5) instead, with `why` saying which: the map is missing or cannot be
      read, it is older than MAP_MAX_AGE_HOURS (48), map_select answers FULL (a keep-full file, a file the map does not know,
@@ -71,7 +68,7 @@ Rules, in order:
      always picked. The map is never a reason for a red run.
      A changed file under Lite/ or Darling/PerformanceMonitor.Darling.Service/ that declares MCP tools (#9779) also picks that suite's
      description-measuring classes (McpToolGuideTests, McpToolsListBudgetTests, the McpToolGuideHeads* family), for a ready pull
-     request, a dev push and a draft alike: nothing in the map or the changed symbols links a description edit to them.
+     request and a dev push alike: nothing in the map or the changed symbols links a description edit to them.
  10. A dev push with the nightly map (#7819) picks its classes as rule 8 does, from the files of the pushed commit (pr.yml lists
      HEAD^1..HEAD when the push is one commit on top of `before` and not forced; any other push gets an unknown/ path, so rule 5).
      The full suite runs on dev once an hour instead: a workflow_dispatch run, which has no file list, runs every area, as does a
@@ -92,7 +89,7 @@ Rules, in order:
      (ci-select.py's classes_naming_files) and the classes the nightly map saw read it (text_pattern_classes). A quiet file no
      class reads selects nothing; a change of quiet files only that nothing reads is docs-only (no build). The rest of the change
      selects as the rules above say, and a ready pull request's map_select does not answer FULL for the file (its `quiet` set). The
-     readers join the draft, ready and test-only selections. When the rest of the plan runs a suite in scope but not in full and a
+     readers join the ready and test-only selections. When the rest of the plan runs a suite in scope but not in full and a
      reader is in that suite, or the reader scan fails, it is rule 5. Kept as rule 5, because they can change what every test
      does: `unknown/` paths (a file list that cannot be trusted), the CI scripts (rule 9), pr.yml, build.yml and fork-ci-result.yml,
      the restore and build inputs (csproj, props, targets, sln, lock files, global.json, nuget.config, KEEP_FULL, .editorconfig,
@@ -165,6 +162,7 @@ MAP_MAX_AGE_HOURS = 48
 # #7743: the CI scripts area. A change to files under this tree that no other area knows runs the script tests, the build and the
 # Guard classes (rule 9). SCRIPT_TESTS_DIR holds the Python tests leg 1 runs.
 SCRIPTS_TREE = ".github/scripts/"
+ACTIONS_TREE = ".github/actions/"  # composite actions every job runs before its build (#10384)
 SCRIPT_TESTS_DIR = ".github/scripts/tests/"
 # The scripts that decide which classes a leg runs. A change to one adds the map-selected self-test leg.
 SELF_TEST_TRIGGERS = tuple(SCRIPTS_TREE + n for n in ("ci-select.py", "ci-plan.py", "run-ci-leg.ps1", "test-map.py", "ci-map-replay.py"))
@@ -237,10 +235,10 @@ CI_BUILD_FILES = (".editorconfig", ".github/ci-quarantine.txt")
 
 def keeps_full(f: str) -> bool:
     """True for a file no area knows that still plans every area (#9441): the workflow's own list of unknown paths (`unknown/`,
-    a file list that cannot be trusted), the CI scripts and workflows, and the build inputs (ci-select.py's KEEP_FULL,
+    a file list that cannot be trusted), the CI scripts, composite actions and workflows, and the build inputs (ci-select.py's KEEP_FULL,
     restore_input and _BUILD_INPUT_PATHS). A project file under tools/ is a repro of its own with its own job (pr.yml's
     compaction-repro), not an input of the test build, so it is not one. Every other file no area knows is a quiet file."""
-    if f.startswith(("unknown/", SCRIPTS_TREE)) or f in CI_WORKFLOWS or f in CI_BUILD_FILES or f in _CS._BUILD_INPUT_PATHS:
+    if f.startswith(("unknown/", SCRIPTS_TREE, ACTIONS_TREE)) or f in CI_WORKFLOWS or f in CI_BUILD_FILES or f in _CS._BUILD_INPUT_PATHS:
         return True
     if f.startswith("tools/"):
         return False
@@ -286,52 +284,6 @@ def guard_classes(catalog: "dict | None", suite: str) -> "list[str]":
     """The suite's Stage=Guard classes that hold a test and that the test host lists (#7739)."""
     classes = (catalog or {}).get("classes") or {}
     return _real(catalog, suite, [c for c, t in classes.get(suite, {}).items() if "Stage=Guard" in t and _CS.NO_TESTS_TRAIT not in t])
-
-
-def draft_picks(files: "list[str]", catalog: "dict | None", darling_scope: str, lite_scope: str,
-                named: "dict[str, list[str]] | None" = None) -> "tuple[dict[str, list[str]] | None, str, int]":
-    """(picks, why, added) for a draft that changed product files (#7727): the test classes of the changed test files, plus the
-    Stage=Guard classes that hold a test of each suite whose scope is not none (#8355: Lite's as well as Darling's; the
-    CiSelect*GuardTests and the source scans of Lite.Tests carry the trait), plus (#7734) `named`: the classes whose source
-    names a changed product file by path or file name (ci-select.py classes_naming_files). A named class runs whatever the
-    suite's scope is: a pin that reads the file as text is what the rule is for. picks is None when a changed test file is
-    not safe in the file table (its suite then runs as today, and so does the whole pull request: areas classes cannot mix a
-    narrowed suite with a full one), and when nothing but the Lite Guard classes would be picked: they join a selection that
-    is already narrow and never narrow a draft on their own, so such a draft runs its areas in full. A Guard class and a
-    named class pass the same `listed` check as a changed one (#7744: DarlingWorker.cs names the private fixtures
-    FixtureCensus and FixtureOtherClass, which the host does not list). added counts the named classes the plan adds to the
-    rest."""
-    table = (catalog or {}).get("files") or {}
-    classes = (catalog or {}).get("classes") or {}
-    if not table or not classes.get("darling"):
-        return None, "the test map is missing", 0
-    changed: "dict[str, list[str]]" = {"darling": [], "lite": []}
-    for f in files:
-        for suite, tree in TEST_TREES.items():
-            if not f.startswith(tree):
-                continue
-            row = table.get(f) if f.endswith(".cs") else None
-            if not row or row["suite"] != suite or not row["safe"]:
-                return None, f"{f} is not a plain test class file, so its suite runs in full", 0
-            changed[suite] += [c for c in _real(catalog, suite, row["tests"]) if c not in changed[suite]]
-    guard = {s: guard_classes(catalog, s) for s in ("darling", "lite")}
-    picks = {"darling": (changed["darling"] + [c for c in guard["darling"] if c not in changed["darling"]]) if darling_scope != "none" else [],
-             "lite": changed["lite"] if lite_scope != "none" else []}
-    added = 0
-    for suite in ("darling", "lite"):
-        runs = {c for c, t in classes.get(suite, {}).items() if _CS.NO_TESTS_TRAIT not in t}
-        more = [c for c in _real(catalog, suite, [c for c in dict.fromkeys((named or {}).get(suite, [])) if c in runs])
-                if c not in picks[suite]]
-        picks[suite] += more
-        added += len(more)
-    if not any(picks.values()):
-        return None, "no class is selected", 0
-    # #8355: the Lite Guard classes join a selection that is already narrow (a changed class, a named class or a Darling pick) and
-    # never narrow a draft on their own: a draft that changes only a Lite file no test class or Darling class answers for (a manifest,
-    # a config file the app reads at run time) runs the Lite suite in full, as it does when it is ready for review.
-    if lite_scope != "none":
-        picks["lite"] += [c for c in guard["lite"] if c not in picks["lite"]]
-    return picks, "", added
 
 
 def scripts_only_picks(catalog: "dict | None") -> "dict[str, list[str]] | None":
@@ -430,12 +382,12 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
         return None, f"the map selection failed ({type(exc).__name__}: {str(exc)[:80]})"
 
 
-def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | None" = None, draft: bool = False,
-             selection: "dict | None" = None, named: "dict[str, list[str]] | None" = None, named_error: str = "",
+def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | None" = None,
+             selection: "dict | None" = None,
              readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None, decide_only: bool = False) -> dict:
     """The areas of one change: {areas, darling_scope, lite_scope, why}. decide_only (#10053): answer only whether the change is
     documentation alone, with no catalog, test-source scan or map read. Any change that is not plain documentation returns every
-    area, which is "builds", and a change of documentation plus files no area knows does too (the plan may call that docs-only). draft: a pull request that is a draft (#7727).
+    area, which is "builds", and a change of documentation plus files no area knows does too (the plan may call that docs-only).
     selection: the nightly map and what the pick reads (#7728, see ready_picks); None leaves that rule off.
     readers_of: answers {suite: class names} for the quiet files of a change (#9441); None scans the test sources."""
     everything = {"areas": "all", "darling_scope": "full", "lite_scope": "full"}
@@ -558,24 +510,13 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
         # Only a cross-reading subset on either side (a Lite XAML file a Darling parity pin reads, say).
         areas = "none" if darling_scope == "none" and lite_mode == "none" else "darling"
     reason = f"Darling scope {darling_scope}, Lite scope {lite_mode}."
-    if draft and areas != "none":
-        picks, why, extra = ((None, named_error, 0) if named_error else
-                             draft_picks(files, catalog if catalog is not None else load_catalog(), darling_scope, lite_mode, named))
-        if picks:
-            return done({"areas": "classes", "darling_scope": "classes" if picks["darling"] else "none",
-                         "lite_scope": "classes" if picks["lite"] else "none",
-                         "darling_classes": picks["darling"], "lite_classes": picks["lite"],
-                         "reason": "a draft runs only its own test classes and the Stage=Guard classes of each suite in its scope"
-                                   + (f", and the {extra} classes whose source names a changed file (#7734)" if extra else "")
-                                   + "; the full suite runs when it is marked ready for review."})
-        reason += f" It is a draft, but {why}, so it runs as a pull request that is ready for review."
-    if not draft and selection is not None and areas != "none":
+    if selection is not None and areas != "none":
         picks, why = ready_picks(rules, all_files, base, catalog if catalog is not None else load_catalog(), selection, event, quiet)
         if picks:
             return done({"areas": "classes", "darling_scope": "classes" if picks["darling"] else "none",
                          "lite_scope": "classes" if picks["lite"] else "none",
                          "darling_classes": picks["darling"], "lite_classes": picks["lite"], "reason": why})
-        who = "A ready pull request" if event == "pull_request" else f"A dev {event}"
+        who = "A pull request" if event == "pull_request" else f"A dev {event}"
         reason += f" {who} picks its classes from the nightly test map, but {why}, so it runs as rule 5 says."
     return done({"areas": areas, "darling_scope": darling_scope, "lite_scope": lite_mode, "reason": reason})
 
@@ -685,7 +626,6 @@ def leg_count(test_minutes: float, event: str = "pull_request", narrowed: bool =
 # ---------------------------------------------------------------------------------------------------------
 def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list[str]",
          rules, catalog: "dict | None" = None, draft: bool = False, selection: "dict | None" = None,
-         named: "dict[str, list[str]] | None" = None, named_error: str = "",
          self_test_map: "Callable[[], tuple[object, str]] | None" = None, now=None,
          readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None,
          decide_only: bool = False) -> "dict[str, str]":
@@ -695,7 +635,8 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     "false" (no test class reads those files). The build job then builds a run that has no test legs; it never skips a build
     the plan wants. Every other output is left at its no-run default.
     self_test_map: a function answering (the parsed nightly map or None, why there is none) for the self-test leg of a CI scripts
-    change (#7743); it is called only then. None uses the map of `selection`. now: the clock, for tests."""
+    change (#7743); it is called only then. None uses the map of `selection`. now: the clock, for tests.
+    draft: accepted and ignored (#10387): a draft plans exactly as a ready pull request does."""
     outcome, why = gate(event, head_ref, labels)
     out = {"run": "true" if outcome == "run" else "false", "outcome": outcome, "why": why,
            "areas": "none", "darling_scope": "none", "lite_scope": "none", "build": "false",
@@ -705,11 +646,10 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     if outcome != "run":
         return out
 
-    picks_from_map = selection is not None and event in ("pull_request", "push") and not draft and not _all_docs(rules, files)
+    picks_from_map = selection is not None and event in ("pull_request", "push") and not _all_docs(rules, files)
     if not decide_only:
-        catalog = catalog if catalog is not None else (load_catalog() if draft or picks_from_map or _may_narrow(files) else None)
-    c = classify(rules, event, base, files, catalog, draft and event == "pull_request", selection, named, named_error, readers_of,
-                 decide_only)
+        catalog = catalog if catalog is not None else (load_catalog() if picks_from_map or _may_narrow(files) else None)
+    c = classify(rules, event, base, files, catalog, selection, readers_of, decide_only)
     out.update(darling_classes=",".join(c.get("darling_classes", [])), lite_classes=",".join(c.get("lite_classes", [])))
     out.update(areas=c["areas"], darling_scope=c["darling_scope"], lite_scope=c["lite_scope"])
     out["why"] = f"{why} {c['reason']}"
@@ -823,8 +763,8 @@ CLASS_LIST_KEYS = ("darling_classes", "lite_classes", "self_test_darling", "self
 
 
 def fetch_nightly_map(dest: str) -> "tuple[str, str]":
-    """(path, error): the newest nightly test map, fetched as pr.yml's "Fetch the newest nightly test map" step does. That step skips
-    a draft, and a CI scripts change needs the map for its self-test leg whatever the draft state (#7743), so the plan fetches it
+    """(path, error): the newest nightly test map, fetched as pr.yml's "Fetch the newest nightly test map" step does. A CI scripts
+    change needs the map for its self-test leg even when that step's download failed (#7743), so the plan fetches it
     itself, only then. Needs GITHUB_REPOSITORY and GH_TOKEN (the plan step has both). Never raises."""
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     if not repo or not os.environ.get("GH_TOKEN"):
@@ -895,7 +835,7 @@ def main(argv: "list[str]") -> int:
     ap.add_argument("--event", required=True, choices=["pull_request", "push", "workflow_dispatch"])
     ap.add_argument("--base", default="dev", help="the base branch of a pull request; the pushed branch for a push")
     ap.add_argument("--head-ref", default="", help="the head branch of a pull request")
-    ap.add_argument("--draft", default="false", help="true when the pull request is a draft (it narrows the scope, #7727)")
+    ap.add_argument("--draft", default="false", help="accepted and ignored (#10387): a draft plans as a ready pull request does")
     ap.add_argument("--map", default=None, help="the nightly test-map.json.gz a pull request picks its classes from (#7728); give it "
                                                 "(even empty) to turn the map rule on")
     ap.add_argument("--map-error", default="", help="why there is no map file: the plan says it in `why` and runs every class")
@@ -916,10 +856,9 @@ def main(argv: "list[str]") -> int:
         text = sys.stdin.read()
     files = [ln.strip() for ln in text.splitlines() if ln.strip()]
 
-    draft = parse_bool(args.draft)
     selection = None
     if args.decide_only:
-        out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files, _CS.Rules(), draft=draft, decide_only=True,
+        out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files, _CS.Rules(), decide_only=True,
                    selection={"map": None, "error": "", "now": None, "shared_diff": None, "named": None}
                    if args.event == "push" else None)
         lines = [f"run={out['run']}", f"build={out['build']}"]
@@ -928,22 +867,11 @@ def main(argv: "list[str]") -> int:
             with open(args.github_output, "a", encoding="utf-8", newline="\n") as fh:
                 fh.write("\n".join(lines) + "\n")
         return 0
-    # A ready pull request and a dev push (#7819) pick their classes from the map; the hourly workflow_dispatch run has no file list.
-    if args.event in ("pull_request", "push") and args.map is not None and not draft:
+    # A pull request and a dev push (#7819) pick their classes from the map; the hourly workflow_dispatch run has no file list.
+    if args.event in ("pull_request", "push") and args.map is not None:
         selection = build_selection(args.map, args.map_error, event=args.event, files=files)
-    named, named_error = None, ""
-    if args.event == "pull_request" and draft:
-        # #7734: a draft also runs the classes whose source names a changed product file. A scan that fails runs the pull request as
-        # one that is ready for review (every class its areas select), never red.
-        try:
-            named, _path_only = _CS.classes_naming_files(files)
-            # #9779: a changed file that declares MCP tools also runs the classes that measure served descriptions.
-            named = {s: list(dict.fromkeys(list(named.get(s, [])) + sorted(v)))
-                     for s, v in (_CS.with_description_classes(named, files) or {}).items()}
-        except Exception as exc:
-            named_error = f"the scan for test classes that name a changed file failed ({type(exc).__name__}: {str(exc)[:80]})"
     def self_test_map() -> "tuple[object, str]":
-        # The map the ready-pull-request step downloaded, or else one fetched here (a draft skips that step, #7743).
+        # The map the pull request's download step fetched, or else one fetched here (#7743).
         if selection is not None and isinstance(selection.get("map"), dict):
             return selection["map"], ""
         path, error = (args.map, args.map_error) if args.map and os.path.isfile(args.map) else fetch_nightly_map("test-map-download")
@@ -953,7 +881,7 @@ def main(argv: "list[str]") -> int:
         return (loaded, "") if isinstance(loaded, dict) else (None, "the downloaded test map cannot be read")
 
     out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files,
-               _CS.Rules(), draft=draft, selection=selection, named=named, named_error=named_error, self_test_map=self_test_map)
+               _CS.Rules(), selection=selection, self_test_map=self_test_map)
     lines = [f"{k}={v}" for k, v in out.items()]
     if args.class_lists_dir is not None:
         lines = [f"{k}={v}" for k, v in out.items() if k not in CLASS_LIST_KEYS]
