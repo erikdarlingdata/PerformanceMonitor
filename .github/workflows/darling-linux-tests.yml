@@ -66,19 +66,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      # The exact SDK version from global.json, not its feature band, as nightly.yml's linux job reads it.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+        uses: ./.github/actions/setup-pinned-dotnet
 
       # The settings .github/scripts/start-test-pg.ps1 gives the Windows test store on port 5541, in a container: the
       # product's worker numbers, no durability (throwaway data), UTC, and the session id on every log line. A `docker run`
@@ -178,21 +167,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+        uses: ./.github/actions/setup-pinned-dotnet
 
       - name: Publish service (linux-x64)
         timeout-minutes: 8
@@ -212,6 +188,9 @@ jobs:
         shell: bash
         run: dotnet tool install dotnet-stack --version 10.0.750501 --tool-path "${RUNNER_TEMP}/diag-tools" || echo "::warning::dotnet-stack did not install, so a slow start prints no managed stacks"
 
+      # #10384: this job installs no .NET runtime package. The pinned SDK goes to runner.temp, so the leg runs on the .NET 10 and
+      # ASP.NET Core 10 runtimes the runner image ships behind /usr/bin/dotnet, and the script fails if it lacks them. If the
+      # image drops them, add an apt install step here for dotnet-runtime-10.0 and aspnetcore-runtime-10.0.
       # The script needs root (useradd, /etc, systemctl). sudo drops the environment, so the names it reads are kept:
       # GITHUB_ACTIONS turns on the masking of its throwaway store passwords, DOTNET_ROOT is where setup-dotnet put dotnet,
       # and DARLING_DOTNET_STACK is the dotnet-stack the step above installed.

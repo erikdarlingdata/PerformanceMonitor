@@ -1284,6 +1284,8 @@ MAP_MAX_DRIFT = 300
 # selection_args() adds the root and shared-library areas read from build.yml, so the lists cannot disagree.
 KEEP_FULL = (
     ".github/workflows/build.yml",
+    # The composite actions (#10384): setup-pinned-dotnet pins the SDK every build job runs, so an edit to one can break every build.
+    ".github/actions/**",
     "Directory.Build.props",
     "Directory.Build.targets",
     "Directory.Packages.props",

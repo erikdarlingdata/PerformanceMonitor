@@ -13,11 +13,12 @@
 # Secrets never land in darling.json — use env:/file: references (#1804 stage 1), which are compose
 # `secrets:`-friendly.
 
-# Pinned to the SDK global.json asks for, NOT the floating :10.0 tag. global.json requests an exact SDK
-# with rollForward "latestPatch", which rolls only inside that SDK's feature band. When it asked for 10.0.302,
-# the floating tag advanced to an SDK 10.0.400 image, and every container build died with "A compatible .NET
-# SDK was not found ... Requested SDK version: 10.0.302 / Installed SDKs: 10.0.400" and a bare exit code 155.
-# It broke dev and both open PRs at once, and it broke on a Microsoft image refresh rather than on any commit here.
+# Pinned to the SDK global.json asks for, NOT the floating :10.0 tag. global.json names an SDK version
+# as a minimum (rollForward latestMajor), and the floating tag moves to a newer SDK whenever Microsoft
+# refreshes the image. Once that move crossed a feature band and every container build died with "A compatible .NET
+# SDK was not found ... Installed SDKs: 10.0.400" and a bare exit code 155. It broke dev and both open PRs at once,
+# and it broke on a Microsoft image refresh rather than on any commit here. The container builds on the pinned SDK,
+# the same one CI builds on.
 #
 # The runner-side build never saw it because setup-dotnet resolves its SDK FROM global.json; only the
 # container had an independent opinion about which SDK to use. Pinning removes that second opinion: bump

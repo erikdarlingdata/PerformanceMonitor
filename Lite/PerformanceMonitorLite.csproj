@@ -25,7 +25,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- .NET Analyzers for code quality -->
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
     <!-- The shared suppressions live in Directory.Build.props (#6978). Only the two this project needs on top:
          NU1701: CredentialManagement package has no .NET 10 version
          CA1001: App/MainWindow live for process lifetime - disposal handled by exit -->
