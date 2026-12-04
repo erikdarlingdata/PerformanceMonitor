@@ -1354,12 +1354,10 @@ _PARTIAL_TYPE = re.compile(r"\bpartial\s+(?:class|struct|interface|record)\b")
 _INTERFACE_DECL = re.compile(r"\binterface\s+\w+")
 _CONST_STMT = re.compile(r"\bconst\s+[\w.<>\[\]?]+\s+([^;]*);")
 _NON_PRIVATE_WORD = re.compile(r"\b(?:public|internal|protected)\b")
-# A default parameter value: `(` or `,`, optional attributes and modifiers, a type, a name, `=` (not `==`, `=>`), then an
-# expression up to the next `,` `)` `;` or `]` outside parentheses, which may hold balanced parentheses (a cast, a grouped
-# sum). `[` starts one too, for an indexer parameter. A `;` ends it, so `for (int i = 0; i < Limit; i++)` is not one (#10402).
-# An assignment inside a call's parentheses matches too, which only keeps FULL.
-_DEFAULT_PARAM = (r"[(,\[]\s*(?:\[[^\]]*\]\s*)*(?:(?:ref|out|in|params|this|scoped)\s+)*[\w<>\[\],.?\s]+?\s+\w+\s*=(?![=>])"
-                  r"(?:[^,);\]()]|\((?:[^()]|\([^()]*\))*\))*\b%s\b")
+# The head of a default parameter value: `(`, `,` or `[` (an indexer), optional attributes and modifiers, a type, a name,
+# then `=` (not `==`, `=>`). _default_reads() reads the expression after it. An assignment inside a call's parentheses
+# matches too, which only keeps FULL.
+_DEFAULT_HEAD = re.compile(r"[(,\[]\s*(?:\[[^\]]*\]\s*)*(?:(?:ref|out|in|params|this|scoped)\s+)*[\w<>\[\],.?\s]+?\s+\w+\s*=(?![=>])")
 
 
 def _split_top_level(text: str) -> "list[str]":
@@ -1396,6 +1394,28 @@ def _in_attribute(code: str, name: str) -> bool:
                     if word.search(code, i, j):
                         return True
                     break
+    return False
+
+
+def _default_reads(code: str, name: str) -> bool:
+    """Whether `name` is a word in a default parameter value of `code`: the expression after a _DEFAULT_HEAD runs to the
+    first `,` `;` `)` or `]` outside parentheses and brackets, so a cast or a grouped sum is read whole and a `for`
+    loop's `i < Limit` is not (#10402)."""
+    word = re.compile(r"\b%s\b" % re.escape(name))
+    for m in _DEFAULT_HEAD.finditer(code):
+        depth = 0
+        end = len(code)
+        for j in range(m.end(), len(code)):
+            c = code[j]
+            if depth == 0 and c in ",;)]":
+                end = j
+                break
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+        if word.search(code, m.end(), end):
+            return True
     return False
 
 
@@ -1461,7 +1481,7 @@ def private_const_reason(f: str, const_lines: "list[str]", source: "str | None")
             return f"{f} changes a private const ({n}) that an enum member reads (a public compiled value)"
         if _in_attribute(code, n):
             return f"{f} changes a private const ({n}) that an attribute argument reads"
-        if re.search(_DEFAULT_PARAM % re.escape(n), code):
+        if _default_reads(code, n):
             return f"{f} changes a private const ({n}) that a default parameter value reads"
     return None
 
