@@ -288,7 +288,6 @@ bab1c4114b Darling.Tests.HoldEarnedByDeliveryTests
 bab1c4114b Darling.Tests.IndexUsageBudgetLiveTests
 bab1c4114b Darling.Tests.IndexUsageTruncationLivePostgresTests
 bab1c4114b Darling.Tests.McpCollectionLogPerServerResponseBudgetLivePostgresTests
-bab1c4114b Darling.Tests.McpComposedQueryDeadlineLivePostgresTests
 bab1c4114b Darling.Tests.McpFilterSemanticsLivePostgresTests
 bab1c4114b Darling.Tests.McpFleetResponseBudgetLivePostgresTests
 bab1c4114b Darling.Tests.McpReadToolBudgetLiveTests
@@ -332,7 +331,6 @@ bab1c4114b Darling.Tests.PgTargetWriteTests
 bab1c4114b Darling.Tests.PlanCorrectionBudgetLiveTests
 bab1c4114b Darling.Tests.PlanCorrectionFrameLiveTests
 bab1c4114b Darling.Tests.PlanRegressionDrillDownReuseLiveTests
-bab1c4114b Darling.Tests.PlanRegressionIntervalTableEquivalenceTests
 bab1c4114b Darling.Tests.QueryHighDopStaleMaxDopLiveTests
 bab1c4114b Darling.Tests.QueryStoreFetchProbeLivePostgresTests
 bab1c4114b Darling.Tests.QueryStoreReplicaSplitAnalysisLiveTests

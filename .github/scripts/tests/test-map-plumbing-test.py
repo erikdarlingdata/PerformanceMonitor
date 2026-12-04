@@ -205,8 +205,8 @@ check("a collection named in a doc comment is not a membership", TM.class_collec
 check("a collection attribute is", TM.class_collections('[Collection("live-postgres")] // the store\npublic class RealTests { }\n'),
       {"RealTests": {"live-postgres"}})
 # The own-store marker of about 350 test files is a block comment that names the collection it is not in (#10401).
-block = ('/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The tests mint their own scratch database;\n'
-         '   a shared one would race them. */\npublic sealed class BlockOwnStoreLiveTests { }\n')
+block = ('/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The tests mint their own scratch database,\n'
+         '   a shared one would race them, so it has its own. */\npublic sealed class BlockOwnStoreLiveTests { }\n')
 check("a collection named in a block comment is not a membership", TM.class_collections(block), {"BlockOwnStoreLiveTests": set()})
 # The 800 character window can start inside a long block comment, so the cut must come after the comment is blanked.
 long_block = '/* #1776 own-store: ' + "x" * 760 + ' NOT [Collection("live-postgres")] */\npublic sealed class LongBlockLiveTests { }\n'
