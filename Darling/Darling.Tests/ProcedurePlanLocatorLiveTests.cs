@@ -705,10 +705,10 @@ public sealed class ProcedurePlanLocatorLiveTests
         Assert.True(ProcedurePlanLocator.NeedsCatchUp);
     }
 
-    /* #10442: a batch whose commit fails, here at a deferred constraint trigger that refuses it, leaves none of its rows, so the runner counts
-       none of its lost locator write and the read keeps the locator. */
+    /* #10442: a batch whose commit throws, here at a deferred constraint trigger that refuses it, still counts its lost locator write. A commit
+       that throws may have committed on the server, so the read waits for a catch-up either way; one that really failed costs one more walk. */
     [Fact]
-    public async Task TheRunnersBatchWrite_WhoseCommitFails_CountsNoLostLocatorWrite()
+    public async Task TheRunnersBatchWrite_WhoseCommitThrows_StillCountsItsLostLocatorWrite()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -738,8 +738,8 @@ public sealed class ProcedurePlanLocatorLiveTests
 
         Assert.NotNull(thrown);
         Assert.Equal(0L, await ScalarOnAsync<long>(rig.Connection, "SELECT count(*) FROM collect.procedure_stats", ct));
-        Assert.Equal(0L, ProcedurePlanLocator.LostWrites);
-        Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+        Assert.Equal(1L, ProcedurePlanLocator.LostWrites);
+        Assert.True(ProcedurePlanLocator.NeedsCatchUp);
     }
 
     private static async Task<T> ScalarOnAsync<T>(NpgsqlConnection connection, string sql, CancellationToken ct)

@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// at that <c>collection_time</c> (rows written before #1767), and the read fetches that one row by <c>(server_id, collection_time)</c>.</para>
 ///
 /// <para><b>Writes.</b> <see cref="TryWriteBatchAsync"/> runs one upsert per procedure_stats batch on the COPY's transaction, behind a savepoint:
-/// a failure is logged and never fails the batch. It counts as lost once the batch commits (<see cref="CountLostWrite"/>), and the catch-up
+/// a failure is logged and never fails the batch. It counts as lost after the batch's commit attempt (<see cref="CountLostWrite"/>), and the catch-up
 /// the next hourly pass launches (<see cref="CatchUpAsync"/>) heals it. Until it has, the plan read walks procedure_stats. A handle is written only when its
 /// digest changed or its stored time is over <see cref="Heartbeat"/> older than the batch, so a steady batch writes almost nothing. Newest wins
 /// in every write order: the conflict arm updates only when the incoming <c>collection_time</c> is later than the stored one.</para>
@@ -246,9 +246,10 @@ ORDER BY range_start
     public static long LostWrites => Interlocked.Read(ref _lostWrites);
 
     /// <summary>
-    /// Counts one lost locator write in <see cref="LostWrites"/>. The batch writer calls it after the batch whose <see cref="TryWriteBatchAsync"/>
-    /// returned -1 commits, so a catch-up that starts before the commit, and cannot see the batch's rows, does not heal it. A batch whose commit
-    /// fails counts nothing, because none of its rows exist.
+    /// Counts one lost locator write in <see cref="LostWrites"/>. The batch writer calls it after the commit attempt of the batch whose
+    /// <see cref="TryWriteBatchAsync"/> returned -1, so a catch-up that starts before the commit, and cannot see the batch's rows, does not heal
+    /// it. It counts whether the commit returns or throws: a commit that throws may still have committed, and one that really failed costs only
+    /// one more catch-up walk.
     /// </summary>
     public static void CountLostWrite() => Interlocked.Increment(ref _lostWrites);
 
@@ -333,7 +334,7 @@ ORDER BY range_start
     /// <summary>
     /// The batch's locator write (<see cref="UpsertSql"/>) on the COPY's transaction, after the COPY and before the commit, behind
     /// <see cref="SavepointName"/>. A fault rolls back to the savepoint, is logged, and returns -1; the batch commits either way, and the caller
-    /// counts the lost write with <see cref="CountLostWrite"/> once that commit succeeds. Only the caller's cancellation escapes. A <paramref name="rowsWritten"/> of 0 or less costs no round trip.
+    /// counts the lost write with <see cref="CountLostWrite"/> after that commit attempt. Only the caller's cancellation escapes. A <paramref name="rowsWritten"/> of 0 or less costs no round trip.
     /// Returns the locator rows written.
     /// </summary>
     public static async Task<int> TryWriteBatchAsync(

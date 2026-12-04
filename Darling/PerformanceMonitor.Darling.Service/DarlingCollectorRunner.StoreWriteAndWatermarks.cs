@@ -1000,13 +1000,19 @@ public sealed partial class DarlingCollectorRunner
                 }
 
                 commitSent = true;
-                await transaction.CommitAsync(cancellationToken);
-
-                /* #10442: a lost locator write counts once its batch has committed, so a catch-up that started before the commit, whose walk
-                   could not see the batch's rows, does not heal it. A batch whose commit fails counts nothing, because none of its rows exist. */
-                if (locatorWritten < 0)
+                try
                 {
-                    ProcedurePlanLocator.CountLostWrite();
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                finally
+                {
+                    /* #10442: a lost locator write counts after the commit attempt, so a catch-up that started before the commit, whose walk
+                       could not see the batch's rows, does not heal it. It counts whether the commit returns or throws: a commit that throws
+                       may still have committed on the server, and a commit that really failed only costs one more catch-up walk. */
+                    if (locatorWritten < 0)
+                    {
+                        ProcedurePlanLocator.CountLostWrite();
+                    }
                 }
             }
 
