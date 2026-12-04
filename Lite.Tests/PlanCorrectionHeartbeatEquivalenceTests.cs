@@ -70,8 +70,10 @@ public sealed class PlanCorrectionHeartbeatEquivalenceTests : IDisposable
     /// <summary>A fresh store: its own file and archive folder, so two stories never share rows.</summary>
     private async Task<Store> NewStoreAsync(string name)
     {
-        var dbPath = Path.Combine(_tempDir, name + ".duckdb");
-        var archiveDir = Path.Combine(_tempDir, name + "-archive");
+        /* The views read the archive folder beside the database file, so the folder is named by that convention. */
+        var storeDir = Path.Combine(_tempDir, name);
+        var dbPath = Path.Combine(storeDir, "test.duckdb");
+        var archiveDir = Path.Combine(storeDir, "archive");
         Directory.CreateDirectory(archiveDir);
         var initializer = new DuckDbInitializer(dbPath);
         _initializers.Add(initializer);
