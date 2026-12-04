@@ -235,9 +235,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
 
     /// <summary>
     /// Each window's candidates from the compare's read are the candidates its own statement gives, over a store whose databases
-    /// hold queries with two plans or none, in one hold and in a hold a database. Read in one hold, what the cap left out is the own
-    /// statement's too. In batches each statement keeps up to its limit, so the count left out is the batches' and only the
-    /// candidates are held to the own statement's.
+    /// hold queries with two plans or none, in one hold and in a hold a database. The count the cap left out is what the read's
+    /// statements returned past it, and each statement keeps up to its limit, so the count follows how the databases were batched:
+    /// the own read reads the largest database alone first, as the compare's read does in a hold a database, and the compare's read
+    /// in one hold runs one statement over every database.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -283,7 +284,15 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
             Assert.False(ownTime.FromKeep);
             Assert.Equal(DuckDbFactCollector.PlanRegressionCostCap, own.Count);
             Assert.Equal(own, fromPair);
-            if (!aHoldADatabase) Assert.Equal(ownTime.LeftOut, pairTime.LeftOut);
+            /* The count left out is what the read's statements returned past the cap, and each statement keeps up to its limit. Db1 is
+               the one database with more regressions than the limit in a window, Db2 and Db3 hold 8 between them, and Db4 and Db5 none.
+               The own read lists in a hold of its own and reads the largest database alone first, so its statements keep the limit
+               of Db1 and the 8 of Db2 and Db3. The compare's read keeps the same when Db1 has a hold of its own, and the limit alone
+               when one statement reads every database, where the limit cuts Db1's rows to make room for the 8. */
+            const int OtherDatabasesRegressions = 8;
+            var oneStatementLeftOut = DuckDbFactCollector.PlanRegressionCandidateLimit - DuckDbFactCollector.PlanRegressionCostCap;
+            Assert.Equal(oneStatementLeftOut + OtherDatabasesRegressions, ownTime.LeftOut);
+            Assert.Equal(aHoldADatabase ? oneStatementLeftOut + OtherDatabasesRegressions : oneStatementLeftOut, pairTime.LeftOut);
             Assert.Contains(own, c => c.DatabaseName == "Db2");
             Assert.Contains(own, c => c.DatabaseName == "Db3");
         }
