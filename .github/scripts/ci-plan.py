@@ -64,7 +64,8 @@ Rules, in order:
      `test-map` selects (ci-select.py's map_select), plus the classes of its changed test files, plus the Darling
      Stage=Guard classes, as areas classes. FULL (rule 5) instead, with `why` saying which: the map is missing or cannot be
      read, it is older than MAP_MAX_AGE_HOURS (48), map_select answers FULL (a keep-full file, a file the map does not know,
-     a new product file, a constant or enum of a shared project), the diff could not be read, no class is selected, or a class
+     a new product file, a constant or enum of a shared project, except a private const that no code outside its type
+     can read, #10402), the diff could not be read, no class is selected, or a class
      list is longer than the runner's environment variable allows. There is no drift rule: a changed or new test file is
      always picked. The map is never a reason for a red run.
      A changed file under Lite/ or Darling/PerformanceMonitor.Darling.Service/ that declares MCP tools (#9779) also picks that suite's
