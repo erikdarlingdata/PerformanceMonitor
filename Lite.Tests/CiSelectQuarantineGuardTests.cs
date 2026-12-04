@@ -376,7 +376,8 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
         var (honored, ignored, outPath) = Decide(file, Selection(null));
 
         Assert.Equal([nested], honored);
-        Assert.Equal(5, ignored.Keys.Count(k => k.Contains(" | ", StringComparison.Ordinal)));
+        Assert.Equal(4, ignored.Keys.Count(k => k.Contains(" | ", StringComparison.Ordinal)));
+        Assert.Contains("does not start with", ignored["Lite.Tests"], StringComparison.Ordinal);
         Assert.Equal(["-method-", nested], Python("quarantine-args", "--quarantine", outPath, "--suite", "lite").Output
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToArray());
     }
