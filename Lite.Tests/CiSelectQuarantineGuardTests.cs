@@ -182,35 +182,73 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
         Assert.Equal(string.Empty, Python("quarantine-args", "--quarantine", outPath, "--suite", "lite").Output.Trim());
     }
 
-    private string RunnerLog(int chunks, params string[] failed)
+    // The runner's own log, as run-ci-leg.ps1 and run-darling-pg-shard.ps1 Tee it (copied from the TestResults/darling-runner log of the
+    // failed pull request run 47199220331, leg 7 of 16): no time stamp, a test result indented 4 spaces, its message and trace 6.
+    private static string[] Host(string[]? failed = null, int? failedCount = null, int errors = 0, bool summary = true, string[]? passed = null)
     {
-        var lines = new List<string>();
+        failed ??= [];
+        var lines = new List<string>
+        {
+            "xUnit.net v3 In-Process Runner v4.0.3+384aa7f0b4 (64-bit .NET 10.0.15)",
+            "  Discovering: Lite.Tests (method display = ClassAndMethod, method display options = None)",
+            "  Discovered:  Lite.Tests (262 test cases to be run)",
+            "  Starting:    Lite.Tests (parallel mode = collections [4 threads], stop on fail = off, explicit = off, seed = 1745421034)",
+            "StaTestThread: WPF's render engine started, with a first window shown and closed, in 328 ms before the first test body (#7600).",
+        };
         foreach (var f in failed)
         {
-            lines.Add("2026-12-04T03:00:00.1000000Z     " + f + " [FAIL]");
-            lines.Add("2026-12-04T03:00:00.1000001Z       Assert.True() Failure");
-            lines.Add("2026-12-04T03:00:00.1000002Z     " + f + " [FAIL]");
+            lines.Add("    " + f + " [FAIL]");
+            lines.Add("      Assert.True() Failure");
+            lines.Add("      Stack Trace:");
+            lines.Add("        Lite.Tests\\SomeTests.cs(121,0): at " + f + "()");
+            lines.Add("        --- End of stack trace from previous location ---");
         }
 
-        for (var i = 0; i < chunks; i++)
+        foreach (var p in passed ?? [])
         {
-            lines.Add("2026-12-04T03:00:01.0000000Z    Lite.Tests  Total: 40, Errors: 0, Failed: " + (i == 0 ? failed.Length : 0)
-                + ", Skipped: 0, Not Run: 0, Time: 4.2s");
+            lines.Add("    " + p + " [PASS]");
+            lines.Add("      Output:");
+            lines.Add("        get_blocking default call: 29,584 bytes (budget 32,768), 30 planted rows.");
+        }
+
+        lines.Add("  Finished:    Lite.Tests (ID = '34d7a7c45b5667c6e65b128a4d2d2b03ad0a3b88909c9a5eed0bc38c6ba63edd')");
+        if (summary)
+        {
+            lines.Add("=== TEST EXECUTION SUMMARY ===");
+            lines.Add("   Lite.Tests  Total: 548, Errors: " + errors + ", Failed: " + (failedCount ?? failed.Length) + ", Skipped: 0, Not Run: 0, Time: 85.269s");
+        }
+
+        return [.. lines];
+    }
+
+    // One log per shard, one runner host after another, as the shard scripts' Tee-Object -Append writes it.
+    private string Log(params string[][] hosts)
+    {
+        var lines = new List<string> { "The '-xml' switch has been deprecated in favor of '-result-xml' and will be removed in the next major version", string.Empty };
+        foreach (var h in hosts)
+        {
+            lines.AddRange(h);
         }
 
         return Write("runner-" + Guid.NewGuid().ToString("N") + ".log", [.. lines]);
     }
 
-    private (int ExitCode, string Output) Verdict(string decision, string log, int chunks) =>
-        Python("quarantine-verdict", "--quarantine", decision, "--suite", "lite", "--log", log, "--chunks", chunks.ToString(CultureInfo.InvariantCulture));
+    private (int ExitCode, string Output) Verdict(string decision, string log, int chunks, params int[] failedChunks) =>
+        Python("quarantine-verdict", "--quarantine", decision, "--suite", "lite", "--log", log, "--chunks", chunks.ToString(CultureInfo.InvariantCulture),
+            "--failed-chunks", string.Join(',', failedChunks));
+
+    private string DevDecision(params string[] lines)
+    {
+        var (_, _, devDecision) = Decide(Write("q-" + Guid.NewGuid().ToString("N") + ".txt", lines), null, "dev");
+        return devDecision;
+    }
 
     [Fact]
     public void ADevRunWhoseOnlyFailureIsAQuarantinedTest_IsTolerated_AndPrintsTheFailure()
     {
-        var file = Write("q.txt", Line(Test, Now.AddHours(-1)));
-        var (_, _, devDecision) = Decide(file, null, "dev");
+        var decision = DevDecision(Line(Test, Now.AddHours(-1)));
 
-        var (exit, output) = Verdict(devDecision, RunnerLog(2, Test), 2);
+        var (exit, output) = Verdict(decision, Log(Host([Test]), Host()), 2, 1);
 
         Assert.Equal(0, exit);
         Assert.Contains(Test, output, StringComparison.Ordinal);
@@ -218,24 +256,129 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
     }
 
     [Fact]
+    public void ARealRunnerLog_IsReadAsItIsPrinted_NotAsTheActionsApiPrintsIt()
+    {
+        // #10400 review: the verdict reads the runner's Tee'd log, which has no time stamp. These are the lines of a real failed leg
+        // (run 47199220331, leg 7 of 16, trimmed to the failed test, a passing test with output, two skips and the summary).
+        const string failing = "Darling.Tests.TrendPayloadBudgetLiveTests.EveryDefaultAnswer_StaysNearTheBudget_AndTheLargestAnswerStaysUnderTheCap";
+        var log = Write("real-runner.log",
+            "The '-trx' switch has been deprecated in favor of '-result-trx' and will be removed in the next major version",
+            "The '-xml' switch has been deprecated in favor of '-result-xml' and will be removed in the next major version",
+            "",
+            "xUnit.net v3 In-Process Runner v4.0.3+384aa7f0b4 (64-bit .NET 10.0.15)",
+            "  Discovering: Darling.Tests (method display = ClassAndMethod, method display options = None)",
+            "  Discovered:  Darling.Tests (986 test cases to be run)",
+            "  Starting:    Darling.Tests (parallel mode = collections [4 threads], stop on fail = off, explicit = off, seed = 892122843)",
+            "StaTestThread: WPF's render engine started, with a first window shown and closed, in 1500 ms before the first test body (#7600).",
+            "    " + failing + " [FAIL]",
+            "      over the 32,768-byte response budget at default arguments: get_tempdb_trend over 168h is 32,877 bytes (85 points)",
+            "      Stack Trace:",
+            "        Darling\\Darling.Tests\\TrendPayloadBudgetLiveTests.cs(121,0): at Darling.Tests.TrendPayloadBudgetLiveTests.EveryDefaultAnswer_StaysNearTheBudget_AndTheLargestAnswerStaysUnderTheCap()",
+            "        --- End of stack trace from previous location ---",
+            "    Darling.Tests.DarlingMcpBlockingBudgetLiveTests.GetBlocking_Default_StaysUnderResponseBudget_WithThirtyRealisticRows [PASS]",
+            "      Output:",
+            "        get_blocking default call: 29,584 bytes (budget 32,768), 30 planted rows, blocked/blocking SQL text 701/872 chars.",
+            "    Darling.Tests.DefaultTraceEventsMemoryGrantLiveSqlTests.CollectorBatch_RequestsASmallMemoryGrant_WholeRolloverSet [SKIP]",
+            "      Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live default trace grant test.",
+            "  Finished:    Darling.Tests (ID = '9dc5ff56f7ed661231f3d9d83dd6700be6b4a0037974c25945c44d0411c96b24')",
+            "=== TEST EXECUTION SUMMARY ===",
+            "   Darling.Tests  Total: 1699, Errors: 0, Failed: 1, Skipped: 2, Not Run: 0, Time: 521.384s");
+        var decision = DevDecision(Line(failing, Now.AddHours(-1)));
+
+        var (exit, output) = Python("quarantine-verdict", "--quarantine", decision, "--suite", "darling", "--log", log, "--chunks", "1", "--failed-chunks", "1");
+
+        Assert.Equal(0, exit);
+        Assert.Contains(failing, output, StringComparison.Ordinal);
+        // The same real log with a different test quarantined: the failure is not an honored entry, so the run stays red.
+        var other = DevDecision(Line("Darling.Tests.SomeOtherTests.Runs", Now.AddHours(-1)));
+        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", other, "--suite", "darling", "--log", log, "--chunks", "1", "--failed-chunks", "1").ExitCode);
+    }
+
+    [Fact]
     public void ADevRun_StillFails_OnAnyFailureThatIsNotAHonoredQuarantinedTest()
     {
-        var file = Write("q.txt", Line(Test, Now.AddHours(-1)), Line("Lite.Tests.OtherTests.Runs", Now.AddHours(-80)));
-        var (_, _, devDecision) = Decide(file, null, "dev");
+        var decision = DevDecision(Line(Test, Now.AddHours(-1)), Line("Lite.Tests.OtherTests.Runs", Now.AddHours(-80)));
 
         // A live failure beside the quarantined one, a failure whose entry expired, and a failure of no entry at all.
-        Assert.Equal(1, Verdict(devDecision, RunnerLog(1, Test, "Lite.Tests.Real.Broken"), 1).ExitCode);
-        Assert.Equal(1, Verdict(devDecision, RunnerLog(1, "Lite.Tests.OtherTests.Runs"), 1).ExitCode);
-        // No test failed by name (a crash or a runner fault) and a chunk that never summarized: the failure may be hidden.
-        Assert.Equal(1, Verdict(devDecision, RunnerLog(1), 1).ExitCode);
-        Assert.Equal(1, Verdict(devDecision, RunnerLog(1, Test), 2).ExitCode);
+        Assert.Equal(1, Verdict(decision, Log(Host([Test, "Lite.Tests.Real.Broken"])), 1, 1).ExitCode);
+        Assert.Equal(1, Verdict(decision, Log(Host(["Lite.Tests.OtherTests.Runs"])), 1, 1).ExitCode);
+        // No test failed by name (a crash or a runner fault), and a chunk that never summarized: the failure may be hidden.
+        Assert.Equal(1, Verdict(decision, Log(Host()), 1, 1).ExitCode);
+        Assert.Equal(1, Verdict(decision, Log(Host([Test], summary: false)), 1, 1).ExitCode);
+        Assert.Equal(1, Verdict(decision, Log(Host([Test])), 2, 1).ExitCode);
         // A runner summary that reports errors.
-        var errors = Write("errors.log", "2026-12-04T03:00:00.1000000Z     " + Test + " [FAIL]",
-            "2026-12-04T03:00:01.0000000Z    Lite.Tests  Total: 40, Errors: 1, Failed: 1, Skipped: 0, Not Run: 0, Time: 4.2s");
-        Assert.Equal(1, Verdict(devDecision, errors, 1).ExitCode);
-        // The other suite's entry says nothing about a Lite failure, and a missing decision tolerates nothing.
-        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", devDecision, "--suite", "darling", "--log", RunnerLog(1, Test), "--chunks", "1").ExitCode);
-        Assert.Equal(1, Verdict(Path.Combine(_dir, "no-decision.json"), RunnerLog(1, Test), 1).ExitCode);
+        Assert.Equal(1, Verdict(decision, Log(Host([Test], errors: 1)), 1, 1).ExitCode);
+        // The other suite's entry says nothing about a Lite failure, a missing decision tolerates nothing, and so does no failed chunk.
+        Assert.Equal(1, Python("quarantine-verdict", "--quarantine", decision, "--suite", "darling", "--log", Log(Host([Test])), "--chunks", "1", "--failed-chunks", "1").ExitCode);
+        Assert.Equal(1, Verdict(Path.Combine(_dir, "no-decision.json"), Log(Host([Test])), 1, 1).ExitCode);
+        Assert.Equal(1, Verdict(decision, Log(Host([Test])), 1).ExitCode);
+        Assert.Equal(1, Verdict(decision, Log(Host([Test])), 1, 2).ExitCode);
+    }
+
+    [Fact]
+    public void EachFailedChunk_IsJudgedByItself()
+    {
+        var decision = DevDecision(Line(Test, Now.AddHours(-1)));
+
+        // Chunk 1 failed only on the quarantined test. Chunk 2 exited non-zero but its summary is clean, so something other than a
+        // test failed it: the quarantined failure beside it must not excuse it.
+        Assert.Equal(1, Verdict(decision, Log(Host([Test]), Host()), 2, 1, 2).ExitCode);
+        // A Failed count the [FAIL] lines do not explain is a failure the log does not name.
+        Assert.Equal(1, Verdict(decision, Log(Host([Test], failedCount: 2)), 1, 1).ExitCode);
+        // Both chunks failed, each only on a quarantined test.
+        var two = DevDecision(Line(Test, Now.AddHours(-1)), Line("Lite.Tests.OtherTests.Runs", Now.AddHours(-1)));
+        Assert.Equal(0, Verdict(two, Log(Host([Test]), Host(["Lite.Tests.OtherTests.Runs"])), 2, 1, 2).ExitCode);
+    }
+
+    [Fact]
+    public void TextInsideAFailedTestsOutput_IsNotAResultOrASummary()
+    {
+        var decision = DevDecision(Line(Test, Now.AddHours(-1)));
+
+        // The quarantined test's own output prints a [FAIL] line and the runner's summary wording. Output is indented deeper than a
+        // result, so the first is not a result line and the failure stays the one the summary counts.
+        var withNoise = Host([Test]).ToList();
+        withNoise.Insert(withNoise.FindIndex(l => l.Contains("Assert.True()", StringComparison.Ordinal)) + 1, "      Lite.Tests.Real.Broken [FAIL]");
+        Assert.Equal(0, Verdict(decision, Log(withNoise.ToArray()), 1, 1).ExitCode);
+
+        // A host that died before its summary, whose test output printed a summary-looking line, has no summary of its own.
+        var forged = Host([Test], summary: false).ToList();
+        forged.Insert(forged.FindIndex(l => l.Contains("Assert.True()", StringComparison.Ordinal)) + 1, "   Lite.Tests  Total: 1, Errors: 0, Failed: 1, Skipped: 0, Not Run: 0, Time: 1s");
+        Assert.Equal(1, Verdict(decision, Log(forged.ToArray()), 1, 1).ExitCode);
+    }
+
+    [Fact]
+    public void AQuarantinedTestThatPasses_IsSaidToHavePassed()
+    {
+        // A line that never changes is how a fixed test stays quarantined, so a tolerated run names a quarantined test that passed.
+        const string other = "Lite.Tests.OtherTests.Runs";
+        var decision = DevDecision(Line(Test, Now.AddHours(-1)), Line(other, Now.AddHours(-1)));
+
+        var (exit, output) = Verdict(decision, Log(Host([other], passed: [Test])), 1, 1);
+
+        Assert.Equal(0, exit);
+        Assert.Contains("passed on this dev run: " + Test, output, StringComparison.Ordinal);
+        Assert.Contains("tolerated on this dev run: " + other, output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AWildcardOrASwitch_IsNotATestName()
+    {
+        // The name becomes `-method- <name>` on a pull request's runner command line, and a runner may take a wildcard there.
+        const string nested = "Lite.Tests.OuterTests+InnerTests.Runs";
+        var file = Write("q.txt",
+            Line("Lite.Tests.*", Now.AddHours(-1)),
+            Line("Lite.Tests.OwnTests.*", Now.AddHours(-1)),
+            Line("Lite.Tests.OwnTests.Ru?s", Now.AddHours(-1)),
+            Line("Lite.Tests.OwnTests.Runs -class Lite.Tests.Other", Now.AddHours(-1)),
+            Line("Lite.Tests", Now.AddHours(-1)),
+            Line(nested, Now.AddHours(-1)));
+        var (honored, ignored, outPath) = Decide(file, Selection(null));
+
+        Assert.Equal([nested], honored);
+        Assert.Equal(5, ignored.Keys.Count(k => k.Contains(" | ", StringComparison.Ordinal)));
+        Assert.Equal(["-method-", nested], Python("quarantine-args", "--quarantine", outPath, "--suite", "lite").Output
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToArray());
     }
 
     [Fact]
@@ -245,7 +388,7 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
         var file = Write("q.txt", Line(Test, Now.AddHours(-1)));
         var (_, _, prDecision) = Decide(file, Selection(null));
 
-        Assert.Equal(1, Verdict(prDecision, RunnerLog(1, Test), 1).ExitCode);
+        Assert.Equal(1, Verdict(prDecision, Log(Host([Test])), 1, 1).ExitCode);
     }
 
     [Theory]
@@ -332,12 +475,14 @@ public sealed class CiSelectQuarantineGuardTests : IDisposable
     [Fact]
     public void TheDevLogReader_TakesTheFailedTestsAndLeavesTheArgumentsOff()
     {
-        // The runner prints `<time>Z     Namespace.Class.Method [FAIL]`; a theory case adds its arguments in parentheses.
+        // The runner prints `    Namespace.Class.Method [FAIL]` (4 spaces, no time stamp); a theory case adds its arguments in parentheses.
+        // Output and messages are indented 6, so a [FAIL] in one is not a result.
         var log = Write("job.log",
-            "2026-10-16T13:00:00.3819926Z     Lite.Tests.OwnTests.Runs [FAIL]",
-            "2026-10-16T13:00:00.3819927Z     Lite.Tests.OwnTests.Theory(a: 1, b: \"x [FAIL]\") [FAIL]",
-            "2026-10-16T13:00:00.3819928Z       Assert.Equal() Failure [FAIL] in the middle of a message",
-            "2026-10-16T13:00:00.3819929Z     Lite.Tests.OwnTests.Passes [PASS]");
+            "    Lite.Tests.OwnTests.Runs [FAIL]",
+            "    Lite.Tests.OwnTests.Theory(a: 1, b: \"x [FAIL]\") [FAIL]",
+            "      Assert.Equal() Failure [FAIL] in the middle of a message",
+            "      Lite.Tests.OwnTests.FromOutput [FAIL]",
+            "    Lite.Tests.OwnTests.Passes [PASS]");
         var psi = new ProcessStartInfo("python")
         {
             WorkingDirectory = ParitySource.RepoRoot(),

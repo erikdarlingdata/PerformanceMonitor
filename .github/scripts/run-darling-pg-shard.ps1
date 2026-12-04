@@ -202,6 +202,7 @@ New-Item -ItemType Directory -Force -Path TestResults | Out-Null
 . (Join-Path $PSScriptRoot 'crash-dumps.ps1')
 Enable-CrashDumps
 $failedChunks = 0
+$failedNumbers = [System.Collections.Generic.List[int]]::new()
 $chunkNumber = 0
 foreach ($chunk in $chunks) {
     $chunkNumber++
@@ -213,10 +214,11 @@ foreach ($chunk in $chunks) {
     & $TestRunner @chunkArgs @quarantineArgs -trx TestResults/$ResultPrefix-${Shard}-$chunkNumber.trx -xml TestResults/darling-timing-${Shard}-$chunkNumber-a${RunAttempt}.xml -longRunning 300 | Tee-Object -FilePath TestResults/darling-runner-${Shard}.log -Append
     if ($LASTEXITCODE -ne 0) {
         $failedChunks++
+        $failedNumbers.Add($chunkNumber)
         Write-Host "shard ${Shard} chunk $chunkNumber of $($chunks.Count) failed with exit code $LASTEXITCODE"
     }
     Write-CrashMarker "darling shard $Shard chunk $chunkNumber" $LASTEXITCODE
 }
-if ($failedChunks -gt 0 -and (Resolve-QuarantinedFailure $QuarantineFile 'darling' "TestResults/darling-runner-${Shard}.log" $chunks.Count)) { $failedChunks = 0 }
+if ($failedChunks -gt 0 -and (Resolve-QuarantinedFailure $QuarantineFile 'darling' "TestResults/darling-runner-${Shard}.log" $chunks.Count $failedNumbers.ToArray())) { $failedChunks = 0 }
 if ($failedChunks -gt 0) { Write-Host "shard ${Shard}: $failedChunks of $($chunks.Count) chunks failed"; exit 1 }
 exit 0

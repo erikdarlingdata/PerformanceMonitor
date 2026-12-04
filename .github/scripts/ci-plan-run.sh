@@ -44,14 +44,8 @@ if [ "${DECIDE_ONLY:-false}" = "true" ]; then
   exit 0
 fi
 
-# #10400: the CI quarantine list this run reads. A pull request reads its BASE's copy (HEAD^1 of the merge commit), so a line it
-# adds takes no effect on its own run. A dev push and the hourly run read the checked-out file. A copy that cannot be read is an
-# empty list: nothing is quarantined. The ref is dev only for a push or a dispatch on dev.
-if [ "${EVENT_NAME}" = "pull_request" ]; then
-  git show HEAD^1:.github/ci-quarantine.txt > quarantine-list.txt 2>/dev/null || : > quarantine-list.txt
-else
-  cp .github/ci-quarantine.txt quarantine-list.txt 2>/dev/null || : > quarantine-list.txt
-fi
+# #10400: the CI quarantine list is read by ci-plan.py (quarantine_list_text): a pull request reads its BASE's copy (HEAD^1 of the
+# merge commit), so a line it adds takes no effect on its own run. The ref is dev only for a push or a dispatch on dev.
 dev_run=false
 if [ "${GITHUB_REF:-}" = "refs/heads/dev" ]; then dev_run=true; fi
 
@@ -59,4 +53,5 @@ if [ "${GITHUB_REF:-}" = "refs/heads/dev" ]; then dev_run=true; fi
 # its parse or its age, makes the plan run every class its areas select, and `why` says so.
 python -I .github/scripts/ci-plan.py --event "${EVENT_NAME}" --base "${BASE_REF}" --head-ref "${HEAD_REF}" \
   --labels "${LABELS}" --files-file changed.txt --github-output "${GITHUB_OUTPUT}" \
-  --map "${MAP_FILE}" --map-error "${MAP_ERROR}" --class-lists-dir ci-class-lists   --quarantine-file quarantine-list.txt --dev-run "${dev_run}" --summary-file "${GITHUB_STEP_SUMMARY:-}"
+  --map "${MAP_FILE}" --map-error "${MAP_ERROR}" --class-lists-dir ci-class-lists \
+  --quarantine-file .github/ci-quarantine.txt --dev-run "${dev_run}" --summary-file "${GITHUB_STEP_SUMMARY:-}"

@@ -2600,15 +2600,26 @@ QUARANTINE_REACH = ("own file changed", "covers a changed file", "text pattern",
                     "shares a collection with a changed class")
 # A test runner's name prefix says which suite a test belongs to.
 QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("Lite.Tests.", "lite"))
-_FAIL_LINE = re.compile(r"^\S+Z\s+(?P<name>\S.*?)\s+\[FAIL\]\s*$")
+# One line of the runner's own log (the xUnit.net v3 in-process runner, as run-ci-leg.ps1 and run-darling-pg-shard.ps1 Tee it
+# into TestResults/*-runner-*.log, CRLF ended and with no time stamp): a test result is indented 4 spaces, its output and stack
+# trace 6, so a `[FAIL]` printed by a test's own output is not a result line. The runner prints its banner once per host start
+# and `=== TEST EXECUTION SUMMARY ===` plus one `<assembly>  Total: .., Errors: .., Failed: .., ..` line at the end of a run.
+_FAIL_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[FAIL\]\s*$")
+_PASS_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[PASS\]\s*$")
+_RUNNER_BANNER = re.compile(r"^xUnit\.net v3 In-Process Runner\b")
+_SUMMARY_HEADER = re.compile(r"^=== TEST EXECUTION SUMMARY ===\s*$")
+_SUMMARY_LINE = re.compile(r"^\s+\S+\s+Total:\s*\d+,\s*Errors:\s*(?P<errors>\d+),\s*Failed:\s*(?P<failed>\d+),")
+# A quarantine entry names one test exactly: dotted identifiers (a nested class joins with `+`). A wildcard, a space or a
+# runner switch is never a name, because the name becomes `-method- <name>` on a pull request's runner command line.
+_TEST_NAME = re.compile(r"[A-Za-z_]\w*(?:[.+][A-Za-z_]\w*)+", re.ASCII)
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def parse_quarantine(text: str) -> "tuple[list[dict], list[str]]":
     """(entries, malformed lines) of the quarantine file's text. A line is `<test> | <dev run id> | <UTC time> | #<issue>`:
-    the test is `Namespace.Class.Method` as the runner prints it (arguments of a theory case left off), the run is the
-    dev push run that failed it, the time is ISO 8601 UTC and the issue is the bug filed for the test. Blank lines and
-    lines starting with `#` are comments. A malformed line is reported and never honored."""
+    the test is `Namespace.Class.Method` as the runner prints it (arguments of a theory case left off, no wildcard),
+    the run is a CI run that failed it (informational), the time is ISO 8601 UTC and the issue is the bug filed for the
+    test. Blank lines and lines starting with `#` are comments. A malformed line is reported and never honored."""
     entries: list[dict] = []
     bad: list[str] = []
     for raw in text.splitlines():
@@ -2617,22 +2628,57 @@ def parse_quarantine(text: str) -> "tuple[list[dict], list[str]]":
             continue
         parts = [p.strip() for p in line.split("|")]
         at = _parse_time(parts[2]) if len(parts) == 4 else None
-        if len(parts) != 4 or not parts[0] or not parts[1].isdigit() or at is None or not re.fullmatch(r"#\d+", parts[3]):
+        if len(parts) != 4 or not _TEST_NAME.fullmatch(parts[0]) or not parts[1].isdigit() or at is None or not re.fullmatch(r"#\d+", parts[3]):
             bad.append(line)
             continue
         entries.append({"name": parts[0], "run": parts[1], "at": at, "issue": parts[3]})
     return entries, bad
 
 
-def failed_tests_of_log(text: str) -> set[str]:
-    """The tests a job log reports as failed: the runner prints `<time>Z     Namespace.Class.Method [FAIL]`, with the
-    arguments of a theory case in parentheses before the marker, which are left off."""
-    out: set[str] = set()
-    for line in text.splitlines():
-        m = _FAIL_LINE.match(_ANSI.sub("", line).lstrip("﻿"))
+def _log_lines(text: str) -> "list[str]":
+    return [_ANSI.sub("", ln).lstrip("\ufeff") for ln in text.splitlines()]
+
+
+def _test_name(raw: str) -> str:
+    """A result line's test, with the arguments of a theory case in parentheses left off."""
+    return raw.split("(")[0].strip()
+
+
+def failed_tests_of_log(text: str) -> "set[str]":
+    """The tests a runner log reports as failed: `    Namespace.Class.Method [FAIL]` (see _FAIL_LINE)."""
+    out: "set[str]" = set()
+    for line in _log_lines(text):
+        m = _FAIL_LINE.match(line)
         if m:
-            out.add(m.group("name").split("(")[0].strip())
+            out.add(_test_name(m.group("name")))
     return out
+
+
+def runner_segments(text: str) -> "list[list[str]]":
+    """A runner log cut into one list of lines per test host start: the shard scripts Tee every chunk's host into one log, so
+    segment n is chunk n's. A host that dies before it prints anything leaves no segment, so the segments no longer line up
+    with the chunks and quarantine_verdict() tolerates nothing."""
+    out: "list[list[str]]" = []
+    for line in _log_lines(text):
+        if _RUNNER_BANNER.match(line):
+            out.append([])
+        elif out:
+            out[-1].append(line)
+    return out
+
+
+def judge_segment(lines: "list[str]") -> "dict | None":
+    """One host's result from its log lines: {"errors", "failed" (the count its summary gives), "names" (one per [FAIL]
+    line), "passed"}, or None when it printed no summary (the host died before it finished)."""
+    at = max((i for i, ln in enumerate(lines) if _SUMMARY_HEADER.match(ln)), default=-1)
+    if at < 0 or at + 1 >= len(lines):
+        return None
+    m = _SUMMARY_LINE.match(lines[at + 1])
+    if not m:
+        return None
+    names = [_test_name(f.group("name")) for f in map(_FAIL_LINE.match, lines[:at]) if f]
+    passed = {_test_name(f.group("name")) for f in map(_PASS_LINE.match, lines[:at]) if f}
+    return {"errors": int(m.group("errors")), "failed": int(m.group("failed")), "names": names, "passed": passed}
 
 
 def quarantine_decide(entries: list[dict], now: "datetime.datetime", selection: object, mode: str = "pull_request",
@@ -2717,26 +2763,35 @@ def quarantine_args(path: str, suite: str) -> list[str]:
     return out
 
 
-_SUMMARY_LINE = re.compile(r"Total:\s*\d+,\s*Errors:\s*(?P<errors>\d+),\s*Failed:\s*(?P<failed>\d+)")
-
-
-def quarantine_verdict(decided: "dict | None", suite: str, log_text: str, chunks: int) -> "tuple[bool, list[str]]":
-    """(tolerated, summary lines) for a dev run's shard whose runner exited non-zero (#10400). tolerated is True only when
-    the run is a dev run and EVERY failure is an honored quarantined test of this suite, which is then reported and does not
-    fail the run. Anything else is a real failure, so every doubt fails closed: no decision, a pull request run, no `[FAIL]`
-    line, a failed test that is not an honored entry, a runner summary with errors, or a log that does not hold one summary
-    line per chunk (a chunk whose host died before it summarized, so its failure is not in the log)."""
+def quarantine_verdict(decided: "dict | None", suite: str, log_text: str, chunks: int,
+                       failed_chunks: "list[int]") -> "tuple[bool, list[str]]":
+    """(tolerated, summary lines) for a dev run's shard whose runner exited non-zero in the chunks `failed_chunks` (1 based,
+    #10400). tolerated is True only when the run is a dev run and EVERY failed chunk failed on honored quarantined tests of
+    this suite alone, which are then reported and do not fail the run. Each failed chunk is judged by itself, from its own
+    host's log segment: it must hold a summary with no errors, and a Failed count that equals its `[FAIL]` lines (a count the
+    lines do not explain is a failure the log does not name), and every named test must be an honored entry. A chunk that
+    exited non-zero with a clean summary is therefore never tolerated, whatever another chunk failed on. Every doubt fails
+    closed: no decision, a pull request run, no failed chunk, a chunk number outside the shard, or a log that does not hold
+    one host segment per chunk (a chunk whose host died before it printed anything, so the segments no longer line up)."""
     names = _honored_names(decided, suite)
-    if not decided or decided.get("mode") != "dev" or not names:
+    if not decided or decided.get("mode") != "dev" or not names or not failed_chunks:
         return False, []
-    failed = failed_tests_of_log(log_text)
-    summaries = [m for m in (_SUMMARY_LINE.search(_ANSI.sub("", ln)) for ln in log_text.splitlines()) if m]
-    if not failed or len(summaries) != chunks or any(int(m.group("errors")) for m in summaries):
+    segments = runner_segments(log_text)
+    if len(segments) != chunks or any(not 1 <= n <= chunks for n in failed_chunks):
         return False, []
-    if not failed <= names:
-        return False, []
+    failed: "set[str]" = set()
+    for n in sorted(set(failed_chunks)):
+        j = judge_segment(segments[n - 1])
+        if j is None or j["errors"] or j["failed"] < 1 or len(j["names"]) != j["failed"] or not set(j["names"]) <= names:
+            return False, []
+        failed |= set(j["names"])
     issues = {h["name"]: h.get("issue", "") for h in decided["honored"] if isinstance(h, dict)}
-    return True, [f"quarantined and tolerated on this dev run: {n} failed ({issues.get(n, '')})" for n in sorted(failed)]
+    lines = [f"quarantined and tolerated on this dev run: {n} failed ({issues.get(n, '')})" for n in sorted(failed)]
+    # A quarantined test that passed says so too: a line that never changes is how a fixed test stays quarantined (the runner
+    # prints [PASS] only for a test that wrote output, so a quiet pass is not listed).
+    passed = {n for seg in segments for j in [judge_segment(seg)] if j for n in j["passed"]} & names
+    lines += [f"quarantined test passed on this dev run: {n} ({issues.get(n, '')}), the line can go once its fix merges" for n in sorted(passed)]
+    return True, lines
 
 
 # #8753: the pinned-hour pass of a pull request. A live test that seeds against the real clock can pass at one hour of the UTC
@@ -2887,6 +2942,7 @@ def main(argv: list[str]) -> int:
     qv.add_argument("--suite", required=True, choices=("darling", "lite"))
     qv.add_argument("--log", required=True, help="the shard's runner log")
     qv.add_argument("--chunks", required=True, type=int, help="how many runner invocations the shard made")
+    qv.add_argument("--failed-chunks", required=True, help="the chunk numbers (1 based) whose runner exited non-zero, comma separated")
 
     sc = sub.add_parser("shadow-check", help="classes that failed but a map selection would not have run (workflow step)")
     sc.add_argument("--selection", help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
@@ -3034,7 +3090,11 @@ def main(argv: list[str]) -> int:
                 log_text = fh.read()
         except OSError:
             log_text = ""
-        tolerated, lines = quarantine_verdict(_decided(args.quarantine), args.suite, log_text, args.chunks)
+        try:
+            failed_chunks = [int(x) for x in args.failed_chunks.split(",") if x.strip()]
+        except ValueError:
+            failed_chunks = []
+        tolerated, lines = quarantine_verdict(_decided(args.quarantine), args.suite, log_text, args.chunks, failed_chunks)
         print("\n".join(lines))
         return 0 if tolerated else 1
     if args.cmd == "reads-classes":
