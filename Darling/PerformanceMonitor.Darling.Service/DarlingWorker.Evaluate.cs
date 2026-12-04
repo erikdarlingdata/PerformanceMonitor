@@ -2080,7 +2080,12 @@ public sealed partial class DarlingWorker
                     /* #5642, ruling 6: the capture these rows were read from, counted once at fire time. The
                        same label the SQL Server twin uses for its snapshot. */
                     "query snapshot", AlertSampleAge.Newest(rows.Select(r => r.NewestSampleUtc ?? default)), now);
-                longRunningContext!.Details.InsertRange(0, BuildPgLongRunningSessionItems(shown, dataDetailMode));
+                var sessionItems = BuildPgLongRunningSessionItems(shown, dataDetailMode);
+                longRunningContext!.Details.InsertRange(0, sessionItems);
+                /* #10433: the headline counts every session over threshold. When the delivery filter holds an incident
+                   back it drops that session's block, and asks for the headline over the blocks it kept. */
+                longRunningContext.CurrentValueForDelivery = AlertContextBuilders.LongRunningQueryDeliveredValue(
+                    sessionItems.Select((item, i) => (item, shown[i].QueryDurationMs / 1000)).ToList(), rows.Count);
 
                 var mute = JudgeMute(new AlertMuteContext
                 {
@@ -2098,7 +2103,7 @@ public sealed partial class DarlingWorker
                         key,
                         snapshot.ServerName,
                         metricName,
-                        $"{rows.Count} {(rows.Count == 1 ? "query" : "queries")}, longest {elapsedMinutes}m",
+                        AlertContextBuilders.FormatLongRunningQueryValue(rows.Count, elapsedMinutes),
                         $"{thresholdMinutes}m",
                         Context: longRunningContext,
                         DetailText: AlertContextBuilders.ContextToDetailText(longRunningContext),
@@ -2211,6 +2216,9 @@ public sealed partial class DarlingWorker
             {
                 Heading = $"Session pid {session.Pid}: {seconds / 60}m {seconds % 60}s",
                 Fields = new(),
+                /* #10433: the session's own incident (BuildPgLongRunningQueryIncident keys on the backend id), so the
+                   delivery filter drops this block with the incident when its cooldown holds it back. */
+                OwnerDedupKey = session.BackendId.ToString(CultureInfo.InvariantCulture),
             };
 
             if (!string.IsNullOrEmpty(session.DatabaseName))

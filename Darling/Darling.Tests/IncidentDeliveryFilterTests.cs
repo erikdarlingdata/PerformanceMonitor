@@ -71,7 +71,7 @@ public sealed class IncidentDeliveryFilterTests
 
         var footer = Assert.Single(
             render.Context.Details, d => d.Heading == IncidentDeliveryFilter.OtherIncidentsHeading);
-        Assert.Contains(footer.Fields, f => f.Value == Footer);
+        Assert.Contains(footer.Fields, f => f.Value == Footer + ": " + Stale);
 
         /* The same batch with the stale fingerprint LAST. Position is not identity, and a filter that
            reduced over the ordered list rather than testing set membership would be right on exactly one
@@ -124,7 +124,7 @@ public sealed class IncidentDeliveryFilterTests
         Assert.Equal(2, render.SuppressedIncidentCount);
         var footer = Assert.Single(
             render.Context!.Details, d => d.Heading == IncidentDeliveryFilter.OtherIncidentsHeading);
-        Assert.Contains(footer.Fields, f => f.Value == "2 other incidents still open (already reported)");
+        Assert.Contains(footer.Fields, f => f.Value == "2 other incidents still open (already reported): " + Stale + ", c3d4e5f6thirdincidentinwindow");
     }
 
     /// <summary>
@@ -363,12 +363,15 @@ public sealed class IncidentDeliveryFilterTests
         var bodies = endpoint.Bodies;
         Assert.Equal(3, bodies.Count);
         Assert.All(bodies, body => Assert.Contains(Fresh, body, StringComparison.Ordinal));
-        Assert.All(bodies, body => Assert.DoesNotContain(Stale, body, StringComparison.Ordinal));
+        /* The held-back incident's own item stays off the card. Its key is named by the footer (#10433), so the
+           rule is read off the item's involved object, not the key. */
+        Assert.All(bodies, body => Assert.DoesNotContain("SalesDb.dbo.Orders", body, StringComparison.Ordinal));
+        Assert.All(bodies, body => Assert.Contains(Stale, body, StringComparison.Ordinal));
         Assert.All(bodies, body => Assert.Contains(Footer, body, StringComparison.Ordinal));
 
         var message = Assert.Single(smtp.Messages);
         Assert.Contains(Fresh, message, StringComparison.Ordinal);
-        Assert.DoesNotContain(Stale, message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SalesDb.dbo.Orders", message, StringComparison.Ordinal);
         Assert.Contains(Footer, message, StringComparison.Ordinal);
 
         /* And the row is whole: both fingerprints in the flat detail AND in the context JSON, which are two
@@ -437,7 +440,7 @@ public sealed class IncidentDeliveryFilterTests
 
         Assert.Equal(3, endpoint.Bodies.Count);
         Assert.All(endpoint.Bodies, body => Assert.Contains("SET HADR RESUME", body, StringComparison.Ordinal));
-        Assert.All(endpoint.Bodies, body => Assert.DoesNotContain(Stale, body, StringComparison.Ordinal));
+        Assert.All(endpoint.Bodies, body => Assert.DoesNotContain("SalesDb.dbo.Orders", body, StringComparison.Ordinal));
         Assert.Contains("SET HADR RESUME", Assert.Single(smtp.Messages), StringComparison.Ordinal);
     }
 

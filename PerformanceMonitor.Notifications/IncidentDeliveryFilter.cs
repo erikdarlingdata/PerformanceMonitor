@@ -77,7 +77,12 @@ public static class IncidentDeliveryFilter
     /// How many incidents were held back, so a caller can log or count them. Zero whenever
     /// <see cref="Context"/> is the input instance.
     /// </param>
-    public readonly record struct Render(AlertContext? Context, string? Prose, int SuppressedIncidentCount);
+    /// <param name="CurrentValue">
+    /// #10433: the current-value text a card that holds incidents back should show in place of the full count the
+    /// engine wrote, or null when the caller's own value stands (nothing held back, or the alert's builder named no
+    /// delivery-scoped value). A display override: the alert-history row and the numeric value never read it.
+    /// </param>
+    public readonly record struct Render(AlertContext? Context, string? Prose, int SuppressedIncidentCount, string? CurrentValue = null);
 
     /// <summary>
     /// Filters <paramref name="context"/> down to the incidents named by <paramref name="deliverableDedupKeys"/>
@@ -134,6 +139,7 @@ public static class IncidentDeliveryFilter
 
         var kept = new List<AlertIncident>(incidents.Count);
         var suppressedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var suppressedKeyOrder = new List<string>();
         foreach (var incident in incidents)
         {
             /* A blank DedupKey produces no cooldown key at all (IncidentCooldown.BuildKeys excludes it), so
@@ -144,7 +150,10 @@ public static class IncidentDeliveryFilter
                 continue;
             }
 
-            suppressedKeys.Add(incident.DedupKey);
+            if (suppressedKeys.Add(incident.DedupKey))
+            {
+                suppressedKeyOrder.Add(incident.DedupKey);
+            }
         }
 
         /* Nothing to hold back, or nothing left to show. The second case cannot arise from a ShouldSend
@@ -187,10 +196,14 @@ public static class IncidentDeliveryFilter
            always emits — the sole producer of that fact name in the tree, and the name itself comes from
            there rather than a copy of the string. Every other item (advice prose, remediation T-SQL, a
            deadlock victim the fingerprint could not parse, a builder's own data section) carries no such
-           fact and is kept: those describe the whole alert, not one fingerprint. */
+           fact and is kept: those describe the whole alert, not one fingerprint.
+           #10433: the exception is an item a builder marked as one fingerprint's own data (OwnerDedupKey: a
+           Long-Running Query session block, a blocking chain). It leaves with its incident, so the card does not
+           repeat the block of a query the reader was already told about. */
         foreach (var item in context.Details)
         {
-            if (!NamesAnyOf(item, suppressedKeys))
+            if (!NamesAnyOf(item, suppressedKeys) &&
+                !(item.OwnerDedupKey is { Length: > 0 } owner && suppressedKeys.Contains(owner)))
             {
                 rendered.Details.Add(item);
             }
@@ -204,9 +217,10 @@ public static class IncidentDeliveryFilter
                 (OtherIncidentsLabel,
                  string.Format(
                      CultureInfo.InvariantCulture,
-                     "{0} other {1} still open (already reported)",
+                     "{0} other {1} still open (already reported): {2}",
                      suppressedCount,
-                     suppressedCount == 1 ? "incident" : "incidents"))
+                     suppressedCount == 1 ? "incident" : "incidents",
+                     NameKeys(suppressedKeyOrder)))
             }
         });
 
@@ -224,7 +238,26 @@ public static class IncidentDeliveryFilter
             return new Render(WithRoster(context, aggregateRoster), prose, 0);
         }
 
-        return new Render(rendered, prose, suppressedCount);
+        /* #10433: a builder that counts per-fingerprint items in its headline says how that headline reads for the
+           items this card keeps. Called only here, where something WAS held back. */
+        var currentValue = context.CurrentValueForDelivery?.Invoke(rendered.Details);
+
+        return new Render(rendered, prose, suppressedCount, currentValue);
+    }
+
+    /// <summary>How many held-back keys the footer names before it says "and N more" (#10433). The footer is a
+    /// pointer to cards the reader already has, so five keys are enough to find them.</summary>
+    public const int FooterKeyCap = 5;
+
+    private static string NameKeys(List<string> keys)
+    {
+        if (keys.Count <= FooterKeyCap)
+        {
+            return string.Join(", ", keys);
+        }
+
+        return string.Join(", ", keys.GetRange(0, FooterKeyCap)) +
+               string.Format(CultureInfo.InvariantCulture, " and {0} more", keys.Count - FooterKeyCap);
     }
 
     /// <summary>

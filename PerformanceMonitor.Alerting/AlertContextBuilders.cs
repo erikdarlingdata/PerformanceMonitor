@@ -75,7 +75,8 @@ public static class AlertContextBuilders
             var item = new AlertDetailItem
             {
                 Heading = g.OccurrenceCount > 1 ? $"Blocking chain (x{g.OccurrenceCount})" : "Blocking chain",
-                Fields = new()
+                Fields = new(),
+                OwnerDedupKey = g.Incident.DedupKey /* #10433 */
             };
             if (!string.IsNullOrEmpty(g.Database))
                 item.Fields.Add(("Database", g.Database));
@@ -268,12 +269,18 @@ public static class AlertContextBuilders
            one incident. The original rule extends to it: a query whose hash is unknown (NULL, empty or all-zero,
            QueryHashIdentity.IsUnknown) emits no incident, whatever its text. A known hash keys exactly as before. */
         return queries
-            .Where(q => !QueryHashIdentity.IsUnknown(q.QueryHash))
-            .Select(q => AlertFingerprint.ForKey(serverName, AlertFingerprint.Query, q.QueryHash!,
-                string.IsNullOrEmpty(q.DatabaseName) ? Array.Empty<string>() : new[] { q.DatabaseName },
-                database: q.DatabaseName))
+            .Select(q => LongRunningQueryIncident(serverName, q))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    /// <summary>#10433: one session's incident, or null when its hash is unknown. The list above and the card's session
+    /// item (<see cref="AlertDetailItem.OwnerDedupKey"/>) both read it, so the item and its incident cannot disagree.</summary>
+    private static AlertIncident? LongRunningQueryIncident(string serverName, LongRunningQueryInfo q) =>
+        QueryHashIdentity.IsUnknown(q.QueryHash)
+            ? null
+            : AlertFingerprint.ForKey(serverName, AlertFingerprint.Query, q.QueryHash!,
+                string.IsNullOrEmpty(q.DatabaseName) ? Array.Empty<string>() : new[] { q.DatabaseName },
+                database: q.DatabaseName);
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> VolumeFreeSpaceIncidents(
@@ -283,9 +290,12 @@ public static class AlertContextBuilders
 
         /* #1140: dedup key per volume (the drive/mount point). */
         return volumes
-            .Select(v => AlertFingerprint.ForKey(serverName, AlertFingerprint.Disk, v.MountPoint, new[] { v.MountPoint }))
+            .Select(v => VolumeFreeSpaceIncident(serverName, v))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    private static AlertIncident? VolumeFreeSpaceIncident(string serverName, VolumeFreeSpaceInfo v) =>
+        AlertFingerprint.ForKey(serverName, AlertFingerprint.Disk, v.MountPoint, new[] { v.MountPoint });
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> PvsPressureIncidents(
@@ -294,10 +304,13 @@ public static class AlertContextBuilders
         if (databases is null || databases.Count == 0) return Array.Empty<AlertIncident>();
 
         return databases
-            .Select(d => AlertFingerprint.ForKey(serverName, AlertFingerprint.Database, d.DatabaseName, new[] { d.DatabaseName },
-                database: d.DatabaseName))
+            .Select(d => PvsPressureIncident(serverName, d))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    private static AlertIncident? PvsPressureIncident(string serverName, PvsPressureInfo d) =>
+        AlertFingerprint.ForKey(serverName, AlertFingerprint.Database, d.DatabaseName, new[] { d.DatabaseName },
+            database: d.DatabaseName);
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> AnomalousJobIncidents(
@@ -307,9 +320,13 @@ public static class AlertContextBuilders
 
         /* #1140: dedup key per job (job name, scoped to the instance via serverName). */
         return jobs
-            .Select(j => AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, j.JobName, new[] { j.JobName }))
+            .Select(j => JobIncident(serverName, j.JobName))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    /// <summary>The per-job incident both job cards key on (job name, scoped to the instance via serverName).</summary>
+    private static AlertIncident? JobIncident(string serverName, string jobName) =>
+        AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, jobName, new[] { jobName });
 
     /// <inheritdoc cref="LongRunningQueryIncidents"/>
     public static IReadOnlyList<AlertIncident> FailedJobIncidents(
@@ -318,7 +335,7 @@ public static class AlertContextBuilders
         if (jobs is null || jobs.Count == 0) return Array.Empty<AlertIncident>();
 
         return jobs
-            .Select(j => AlertFingerprint.ForKey(serverName, AlertFingerprint.Job, j.JobName, new[] { j.JobName }))
+            .Select(j => JobIncident(serverName, j.JobName))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
 
@@ -337,12 +354,15 @@ public static class AlertContextBuilders
         if (files is null || files.Count == 0) return Array.Empty<AlertIncident>();
 
         return files
-            .Select(f => AlertFingerprint.ForKey(
-                serverName, AlertFingerprint.Disk, $"{f.DatabaseName}|{f.FileName}",
-                new[] { $"{f.DatabaseName}.{f.FileName}" },
-                database: f.DatabaseName))
+            .Select(f => FileGrowthIncident(serverName, f))
             .Where(i => i is not null).Select(i => i!).ToList();
     }
+
+    private static AlertIncident? FileGrowthIncident(string serverName, DatabaseFileGrowthInfo f) =>
+        AlertFingerprint.ForKey(
+            serverName, AlertFingerprint.Disk, $"{f.DatabaseName}|{f.FileName}",
+            new[] { $"{f.DatabaseName}.{f.FileName}" },
+            database: f.DatabaseName);
 
     /// <summary>
     /// The unit phrase every surface that shows the file-growth rise threshold uses (#3539 A8c). Both Settings
@@ -478,6 +498,7 @@ public static class AlertContextBuilders
 
             context.Details.Add(new AlertDetailItem
             {
+                OwnerDedupKey = FileGrowthIncident(serverName, f)?.DedupKey, /* #10433 */
                 Heading = $"{f.DatabaseName}.{f.FileName}: {f.TotalSizeGb:F1} GB ({(f.VolumeTotalMb is double headTotal && headTotal > 0 ? $"{f.VolumePercent:F0}% of {(string.IsNullOrEmpty(f.VolumeMountPoint) ? "(unknown)" : f.VolumeMountPoint)}" : "volume unknown")})",
                 Fields = fields
             });
@@ -981,12 +1002,16 @@ public static class AlertContextBuilders
 
         var context = new AlertContext();
         var shown = queries.GetRange(0, Math.Min(LongRunningQueryDisplayCap, queries.Count));
+        var sessionItems = new List<(AlertDetailItem Item, long ElapsedSeconds)>(shown.Count);
         foreach (var q in shown)
         {
             var item = new AlertDetailItem
             {
                 Heading = $"Session #{q.SessionId}: {q.ElapsedSeconds / 60}m {q.ElapsedSeconds % 60}s",
-                Fields = new()
+                Fields = new(),
+                /* #10433: the session belongs to its query's incident, so a card that holds the incident back (still
+                   inside its cooldown) drops this block with it. Null for an unknown hash: no incident, never held. */
+                OwnerDedupKey = LongRunningQueryIncident(serverName, q)?.DedupKey
             };
 
             if (!string.IsNullOrEmpty(q.DatabaseName))
@@ -1018,12 +1043,49 @@ public static class AlertContextBuilders
                 item.Fields.Add(("Blocked By", $"Session #{q.BlockingSessionId.Value}"));
 
             context.Details.Add(item);
+            sessionItems.Add((item, q.ElapsedSeconds));
         }
+
+        /* #10433: the headline counts every session over threshold, which includes the ones a held-back incident
+           owns. When the delivery filter drops some session blocks it asks for the headline over the blocks it kept. */
+        context.CurrentValueForDelivery = LongRunningQueryDeliveredValue(sessionItems, queries.Count);
 
         /* #1140: dedup key = query_hash (stable across literals/plans). Null hash -> no incident. */
         AlertIncidentRenderer.Apply(context, Decorate(LongRunningQueryIncidents(serverName, shown).ToList(), decorateIncidents));
         return context;
     }
+
+    /// <summary>The card's current value when every session over threshold is on it: <c>2 queries, longest 66m</c>.
+    /// The engine and the delivery filter's <see cref="AlertContext.CurrentValueForDelivery"/> read one spelling (#10433).</summary>
+    public static string FormatLongRunningQueryValue(int count, long longestMinutes) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"{count} {(count == 1 ? "query" : "queries")}, longest {longestMinutes}m");
+
+    /// <summary>#10433: the <see cref="AlertContext.CurrentValueForDelivery"/> of a Long-Running Query card, over the
+    /// session items the card builds (each with its elapsed seconds) and the count of every session over threshold. It
+    /// counts the session items the delivery filter kept and takes the longest from them. Null when none was kept.</summary>
+    public static Func<IReadOnlyCollection<AlertDetailItem>, string?> LongRunningQueryDeliveredValue(
+        IReadOnlyList<(AlertDetailItem Item, long ElapsedSeconds)> sessionItems, int overThreshold) =>
+        delivered =>
+        {
+            var kept = new HashSet<AlertDetailItem>(delivered);
+            var count = 0;
+            long longestSeconds = 0;
+            foreach (var (sessionItem, elapsedSeconds) in sessionItems)
+            {
+                if (!kept.Contains(sessionItem)) continue;
+                count++;
+                if (elapsedSeconds > longestSeconds) longestSeconds = elapsedSeconds;
+            }
+
+            return count == 0 ? null : FormatLongRunningQueryDeliveredValue(count, overThreshold, longestSeconds / 60);
+        };
+
+    /// <summary>#10433: the value when some sessions are held back: <c>1 new query (2 running over threshold), longest
+    /// 35m</c>, the longest taken from the sessions the card delivers.</summary>
+    public static string FormatLongRunningQueryDeliveredValue(int delivered, int overThreshold, long longestMinutes) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"{delivered} new {(delivered == 1 ? "query" : "queries")} ({overThreshold} running over threshold), longest {longestMinutes}m");
 
     /// <summary>The <c>Excluded Count</c> label on the Long-Running Query card's knob item (#3653 A5, Q5) — the
     /// one field a reader of the card or of <c>get_alert_history</c>'s <c>context_json</c> looks up to see the
@@ -1275,6 +1337,7 @@ public static class AlertContextBuilders
         {
             context.Details.Add(new AlertDetailItem
             {
+                OwnerDedupKey = VolumeFreeSpaceIncident(serverName, v)?.DedupKey, /* #10433 */
                 Heading = $"{v.MountPoint}: {v.FreePercent:F0}% Free",
                 Fields = new()
                 {
@@ -1351,6 +1414,7 @@ public static class AlertContextBuilders
             }
             context.Details.Add(new AlertDetailItem
             {
+                OwnerDedupKey = PvsPressureIncident(serverName, d)?.DedupKey, /* #10433 */
                 Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}% of database",
                 Fields = fields
             });
@@ -1653,6 +1717,7 @@ public static class AlertContextBuilders
         {
             context.Details.Add(new AlertDetailItem
             {
+                OwnerDedupKey = JobIncident(serverName, j.JobName)?.DedupKey, /* #10433 */
                 Heading = j.JobName,
                 Fields = new()
                 {
@@ -1702,7 +1767,7 @@ public static class AlertContextBuilders
         var shown = jobs.GetRange(0, Math.Min(5, jobs.Count));
         foreach (var j in shown)
         {
-            var item = new AlertDetailItem { Heading = j.JobName, Fields = new() };
+            var item = new AlertDetailItem { Heading = j.JobName, Fields = new(), OwnerDedupKey = JobIncident(serverName, j.JobName)?.DedupKey /* #10433 */ };
             item.Fields.Add(("Job", j.JobName));
             /* #8972: RunDateTime is when the run STARTED. "Failed At" is the start plus the run's duration, so it
                is stated only when the duration is known; without one the start is labelled as what it is. */
