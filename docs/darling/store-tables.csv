@@ -71,6 +71,7 @@ object_usage_runs,derived,derived,spans over which each index was present
 object_usage_snapshots,derived,derived,per-snapshot facts that get_object_usage reads
 oversized_plan_backlog,internal,no,queue of oversized plans
 oversized_plan_backlog_drops,internal,no,plans dropped from the queue
+overview_baseline_entries,derived,derived,stored Overview baselines per server and metric and day
 perfmon_interval_baseline,derived,derived,rollup view
 perfmon_stats,collected,yes,
 pg_autovacuum_stats,collected,yes,
