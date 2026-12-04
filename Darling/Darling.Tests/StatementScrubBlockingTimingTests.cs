@@ -114,7 +114,7 @@ public sealed class StatementScrubBlockingTimingTests
     /// <summary>How many times an unloaded run's own rate the load test adds to each loaded run, per megabyte. The load is a
     /// busy-wait on the clock and both runs of a pair carry the same load, so what moves a pair's ratio is a disturbance of
     /// one run over that run's length. The load is most of that length, so a larger multiple spreads a disturbance over a
-    /// longer run, and one that lands in the wait ends it early and costs the run nothing (#10412).</summary>
+    /// longer run, and one that lands in the wait ends it early and costs the run nothing.</summary>
     private const double LoadOverUnloadedRate = 10;
 
     /// <summary>The most the load test counts an unloaded run's rate at when it sizes a pair's load, so an unloaded run that a
@@ -132,6 +132,30 @@ public sealed class StatementScrubBlockingTimingTests
         long Unjudged = 0, long TimedOut = 0, double CpuSeconds = 0, double GcPauseSeconds = 0)
     {
         public double SecondsPerMegabyte => Seconds / Megabytes;
+    }
+
+    /// <summary>Holds this process at High priority class for the life of the scope and restores the class after (#10412).
+    /// The timing collection runs alone, so the only programs that compete with a timed run are others on the host. At the
+    /// normal class a run of a few quanta is descheduled by whatever else is runnable, so its wall time is a draw from the
+    /// host's queue and not a rate: a 4 MB run is hit more often than a 1 MB run, so the fastest 4 MB run reads as growth,
+    /// and a planted wait's runs are stretched unevenly, so the self-test's premise fails. At High the timed thread runs
+    /// when it is ready, ahead of every normal-class process, so a run's time is its own work.</summary>
+    private sealed class RaisedPriority : IDisposable
+    {
+        private readonly Process _process = Process.GetCurrentProcess();
+        private readonly ProcessPriorityClass _before;
+
+        public RaisedPriority()
+        {
+            _before = _process.PriorityClass;
+            _process.PriorityClass = ProcessPriorityClass.High;
+        }
+
+        public void Dispose()
+        {
+            _process.PriorityClass = _before;
+            _process.Dispose();
+        }
     }
 
     /// <summary>The context a timed run reads under: the collectors' own, with no session factory, so each read starts the
@@ -324,7 +348,7 @@ public sealed class StatementScrubBlockingTimingTests
 
     /// <summary>Each run's wall time, the process's processor time over it and the time the collector paused it for, in
     /// seconds: a run whose wall time outran its processor time was waiting off the processor, and one whose pause time did
-    /// was waiting on the collector (#10412).</summary>
+    /// was waiting on the collector.</summary>
     private static string Spent(IEnumerable<TimedRun> runs) =>
         string.Join(" ", runs.Select(r => $"{F(r.Seconds, "F3")}/{F(r.CpuSeconds, "F3")}/{F(r.GcPauseSeconds, "F3")}"));
 
@@ -368,6 +392,7 @@ public sealed class StatementScrubBlockingTimingTests
     [Fact]
     public async Task ABlockingRingBufferOfAboutFourMegabytes_IsReadJudgedAndWrittenInTimeLinearInItsSize()
     {
+        using var priority = new RaisedPriority();
         await WarmedUpAsync();
         await LoneRunAsync(ReportsAsync, StatementCollectionCensusTests.SmallBytes, "the reports warm-up");
         await LoneRunAsync(GraphsAsync, StatementCollectionCensusTests.SmallBytes, "the graphs warm-up");
@@ -1000,6 +1025,7 @@ public sealed class StatementScrubBlockingTimingTests
     [Fact]
     public async Task ALinearCollectorUnderALoadThatStartsAfterTheFirstBaseline_PassesTheRateCheck()
     {
+        using var priority = new RaisedPriority();
         await WarmedUpAsync();
         await LoneRunAsync(ReportsAsync, StatementCollectionCensusTests.SmallBytes, "the reports warm-up");
 
@@ -1044,7 +1070,7 @@ public sealed class StatementScrubBlockingTimingTests
         TestContext.Current.SendDiagnosticMessage(described);
 
         // The load is as large as the test says against the fastest unloaded run: the veto, not the load's size, is what keeps the check green.
-        // Each message carries the whole diagnostic line: Assert.Null cuts the failure it is handed to about fifty characters (#10412).
+        // Each message carries the whole diagnostic line: Assert.Null cuts the failure it is handed to about fifty characters.
         Assert.True(
             loadOverUnloaded > RateGrowthLimit,
             $"the load reached only x{F(loadOverUnloaded, "F2")} the fastest unloaded run, so this test does not exercise the check. {described}");
@@ -1158,6 +1184,7 @@ public sealed class StatementScrubBlockingTimingTests
     [Fact]
     public async Task ACollectorWhoseWorkGrowsWithTheSquareOfItsRows_FailsTheRateCheck()
     {
+        using var priority = new RaisedPriority();
         await WarmedUpAsync();
         await LoneRunAsync(ReportsAsync, Quarter, "the reports warm-up");
 
