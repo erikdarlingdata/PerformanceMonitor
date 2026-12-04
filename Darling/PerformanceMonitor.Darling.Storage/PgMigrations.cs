@@ -4208,6 +4208,10 @@ END $$;";
         /* V333 (#10354): collect.database_states gains log_reuse_wait_desc (sys.databases.log_reuse_wait_desc), captured every minute alongside state_desc
            with zero extra DMV scans. Nullable text with no default (metadata-only ADD COLUMN); rows before this rung read NULL and an older build ignores it. */
         new Migration(DatabaseStateLogReuseWait.Version, "database-state-log-reuse-wait", DatabaseStateLogReuseWait.AddColumnSql),
+        /* V334 (#10435): collect.overview_baseline_entries, the Overview baseline table. A new plain table keyed (server_id, metric_name, key_day), so no row
+           moves. The service writes the CPU and I/O Overview baselines into it once a day and the Viewer reads today's row before it computes. An older build
+           neither reads nor writes it. */
+        new Migration(OverviewBaselineEntries.Version, "overview-baseline-entries", OverviewBaselineEntries.CreateSql),
     };
 
     /// <summary>

@@ -1335,6 +1335,27 @@ public static class DarlingRetention
             {
                 tablesFailed++;
             }
+
+            /* collect.overview_baseline_entries (#10435, V334): the stored Overview baselines. NOT in CollectorCatalog.All (the hourly tick's writer
+               writes it), so the loop above skips it. A FIXED two key days (OverviewBaselineEntries.RetentionDays): the Viewer reads only today's key,
+               so an older key day is past every window a reader asks for. A plain table of one row per server, lane and day; one execution is the
+               whole purge. Failure-isolated like every sibling. */
+            var overviewBaselinesDeleted = await PurgeOneAsync(
+                postgres, OverviewBaselineEntries.Table,
+                OverviewBaselineEntries.PruneSql,
+                utcNow.AddDays(-OverviewBaselineEntries.RetentionDays), logger, cancellationToken,
+                batchSize: SingleShotStatement,
+                pacer: walPacer);
+            if (overviewBaselinesDeleted is not null)
+            {
+                tablesPurged++;
+                totalRowsDeleted += overviewBaselinesDeleted.Value;
+            }
+            else
+            {
+                tablesFailed++;
+            }
+
             /* collect.procedure_stats_totals (#5638, V176): the per-collection totals of procedure_stats. NOT in CollectorCatalog.All
                (the collector runner's COPY transaction writes it), so the loop above skips it. It ages with the raw collector it
                summarises: the same resolved days as procedure_stats (EffectivePurgeRetentionDays, so a per-collector override moves both),

@@ -565,6 +565,125 @@ public class PgBaselineProvider
         return entry is null ? [] : StepsFor(entry, windowStartUtc, windowEndUtc, _localClock);
     }
 
+    /// <summary>
+    /// #10435: the Overview lanes whose baseline the service stores once a day in <see cref="OverviewBaselineEntries.Table"/>, in the
+    /// order the writer fills them (the I/O lane is the slow read). Both are daily arms (<see cref="IsDailyCacheMetric"/>): their window
+    /// ends at the UTC midnight, so one entry answers every request of the day exactly. The wait and blocking lanes stay computed: they
+    /// are keyed by the hour and are not slow reads.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> StoredOverviewMetrics = [MetricNames.IoLatencyChart, MetricNames.Cpu];
+
+    /// <summary>
+    /// #10435: the band from the stored entry for the request's key when there is one this build can use
+    /// (<see cref="ReadStoredEntryAsync"/>), otherwise from the compute, as <see cref="GetBaselineStepsSharedAsync"/> draws it.
+    /// <paramref name="storeHasEntries"/> is the caller's schema gate: false on a store too old to have the table, so the table is never
+    /// read there.
+    /// </summary>
+    public async Task<IReadOnlyList<BaselineStep>> GetBaselineStepsStoredFirstAsync(
+        int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime, bool storeHasEntries,
+        CancellationToken cancellationToken = default)
+    {
+        if (storeHasEntries && await ReadStoredEntryAsync(serverId, metricName, computeTime, cancellationToken) is { } stored)
+        {
+            return StepsFor(stored, windowStartUtc, windowEndUtc, _localClock);
+        }
+
+        return await GetBaselineStepsSharedAsync(serverId, metricName, windowStartUtc, windowEndUtc, computeTime, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10435: the stored entry for <paramref name="metricName"/> at <paramref name="computeTime"/>'s key, as the compute would have
+    /// built it: the same tier rows, the same clock resolved over the same window. Null, so the caller computes, when the metric is not a
+    /// stored lane, when there is no row for the key, when the row's <c>compute_version</c> is not <see cref="OverviewBaselineEntries.ComputeVersion"/>,
+    /// or when its window is not the one a compute at this key reads (the 30 days before the key day).
+    /// </summary>
+    internal async Task<CachedBaseline?> ReadStoredEntryAsync(int serverId, string metricName, DateTime computeTime, CancellationToken cancellationToken)
+    {
+        if (!StoredOverviewMetrics.Contains(metricName) || !IsDailyCacheArm(metricName))
+        {
+            return null;
+        }
+
+        var keyDay = RoundedKeyTime(metricName, computeTime);
+        var windowStart = keyDay.AddDays(-BaselineMath.BaselineWindowDays);
+
+        await using var connection = await _postgres.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(OverviewBaselineEntries.ReadSql, connection);
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(metricName);
+        command.Parameters.AddWithValue(AsNaive(keyDay));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        if (reader.GetInt16(0) != OverviewBaselineEntries.ComputeVersion || reader.GetDateTime(1) != AsNaive(windowStart))
+        {
+            return null;
+        }
+
+        int? utcOffsetMinutes = reader.IsDBNull(2) ? null : reader.GetInt32(2);
+        var timeZoneId = reader.IsDBNull(3) ? null : reader.GetString(3);
+        var hours = reader.GetFieldValue<int[]>(4);
+        var days = reader.GetFieldValue<int[]>(5);
+        var means = reader.GetFieldValue<double[]>(6);
+        var stddevs = reader.GetFieldValue<double[]>(7);
+        var counts = reader.GetFieldValue<long[]>(8);
+        var distinctDays = reader.GetFieldValue<long[]>(9);
+        var medians = reader.GetFieldValue<double[]>(10);
+        var mads = reader.GetFieldValue<double[]>(11);
+        var n = hours.Length;
+        if (days.Length != n || means.Length != n || stddevs.Length != n || counts.Length != n || distinctDays.Length != n || medians.Length != n || mads.Length != n)
+        {
+            return null;
+        }
+
+        var absStdDevFloor = BaselineMath.AbsStdDevFloorFor(metricName);
+        var buckets = new Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>(n);
+        for (var i = 0; i < n; i++)
+        {
+            buckets[(hours[i], days[i])] = new BaselineBucket
+            {
+                HourOfDay = hours[i],
+                DayOfWeek = days[i],
+                Mean = means[i],
+                StdDev = stddevs[i],
+                SampleCount = counts[i],
+                DistinctDays = distinctDays[i],
+                AbsStdDevFloor = absStdDevFloor,
+                Median = medians[i],
+                Mad = mads[i],
+                Tier = TierFor(hours[i], days[i])
+            };
+        }
+
+        return new CachedBaseline
+        {
+            ComputedAt = keyDay,
+            RealTime = DateTime.UtcNow,
+            Buckets = buckets,
+            Clock = _localClock.Resolve(timeZoneId, utcOffsetMinutes, AsNaive(windowStart), AsNaive(keyDay)),
+            UtcOffsetMinutes = utcOffsetMinutes,
+            TimeZoneId = timeZoneId
+        };
+    }
+
+    /// <summary>
+    /// #10435: the writer's compute for one stored entry, through the same single flight and shared tier the web Overview's read uses
+    /// (<see cref="GetBaselineStepsSharedAsync"/>), so an open during the write joins it and the service's cache fills too. Null when the
+    /// compute timed out or threw, and a faulted entry is returned as it is: neither is stored, so the next tick computes again.
+    /// </summary>
+    internal Task<CachedBaseline?> ComputeEntryToStoreAsync(int serverId, string metricName, DateTime computeTime, CancellationToken cancellationToken)
+        => GetSharedEntryAsync(serverId, metricName, computeTime, cancellationToken);
+
+    /// <summary>The tier a scaffold row is, from its key: (-1,-1) is the exact flat tier, (hour,-1) the exact hour-only tier. A real (hour, dow)
+    /// bucket is Full even when sparse; SelectBucket's thresholds decide whether it is used, not what it is.</summary>
+    internal static BaselineTier TierFor(int hour, int dow)
+        => hour < 0 ? BaselineTier.Flat
+         : dow < 0 ? BaselineTier.HourOnly
+         : BaselineTier.Full;
+
     /// <summary>The local-hour walk of <see cref="GetBaselineStepsSharedAsync"/>. Hours are the zone's: the walk goes through
     /// <see cref="LocalClockWindow.ToLocal"/>, so a +5:30 zone steps at :30 UTC, and a step ends where the clock's offset changes.
     /// The clock is re-resolved over the window being drawn from the entry's own zone id and offset, as <see cref="GetBucketMapAsync"/>
@@ -1435,13 +1554,7 @@ LIMIT 1";
                     AbsStdDevFloor = absStdDevFloor,
                     Median = median,
                     Mad = mad,
-                    /* Sentinel rows from the GROUPING SETS scaffold carry their tier in their key:
-                       (-1,-1) = the exact flat tier, (hour,-1) = the exact hour-only tier. A real
-                       (hour, dow) bucket is Full even when sparse — SelectBucket's thresholds
-                       decide whether it is USED, not what it IS. */
-                    Tier = hour < 0 ? BaselineTier.Flat
-                         : dow < 0 ? BaselineTier.HourOnly
-                         : BaselineTier.Full
+                    Tier = TierFor(hour, dow)
                 };
             }
 

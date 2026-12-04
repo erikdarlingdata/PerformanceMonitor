@@ -1221,6 +1221,10 @@ public sealed partial class DarlingWorker
            and a fault in it skips nothing. */
         await BuildPgIoStatsHourlyAsync(stoppingToken);
 
+        /* #10435: the ninth tenant, same contract: its own method, its own catch-all, one awaited statement. The Overview baseline writer
+           needs no TimescaleDB, so it sits outside the gate, ahead of the PLAN_REGRESSION builder, and its 60 s budget bounds what it holds. */
+        await WriteOverviewBaselinesAsync(stoppingToken);
+
         /* #9960: the recent module-map refresh (#4605, the sixth tenant) is no longer a tenant of this tick. It runs on its own 15-minute timer
            (TryStartModuleMapRecentTick): at one run an hour the map's watermark was up to an hour old, and the overlay a composed panel reads
            from the watermark on was 10 to 70 minutes wide. */
@@ -1333,6 +1337,36 @@ public sealed partial class DarlingWorker
             _logger.LogWarning("PostgreSQL I/O hourly rollup could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
+
+    /// <summary>
+    /// The hourly store-maintenance tick's ninth tenant (#10435): writes the day's stored Overview baselines for the CPU and I/O lanes, one
+    /// failure-isolated pass bounded by <see cref="OverviewBaselineWriter.TickBudget"/> (see <see cref="OverviewBaselineWriter.RunTickAsync"/>).
+    /// The provider shares the process's baseline tier, so an entry this writes is also the service's cached answer for the day. Its own
+    /// catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task WriteOverviewBaselinesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            var provider = _overviewBaselineProvider ??= new PgBaselineProvider(_postgres!, _logger, _baselineCache);
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "overview_baselines", async () =>
+            {
+                var tick = await OverviewBaselineWriter.RunTickAsync(
+                    _postgres!, provider.ComputeEntryToStoreAsync, DateTime.UtcNow, OverviewBaselineWriter.TickBudget, TimeProvider.System, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: tick.Written, Failed: tick.Failed,
+                    Detail: tick.Due ? $"{tick.Skipped} already written{(tick.Deferred > 0 ? $", {tick.Deferred} left for the next tick" : "")}" : "not due before 00:15 UTC");
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Overview baselines could not be written; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>#10435: the Overview baseline writer's provider, made on the first tick.</summary>
+    private PgBaselineProvider? _overviewBaselineProvider;
+
     /// <summary>
     /// The hourly store-maintenance tick's seventh tenant (#5448): builds the per-day per-plan totals PLAN_REGRESSION reads
     /// for closed days, one failure-isolated pass (see <see cref="PlanRegressionDaily.RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>).
