@@ -675,6 +675,85 @@ public sealed class ProcedurePlanLocatorLiveTests
         await rig.AssertDevEqualAsync("0x1301", expectPlan: true, ct);
     }
 
+    /* #10442: the runner's own batch write (DarlingCollectorRunner.WriteBatchAsync, through the totals writer's harness). A failed locator write
+       lets the batch commit, and the runner counts it after that commit, so the read waits for a catch-up. */
+    [Fact]
+    public async Task TheRunnersBatchWrite_CountsALostLocatorWrite_OnceTheBatchCommits()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await ProcedureStatsTotalsWriterLiveTests.Rig.OpenAsync(-1044201, "PlanLocatorRunner", ct);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(ProcedureStatsTotalsWriterLiveTests.T0), ct);
+        Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+
+        try
+        {
+            ProcedurePlanLocator.UpsertSqlOverride = "SELECT 1 / 0 WHERE $1::integer IS NOT NULL AND $2::timestamp IS NOT NULL";
+            Assert.Equal(1, await rig.WriteAsync(
+                ProcedureStatsTotalsWriterLiveTests.T0.AddMinutes(1), [ProcedureStatsTotalsWriterLiveTests.Row("DbA", "p1", 100, 1, 60)], ct));
+        }
+        finally
+        {
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+        }
+
+        Assert.Equal(1L, await ScalarOnAsync<long>(rig.Connection, "SELECT count(*) FROM collect.procedure_stats", ct));
+        Assert.Equal(0L, await ScalarOnAsync<long>(rig.Connection, "SELECT count(*) FROM collect.procedure_plan_locator", ct));
+        Assert.Equal(1L, ProcedurePlanLocator.LostWrites);
+        Assert.True(ProcedurePlanLocator.NeedsCatchUp);
+    }
+
+    /* #10442: a batch whose commit fails, here at a deferred constraint trigger that refuses it, leaves none of its rows, so the runner counts
+       none of its lost locator write and the read keeps the locator. */
+    [Fact]
+    public async Task TheRunnersBatchWrite_WhoseCommitFails_CountsNoLostLocatorWrite()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await ProcedureStatsTotalsWriterLiveTests.Rig.OpenAsync(-1044202, "PlanLocatorRunnerCommit", ct);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(ProcedureStatsTotalsWriterLiveTests.T0), ct);
+        Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+        await ExecOnAsync(
+            rig.Connection,
+            "CREATE FUNCTION public.refuse_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the test refuses this commit'; END $$; " +
+            "CREATE CONSTRAINT TRIGGER refuse_at_commit AFTER INSERT ON collect.procedure_stats DEFERRABLE INITIALLY DEFERRED " +
+            "FOR EACH ROW EXECUTE FUNCTION public.refuse_at_commit()",
+            ct);
+
+        Exception? thrown;
+        try
+        {
+            ProcedurePlanLocator.UpsertSqlOverride = "SELECT 1 / 0 WHERE $1::integer IS NOT NULL AND $2::timestamp IS NOT NULL";
+            thrown = await Record.ExceptionAsync(() => rig.WriteAsync(
+                ProcedureStatsTotalsWriterLiveTests.T0.AddMinutes(1), [ProcedureStatsTotalsWriterLiveTests.Row("DbA", "p1", 100, 1, 60)], ct));
+        }
+        finally
+        {
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+        }
+
+        Assert.NotNull(thrown);
+        Assert.Equal(0L, await ScalarOnAsync<long>(rig.Connection, "SELECT count(*) FROM collect.procedure_stats", ct));
+        Assert.Equal(0L, ProcedurePlanLocator.LostWrites);
+        Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+    }
+
+    private static async Task<T> ScalarOnAsync<T>(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return (T)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static async Task ExecOnAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     /* #10442 review S3: a locator row whose digest has no dimension content is found but cannot be resolved; the read takes dev's walk, which
        answers with the older row's plan. */
     [Fact]

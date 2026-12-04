@@ -38,12 +38,12 @@ public sealed class ProcedureStatsTotalsWriterLiveTests
 
     private const string SkipReason = "Set DARLING_TEST_PG to run the procedure totals writer's live pins (each mints its own scratch database).";
 
-    private static readonly DateTime T0 = new(2026, 1, 5, 10, 0, 0, DateTimeKind.Unspecified);
+    internal static readonly DateTime T0 = new(2026, 1, 5, 10, 0, 0, DateTimeKind.Unspecified);
 
     private static readonly MethodInfo WriteBatchMethod = typeof(DarlingCollectorRunner)
         .GetMethod("WriteBatchAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-    private sealed class Rig : IAsyncDisposable
+    internal sealed class Rig : IAsyncDisposable
     {
         public required ScratchPostgres Scratch { get; init; }
 
@@ -134,7 +134,7 @@ public sealed class ProcedureStatsTotalsWriterLiveTests
     }
 
     /// <summary>One procedure row whose deltas are given, so the interval (0 = restart) is the fact's, not the calculator's.</summary>
-    private static ProcedureStatsCollector.Row Row(string database, string name, long elapsed, long executions, int interval) => new(
+    internal static ProcedureStatsCollector.Row Row(string database, string name, long elapsed, long executions, int interval) => new(
         database, "dbo", name, "P ", T0, T0, executions, elapsed, elapsed, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0,
         "0x" + name, "0xP" + name, null, null)
     {
