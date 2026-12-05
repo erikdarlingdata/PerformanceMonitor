@@ -10,8 +10,8 @@
          and the maintenance verdict). Then the tables, those behind on autovacuum first, with Measure for one plain table. Then the indexes (flagged ones first)
          and the partition index coverage. The tables and the indexes load as two separate reads, so the tables show as soon as theirs
          returns and the index sections say they are loading until theirs does. -->
-    <!-- #10499: at a small window the stacked rows (the Auto rows, the two grids' minimums and the coverage section) are taller than the tab, and
-         the last row, the coverage grid, was cut off behind the status bar with nothing to scroll. The page scrolls below a floor height instead.
+    <!-- #10499: at a small window the stacked rows (the Auto rows, the two grids' minimums and the coverage section) are taller than the tab.
+         Without a scroll the last row, the coverage grid, ends behind the status bar where nothing reaches it, so the page scrolls below a floor height.
          The Grid is NOT the ScrollViewer's direct unbounded child: it takes the viewport's height, so the 2* and * rows stay star rows that
          bound their DataGrids, which keep virtualizing over hundreds of store tables and indexes. Its MinHeight is the floor: the Auto rows plus
          the two grids at their minimum heights plus the coverage grid at its MaxHeight, with room for the summary lines to wrap. -->
