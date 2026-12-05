@@ -4,7 +4,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
-using FlaUI.Core.Capturing;
 using FlaUI.Core.Definitions;
 using FlaUI.Core.Input;
 using FlaUI.Core.WindowsAPI;
@@ -454,7 +453,7 @@ internal sealed class Walker : IDisposable
         try
         {
             if (clip.Width <= 0 || clip.Height <= 0) throw new InvalidOperationException("the window has no area on the screen (minimized, or the session is not rendering)");
-            Capture.Rectangle(clip).ToFile(png);
+            FlaUI.Core.Capturing.Capture.Rectangle(clip).ToFile(png);
         }
         catch (Exception ex)
         {
