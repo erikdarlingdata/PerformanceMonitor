@@ -525,7 +525,7 @@ public static class PgTableTuning
     /// #10417: <c>(server_id, database_name, query_id, collection_time DESC, collection_id DESC) WHERE query_text IS NOT NULL</c> on
     /// <c>collect.query_store_stats</c>. The Query Store top read's inline text fallback (<c>fb</c> in <c>DarlingDataReader</c>'s tail,
     /// and the Viewer's twin) takes the newest inline text of each key without text in <c>query_store_text</c> in the window, and this
-    /// index gives it the key and the order.
+    /// index holds only the rows that carry inline text, which it reads by server and window.
     /// </summary>
     public const string QueryStoreTextLookupIndexName = "idx_query_store_stats_server_db_query_text_time";
 
@@ -1108,10 +1108,13 @@ public static class PgTableTuning
            wait for the index: the per-day ranges run on the unique key until it exists. */
         "CREATE INDEX IF NOT EXISTS " + QueryStoreTopDailyServerDayIndexName + " ON collect.query_store_top_daily (server_id, day)",
         /* #10417: the top read's inline text fallback (fb in DarlingDataReader's tail, the Viewer's twin) is one DISTINCT ON over the
-           window's rows of the keys that have no text in query_store_text, newest first by collection_time then collection_id. The key
-           leads and the order follows it, so each key is a short descent that stops at its newest row. Partial on query_text IS NOT NULL,
-           which the read states in the same words: a Query Store with the separate text fetch on stores no inline text, so the index holds
-           only the rows of stores that predate it and stays small. Without the index the same statement runs as a scan of the window.
+           window's rows of the keys that have no text in query_store_text, newest first by collection_time then collection_id. The read
+           uses the index by server and window (its index condition is server_id and collection_time), keeps the fallback keys with a
+           hash semi join, sorts, and DISTINCT ON keeps each key's newest row, so it reads every text-bearing row of the server in the
+           window once, not one row per key. The index's value is that it holds only rows with inline text: it is partial on query_text
+           IS NOT NULL, which the read states in the same words, and the collector writes no inline text since #2150 (it fetches text
+           separately), so on a current store that range is close to empty. Without the index the same statement runs as a scan of the
+           window.
 
            WHY THE START PATH: the plain CREATE INDEX takes a ShareLock on the hypertable root for the whole build: reads proceed, every
            INSERT queues. That is safe before collectors start and not while they write, and CONCURRENTLY is refused on a hypertable

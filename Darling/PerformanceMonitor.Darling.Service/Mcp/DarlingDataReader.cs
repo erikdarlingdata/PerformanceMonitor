@@ -3639,7 +3639,7 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// The two text tests over the lateral's <c>t.query_text</c>, shared by <see cref="QueryStoreTopTail"/> and
+    /// The two text tests over the text the tail resolves (its <c>t.query_text</c>), shared by <see cref="QueryStoreTopTail"/> and
     /// <see cref="QueryStoreWindowProbeTextTestSql"/>: a statement with no known text passes, one whose text starts with
     /// WAITFOR or carries the monitor's marker (<see cref="QueryStoreSelfStatement.NotSelfOfLateralText"/>) does not.
     /// Indented as <see cref="QueryStoreTopTextLookupSql"/> is.
@@ -3811,7 +3811,7 @@ internal static partial class DarlingDataReader
     /// bit: the weighted sum of the bigint-valued columns is a sum of integer products, exact in a double while it stays below
     /// 2^53; here it is an exact <c>numeric</c> sum that is converted to a double once and divided by the same
     /// execution total, so both are one correctly rounded division of the same two numbers. $7 filters the unioned rows before
-    /// the GROUP BY, where the table read puts it (<c>module_name</c> is part of the summary's key). The text lateral,
+    /// the GROUP BY, where the table read puts it (<c>module_name</c> is part of the summary's key). The text join,
     /// the WAITFOR exclusion and the ordering are <see cref="QueryStoreTopTail"/>, shared with the table read.</para>
     /// <para><b>The window's placement (#7814).</b> The raw read and the interval-table read place a window by the interval's
     /// start (<c>COALESCE(interval_start_time_utc, collection_time)</c>). This read does not: its two edge arms and the days
