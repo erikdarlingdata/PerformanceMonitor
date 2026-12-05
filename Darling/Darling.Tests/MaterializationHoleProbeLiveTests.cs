@@ -147,8 +147,12 @@ FROM generate_series(1, 60000) AS g", connection))
             await quiet.ExecuteNonQueryAsync(ct);
         }
 
+        /* #10415: the scan probes the materialization only for buckets whose source window holds an admitted row, so the
+           three hours get raw rows. Without them no materialization probe runs and there is no plan to pin. */
+        await PlantAsync(connection, h0, new[] { 0, 1, 2 }, ServerA, ct);
+
         var scan = TimescaleSupport.MaterializationHoleScanSql(target, materialization);
-        var equality = scan.Replace("m.bucket >= b.bucket AND m.bucket <= b.bucket", "m.bucket = b.bucket", StringComparison.Ordinal);
+        var equality = scan.Replace("m.bucket >= c.bucket AND m.bucket <= c.bucket", "m.bucket = c.bucket", StringComparison.Ordinal);
         Assert.NotEqual(scan, equality);
 
         /* The control: the equality probe seq-scans the chunk for the missing hours. If a planner version stops

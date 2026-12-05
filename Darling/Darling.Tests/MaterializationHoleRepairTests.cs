@@ -135,18 +135,18 @@ public sealed class MaterializationHoleRepairTests
         Assert.Throws<ArgumentNullException>(() => TimescaleSupport.MaterializationHoleSourceFilterFor(null!));
 
         /* And the scan SQL carries it on the SOURCE probe only, with both probes present and the width bound
-           once as $3. The candidate buckets are the fenced subquery c (#3933, MaterializationHoleScanShapeSqlTests
-           pins the fences), so the source probe reads c.bucket. */
+           once as $3. The source probe picks the candidate buckets inside the fenced subquery c (#3933, #10415,
+           MaterializationHoleScanShapeSqlTests pins the fences), so it reads b.bucket and the materialization probe reads c.bucket. */
         /* The query interval hourly is frozen (#10226); its io hourly reads the same raw rows under the same WHERE. */
         var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.IoSuccessorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
         var sql = TimescaleSupport.MaterializationHoleScanSql(target, ("_timescaledb_internal", "_materialized_hypertable_42"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("generate_series($1::timestamp, $2::timestamp, $3::interval)", sql, StringComparison.Ordinal);
-        Assert.Contains("NOT EXISTS (SELECT 1 FROM \"_timescaledb_internal\".\"_materialized_hypertable_42\" AS m WHERE m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)", sql, StringComparison.Ordinal);
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM \"_timescaledb_internal\".\"_materialized_hypertable_42\" AS m WHERE m.bucket >= c.bucket AND m.bucket <= c.bucket OFFSET 0)", sql, StringComparison.Ordinal);
         Assert.Contains("FROM collect.query_stats AS s", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collection_time >= c.bucket", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collection_time < c.bucket + $3::interval", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   sample_interval_seconds IS DISTINCT FROM 0\n    OFFSET 0)", sql, StringComparison.Ordinal);
+        Assert.Contains("s.collection_time >= b.bucket", sql, StringComparison.Ordinal);
+        Assert.Contains("s.collection_time < b.bucket + $3::interval", sql, StringComparison.Ordinal);
+        Assert.Contains("AND   sample_interval_seconds IS DISTINCT FROM 0\n        OFFSET 0)", sql, StringComparison.Ordinal);
         Assert.EndsWith("ORDER BY c.bucket", sql.TrimEnd(), StringComparison.Ordinal);
 
         /* #3653 LC froze query_stats_daily out of MaterializationHoleTargets; its unfiltered, hierarchical shape
