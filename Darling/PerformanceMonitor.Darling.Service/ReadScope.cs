@@ -361,9 +361,11 @@ internal sealed class ReadScope
     /// text is never labelled or hashed. A statement that stays takes the lock twice: once to take its ordinal and see whether
     /// it beats the fastest kept one, and once, after its text is labelled and hashed outside the lock, to join the kept set,
     /// where the bound is enforced again because other statements may have arrived between the two. A tie keeps the earlier
-    /// statement.
+    /// statement. The statement's start is kept as an offset from <see cref="StartedUtc"/> (#10446): from
+    /// <paramref name="startedUtc"/> when the caller has the statement's own start, else one duration before now, since a
+    /// statement is noted as it ends.
     /// </summary>
-    internal void AddStatement(string? sql, double durationMs, long? rows)
+    internal void AddStatement(string? sql, double durationMs, long? rows, DateTime? startedUtc = null)
     {
         int ordinal;
         lock (_statementGate)
@@ -375,7 +377,9 @@ internal sealed class ReadScope
             }
         }
 
-        var timing = new StatementTiming(ordinal, StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows);
+        /* #10446: a clock step between the scope's start and the statement's can make the difference negative; an offset is never before the scope. */
+        var startMs = Math.Max(0, ((startedUtc ?? DateTime.UtcNow.AddMilliseconds(-durationMs)) - StartedUtc).TotalMilliseconds);
+        var timing = new StatementTiming(ordinal,StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows, startMs);
         lock (_statementGate)
         {
             _statements.Enqueue(timing, (durationMs, -ordinal));

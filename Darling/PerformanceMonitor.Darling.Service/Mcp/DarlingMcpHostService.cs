@@ -396,6 +396,8 @@ public sealed class DarlingMcpHostService : BackgroundService
 
         _app = null;
 
+        await DisposeRequestTimingLogAsync();
+
         if (_appDataSource is not null)
         {
             await _appDataSource.DisposeAsync();
@@ -501,6 +503,18 @@ public sealed class DarlingMcpHostService : BackgroundService
         }
     }
 
+    /// <summary>The running start's request timing log (#10446), or null while mcp.requestTimingLog is off. Disposed with the app, so a rebind starts a new writer.</summary>
+    private McpRequestTimingLog? _requestTimingLog;
+
+    private async Task DisposeRequestTimingLogAsync()
+    {
+        if (_requestTimingLog is { } log)
+        {
+            _requestTimingLog = null;
+            await log.DisposeAsync();
+        }
+    }
+
     /// <summary>Failed-start cleanup: a partially built app / data source / certificate must not leak between attempts.
     /// Internal so a test drives the real cleanup against the published certificate state.</summary>
     internal async Task DisposeFailedStartAsync()
@@ -510,6 +524,8 @@ public sealed class DarlingMcpHostService : BackgroundService
             try { await _app.DisposeAsync(); } catch { /* best-effort */ }
             _app = null;
         }
+
+        await DisposeRequestTimingLogAsync();
 
         if (_appDataSource is not null)
         {
@@ -1077,7 +1093,22 @@ public sealed class DarlingMcpHostService : BackgroundService
                was parsed before any degrade and still holds it afterwards, so it goes through
                ResolveHostGuardListenIp with the final mode: a start that fell back to loopback-only admits loopback
                names only, whatever it parsed. */
-            ConfigurePipeline(_app, networkMode, ResolveHostGuardListenIp(networkMode, networkListenIp), allowedCidr, bearerToken, allowedHostName, requireTokenWhenLoopbackOnly, tokens: tokenSet);
+            /* #10446: mcp.requestTimingLog, read once per start (file-only, restart-only). The log folder is prepared the way the service log's
+               is; a folder that cannot be used leaves the timing log off with one warning and never stops the start. */
+            if (config.Mcp.RequestTimingLog)
+            {
+                try
+                {
+                    _requestTimingLog = new McpRequestTimingLog(DarlingFileLoggerProvider.PrepareLogDirectory(DarlingFileLoggerProvider.DefaultLogDirectory()), _logger);
+                    _logger.LogInformation("The MCP request timing log is on (mcp.requestTimingLog): one line per request in {Pattern} in the service log folder.", McpRequestTimingLog.FilePattern);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning("The MCP request timing log is off: its folder cannot be used ({Message}).", ex.Message);
+                }
+            }
+
+            ConfigurePipeline(_app, networkMode, ResolveHostGuardListenIp(networkMode, networkListenIp), allowedCidr, bearerToken, allowedHostName, requireTokenWhenLoopbackOnly, tokens: tokenSet, requestTimingLog: _requestTimingLog);
 
             /* #2389: name the authority for each half of what is being started. enabled/port come from
                whichever plane the supervisor resolved; listen/allowFrom/token are always darling.json. */
@@ -2100,9 +2131,17 @@ public sealed class DarlingMcpHostService : BackgroundService
         string? allowedHostName = null,
         bool requireTokenWhenLoopbackOnly = false,
         Func<DateTime>? utcNow = null,
-        DarlingMcpTokenSet? tokens = null)
+        DarlingMcpTokenSet? tokens = null,
+        McpRequestTimingLog? requestTimingLog = null)
     {
         Func<DateTime> clock = utcNow ?? (() => DateTime.UtcNow);
+
+        /* #10446: the request timing log's step, outermost so a request is stamped when the service first sees it and a refused one is
+           timed too. Added only while mcp.requestTimingLog is on (file-only, restart-only): off, the pipeline is what it always was. */
+        if (requestTimingLog is not null)
+        {
+            app.Use((HttpContext context, RequestDelegate next) => requestTimingLog.InvokeAsync(context, next));
+        }
 
         /* #2479 item 5: every gate below used to refuse silently, so "is my token wrong or my CIDR
            wrong" was answerable only from the client, which sees one opaque status code. One log per
@@ -2406,6 +2445,12 @@ public sealed class DarlingMcpHostService : BackgroundService
 
             await next(context);
         });
+
+        /* #10446: after every gate and the JSON check, so a refused request's body is never read; takes the MCP method and tool name. */
+        if (requestTimingLog is not null)
+        {
+            app.Use((HttpContext context, RequestDelegate next) => requestTimingLog.PeekAsync(context, next));
+        }
 
         app.MapMcp();
 
