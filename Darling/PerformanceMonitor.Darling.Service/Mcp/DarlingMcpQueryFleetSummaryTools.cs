@@ -368,11 +368,11 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// rows in <c>[$8, $3)</c> below the ceiling $4, and <c>tail</c> the raw rows in <c>[$4, $3]</c> after $2, so a raw row exactly at the
     /// ceiling is counted once, from raw. A daily row carries no hour, so first_hour and last_hour of a pair that is only in
     /// the mid are read from the hourly rollup, one grouped read per server and needed day (#10415): a server's listed pairs share one read of
-    /// the first day or last day they need, where two ordered LIMIT 1 probes per listed row each paid a separate index descent. The
-    /// pair's first_hour is then the least of its parts and last_hour the greatest, as the one-relation statement computes it.
+    /// the first day or last day they need. The pair's first_hour is then the least of its parts and last_hour the greatest, as the
+    /// one-relation statement computes it.
     /// <para>#10007: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the day reads run after them, only
-    /// for the days the rows the reply lists need (the cap, the server filter and the edges cut the read count), and never for a pair the cap
-    /// drops. Each read is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the
+    /// for the days the rows the reply lists need (the cap, the server filter and the edges cut the read count), and never for a server and
+    /// day that no listed row needs. Each read is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the
     /// mid at plan time instead of planning every hourly chunk and excluding them per row at run time.</para>
     /// </summary>
     public static string BuildMidSql(string hourlyRelation, string dailyRelation)
