@@ -12,8 +12,8 @@ internal static class StripOrder
     /// change. A tab without one (a server tab opened at runtime) keeps keying by its name.</summary>
     public static string Key(string? automationId, string? name)
     {
-        if (!string.IsNullOrWhiteSpace(name)) return name;
-        return string.IsNullOrWhiteSpace(automationId) ? "" : automationId;
+        if (!string.IsNullOrWhiteSpace(automationId)) return automationId;
+        return string.IsNullOrWhiteSpace(name) ? "" : name;
     }
 
     /// <summary>The index of the first tab in <paramref name="names"/> the walk has not handled yet, or -1 when it has handled them
