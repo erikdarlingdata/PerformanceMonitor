@@ -25,8 +25,15 @@ internal sealed class FrameRecord
     public int UncoveredBandPx { get; init; }
 }
 
+/// <summary>How far one server's walk at one size got. <see cref="ServerTab"/> is "opened", "never opened" (Lite keeps the server's
+/// own tab, with Blocking, CPU, Queries and the rest, apart from the main window's tabs) or "not applicable" (the viewer shows the
+/// selected server in its main tabs).</summary>
+internal sealed record CoverageEntry(string Server, string Size, string ServerTab);
+
 internal sealed class RunLog
 {
+    public List<CoverageEntry> Coverage { get; } = new();
+    public bool Partial { get; set; }
     public List<SizeResult> Sizes { get; } = new();
     public List<FrameRecord> Frames { get; } = new();
     public List<string> Notes { get; } = new();
@@ -45,6 +52,8 @@ internal static class Report
             + " tab views, " + log.Frames.Count(f => f.Findings.Count > 0) + " with findings");
         if (fatal is not null) sb.AppendLine("- The walk ended early: " + fatal);
         sb.AppendLine();
+
+        WriteCoverage(sb, o, log);
 
         sb.AppendLine("## Sizes");
         sb.AppendLine();
@@ -90,6 +99,40 @@ internal static class Report
         }
 
         File.WriteAllText(Path.Combine(o.Out, "report.md"), sb.ToString());
+    }
+
+    /// <summary>One row for every server and size the walk was meant to reach, so a pair it never reached shows as a row of zeros and
+    /// a WARNING line. A gap in the walk is never silent (#10490).</summary>
+    private static void WriteCoverage(StringBuilder sb, Options o, RunLog log)
+    {
+        var servers = log.Coverage.Select(c => c.Server).Distinct().ToList();
+        var warnings = new List<string>();
+        if (log.Partial) warnings.Add("the walk stopped at --max-minutes and is partial");
+        if (servers.Count == 0) warnings.Add("no server was walked at any size");
+
+        sb.AppendLine("## Coverage");
+        sb.AppendLine();
+        sb.AppendLine("| Server | Size | Tab views | Frames | Server tab |");
+        sb.AppendLine("| --- | --- | --- | --- | --- |");
+        foreach (var server in servers)
+        {
+            foreach (var size in o.Sizes)
+            {
+                var entry = log.Coverage.FirstOrDefault(c => c.Server == server && c.Size == size.Label);
+                var frames = log.Frames.Where(f => f.Server == server && f.Size == size.Label).ToList();
+                var views = frames.Select(f => f.TabPath).Distinct().Count();
+                var tab = entry?.ServerTab ?? "not walked";
+                sb.AppendLine("| " + Cell(server) + " | " + size.Label + " | " + views + " | " + frames.Count + " | " + tab + " |");
+                if (entry is null) warnings.Add(server + " at " + size.Label + " was not walked");
+                else if (frames.Count == 0) warnings.Add(server + " at " + size.Label + " saved no frames");
+                if (entry?.ServerTab == "never opened")
+                    warnings.Add(server + " at " + size.Label + ": the server's own tab never opened, so only the main window's tabs were walked");
+            }
+        }
+
+        sb.AppendLine();
+        foreach (var w in warnings) sb.AppendLine("WARNING: " + w);
+        if (warnings.Count > 0) sb.AppendLine();
     }
 
     private static string Cell(string s) => s.Replace("|", "/").ReplaceLineEndings(" ");

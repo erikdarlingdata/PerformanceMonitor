@@ -27,6 +27,12 @@ internal static class Analysis
         "DataGridColumnHeadersPresenter", "DataGridCellsPresenter", "DataGridRow",
     };
 
+    /// <summary>A tooltip or popup is sized to its text and floats over the window, so its text reaching past it is not a layout
+    /// defect (#10490: a hover tooltip on a chart listed as "cut off" in every run).</summary>
+    private static bool IsFloating(Node n) =>
+        n.ControlType.Equals("ToolTip", StringComparison.Ordinal) || n.ClassName.Contains("ToolTip", StringComparison.OrdinalIgnoreCase)
+        || n.ClassName.Contains("Popup", StringComparison.OrdinalIgnoreCase);
+
     private static readonly HashSet<string> s_scrollHostTypes = new() { "List", "DataGrid", "Table", "Tree", "TabItem", "Tab", "Window", "TitleBar", "Header" };
 
     public static (List<string> Findings, int UncoveredBandPx) Analyze(List<Node> nodes)
@@ -49,7 +55,7 @@ internal static class Analysis
         {
             if (n.Parent < 0 || n.Rect.Width < 8 || n.Rect.Height < 8) continue;
             var p = nodes[n.Parent];
-            if (s_scrollHostTypes.Contains(p.ControlType) || s_scrollHostClasses.Contains(p.ClassName)) continue;
+            if (s_scrollHostTypes.Contains(p.ControlType) || s_scrollHostClasses.Contains(p.ClassName) || IsFloating(p)) continue;
 
             var parts = new List<string>();
             if (n.Rect.Right - p.Rect.Right > CutOffTolerancePx) parts.Add((n.Rect.Right - p.Rect.Right) + "px past the right");

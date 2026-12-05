@@ -16,9 +16,10 @@ namespace UiWalk;
 ///
 /// <para><b>What it may do to the app.</b> It selects tab items and list rows, scrolls, presses Enter once on a selected server
 /// row to open it (the keyboard path of a double-click, and only after it has checked that the server list holds the focus),
-/// presses Escape once on a window it did not expect, and invokes the controls in <see cref="AllowedInvokeIds"/>. There is no
-/// other call that clicks, types or toggles anything, and <see cref="InvokeAllowed"/> is the only place an Invoke pattern is
-/// called. The viewer has controls that act on monitored servers, so that list is the whole safety rule: add to it only a
+/// presses Escape once on a window it did not expect, and invokes the controls in <see cref="AllowedInvokeIds"/>. It also moves
+/// the pointer once per window size to the main window's title bar (<see cref="ParkPointer"/>, a move and never a click), so no
+/// chart shows a hover. There is no other call that clicks, types or toggles anything, and <see cref="InvokeAllowed"/> is the
+/// only place an Invoke pattern is called. The viewer has controls that act on monitored servers, so that list is the whole safety rule: add to it only a
 /// control that moves around the window.</para>
 /// </summary>
 internal sealed class Walker : IDisposable
@@ -113,6 +114,7 @@ internal sealed class Walker : IDisposable
             {
                 _log.Notes.Add("size " + size.Label + ": no server rows found in the server list, so the walk covers the window as it stands");
                 _server = "no-server";
+                _log.Coverage.Add(new CoverageEntry(_server, size.Label, "not applicable"));
                 WalkTabs();
                 continue;
             }
@@ -124,15 +126,22 @@ internal sealed class Walker : IDisposable
                 if (!OpenServer(name))
                 {
                     _log.Notes.Add("size " + size.Label + ": could not open server '" + name + "' (not selectable, or the list did not hold the focus), skipped");
+                    // Listed in the coverage table with no entry for this size, so the report warns that it was not walked.
+                    _log.Coverage.Add(new CoverageEntry(name, "none", "not applicable"));
                     continue;
                 }
 
+                _log.Coverage.Add(new CoverageEntry(name, size.Label, WaitForServerTab()));
                 WalkTabs();
             }
         }
     }
 
-    private void Stopped() => _log.Notes.Add("stopped at --max-minutes " + _o.MaxMinutes + ": the walk is partial");
+    private void Stopped()
+    {
+        _log.Partial = true;
+        _log.Notes.Add("stopped at --max-minutes " + _o.MaxMinutes + ": the walk is partial");
+    }
 
     // ---- window size ---------------------------------------------------------------------------------------------------
 
@@ -167,9 +176,25 @@ internal sealed class Walker : IDisposable
 
         Thread.Sleep(_o.SettleMs * 2);
         var actual = Elements.Rect(_main);
+        ParkPointer(actual);
         if (!req.Maximized && note.Length == 0 && (Math.Abs(actual.Width - req.Width) > 16 || Math.Abs(actual.Height - req.Height) > 16))
             note = "the window is " + actual.Width + "x" + actual.Height + " (a minimum size or the frame differs from " + req.Label + ")";
         return new SizeResult(req.Label, new Size(screen.Width, screen.Height), actual, note);
+    }
+
+    /// <summary>Moves the pointer once to the main window's title bar, 40% across and away from its buttons. The pointer starts at the
+    /// screen's centre, which is over a chart, and a chart under it shows its hover tooltip and crosshair in every frame (#10490).
+    /// This is a move only: the pointer never presses a button, and nothing else in the walk moves it.</summary>
+    private static void ParkPointer(Rectangle window)
+    {
+        try
+        {
+            Mouse.Position = new Point(window.Left + window.Width * 40 / 100, window.Top + 12);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("moving the pointer to the title bar: " + ex.Message);
+        }
     }
 
     // ---- the sidebar and the server list -------------------------------------------------------------------------------
@@ -298,6 +323,47 @@ internal sealed class Walker : IDisposable
         return false;
     }
 
+    /// <summary>Lite opens a server asynchronously: it checks the connection, builds the server's tab and adds it to the top strip some
+    /// time after Enter. Walking the strip before that leaves the server's own tab (Blocking, CPU, Queries and the rest) out, which
+    /// the first pass of the run that found this did (#10490). So the walk waits for the tab, up to a minute, and the report names
+    /// the pair when it never appears. The viewer shows the selected server in its main tabs and has no tab to wait for.</summary>
+    private string WaitForServerTab()
+    {
+        if (_o.App != "lite") return "not applicable";
+        var sw = Stopwatch.StartNew();
+        do
+        {
+            var strips = SafeFind(() => _main.FindAllDescendants(cf => cf.ByControlType(ControlType.Tab))).Where(t => !HasTabAncestor(t));
+            foreach (var strip in strips)
+            {
+                foreach (var item in SafeFind(() => strip.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem))))
+                {
+                    try
+                    {
+                        if (IsOwnTab(item.Properties.Name.ValueOrDefault ?? "")) return "opened";
+                    }
+                    catch (Exception)
+                    {
+                        // the tab went away while it was read: look again
+                    }
+                }
+            }
+
+            CheckStrayWindows();
+            Thread.Sleep(500);
+        } while (sw.Elapsed < TimeSpan.FromSeconds(60));
+
+        Console.WriteLine("waited 60s for the tab of server '" + _server + "' and it did not appear");
+        return "never opened";
+    }
+
+    /// <summary>Lite's tab header is the server's display name, with " (RO)" after it for a read-only server.</summary>
+    private bool IsOwnTab(string tabName) => tabName == _server || tabName == _server + " (RO)";
+
+    /// <summary>Another server's tab in Lite's top strip belongs to that server's own pass.</summary>
+    private bool IsOtherServersTab(string tabName) =>
+        !IsOwnTab(tabName) && (_pickerNames.Contains(tabName) || _pickerNames.Any(p => tabName == p + " (RO)"));
+
     // ---- tabs ----------------------------------------------------------------------------------------------------------
 
     private void WalkTabs()
@@ -328,7 +394,7 @@ internal sealed class Walker : IDisposable
                 if (i >= items.Length) return;
                 item = items[i];
                 // Lite keeps a tab per opened server in the top strip. Another server's tab belongs to that server's own pass.
-                if (path.Count == 0 && _pickerNames.Contains(item.Properties.Name.ValueOrDefault ?? "") && item.Properties.Name.ValueOrDefault != _server) continue;
+                if (path.Count == 0 && IsOtherServersTab(item.Properties.Name.ValueOrDefault ?? "")) continue;
                 if (!item.Properties.IsEnabled.ValueOrDefault)
                 {
                     _log.Notes.Add(Where() + ": tab '" + item.Properties.Name.ValueOrDefault + "' is disabled, skipped");

@@ -82,6 +82,10 @@ UiWalk scrolls in steps of 90 percent of the viewport. Each frame must overlap t
 
 Each JSON file has the screen size, the window rectangle, the findings for that frame, and one entry for every visible element. Each entry has the control type, the AutomationId, the class name, the name, and the rectangle. A frame records at most 3000 elements.
 
+## Coverage
+
+The report opens with a table of tab views and frames for every server at every size. Lite keeps a server's own tab (Blocking, CPU, Queries and the rest) apart from the main window's tabs, and it adds that tab some time after the server is opened. UiWalk waits up to a minute for it. A server and size whose own tab never opened, a server that was not walked at a size, a pair that saved no frames, and a walk that stopped at `--max-minutes` each get a line that starts with `WARNING:` under the table.
+
 ## What the report flags
 
 The checks are plain geometry on the rectangles that UI Automation reports. A flag is a place to look. It is not proof of a defect.
@@ -89,6 +93,8 @@ The checks are plain geometry on the rectangles that UI Automation reports. A fl
 * Cut off by the parent. An element is flagged when it reaches more than 2 pixels past the edge of its parent. Parents that scroll their content (scroll viewers, grids, lists, trees) and tab items are skipped, because their children are clipped on purpose.
 * Charts in one row with different heights. A chart is an element at least 80 by 40 pixels whose class name contains `plot` or `chart`. Two charts are in one row when they sit side by side and overlap vertically by at least half the height of the shorter one. A row is flagged when its tallest chart is more than 4 pixels taller than its shortest.
 * The tallest band that no element covers. UiWalk looks at the vertical axis of the window. Only elements with no visible children count, and an unnamed panel with no AutomationId counts for nothing. A band is flagged when it is at least 15 percent of the window height.
+
+Tooltips and popups are skipped as parents in the cut off check, because they are sized to their text and float over the window.
 
 The report also lists unexpected windows, servers it failed to open, tabs it skipped, and the point where `--max-minutes` stopped it.
 
@@ -102,8 +108,9 @@ In the app, UiWalk does only these things:
 * It presses Enter once on a server row that it selected, to open that server. It does this only after it checks that the keyboard focus is in the server list.
 * It invokes the controls in one list in the code, `Walker.AllowedInvokeIds`. The list holds `SidebarToggleButton`, which opens the sidebar when the window is narrow.
 * If a window that it did not expect opens, it presses Escape once and notes the window in the report.
+* It moves the mouse pointer once for each window size, to the main window's title bar about 40 percent across, away from its buttons. A chart under the pointer shows a hover tooltip and a crosshair in every frame, and the pointer starts at the middle of the screen. This is a move only. The pointer never presses a button.
 
-It never presses another button, toggles a check box, types text, or opens a context menu. The viewer has controls that act on monitored servers, so add to the invoke list only a control that moves around the window.
+It never clicks, presses another button, toggles a check box, types text, or opens a context menu. The viewer has controls that act on monitored servers, so add to the invoke list only a control that moves around the window.
 
 The app itself still does what it normally does when it starts and when it opens a server. If the app reads from a monitored server when it opens that server, it does that during the walk too.
 
@@ -115,7 +122,7 @@ Screenshots and JSON files show whatever the app shows. That includes server nam
 
 When you run UiWalk in a Remote Desktop session, keep the session window open and not minimized. A minimized session stops rendering, so every screenshot comes out blank or black. The report notes each frame that it failed to capture.
 
-Also leave the mouse and keyboard alone during the walk. UiWalk sends Enter and Escape to the foreground window, and a click of yours can move the focus.
+Also leave the mouse and keyboard alone during the walk. UiWalk sends Enter and Escape to the foreground window, and a click of yours can move the focus. A move of the pointer puts a hover back over a chart.
 
 ## Server groups
 
