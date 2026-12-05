@@ -23,7 +23,7 @@ internal static class TimelineLaneYRange
     internal static (double Min, double Max) Compute(double minVal, double maxVal)
     {
         var padding = Math.Max((maxVal - minVal) * 0.1, 1);
-        return (Math.Max(0, minVal - padding), maxVal + padding); // TEMP red proof
+        return ChartYSpan.Widen(Math.Max(0, minVal - padding), maxVal + padding);
     }
 
     /// <summary>Sets <paramref name="plot"/>'s Y limits to <see cref="Compute"/>'s range for the series.</summary>
