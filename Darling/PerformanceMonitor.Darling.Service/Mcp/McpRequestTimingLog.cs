@@ -558,7 +558,7 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
             /* A refused summary (lines == 0) is written past the cap (#10446): without it the counts vanish for the rest of the day once
                request lines fill the file. It is bounded: at most one line per refused status (5) per SummaryInterval (a minute), plus the
                day-end and dispose flushes, so about 7,200 short lines a day. */
-            if (_fileBytes + size > _maxFileBytes)
+            if (lines > 0 && _fileBytes + size > _maxFileBytes)
             {
                 Interlocked.Add(ref _sizeDroppedTotal, lines);
                 if (!_capNoted)
