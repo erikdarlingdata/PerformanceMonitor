@@ -84,7 +84,7 @@ Each JSON file has the screen size, the window rectangle, the findings for that 
 
 ## Coverage
 
-The report opens with a table of tab views and frames for every server at every size. Lite keeps a server's own tab (Blocking, CPU, Queries and the rest) apart from the main window's tabs, and it adds that tab some time after the server is opened. UiWalk waits up to a minute for it. Each of these gets a line that starts with `WARNING:` under the table:
+The report opens with a table of tab views and frames for every server at every size. The main window's tabs (Overview, Alert History and the rest) are the same fleet-level pages whichever server is open, so the walk visits them once per size, with the first server it opens at that size. Each later server of that size gets only its own tab. The Main window tabs column says which: `walked here` for the first server, `walked with <server>` for a later one, and `not applicable` where no server was opened. A later server's row therefore has fewer tab views than the first one's. Lite keeps a server's own tab (Blocking, CPU, Queries and the rest) apart from the main window's tabs, and it adds that tab some time after the server is opened. UiWalk waits up to a minute for it. Each of these gets a line that starts with `WARNING:` under the table:
 
 * A server and size whose own tab never opened.
 * A server that was not walked at a size.
@@ -99,6 +99,8 @@ The Server tab column says how the tab came up:
 * `already open`: the tab was in the strip before Enter, as it is at the second size, so its being there proves nothing about this Enter.
 * `never opened`: the tab did not appear within a minute, or the time set by `--max-minutes` ran out first.
 * `not applicable`: no server row was found, so there was no tab to wait for.
+
+When a server's walk starts, the report's Notes list the tab names that the top strip shows at that moment.
 
 A server's folder under the size folder is its name with other characters turned into `_`. When two servers of one run give the same folder name, the later one gets `-2`, then `-3`, and so on.
 

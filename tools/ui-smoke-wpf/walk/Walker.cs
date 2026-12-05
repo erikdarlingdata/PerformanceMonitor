@@ -51,6 +51,8 @@ internal sealed class Walker : IDisposable
     private SizeResult _size = null!;
     private string _server = "";
     private int _tabCounter;
+    // True while the walk visits the main window's own tabs as well as the server's tab: once per size, with the first server (#10490).
+    private bool _walkMainTabs = true;
     // Folder names for the servers of this run: two names that differ only in punctuation share a slug, so the second gets a suffix (#10490).
     private readonly Dictionary<string, string> _serverDirs = new(StringComparer.Ordinal);
     private readonly HashSet<string> _usedServerDirs = new(StringComparer.OrdinalIgnoreCase);
@@ -116,12 +118,13 @@ internal sealed class Walker : IDisposable
             EnsureSidebar();
 
             var servers = ChooseServers();
+            var mainTabsWalkedWith = "";
             if (servers.Count == 0)
             {
                 _log.Notes.Add("size " + size.Label + ": no server rows found in the server list, so the walk covers the window as it stands");
                 _server = NoServer;
-                _log.Coverage.Add(new CoverageEntry(_server, size.Label, "not applicable"));
-                WalkTabs();
+                _log.Coverage.Add(new CoverageEntry(_server, size.Label, "not applicable", "walked here"));
+                WalkTabs(true);
                 continue;
             }
 
@@ -134,12 +137,17 @@ internal sealed class Walker : IDisposable
                 {
                     _log.Notes.Add("size " + size.Label + ": could not open server '" + name + "' (not selectable, or the list did not hold the focus), skipped");
                     // Listed in the coverage table with no entry for this size, so the report warns that it was not walked.
-                    _log.Coverage.Add(new CoverageEntry(name, "none", "not applicable"));
+                    _log.Coverage.Add(new CoverageEntry(name, "none", "not applicable", "not applicable"));
                     continue;
                 }
 
-                _log.Coverage.Add(new CoverageEntry(name, size.Label, tabWasOpen ? "already open" : WaitForServerTab()));
-                WalkTabs();
+                var serverTab = tabWasOpen ? "already open" : WaitForServerTab();
+                // The main window's tabs are the same fleet-level pages whichever server is open, so the first server of a size walks them
+                // and each later server walks only its own tab.
+                var walkMain = mainTabsWalkedWith.Length == 0;
+                _log.Coverage.Add(new CoverageEntry(name, size.Label, serverTab, walkMain ? "walked here" : "walked with " + mainTabsWalkedWith));
+                WalkTabs(walkMain);
+                if (walkMain) mainTabsWalkedWith = name;
             }
         }
 
@@ -400,9 +408,10 @@ internal sealed class Walker : IDisposable
 
     // ---- tabs ----------------------------------------------------------------------------------------------------------
 
-    private void WalkTabs()
+    private void WalkTabs(bool mainTabs)
     {
         _tabCounter = 0;
+        _walkMainTabs = mainTabs;
         var strips = SafeFind(() => _main.FindAllDescendants(cf => cf.ByControlType(ControlType.Tab)))
             .Where(IsVisible).Where(t => !HasTabAncestor(t)).ToList();
         if (strips.Count == 0)
@@ -412,13 +421,25 @@ internal sealed class Walker : IDisposable
             return;
         }
 
+        // What the walk sees in the top strip when a server's walk starts, so a report shows a tab that was missing or late.
+        var names = strips.Select(s => "[" + string.Join(", ", SafeFind(() => s.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem)))
+            .Select(t => SafeName(t))) + "]");
+        _log.Notes.Add(Where() + ": top tab strip at the start of the walk " + string.Join(" ", names)
+            + (mainTabs ? "" : ", only the server's own tab is walked, the main window's tabs were walked with the first server"));
         foreach (var strip in strips) VisitStrip(strip, new List<string>());
+    }
+
+    private static string SafeName(AutomationElement el)
+    {
+        try { return el.Properties.Name.ValueOrDefault ?? ""; }
+        catch (Exception) { return "?"; }
     }
 
     private void VisitStrip(AutomationElement strip, List<string> path)
     {
-        var count = SafeFind(() => strip.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem))).Length;
-        for (var i = 0; i < count; i++)
+        // The item list is read again on every step and the loop ends when the index passes its current length, so a tab that is
+        // added while the walk runs is visited too (#10490).
+        for (var i = 0; ; i++)
         {
             if (Expired) return;
             AutomationElement item;
@@ -429,6 +450,8 @@ internal sealed class Walker : IDisposable
                 item = items[i];
                 // Lite keeps a tab per opened server in the top strip. Another server's tab belongs to that server's own pass.
                 if (path.Count == 0 && IsOtherServersTab(item.Properties.Name.ValueOrDefault ?? "")) continue;
+                // A later server of a size walks only its own tab: the main window's tabs were walked with the first server.
+                if (path.Count == 0 && !_walkMainTabs && !IsOwnTab(item.Properties.Name.ValueOrDefault ?? "")) continue;
                 if (!item.Properties.IsEnabled.ValueOrDefault)
                 {
                     _log.Notes.Add(Where() + ": tab '" + item.Properties.Name.ValueOrDefault + "' is disabled, skipped");

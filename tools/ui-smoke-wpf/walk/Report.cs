@@ -29,8 +29,10 @@ internal sealed class FrameRecord
 /// before Enter and showed up after it), "already open" (it was in the strip before Enter, as it is at the second size, so its
 /// appearing proves nothing), "never opened" (it did not show within a minute, or the walk's time ran out first) or "not applicable"
 /// (no server row was found or opened, so there was no tab to wait for). Both apps keep the server's own tab, with Blocking, CPU,
-/// Queries and the rest, apart from the main window's tabs.</summary>
-internal sealed record CoverageEntry(string Server, string Size, string ServerTab);
+/// Queries and the rest, apart from the main window's tabs. <see cref="MainTabs"/> is "walked here" (this server's pass also walked
+/// the main window's tabs, which are the same fleet-level pages whichever server is open), "walked with X" (the first server of the
+/// size, X, walked them and this pass walked only the server's own tab) or "not applicable".</summary>
+internal sealed record CoverageEntry(string Server, string Size, string ServerTab, string MainTabs);
 
 internal sealed class RunLog
 {
@@ -121,8 +123,8 @@ internal static class Report
 
         sb.AppendLine("## Coverage");
         sb.AppendLine();
-        sb.AppendLine("| Server | Size | Tab views | Frames | Server tab |");
-        sb.AppendLine("| --- | --- | --- | --- | --- |");
+        sb.AppendLine("| Server | Size | Tab views | Frames | Server tab | Main window tabs |");
+        sb.AppendLine("| --- | --- | --- | --- | --- | --- |");
         foreach (var server in servers)
         {
             foreach (var size in o.Sizes)
@@ -131,7 +133,7 @@ internal static class Report
                 var frames = log.Frames.Where(f => f.Server == server && f.Size == size.Label).ToList();
                 var views = frames.Select(f => f.TabPath).Distinct().Count();
                 var tab = entry?.ServerTab ?? "not walked";
-                sb.AppendLine("| " + Cell(server) + " | " + size.Label + " | " + views + " | " + frames.Count + " | " + tab + " |");
+                sb.AppendLine("| " + Cell(server) + " | " + size.Label + " | " + views + " | " + frames.Count + " | " + tab + " | " + Cell(entry?.MainTabs ?? "not walked") + " |");
                 if (entry is null) warnings.Add(server + " at " + size.Label + " was not walked");
                 else if (frames.Count == 0) warnings.Add(server + " at " + size.Label + " saved no frames");
                 if (entry?.ServerTab == "never opened")

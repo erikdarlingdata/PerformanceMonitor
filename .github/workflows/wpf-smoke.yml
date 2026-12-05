@@ -91,9 +91,9 @@ jobs:
     if: needs.changes.outputs.run == 'true'
     runs-on: windows-latest
     # Expected 4 to 6 minutes warm (restore and builds of Lite, the service and the viewer 3, PostgreSQL and the store migration 1,
-    # the two walks under 1); 3 more on a cold pg-runtime cache. The two UiWalk runs (#10490) stop themselves at 15 minutes
-    # (Lite) and 30 minutes (viewer: two servers at two sizes) with --max-minutes, so the job gets 45 more.
-    timeout-minutes: 75
+    # the two walks under 1); 3 more on a cold pg-runtime cache. The two UiWalk runs (#10490) stop themselves at 25 minutes
+    # (Lite) and 40 minutes (viewer: two servers at two sizes) with --max-minutes, so the job gets 25 more.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
@@ -174,7 +174,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path "tools/ui-smoke-wpf/bin/Release/net10.0-windows/PerformanceMonitorLite.exe").Path
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app lite --exe $exe --out "$env:RUNNER_TEMP\ui-walk\lite" --settle-ms 500 --max-minutes 15
+          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app lite --exe $exe --out "$env:RUNNER_TEMP\ui-walk\lite" --settle-ms 500 --max-minutes 25
           if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on Lite ($LASTEXITCODE); the ui-walk artifact has what it saved" }
 
       # The viewer's store. Same cache key build.yml, the nightly, the release and darling-ui-smoke.yml use (the fetch script's
@@ -259,7 +259,7 @@ jobs:
           DARLING_CONFIG: ${{ runner.temp }}\ui-smoke\cfg\darling.json
           VIEWER_EXE: ${{ github.workspace }}\Darling\PerformanceMonitor.Darling.Viewer\bin\Release\net10.0-windows\PerformanceMonitor.Darling.Viewer.exe
         run: |
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --servers ui-sql,ui-pg --out "$env:RUNNER_TEMP\ui-walk\viewer" --settle-ms 500 --max-minutes 30
+          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --servers ui-sql,ui-pg --out "$env:RUNNER_TEMP\ui-walk\viewer" --settle-ms 500 --max-minutes 40
           if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on the viewer ($LASTEXITCODE); the ui-walk artifact has what it saved" }
 
       - name: Lite log tail
