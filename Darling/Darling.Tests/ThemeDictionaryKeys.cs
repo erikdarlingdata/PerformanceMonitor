@@ -14,7 +14,7 @@ using System.Windows;
 /// <summary>
 /// #10487: the key set of a loaded theme ResourceDictionary, for the Viewer's and Lite's theme key-set tests. A key reads as its string,
 /// an implicit style's key as <c>{x:Type Full.Name}</c>, and any other key object as its type name and text, so two themes compare
-/// key for key. Linked into Lite.Tests.
+/// key for key. Lite.Tests' LiteThemeKeySetTests carries its own copy.
 /// </summary>
 internal static class ThemeDictionaryKeys
 {

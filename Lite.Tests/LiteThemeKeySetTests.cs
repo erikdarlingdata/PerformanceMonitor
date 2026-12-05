@@ -38,8 +38,8 @@ public sealed class LiteThemeKeySetTests
         "ForegroundBrush",
         "BackgroundBrush",
         "BorderBrush",
-        ThemeDictionaryKeys.Name(typeof(TabItem)),
-        ThemeDictionaryKeys.Name(typeof(TabControl)),
+        KeyName(typeof(TabItem)),
+        KeyName(typeof(TabControl)),
     };
 
     private static ResourceDictionary Load(string theme) =>
@@ -48,8 +48,33 @@ public sealed class LiteThemeKeySetTests
     private static Dictionary<string, SortedSet<string>> LoadKeySets() => StaTestThread.Run(() =>
     {
         _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        return Themes.ToDictionary(t => t, t => ThemeDictionaryKeys.Of(Load(t)), StringComparer.Ordinal);
+        return Themes.ToDictionary(t => t, t => KeysOf(Load(t)), StringComparer.Ordinal);
     });
+
+    /// <summary>A key reads as its string, an implicit style's key as <c>{x:Type Full.Name}</c>, and any other key object as its type
+    /// name and text, so two themes compare key for key. The Viewer's twin is Darling.Tests' ThemeDictionaryKeys.</summary>
+    private static string KeyName(object key) => key switch
+    {
+        string text => text,
+        Type type => "{x:Type " + type.FullName + "}",
+        _ => "{" + key.GetType().Name + " " + key + "}",
+    };
+
+    private static SortedSet<string> KeysOf(ResourceDictionary dictionary)
+    {
+        var keys = new SortedSet<string>(dictionary.Keys.Cast<object>().Select(KeyName), StringComparer.Ordinal);
+        foreach (var merged in dictionary.MergedDictionaries)
+        {
+            keys.UnionWith(KeysOf(merged));
+        }
+
+        return keys;
+    }
+
+    private static string Difference(SortedSet<string> dark, string theme, SortedSet<string> other) => string.Join(
+        Environment.NewLine,
+        dark.Except(other, StringComparer.Ordinal).Select(k => $"  only in Dark: {k}")
+            .Concat(other.Except(dark, StringComparer.Ordinal).Select(k => $"  only in {theme}: {k}")));
 
     [Fact]
     public void TheThreeThemes_DefineTheSameKeys()
@@ -64,7 +89,7 @@ public sealed class LiteThemeKeySetTests
 
         foreach (var theme in Themes.Skip(1))
         {
-            var difference = ThemeDictionaryKeys.Difference("Dark", keys["Dark"], theme, keys[theme]);
+            var difference = Difference(keys["Dark"], theme, keys[theme]);
             Assert.True(difference.Length == 0, $"Lite's Dark and {theme} themes define different keys:{Environment.NewLine}{difference}");
         }
     }
