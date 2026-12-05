@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+
 namespace UiWalk;
 
 /// <summary>Which tab of a strip the walk takes next (#10500).</summary>
