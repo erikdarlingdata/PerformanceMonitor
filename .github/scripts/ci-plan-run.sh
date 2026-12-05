@@ -44,6 +44,12 @@ if [ "${DECIDE_ONLY:-false}" = "true" ]; then
   exit 0
 fi
 
+# The path rules (ci-path-rules.py): a pull request that changes a file under deprecated/, or that changes CHANGELOG.md
+# into dev from a branch that is not a release branch, fails here with the reason, before the plan. It runs in the plan
+# job only: the build jobs return above.
+python -I .github/scripts/ci-path-rules.py --event "${EVENT_NAME}" --base "${BASE_REF}" --head-ref "${HEAD_REF}" \
+  --files-file changed.txt
+
 # #10400: the CI quarantine list is read by ci-plan.py (quarantine_list_text): a pull request reads its BASE's copy (HEAD^1 of the
 # merge commit), so a line it adds takes no effect on its own run. The ref is dev only for a push or a dispatch on dev.
 dev_run=false
