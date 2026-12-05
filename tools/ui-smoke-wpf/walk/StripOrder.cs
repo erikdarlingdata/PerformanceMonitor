@@ -6,6 +6,16 @@ namespace UiWalk;
 /// <summary>Which tab of a strip the walk takes next (#10500).</summary>
 internal static class StripOrder
 {
+    /// <summary>What names a tab in the walk's own count of visits: its automation id, else its name, else empty. A tab's name can
+    /// change while the walk runs (the Collection Health tab's header gains "(stopped)" or "(N no permission)" on a refresh), and a
+    /// renamed tab keyed by name reads as a new tab and is visited twice (#10500). The automation id is the tab's x:Name and does not
+    /// change. A tab without one (a server tab opened at runtime) keeps keying by its name.</summary>
+    public static string Key(string? automationId, string? name)
+    {
+        if (!string.IsNullOrWhiteSpace(automationId)) return automationId;
+        return string.IsNullOrWhiteSpace(name) ? "" : name;
+    }
+
     /// <summary>The index of the first tab in <paramref name="names"/> the walk has not handled yet, or -1 when it has handled them
     /// all. <paramref name="handled"/> counts, per name, how many tabs of that name the walk has taken, so two tabs with one name are
     /// two visits and the n-th occurrence of a name is told from the others. The strip is read again before every step and a tab

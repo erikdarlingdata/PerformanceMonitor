@@ -8,6 +8,7 @@
 
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using UiWalk;
 using Xunit;
 
@@ -81,6 +82,53 @@ public sealed class UiWalkRulesTests
 
         Assert.Equal(new[] { 0, 1, 2 }, order);
         Assert.Equal(-1, StripOrder.NextUnvisited(strip, handled));
+    }
+
+    /// <summary>Runs the walk's loop over tabs read as (automation id, name) pairs, keyed the way the walker keys them. Returns the
+    /// index taken at each step.</summary>
+    private static List<int> WalkTabs(params (string? Id, string? Name)[][] strips)
+    {
+        var handled = new Dictionary<string, int>();
+        var taken = new List<int>();
+        foreach (var read in strips)
+        {
+            var keys = read.Select(t => StripOrder.Key(t.Id, t.Name)).ToList();
+            var i = StripOrder.NextUnvisited(keys, handled);
+            if (i < 0) break;
+            handled[keys[i]] = handled.GetValueOrDefault(keys[i]) + 1;
+            taken.Add(i);
+        }
+
+        return taken;
+    }
+
+    [Fact]
+    public void A_tab_renamed_while_the_walk_runs_keeps_its_automation_id_and_is_not_visited_again()
+    {
+        // The Collection Health header gains "(stopped)" or "(N no permission)" on a refresh (#10500). Its x:Name is the automation id.
+        var taken = WalkTabs(
+            [("OverviewTab", "Overview"), ("CollectionHealthTab", "Collection Health"), ("FinOpsTab", "FinOps")],
+            [("OverviewTab", "Overview"), ("CollectionHealthTab", "Collection Health"), ("FinOpsTab", "FinOps")],
+            [("OverviewTab", "Overview"), ("CollectionHealthTab", "Collection Health (2 no permission)"), ("FinOpsTab", "FinOps")],
+            [("OverviewTab", "Overview"), ("CollectionHealthTab", "Collection Health (2 no permission)"), ("FinOpsTab", "FinOps")]);
+
+        Assert.Equal(new[] { 0, 1, 2 }, taken);
+    }
+
+    [Fact]
+    public void A_tab_without_an_automation_id_is_keyed_by_its_name()
+    {
+        Assert.Equal("Server One", StripOrder.Key(null, "Server One"));
+        Assert.Equal("Server One", StripOrder.Key("  ", "Server One"));
+        Assert.Equal("CollectionHealthTab", StripOrder.Key("CollectionHealthTab", "Collection Health (stopped)"));
+        Assert.Equal("", StripOrder.Key(null, " "));
+
+        // Two server tabs with no automation id and different names are two visits.
+        var taken = WalkTabs(
+            [(null, "Server One"), (null, "Server Two")],
+            [(null, "Server One"), (null, "Server Two")],
+            [(null, "Server One"), (null, "Server Two")]);
+        Assert.Equal(new[] { 0, 1 }, taken);
     }
 
     [Fact]

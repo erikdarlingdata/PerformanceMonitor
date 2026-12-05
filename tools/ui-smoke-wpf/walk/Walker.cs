@@ -440,7 +440,9 @@ internal sealed class Walker : IDisposable
         // The item list is read again on every step and the next step takes the first tab not handled yet, by name, so a tab that is
         // added while the walk runs is visited too, wherever in the strip it lands (#10490), and exactly once (#10500: by index,
         // a tab added in the middle after the walk passed its position made the tab now at the current index run twice and the
-        // new one never run). The loop ends when every tab is handled, and Expired bounds it if a tab keeps changing its name.
+        // new one never run). The key is the tab's automation id, else its name, because Collection Health renames its own header on
+        // a refresh and a name key would count it as a new tab and capture it twice (#10500). The loop ends when every tab is handled,
+        // and Expired bounds it if a tab without an automation id keeps changing its name.
         var handled = new Dictionary<string, int>(StringComparer.Ordinal);
         while (true)
         {
@@ -486,14 +488,11 @@ internal sealed class Walker : IDisposable
         }
     }
 
-    /// <summary>What names a tab in the walk's own count of visits: its name, else its automation id, else empty.</summary>
-    private static string StripKey(AutomationElement tab)
-    {
-        var name = tab.Properties.Name.ValueOrDefault;
-        if (!string.IsNullOrWhiteSpace(name)) return name;
-        var id = tab.Properties.AutomationId.ValueOrDefault;
-        return string.IsNullOrWhiteSpace(id) ? "" : id;
-    }
+    /// <summary>What names a tab in the walk's own count of visits: its automation id, else its name, else empty. The display name is
+    /// not stable, because the Collection Health tab's header changes on a refresh and a tab keyed by its name would be visited again
+    /// (#10500). Only the visit count uses this key. Frame folders, the path and the tab filters keep using the display name.</summary>
+    private static string StripKey(AutomationElement tab) =>
+        StripOrder.Key(tab.Properties.AutomationId.ValueOrDefault, tab.Properties.Name.ValueOrDefault);
 
     private bool Matches(List<string> path)
     {
