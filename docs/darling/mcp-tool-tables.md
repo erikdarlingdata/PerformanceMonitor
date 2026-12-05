@@ -85,7 +85,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_health_parser_severe_errors` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.database_size_stats`<br>`collect.v_system_health_events`<br>`collect.v_collection_log`<br>`collect.v_database_size_stats` |
 | `get_health_parser_significant_waits` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.v_system_health_events`<br>`collect.v_collection_log` |
 | `get_health_parser_system_health` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.v_system_health_events`<br>`collect.v_collection_log` |
-| `get_identity_capacity` | `collect.identity_capacity`<br>`collect.servers` |
+| `get_identity_capacity` | `collect.identity_capacity`<br>`collect.servers`<br>`config.identity_capacity_exclusions` |
+| `get_identity_capacity_exclusions` | `config.identity_capacity_exclusions`<br>`config.config_monitored_servers` |
 | `get_index_usage` | `collect.index_object_stats` (through the view `collect.v_index_object_stats`) |
 | `get_job_history` | `collect.job_history`<br>`collect.server_properties`<br>`collect.servers`<br>`collect.agent_status`<br>`config.config_alert_settings` |
 | `get_latch_stats` | `collect.latch_stats` (through the view `collect.v_latch_stats`) |
@@ -308,6 +309,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `reject_investigation_note` | `config.investigation_notes` (update)<br>`config.investigation_journal` (insert) |
 | `reload_config` | `config.config_service` |
 | `remove_alert_source` | `config.external_alert_source` (delete, as the store owner)<br>`config.external_alert_pending` (delete, as the store owner) |
+| `remove_identity_capacity_exclusion` | `config.identity_capacity_exclusions` (delete) |
 | `remove_server` | `config.config_monitored_servers` (delete)<br>`config.server_tag_map` (delete)<br>`config.query_tag_assignments` (delete)<br>`config.query_tag_rules` (delete)<br>`config.query_tag_map` (delete)<br>`config.config_collector_schedules` (delete)<br>`config.config_collector_run_times` (delete) |
 | `remove_webhook_signing_key` | `config.config_notification`<br>`config.config_notification_routes` |
 | `rotate_alert_source` | `config.external_alert_source` (read, as the store owner)<br>a database login (new password, as the store owner) |
@@ -329,6 +331,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `set_collector_retention` | `config.config_collector_schedules` |
 | `set_collector_run_at` | `config.config_collector_run_times` |
 | `set_database_state_expected` | `config.database_state_expected`<br>`collect.database_states` (read for the current state) |
+| `set_identity_capacity_exclusion` | `config.identity_capacity_exclusions` (upsert)<br>`config.config_monitored_servers` (server exists check) |
 | `set_mute_rule_enabled` | `config.config_mute_rules` |
 | `set_notification_route_enabled` | `config.config_notification_routes` |
 | `set_notification_route_fallback` | `config.config_notification_routes` |

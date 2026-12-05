@@ -4217,6 +4217,9 @@ END $$;";
            is NULL, and the start path's catch-up fills the locator and sets the mark (ProcedurePlanLocator). An older build neither reads nor writes
            them: see the rollback list. */
         new Migration(ProcedurePlanLocator.RungVersion, "procedure-plan-locator", ProcedurePlanLocator.CreateSql),
+        /* V336 (#10154): config.identity_capacity_exclusions, the identity columns an operator excludes from Identity Capacity (one server or every
+           server, the database by LIKE). A new empty table, so no row moves. An older build never reads it: see the rollback list. */
+        new Migration(IdentityCapacityExclusionStore.Version, "identity-capacity-exclusions", IdentityCapacityExclusionStore.MigrationSql),
     };
 
     /// <summary>

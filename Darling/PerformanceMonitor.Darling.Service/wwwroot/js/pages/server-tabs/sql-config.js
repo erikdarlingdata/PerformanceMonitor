@@ -166,7 +166,10 @@ export const IDENTITY_COLUMNS = [
   { key: "values_remaining", label: "Values remaining", align: "right", render: (r) => el("span", { text: identityDigits(r.values_remaining) }), sortValue: (r) => (r.values_remaining == null ? -1 : Number(r.values_remaining)) },
   { key: "rate_per_day", label: "Rate per day", format: "num1" },
   { key: "days_to_exhaustion", label: "Days to exhaustion", format: "num1" },
-  { key: "band", label: "Band", format: "status", small: true },
+  /* #10154: a column an Identity Capacity exclusion covers keeps its figures, says Excluded instead of its band and shows why. The service
+     does not count it toward the server's band. */
+  { key: "band", label: "Band", format: "status", small: true, display: (r) => (r.excluded === true ? "Excluded" : fmtStatusWord(r.band)) },
+  { key: "exclusion_reason", label: "Excluded because", hideWhenEmpty: true },
 ];
 const IDENTITY_SCAN_COLUMNS = [
   { key: "database", label: "Database", name: true },

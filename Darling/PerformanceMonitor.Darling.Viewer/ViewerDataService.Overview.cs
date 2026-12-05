@@ -275,21 +275,21 @@ LIMIT 1";
     /// <summary>
     /// The identity columns at the warning bar or past it on one server (#6875) for its Overview card, from each database's newest scan in the last
     /// seven days through <see cref="DarlingIdentityCapacityReader.ReadNewestScansAsync"/> (the card needs the columns only, not the listing of databases waiting) and <see cref="IdentityCapacityMath.Band(double)"/>, the read and the band the web
-    /// fleet card, the tool and the alert use. Null when no column is.
+    /// fleet card, the tool and the alert use. A column an Identity Capacity exclusion covers (#10154) is not counted. Null when no column is.
     /// </summary>
     public async Task<IdentityCapacityCard?> GetIdentityCapacityCardAsync(int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
         var read = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
             _dataSource, serverId, DatabaseFilter.All, nowUtc.AddHours(-168), nowUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerStoreLogger.Instance, cancellationToken);
-        var bands = read.Columns.Select(c => c.Band).Where(b => b is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical).ToList();
+        var bands = read.Columns.Select(c => c.CountedBand).Where(b => b is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical).ToList();
         /* #8818: a column at the critical band outranks a fuller one at warning, so the tile names the column that bands the server. */
-        var worst = read.Columns.Where(c => c.Band is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical)
+        var worst = read.Columns.Where(c => c.CountedBand is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical)
             .OrderByDescending(c => IdentityCapacityMath.Rank(c.Band)).ThenByDescending(c => c.PercentUsed ?? 0).FirstOrDefault();
         return bands.Count == 0
             ? null
             : new IdentityCapacityCard(bands.Contains(IdentityCapacityMath.BandCritical) ? IdentityCapacityMath.BandCritical : IdentityCapacityMath.BandWarning, bands.Count, bands.Count(b => b == IdentityCapacityMath.BandCritical),
-                read.Columns.Count(c => c.Band == IdentityCapacityMath.BandCritical && c.AtLimit), worst);
+                read.Columns.Count(c => c.CountedBand == IdentityCapacityMath.BandCritical && c.AtLimit), worst);
     }
 
     /// <summary>

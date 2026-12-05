@@ -77,6 +77,18 @@ public sealed record IdentityColumnFact(
             ? null
             : IdentityCapacityMath.EstimateExhaustion(
                 DataType, TypePrecision ?? 0, SeedValue.Value, IncrementValue.Value, FirstValue, FirstAt.Value, LastValue, CapturedAt);
+
+    /// <summary>
+    /// #10154: the exclusion that covers this column, or null. <see cref="Band"/> stays the column's true grade, so a surface can still show how
+    /// full it is; a surface that bands the server (the card, the fleet tile, the alert) skips a column that has one.
+    /// </summary>
+    public IdentityCapacityExclusion? Exclusion { get; init; }
+
+    /// <summary>#10154: an exclusion covers this column, so it bands nothing.</summary>
+    public bool IsExcluded => Exclusion is not null;
+
+    /// <summary>#10154: <see cref="Band"/>, or null for an excluded column: the band a surface counts toward the server's.</summary>
+    public string? CountedBand => IsExcluded ? null : Band;
 }
 
 /// <summary>A database with a scan marker in the window: it was scanned, whether or not it has a column above 10 percent.</summary>
@@ -106,7 +118,7 @@ public sealed record IdentitySkippedDatabase(string DatabaseName, string Reason,
 }
 
 /// <summary>What <see cref="DarlingIdentityCapacityReader.ReadAsync"/> found.</summary>
-/// <param name="Columns">Every column above 10 percent in each scanned database's newest scan, fullest first. Empty when every scanned database is clean.</param>
+/// <param name="Columns">Every column above 10 percent in each scanned database's newest scan, fullest first, an excluded one (#10154) marked. Empty when every scanned database is clean.</param>
 /// <param name="Databases">The databases with a marker in the window, by name.</param>
 /// <param name="OmittedDatabases">The scanned databases left out because they were dropped or are OFFLINE (#10247).</param>
 /// <param name="OfflineDatabases">The omitted databases that were left out because the newest state snapshot records them OFFLINE, not because they were dropped (#10247).</param>
@@ -238,6 +250,7 @@ ORDER BY lower(d.database_name), d.database_name";
         var current = await ReadCurrentDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
         var notOnline = await ReadNotOnlineDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
         var gone = OmitGone(scanned, columns, current, notOnline);
+        await MarkExcludedAsync(postgres, serverId, columns, commandTimeoutSeconds, cancellationToken);
         return Assemble(scanned, columns, null, null, gone);
     }
 
@@ -253,6 +266,7 @@ ORDER BY lower(d.database_name), d.database_name";
         var current = await ReadCurrentDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
         var notOnline = await ReadNotOnlineDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
         var gone = OmitGone(scanned, columns, current, notOnline);
+        await MarkExcludedAsync(postgres, serverId, columns, commandTimeoutSeconds, cancellationToken);
 
         // A database the rotation has not reached has no marker, so the scan answer alone would leave it out and the server could look
         // clean. The server's database list is its newest database config capture (every online database, once per capture).
@@ -349,6 +363,25 @@ ORDER BY lower(d.database_name), d.database_name";
             dropped.Concat(offline).OrderBy(n => n, StringComparer.Ordinal).ToList(),
             offline.OrderBy(n => n, StringComparer.Ordinal).ToList(),
             offline.Count == 0 ? null : notOnline!.Offline!.TakenAt);
+    }
+
+    /// <summary>
+    /// #10154: marks each column an exclusion covers (<see cref="IdentityColumnFact.Exclusion"/>), from the exclusions of this server and of every
+    /// server. The column stays in the answer with its true band, so the tab and the tool still show how full it is; what bands the server skips it.
+    /// </summary>
+    private static async Task MarkExcludedAsync(
+        NpgsqlDataSource postgres, int serverId, List<IdentityColumnFact> columns, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (columns.Count == 0)
+            return;
+
+        var exclusions = await IdentityCapacityExclusionStore.ReadAsync(postgres, serverId, commandTimeoutSeconds, cancellationToken);
+        for (var i = 0; i < columns.Count; i++)
+        {
+            var c = columns[i];
+            if (IdentityCapacityExclusionStore.Find(exclusions, serverId, c.DatabaseName, c.SchemaName, c.TableName, c.ColumnName) is { } exclusion)
+                columns[i] = c with { Exclusion = exclusion };
+        }
     }
 
     private static async Task<(Dictionary<string, DateTime> Scanned, List<IdentityColumnFact> Columns)> ReadScansAsync(

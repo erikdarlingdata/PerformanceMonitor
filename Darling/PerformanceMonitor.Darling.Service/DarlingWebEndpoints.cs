@@ -212,6 +212,10 @@ public static partial class DarlingWebEndpoints
         /* #6397: the Database State expectations are edited in the Viewer's override editor; the web has no route for them. */
         "get_database_state_expectations",
         "set_database_state_expected",
+        /* #10154: the Identity Capacity exclusions are set and listed over MCP only; the web shows an excluded column through get_identity_capacity. */
+        "get_identity_capacity_exclusions",
+        "set_identity_capacity_exclusion",
+        "remove_identity_capacity_exclusion",
         /* #6400: the web has its own routes for these seven (PUT /api/investigation-notes, .../approve, .../reject,
            /api/investigation-requests/{id}/close, /api/investigation-practice-requests/{id}, /api/environment-profiles and
            /api/investigation-feedback/{id}); the MCP tools are not dispatched through /api/read. */
