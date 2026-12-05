@@ -31,12 +31,12 @@ namespace Darling.Tests;
 public sealed class MaterializationHoleScanShapeSqlTests
 {
     /// <summary>
-    /// Every target's scan fences both probes and the candidate buckets: three <c>OFFSET 0</c>, the
-    /// materialization probe inside the candidate subquery, and the source probe filtering its output, so the
-    /// source is probed only for the buckets the materialization probe found empty.
+    /// Every target's scan fences both probes and the candidate buckets: three <c>OFFSET 0</c>, the source
+    /// probe inside the candidate subquery, and the materialization probe filtering its output, so the
+    /// materialization is probed only for the buckets the source holds admitted rows for (#10415).
     /// </summary>
     [Fact]
-    public void EveryTargetsScan_FencesBothProbes_AndProbesTheSourceOnlyForEmptyBuckets()
+    public void EveryTargetsScan_FencesBothProbes_AndProbesTheMaterializationOnlyForBucketsTheSourceHolds()
     {
         Assert.NotEmpty(TimescaleSupport.MaterializationHoleTargets);
 
@@ -47,15 +47,15 @@ public sealed class MaterializationHoleScanShapeSqlTests
 
             Assert.Equal(3, sql.Split("OFFSET 0").Length - 1);
 
-            var materializationProbeAt = sql.IndexOf(
-                "WHERE NOT EXISTS (SELECT 1 FROM \"_timescaledb_internal\".\"_materialized_hypertable_42\" AS m WHERE m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)",
-                StringComparison.Ordinal);
-            var fenceAt = sql.IndexOf("    OFFSET 0\n) AS c\nWHERE EXISTS (", StringComparison.Ordinal);
             var sourceProbeAt = sql.IndexOf($"SELECT 1 FROM collect.{target.Source} AS s", StringComparison.Ordinal);
+            var fenceAt = sql.IndexOf("    OFFSET 0\n) AS c\nWHERE NOT EXISTS (", StringComparison.Ordinal);
+            var materializationProbeAt = sql.IndexOf(
+                "WHERE NOT EXISTS (SELECT 1 FROM \"_timescaledb_internal\".\"_materialized_hypertable_42\" AS m WHERE m.bucket >= c.bucket AND m.bucket <= c.bucket OFFSET 0)",
+                StringComparison.Ordinal);
 
-            Assert.True(materializationProbeAt > 0 && fenceAt > materializationProbeAt && sourceProbeAt > fenceAt,
-                $"{target.View}: the materialization probe sits inside the fenced candidate subquery and the source probe filters its output");
-            Assert.EndsWith("    OFFSET 0)\nORDER BY c.bucket", sql.TrimEnd(), StringComparison.Ordinal);
+            Assert.True(sourceProbeAt > 0 && fenceAt > sourceProbeAt && materializationProbeAt > fenceAt,
+                $"{target.View}: the source probe sits inside the fenced candidate subquery and the materialization probe filters its output");
+            Assert.EndsWith(" OFFSET 0)\nORDER BY c.bucket", sql.TrimEnd(), StringComparison.Ordinal);
         }
     }
 }
@@ -132,12 +132,12 @@ ORDER BY b.bucket";
 
     /// <summary>
     /// The plan, not the text: nothing materialized and no semi-, anti- or merge join in the scan, which is how
-    /// the old probes ran. The materialization probe runs once per bucket of the span (48), and the source
-    /// probe once per bucket the materialization probe found empty: the two tail hours and the four outage
-    /// hours, six.
+    /// the unfenced probes ran. The source probe runs once per bucket of the span (48), and the materialization
+    /// probe once per bucket whose source window holds a row the aggregate admits (#10415): the 48 hours less
+    /// the four outage hours and the restart-only hour, 43.
     /// </summary>
     [Fact]
-    public async Task TheScanProbesPerBucket_AndTheSourceOnlyWhereTheMaterializationIsEmpty_AgainstDevPostgres()
+    public async Task TheScanProbesPerBucket_AndTheMaterializationOnlyWhereTheSourceHoldsRows_AgainstDevPostgres()
     {
         await using var seed = await SeedAsync("the hole-scan plan test");
         var (connection, h0) = (seed.Connection, seed.H0);
@@ -167,14 +167,132 @@ ORDER BY b.bucket";
         Assert.Equal(48, LoopsOfTheOnlySubPlanUnder(buckets));
 
         var candidates = nodes.Single(n => NodeType(n) == "Subquery Scan" && n.GetProperty("Alias").GetString()!.StartsWith('c'));
-        /* #3653 LC: the test switched from query_stats_hourly (legacy, which admitted the H20 restart row and
-           created a bucket for it) to query_stats_interval_hourly (successor, which filters restart rows in its
-           WHERE and therefore creates NO bucket for H20). H20 is now a candidate (missing from the aggregate)
-           even though the source check rejects it (restart row filtered). Candidates = H3, H4, H5, H6, H7, H8,
-           H20 = 7. The "source only where the materialization is empty" shape is unchanged: the outer EXISTS
-           filters H5-H8 (no raw data) and H20 (only a restart row, filtered by the source filter), leaving H3
-           and H4 as the actual holes repaired. */
-        Assert.Equal(7, LoopsOfTheOnlySubPlanUnder(candidates));
+        /* #10415: the candidates are the buckets the source probe keeps. The io hourly's filter rejects the H20
+           restart row, and H5-H8 hold no raw rows, so the candidates are the other 43 hours. The outer NOT EXISTS
+           probes the materialization for each of them and keeps H3 and H4, the tail never refreshed. */
+        Assert.Equal(43, LoopsOfTheOnlySubPlanUnder(candidates));
+    }
+
+    /// <summary>
+    /// #10415: the scan with the materialization probed first, as <see cref="TimescaleSupport.MaterializationHoleScanSql"/>
+    /// stood at f735a98282b48feb717224d3037e12c7b4ebff35 (dev before #10415). The oracle for the source-first text.
+    /// </summary>
+    private static string MaterializationFirstScanSql(TimescaleSupport.MaterializationHoleTarget target, (string Schema, string Name) materialization)
+    {
+        var filter = TimescaleSupport.MaterializationHoleSourceFilterFor(target.CreateSql);
+        var sourceFilter = filter.Length == 0 ? string.Empty : $"\n    AND   {filter}";
+
+        return $@"
+SELECT c.bucket
+FROM (
+    SELECT b.bucket
+    FROM generate_series($1::timestamp, $2::timestamp, $3::interval) AS b(bucket)
+    WHERE NOT EXISTS (SELECT 1 FROM ""{materialization.Schema}"".""{materialization.Name}"" AS m WHERE m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)
+    OFFSET 0
+) AS c
+WHERE EXISTS (
+    SELECT 1 FROM collect.{target.Source} AS s
+    WHERE s.{target.SourceTimeColumn} >= c.bucket
+    AND   s.{target.SourceTimeColumn} < c.bucket + $3::interval{sourceFilter}
+    OFFSET 0)
+ORDER BY c.bucket";
+    }
+
+    /// <summary>
+    /// #10415: probing the source first finds exactly the buckets the materialization-first text found, on every target
+    /// the pass walks. The seed, with H10 and H11's raw rows deleted after the refresh, gives the io hourly (whose filter
+    /// rejects the H20 restart row) all four cases the two probes decide: materialized with raw rows (most hours),
+    /// materialized with the raw window empty (H10, H11), missing with the raw window empty (the H5-H8 outage, and H20,
+    /// whose only row the filter rejects), and missing with raw rows (H3, H4, the holes).
+    /// </summary>
+    [Fact]
+    public async Task TheSourceFirstScan_FindsExactlyTheMaterializationFirstScansBuckets_InAllFourCases_AgainstDevPostgres()
+    {
+        await using var seed = await SeedAsync("the source-first hole-scan oracle test");
+        var (connection, h0) = (seed.Connection, seed.H0);
+        var ct = TestContext.Current.CancellationToken;
+        DateTime H(int n) => h0.AddHours(n);
+
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var purge = new NpgsqlCommand(
+            "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3", connection))
+        {
+            purge.Parameters.AddWithValue(ServerId);
+            purge.Parameters.AddWithValue(H(10));
+            purge.Parameters.AddWithValue(H(12));
+            await purge.ExecuteNonQueryAsync(ct);
+        }
+
+        var ioHourly = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.QueryStatsIoHourlyView);
+        var ioFilter = TimescaleSupport.MaterializationHoleSourceFilterFor(ioHourly.CreateSql);
+        Assert.False(string.IsNullOrEmpty(ioFilter), "the io hourly carries a source filter, so the swap moves a filtered probe");
+        var ioMaterialization = await TimescaleSupport.ResolveMaterializationAsync(connection, ioHourly.View, ct);
+        Assert.NotNull(ioMaterialization);
+
+        /* Each hour's case, read straight off the two relations, so the seed is shown to hold all four. */
+        var cases = new Dictionary<(bool Present, bool Raw), List<DateTime>>();
+        await using (var classify = new NpgsqlCommand($@"
+SELECT b.bucket,
+       EXISTS (SELECT 1 FROM ""{ioMaterialization.Value.Schema}"".""{ioMaterialization.Value.Name}"" AS m WHERE m.bucket = b.bucket),
+       EXISTS (SELECT 1 FROM collect.{ioHourly.Source} AS s
+               WHERE s.{ioHourly.SourceTimeColumn} >= b.bucket AND s.{ioHourly.SourceTimeColumn} < b.bucket + $3::interval AND ({ioFilter}))
+FROM generate_series($1::timestamp, $2::timestamp, $3::interval) AS b(bucket)
+ORDER BY b.bucket", connection))
+        {
+            classify.Parameters.AddWithValue(h0);
+            classify.Parameters.AddWithValue(H(47));
+            classify.Parameters.AddWithValue(ioHourly.BucketWidth);
+            await using var reader = await classify.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var key = (reader.GetBoolean(1), reader.GetBoolean(2));
+                if (!cases.TryGetValue(key, out var hours))
+                {
+                    cases[key] = hours = new List<DateTime>();
+                }
+
+                hours.Add(reader.GetDateTime(0));
+            }
+        }
+
+        DateTime[] Case(bool present, bool raw) => cases.TryGetValue((present, raw), out var hours) ? hours.ToArray() : Array.Empty<DateTime>();
+        Assert.Equal(new[] { H(10), H(11) }, Case(present: true, raw: false));
+        Assert.Equal(new[] { H(5), H(6), H(7), H(8), H(20) }, Case(present: false, raw: false));
+        Assert.Equal(new[] { H(3), H(4) }, Case(present: false, raw: true));
+        Assert.Equal(48 - 2 - 5 - 2, Case(present: true, raw: true).Length);
+
+        /* Every target the pass walks, as the walk takes it: one with no materialization is skipped there too. */
+        var compared = new List<string>();
+        foreach (var target in TimescaleSupport.MaterializationHoleTargets)
+        {
+            var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, target.View, ct);
+            if (materialization is null)
+            {
+                continue;
+            }
+
+            var to = target.BucketWidth >= TimescaleSupport.DailyBucket ? h0.AddDays(1) : H(47);
+            var rows = await StoreQueryDifferential.AssertSameRowsAsync(
+                connection,
+                MaterializationFirstScanSql(target, materialization.Value),
+                TimescaleSupport.MaterializationHoleScanSql(target, materialization.Value),
+                new object?[] { h0, to, target.BucketWidth },
+                cancellationToken: ct);
+            compared.Add(target.View);
+
+            if (target.View == ioHourly.View)
+            {
+                Assert.Equal(2, rows);
+                Assert.Equal(new[] { H(3), H(4) }, await ScanAsync(connection, TimescaleSupport.MaterializationHoleScanSql(target, materialization.Value), h0, to, target.BucketWidth, ct));
+            }
+        }
+
+        Assert.Contains(ioHourly.View, compared);
+        Assert.Contains(TimescaleSupport.QueryStatsBaselineView, compared);
     }
 
     /* ───────────────────────────── seed ───────────────────────────── */
