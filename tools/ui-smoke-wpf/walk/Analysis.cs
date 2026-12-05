@@ -24,9 +24,10 @@ internal static class Analysis
     private static readonly HashSet<string> s_scrollHostClasses = new(StringComparer.OrdinalIgnoreCase)
     {
         "ScrollViewer", "DataGrid", "ListBox", "ListView", "TreeView", "DataGridRowsPresenter", "VirtualizingStackPanel",
+        "DataGridColumnHeadersPresenter", "DataGridCellsPresenter", "DataGridRow",
     };
 
-    private static readonly HashSet<string> s_scrollHostTypes = new() { "List", "DataGrid", "Table", "Tree", "TabItem", "Tab", "Window" };
+    private static readonly HashSet<string> s_scrollHostTypes = new() { "List", "DataGrid", "Table", "Tree", "TabItem", "Tab", "Window", "TitleBar", "Header" };
 
     public static (List<string> Findings, int UncoveredBandPx) Analyze(List<Node> nodes)
     {

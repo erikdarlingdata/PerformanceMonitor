@@ -163,7 +163,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path "tools/ui-smoke-wpf/bin/Release/net10.0-windows/PerformanceMonitorLite.exe").Path
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app lite --exe $exe --out "$env:RUNNER_TEMP\ui-walk\lite" --max-minutes 10
+          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app lite --exe $exe --out "$env:RUNNER_TEMP\ui-walk\lite" --settle-ms 500 --max-minutes 10
           if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on Lite ($LASTEXITCODE); the ui-walk artifact has what it saved" }
 
       # The viewer's store. Same cache key build.yml, the nightly, the release and darling-ui-smoke.yml use (the fetch script's
@@ -247,7 +247,7 @@ jobs:
           DARLING_CONFIG: ${{ runner.temp }}\ui-smoke\cfg\darling.json
           VIEWER_EXE: ${{ github.workspace }}\Darling\PerformanceMonitor.Darling.Viewer\bin\Release\net10.0-windows\PerformanceMonitor.Darling.Viewer.exe
         run: |
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --out "$env:RUNNER_TEMP\ui-walk\viewer" --max-minutes 10
+          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --out "$env:RUNNER_TEMP\ui-walk\viewer" --settle-ms 500 --max-minutes 10
           if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on the viewer ($LASTEXITCODE); the ui-walk artifact has what it saved" }
 
       - name: Lite log tail

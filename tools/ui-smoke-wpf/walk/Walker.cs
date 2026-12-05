@@ -27,7 +27,7 @@ internal sealed class Walker : IDisposable
     internal static readonly IReadOnlySet<string> AllowedInvokeIds = new HashSet<string>(StringComparer.Ordinal) { "SidebarToggleButton" };
 
     private const string ServerPickerId = "ServerPicker";
-    private const int MaxScrollFrames = 40;
+    private const int MaxScrollFrames = 25;
     private const int MaxScrollersPerTab = 6;
     private const double ScrollStepOfViewport = 0.9;
 
@@ -37,7 +37,8 @@ internal sealed class Walker : IDisposable
     private readonly Options _o;
     private readonly RunLog _log;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
-    private readonly HashSet<long> _seenStrayWindows = new();
+    private readonly HashSet<string> _seenStrayWindows = new();
+    private readonly HashSet<string> _pickerNames = new(StringComparer.Ordinal);
     private readonly UIA3Automation _automation = new();
     private Application? _app;
     private bool _launched;
@@ -223,6 +224,7 @@ internal sealed class Walker : IDisposable
             }
         }
 
+        foreach (var r in rows.Where(r => !r.Header)) _pickerNames.Add(r.Name);
         var chosen = new List<string>();
         if (_o.Servers.Count > 0)
         {
@@ -264,6 +266,7 @@ internal sealed class Walker : IDisposable
                         {
                             Keyboard.Type(VirtualKeyShort.RETURN);
                             Thread.Sleep(_o.SettleMs * 2);
+                            CheckStrayWindows();
                             return true;
                         }
                     }
@@ -324,6 +327,8 @@ internal sealed class Walker : IDisposable
                 var items = strip.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem));
                 if (i >= items.Length) return;
                 item = items[i];
+                // Lite keeps a tab per opened server in the top strip. Another server's tab belongs to that server's own pass.
+                if (path.Count == 0 && _pickerNames.Contains(item.Properties.Name.ValueOrDefault ?? "") && item.Properties.Name.ValueOrDefault != _server) continue;
                 if (!item.Properties.IsEnabled.ValueOrDefault)
                 {
                     _log.Notes.Add(Where() + ": tab '" + item.Properties.Name.ValueOrDefault + "' is disabled, skipped");
@@ -408,6 +413,7 @@ internal sealed class Walker : IDisposable
         var dir = Path.Combine(_o.Out, Slug(_size.Label), Slug(_server), (++_tabCounter).ToString("00") + "-" + Slug(string.Join("-", path), 80));
         Directory.CreateDirectory(dir);
         var tabPath = string.Join(" > ", path);
+        _tabFindings.Clear();
 
         var nodes = SettleAndDump(6);
         SaveFrame(dir, "top", tabPath, "", nodes);
@@ -420,13 +426,13 @@ internal sealed class Walker : IDisposable
     }
 
     /// <summary>Reads the window's elements until two reads in a row give the same rectangles, at most <paramref name="attempts"/> reads.</summary>
-    private List<Node> SettleAndDump(int attempts)
+    private List<Node> SettleAndDump(int attempts, bool pause = true)
     {
         var previous = Elements.Dump(_main);
         var signature = Elements.Signature(previous);
         for (var i = 1; i < attempts; i++)
         {
-            Thread.Sleep(_o.SettleMs);
+            if (pause) Thread.Sleep(_o.SettleMs);
             var current = Elements.Dump(_main);
             var next = Elements.Signature(current);
             if (next == signature) { _lastStable = true; return current; }
@@ -439,6 +445,7 @@ internal sealed class Walker : IDisposable
     }
 
     private bool _lastStable;
+    private readonly HashSet<string> _tabFindings = new();
 
     private void SaveFrame(string dir, string stem, string tabPath, string scroll, List<Node> nodes)
     {
@@ -462,6 +469,8 @@ internal sealed class Walker : IDisposable
         }
 
         var (findings, band) = Analysis.Analyze(nodes);
+        // A finding the tab's earlier frames already carry is not repeated: a scrolled frame lists only what is new in it.
+        findings = findings.Where(f => _tabFindings.Add(f)).ToList();
         var frame = new FrameRecord
         {
             Png = Path.GetRelativePath(_o.Out, png).Replace('\\', '/'),
@@ -570,9 +579,19 @@ internal sealed class Walker : IDisposable
                 var moved = (after - position) / 100 * (1 - view);
                 var overlap = Math.Max(0, 1 - moved / view);
                 var info = label + " at " + Math.Round(after) + "%, overlap with the previous frame " + Math.Round(overlap * 100) + "% of its height";
-                var nodes = SettleAndDump(4);
+                var nodes = SettleAndDump(3, pause: false);
                 SaveFrame(dir, "s" + index + "-" + frameNo.ToString("00"), tabPath, info, nodes);
                 position = after;
+            }
+
+            // A very long page or grid: the frame cap stops the overlapping steps, so one last frame shows the bottom and says
+            // where the steps stopped.
+            if (position < 99.9 && !Expired)
+            {
+                sp.SetScroll(-1, 100);
+                Thread.Sleep(_o.SettleMs);
+                var info = label + " at the bottom: the " + MaxScrollFrames + "-frame cap stopped the overlapping steps at " + Math.Round(position) + "%, so the part between is not framed";
+                SaveFrame(dir, "s" + index + "-bottom", tabPath, info, SettleAndDump(3, pause: false));
             }
 
             sp.SetScroll(-1, 0);
@@ -592,11 +611,16 @@ internal sealed class Walker : IDisposable
         try
         {
             var mainHandle = _main.Properties.NativeWindowHandle.ValueOrDefault;
-            foreach (var w in _app!.GetAllTopLevelWindows(_automation))
+            // Two lists: the app's top-level windows, and the windows the main window owns (a modal dialog can show in only one of them).
+            var candidates = new List<Window>(_app!.GetAllTopLevelWindows(_automation));
+            try { candidates.AddRange(_main.ModalWindows); }
+            catch (Exception) { /* no owned windows readable this time */ }
+            foreach (var w in candidates)
             {
                 var handle = w.Properties.NativeWindowHandle.ValueOrDefault;
                 if (handle == mainHandle || w.Properties.IsOffscreen.ValueOrDefault) continue;
-                if (!_seenStrayWindows.Add(handle.ToInt64())) continue;
+                var key = handle != IntPtr.Zero ? "h" + handle.ToInt64() : "r" + string.Join(".", w.Properties.RuntimeId.ValueOrDefault ?? Array.Empty<int>());
+                if (!_seenStrayWindows.Add(key)) continue;
 
                 _log.Notes.Add(Where() + ": an unexpected window '" + w.Properties.Name.ValueOrDefault + "' (" + w.Properties.ClassName.ValueOrDefault + ") opened, Escape pressed once");
                 try { w.Focus(); } catch (Exception) { /* Escape still goes to the foreground window */ }
