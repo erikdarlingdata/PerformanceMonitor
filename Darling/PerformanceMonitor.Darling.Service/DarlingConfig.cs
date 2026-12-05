@@ -1816,6 +1816,22 @@ public sealed class McpConfig
     public bool AllowWindowsAuthOverUnverifiedTls { get; set; }
 
     /// <summary>
+    /// Default OFF. A diagnostic for a slow first byte (#10446): each MCP HTTP request appends one line to
+    /// <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date) in the service's log folder. A line holds the UTC arrival time in
+    /// milliseconds, the offset in milliseconds to the first response byte and to the end of the request, the HTTP status,
+    /// the MCP method and tool name when the request names them, the endpoint path and the connection id (so a reconnect
+    /// shows). It never holds an argument, a request body or a token. With it off, the pipeline has no timing step at all: no
+    /// file, no writer, no cost per request. A response the pipeline had not started when the request ended goes out as the
+    /// pipeline returns, so its first-byte offset equals its end offset: a dash there means the client had gone. A request refused
+    /// before the MCP step (400, 401, 403, 415, 429) gets no line: a <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> line,
+    /// written at most once a minute, counts them. A day's file is held to 4 MB (request lines past that are dropped, the refused summary lines are still
+    /// written) and files are kept 14 days. File-only and
+    /// restart-only, like <see cref="AllowWrites"/>: darling.json is read when the service starts.
+    /// </summary>
+    [JsonPropertyName("requestTimingLog")]
+    public bool RequestTimingLog { get; set; }
+
+    /// <summary>
     /// How much collected data the MCP tools hand out (#5632): <c>full</c> (the default, everything as read),
     /// <c>maskLiterals</c> (statement text, error text and plans keep their shape with every literal replaced;
     /// parameter values replaced) or <c>metadataOnly</c> (statement text, error text, plans, input buffers and

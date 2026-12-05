@@ -60,7 +60,8 @@ public sealed class DarlingMcpSlowReadTools
         + "ordinals is where faster statements were left out; statement_count is every statement the read ran, and a physical connection open is not a statement, so it is not in the count "
         + "or in the stored statements; connection_opens is how many physical connection opens the read waited on and connection_open_ms is their total time in "
         + "milliseconds, both null on rows stored before they existed and on a read that did not capture statements; "
-        + "statements_truncated says more ran than are stored. A statement's ms runs until "
+        + "statements_truncated says more ran than are stored. A statement's start_ms is when it started, as an offset in milliseconds from the start of the read "
+        + "(null on rows stored before it was recorded), so a slow statement can be placed against the read's own stages. A statement's ms runs until "
         + "its reader CLOSES, so it includes row streaming and the caller's time between rows, not only server time; a "
         + "statement's rows stays null (the driver reports no returned-row count). The read's own rows is recorded only by "
         + "reads that count them, as get_query_store_top does, and is null otherwise. in_flight is how many other reads were "
@@ -149,6 +150,8 @@ public sealed class DarlingMcpSlowReadTools
                 Ordinal: s["ordinal"]?.GetValue<int>() ?? 0,
                 Label: s["label"]?.GetValue<string>() ?? string.Empty,
                 Ms: Math.Round(s["ms"]?.GetValue<double>() ?? 0, 1, MidpointRounding.AwayFromZero),
+                /* #10446: null on a row stored before the offset was recorded. */
+                StartMs: s["start_ms"]?.GetValue<double?>(),
                 Rows: s["rows"]?.GetValue<long?>()))
             .ToList();
 
@@ -156,7 +159,7 @@ public sealed class DarlingMcpSlowReadTools
             ? parsed.OrderBy(s => s.Ordinal).ToList()
             : parsed.OrderByDescending(s => s.Ms).ThenBy(s => s.Ordinal).Take(DefaultStatements).ToList();
 
-        return (chosen.Select(s => (object)new { ordinal = s.Ordinal, label = s.Label, ms = s.Ms, rows = s.Rows }).ToList(),
+        return (chosen.Select(s => (object)new { ordinal = s.Ordinal, label = s.Label, ms = s.Ms, start_ms = s.StartMs, rows = s.Rows }).ToList(),
             parsed.Count - chosen.Count);
     }
 
