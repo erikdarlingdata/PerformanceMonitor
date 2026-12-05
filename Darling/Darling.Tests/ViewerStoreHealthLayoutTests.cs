@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -53,10 +54,9 @@ public sealed class ViewerStoreHealthLayoutTests
     private static StoreMaintenanceReadiness Readiness() =>
         new(true, "Safe", [], [], [], [], [], new DarlingStoreJobCrashReader.StoreJobCrashRead(true, null, []), true, 0, DateTime.UtcNow);
 
-    [Theory]
-    [InlineData(960, 650)] // the tab's content size in the 1280x800 window
-    [InlineData(1640, 940)] // the tab's content size in a maximized 1920x1080 window
-    public void TheCoverageGrid_IsVisibleOrReachableByScrolling_AndTheTwoBigGridsStayBoundedAndUsable(int width, int height)
+    /// <summary>Lays a Store Health tab out at <paramref name="width"/> x <paramref name="height"/> in an off-screen window with the theme merged and
+    /// <see cref="TableCount"/> tables and indexes loaded, then runs <paramref name="body"/> on the shared STA thread.</summary>
+    private static void RunLoadedTab(int width, int height, Action<StoreHealthTab, Window> body)
     {
         StaTestThread.Run(async () =>
         {
@@ -90,51 +90,7 @@ public sealed class ViewerStoreHealthLayoutTests
             try
             {
                 await tab.RefreshAsync();
-
-                /* The live reads fill the settings line and the maintenance verdict with sentences that wrap to two lines at this width. */
-                var sentence = string.Join(' ', Enumerable.Repeat("Autovacuum is on, with the workers, the naptime, the cost limit and the cost delay at their settings.", 3));
-                tab.AutovacuumSettingsTextBlock.Text = sentence;
-                tab.AutovacuumSettingsTextBlock.Visibility = Visibility.Visible;
-                tab.ReadinessTextBlock.Text = sentence;
-                StaTestThread.Settle(window);
-                tab.UpdateLayout();
-
-                Assert.Equal(TableCount, tab.TablesDataGrid.Items.Count);
-                Assert.Equal(Visibility.Visible, tab.CoverageDataGrid.Visibility);
-                Assert.Equal(height, tab.ActualHeight, precision: 0);
-
-                /* Bounded: a grid given infinite height renders every row, so each stays far shorter than its rows would stand. */
-                Assert.True(tab.TablesDataGrid.ActualHeight < 1200, $"tables grid is {tab.TablesDataGrid.ActualHeight:0} px tall: it is not bounded");
-                Assert.True(tab.IndexesDataGrid.ActualHeight < 1200, $"indexes grid is {tab.IndexesDataGrid.ActualHeight:0} px tall: it is not bounded");
-
-                /* Usable: the two big grids keep at least the minimums the XAML asks for, so more than a header and a row or two. */
-                Assert.True(tab.TablesDataGrid.ActualHeight >= 140, $"tables grid is {tab.TablesDataGrid.ActualHeight:0} px tall");
-                Assert.True(tab.IndexesDataGrid.ActualHeight >= 120, $"indexes grid is {tab.IndexesDataGrid.ActualHeight:0} px tall");
-
-                /* The coverage grid sits inside the tab as it stands, or inside a page scroller that can bring it in. */
-                ScrollViewer? page = null;
-                for (DependencyObject? up = VisualTreeHelper.GetParent(tab.CoverageDataGrid); up is not null; up = VisualTreeHelper.GetParent(up))
-                {
-                    if (up is ScrollViewer sv)
-                    {
-                        page = sv;
-                        break;
-                    }
-                }
-
-                Rect Bounds() => tab.CoverageDataGrid.TransformToAncestor(tab).TransformBounds(new Rect(0, 0, tab.CoverageDataGrid.ActualWidth, tab.CoverageDataGrid.ActualHeight));
-                if (Bounds().Bottom > tab.ActualHeight + 0.5)
-                {
-                    Assert.True(page is not null, $"coverage grid ends at {Bounds().Bottom:0} of a {tab.ActualHeight:0} px tab and nothing scrolls the page");
-                    Assert.True(page!.ScrollableHeight > 0, $"coverage grid ends at {Bounds().Bottom:0} of a {tab.ActualHeight:0} px tab and the page cannot scroll");
-                    page.ScrollToVerticalOffset(page.ScrollableHeight);
-                    tab.UpdateLayout();
-                }
-
-                var bounds = Bounds();
-                Assert.True(bounds.Top >= -0.5 && bounds.Bottom <= tab.ActualHeight + 0.5,
-                    $"coverage grid spans {bounds.Top:0}..{bounds.Bottom:0} of a {tab.ActualHeight:0} px tab, scrolled to the end");
-                Assert.True(tab.CoverageDataGrid.ActualHeight >= 3 * 20, $"coverage grid is {tab.CoverageDataGrid.ActualHeight:0} px tall: its rows are cut");
+                body(tab, window);
             }
             finally
             {
@@ -145,5 +101,126 @@ public sealed class ViewerStoreHealthLayoutTests
                 }
             }
         });
+    }
+
+    [Theory]
+    [InlineData(960, 650)] // the tab's content size in the 1280x800 window
+    [InlineData(1640, 940)] // the tab's content size in a maximized 1920x1080 window
+    public void TheCoverageGrid_IsVisibleOrReachableByScrolling_AndTheTwoBigGridsStayBoundedAndUsable(int width, int height)
+    {
+        RunLoadedTab(width, height, (tab, window) =>
+        {
+            /* The live reads fill the settings line and the maintenance verdict with sentences that wrap to two lines at this width. */
+            var sentence = string.Join(' ', Enumerable.Repeat("Autovacuum is on, with the workers, the naptime, the cost limit and the cost delay at their settings.", 3));
+            tab.AutovacuumSettingsTextBlock.Text = sentence;
+            tab.AutovacuumSettingsTextBlock.Visibility = Visibility.Visible;
+            tab.ReadinessTextBlock.Text = sentence;
+            StaTestThread.Settle(window);
+            tab.UpdateLayout();
+
+            Assert.Equal(TableCount, tab.TablesDataGrid.Items.Count);
+            Assert.Equal(Visibility.Visible, tab.CoverageDataGrid.Visibility);
+            Assert.Equal(height, tab.ActualHeight, precision: 0);
+
+            /* Bounded: a grid given infinite height renders every row, so each stays far shorter than its rows would stand. */
+            Assert.True(tab.TablesDataGrid.ActualHeight < 1200, $"tables grid is {tab.TablesDataGrid.ActualHeight:0} px tall: it is not bounded");
+            Assert.True(tab.IndexesDataGrid.ActualHeight < 1200, $"indexes grid is {tab.IndexesDataGrid.ActualHeight:0} px tall: it is not bounded");
+
+            /* Usable: the two big grids keep at least the minimums the XAML asks for, so more than a header and a row or two. */
+            Assert.True(tab.TablesDataGrid.ActualHeight >= 140, $"tables grid is {tab.TablesDataGrid.ActualHeight:0} px tall");
+            Assert.True(tab.IndexesDataGrid.ActualHeight >= 120, $"indexes grid is {tab.IndexesDataGrid.ActualHeight:0} px tall");
+
+            /* The coverage grid sits inside the tab as it stands, or inside a page scroller that can bring it in. */
+            ScrollViewer? page = null;
+            for (DependencyObject? up = VisualTreeHelper.GetParent(tab.CoverageDataGrid); up is not null; up = VisualTreeHelper.GetParent(up))
+            {
+                if (up is ScrollViewer sv)
+                {
+                    page = sv;
+                    break;
+                }
+            }
+
+            Rect Bounds() => tab.CoverageDataGrid.TransformToAncestor(tab).TransformBounds(new Rect(0, 0, tab.CoverageDataGrid.ActualWidth, tab.CoverageDataGrid.ActualHeight));
+            if (Bounds().Bottom > tab.ActualHeight + 0.5)
+            {
+                Assert.True(page is not null, $"coverage grid ends at {Bounds().Bottom:0} of a {tab.ActualHeight:0} px tab and nothing scrolls the page");
+                Assert.True(page!.ScrollableHeight > 0, $"coverage grid ends at {Bounds().Bottom:0} of a {tab.ActualHeight:0} px tab and the page cannot scroll");
+                page.ScrollToVerticalOffset(page.ScrollableHeight);
+                tab.UpdateLayout();
+            }
+
+            var bounds = Bounds();
+            Assert.True(bounds.Top >= -0.5 && bounds.Bottom <= tab.ActualHeight + 0.5,
+                $"coverage grid spans {bounds.Top:0}..{bounds.Bottom:0} of a {tab.ActualHeight:0} px tab, scrolled to the end");
+            Assert.True(tab.CoverageDataGrid.ActualHeight >= 3 * 20, $"coverage grid is {tab.CoverageDataGrid.ActualHeight:0} px tall: its rows are cut");
+        });
+    }
+
+    /// <summary>
+    /// #10499: the tables grid fills most of the page at the 1280x800 size, and a grid's own scroll viewer marks the wheel handled even at its
+    /// end, so the page moved only over the header text. A wheel down over the tables grid scrolled to its end must move the page, and one over
+    /// a grid that can still scroll must leave the page where it is. The wheel is raised the way the input system raises it.
+    /// </summary>
+    [Fact]
+    public void TheWheelOverTheTablesGridAtItsEnd_ScrollsThePage_AndOverAGridThatCanStillScroll_DoesNot()
+    {
+        RunLoadedTab(960, 650, (tab, window) =>
+        {
+            StaTestThread.Settle(window);
+            tab.UpdateLayout();
+
+            var page = (ScrollViewer)tab.FindName("StoreHealthPageScroll");
+            Assert.True(page.ScrollableHeight > 0, "the page cannot scroll at this size, so a wheel has nothing to move");
+
+            ScrollViewer? inner = null;
+            var pending = new Queue<DependencyObject>();
+            pending.Enqueue(tab.TablesDataGrid);
+            while (pending.Count > 0)
+            {
+                var node = pending.Dequeue();
+                if (node is ScrollViewer sv)
+                {
+                    inner = sv;
+                    break;
+                }
+
+                for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                {
+                    pending.Enqueue(VisualTreeHelper.GetChild(node, i));
+                }
+            }
+
+            Assert.True(inner is not null, "the tables grid drew no scroll viewer of its own");
+            Assert.True(inner!.ScrollableHeight > 0, $"{TableCount} rows do not scroll inside the tables grid");
+
+            /* The grid at its top can still scroll down, so the wheel belongs to the grid and the page stays. */
+            page.ScrollToTop();
+            inner.ScrollToTop();
+            StaTestThread.Settle(window);
+            Wheel(inner, -120);
+            StaTestThread.Settle(window);
+            Assert.Equal(0, page.VerticalOffset);
+            Assert.True(inner.VerticalOffset > 0, "the tables grid did not scroll for a wheel over it while it could");
+
+            /* The grid at its end cannot take a wheel down, so the page does. */
+            page.ScrollToTop();
+            inner.ScrollToEnd();
+            StaTestThread.Settle(window);
+            Wheel(inner, -120);
+            StaTestThread.Settle(window);
+            Assert.True(page.VerticalOffset > 0, "the page did not move for a wheel down over the tables grid at its end");
+        });
+    }
+
+    /// <summary>Raises the wheel over <paramref name="target"/> as the input system does: the preview tunnels first, and the bubbling event follows only when the preview was not handled.</summary>
+    private static void Wheel(UIElement target, int delta)
+    {
+        var preview = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, delta) { RoutedEvent = UIElement.PreviewMouseWheelEvent, Source = target };
+        target.RaiseEvent(preview);
+        if (!preview.Handled)
+        {
+            target.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, delta) { RoutedEvent = UIElement.MouseWheelEvent, Source = target });
+        }
     }
 }
