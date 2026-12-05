@@ -367,12 +367,13 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// <c>edge_start</c> is the hourly rows in <c>[$2, $7)</c>, <c>mid</c> the daily rows in <c>[$7, $8)</c>, <c>edge_end</c> the hourly
     /// rows in <c>[$8, $3)</c> below the ceiling $4, and <c>tail</c> the raw rows in <c>[$4, $3]</c> after $2, so a raw row exactly at the
     /// ceiling is counted once, from raw. A daily row carries no hour, so first_hour and last_hour of a pair that is only in
-    /// the mid are two ordered LIMIT 1 probes of the hourly rollup inside its first and last daily day (one index step each). The pair's
-    /// first_hour is then the least of its parts and last_hour the greatest, as the one-relation statement computes it.
-    /// <para>#10007: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the probes run after them, once
-    /// for each row the reply lists (the cap, the server filter and the edges cut the probe count), and never for a pair the cap drops. Each probe
-    /// is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the mid at plan time
-    /// instead of planning every hourly chunk for each probe and excluding them per row at run time.</para>
+    /// the mid are read from the hourly rollup, one grouped read per server and needed day (#10415): a server's listed pairs share one read of
+    /// the first day or last day they need, where two ordered LIMIT 1 probes per listed row each paid a separate index descent. The
+    /// pair's first_hour is then the least of its parts and last_hour the greatest, as the one-relation statement computes it.
+    /// <para>#10007: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the day reads run after them, only
+    /// for the days the rows the reply lists need (the cap, the server filter and the edges cut the read count), and never for a pair the cap
+    /// drops. Each read is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the
+    /// mid at plan time instead of planning every hourly chunk and excluding them per row at run time.</para>
     /// </summary>
     public static string BuildMidSql(string hourlyRelation, string dailyRelation)
         => $"""
@@ -446,28 +447,34 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             WHERE ($6::integer[] IS NULL OR p.server_id = ANY($6))
             ORDER BY p.cpu_us DESC, s.server_name, p.database_name
             LIMIT $5
+        ),
+        needed AS
+        (
+            SELECT DISTINCT l.server_id, l.first_day AS day FROM listed AS l WHERE l.first_day IS NOT NULL AND NOT l.in_start
+            UNION
+            SELECT DISTINCT l.server_id, l.last_day FROM listed AS l WHERE l.last_day IS NOT NULL AND NOT l.in_end
+        ),
+        probe AS
+        (
+            SELECT n.server_id, n.day, p.database_name, p.lo, p.hi
+            FROM needed AS n
+            CROSS JOIN LATERAL
+            (
+                SELECT f.database_name, MIN(f.bucket) AS lo, MAX(f.bucket) AS hi
+                FROM {hourlyRelation}
+                WHERE f.query_hash = $1 AND f.server_id = n.server_id
+                AND   f.bucket >= n.day AND f.bucket < n.day + interval '1 day'
+                AND   f.bucket >= $7 AND f.bucket < $8
+                GROUP BY f.database_name
+            ) AS p
         )
         SELECT l.server_name, l.display_name, l.database_name, l.executions, l.cpu_us, l.elapsed_us,
-               LEAST(l.first_hour, fh.bucket) AS first_hour, GREATEST(l.last_hour, lh.bucket) AS last_hour, l.pairs
+               LEAST(l.first_hour, fh.lo) AS first_hour, GREATEST(l.last_hour, lh.hi) AS last_hour, l.pairs
         FROM listed AS l
-        LEFT JOIN LATERAL
-        (
-            SELECT f.bucket FROM {hourlyRelation}
-            WHERE l.first_day IS NOT NULL AND NOT l.in_start
-            AND   f.query_hash = $1 AND f.server_id = l.server_id AND f.database_name IS NOT DISTINCT FROM l.database_name
-            AND   f.bucket >= l.first_day AND f.bucket < l.first_day + interval '1 day'
-            AND   f.bucket >= $7 AND f.bucket < $8
-            ORDER BY f.bucket LIMIT 1
-        ) AS fh ON true
-        LEFT JOIN LATERAL
-        (
-            SELECT f.bucket FROM {hourlyRelation}
-            WHERE l.last_day IS NOT NULL AND NOT l.in_end
-            AND   f.query_hash = $1 AND f.server_id = l.server_id AND f.database_name IS NOT DISTINCT FROM l.database_name
-            AND   f.bucket >= l.last_day AND f.bucket < l.last_day + interval '1 day'
-            AND   f.bucket >= $7 AND f.bucket < $8
-            ORDER BY f.bucket DESC LIMIT 1
-        ) AS lh ON true
+        LEFT JOIN probe AS fh ON l.first_day IS NOT NULL AND NOT l.in_start AND fh.server_id = l.server_id
+                              AND fh.database_name IS NOT DISTINCT FROM l.database_name AND fh.day = l.first_day
+        LEFT JOIN probe AS lh ON l.last_day IS NOT NULL AND NOT l.in_end AND lh.server_id = l.server_id
+                              AND lh.database_name IS NOT DISTINCT FROM l.database_name AND lh.day = l.last_day
         ORDER BY l.cpu_us DESC, l.server_name, l.database_name
         """;
 
