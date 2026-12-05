@@ -48,7 +48,7 @@ public static class IoHourlyCompressionOrder
     public static string MigrationSql(int lockTimeoutSeconds) =>
         "SET LOCAL lock_timeout = '" + lockTimeoutSeconds.ToString(CultureInfo.InvariantCulture) + "s';\n\n"
         + "CREATE INDEX IF NOT EXISTS " + SentinelIndex + "\n    ON collect.aggregate_compression_order_history (compress_orderby, changed_at DESC);\n"
-        + AlterSql(TimescaleSupport.QueryStatsIoHourlyView);
+        + (lockTimeoutSeconds < 0 ? AlterSql(TimescaleSupport.QueryStatsIoHourlyView) : string.Empty);
 
     private static string AlterSql(string view) => $@"
 DO $$
