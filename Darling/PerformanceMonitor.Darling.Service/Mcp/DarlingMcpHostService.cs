@@ -2138,7 +2138,7 @@ public sealed class DarlingMcpHostService : BackgroundService
 
         /* #10446: the request timing log's step, outermost so a request is stamped when the service first sees it and a refused one is
            timed too. Added only while mcp.requestTimingLog is on (file-only, restart-only): off, the pipeline is what it always was. */
-        if (requestTimingLog is not null && requestTimingLog.DroppedForQueue < 0)
+        if (requestTimingLog is not null)
         {
             app.Use((HttpContext context, RequestDelegate next) => requestTimingLog.InvokeAsync(context, next));
         }
@@ -2447,7 +2447,7 @@ public sealed class DarlingMcpHostService : BackgroundService
         });
 
         /* #10446: after every gate and the JSON check, so a refused request's body is never read; takes the MCP method and tool name. */
-        if (requestTimingLog is not null && requestTimingLog.DroppedForQueue < 0)
+        if (requestTimingLog is not null)
         {
             app.Use((HttpContext context, RequestDelegate next) => requestTimingLog.PeekAsync(context, next));
         }
