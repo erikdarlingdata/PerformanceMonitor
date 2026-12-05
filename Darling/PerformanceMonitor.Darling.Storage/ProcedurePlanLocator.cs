@@ -128,13 +128,14 @@ WHERE EXCLUDED.collection_time > l.collection_time;
 """;
 
     /// <summary>
-    /// One catch-up slice: <c>$1</c> and <c>$2</c> bound <c>collection_time</c> as <c>[$1, $2)</c>. Each (server, handle)'s newest plan row in
-    /// the slice, newest winning against the stored row. <paramref name="withInline"/> adds the pre-#1767 inline rows; the full catch-up takes
-    /// them, and an incremental one does not, because no build since #1767 writes an inline plan and the digest-only form can use
-    /// <c>ix_procedure_stats_digest_floor</c>.
+    /// The read of one catch-up slice (#10482): <c>$1</c> and <c>$2</c> bound <c>collection_time</c> as <c>[$1, $2)</c>. Each (server, handle)'s
+    /// newest plan row in the slice goes into a temporary table that the slice's commit drops. It reads only procedure_stats, so it holds no
+    /// locator row lock however long it runs, and a collector's locator write never waits on it. <paramref name="withInline"/> adds the
+    /// pre-#1767 inline rows; the full catch-up takes them, and an incremental one does not, because no build since #1767 writes an inline plan
+    /// and the digest-only form can use <c>ix_procedure_stats_digest_floor</c>.
     /// </summary>
-    public static string CatchUpSliceSql(bool withInline) => $"""
-INSERT INTO collect.procedure_plan_locator AS l (server_id, sql_handle, collection_time, query_plan_digest)
+    public static string CatchUpSliceReadSql(bool withInline) => $"""
+CREATE TEMP TABLE ppl_catchup_slice ON COMMIT DROP AS
 SELECT DISTINCT ON (p.server_id, p.sql_handle) p.server_id, p.sql_handle, p.collection_time, p.query_plan_digest
 FROM collect.procedure_stats AS p
 WHERE p.collection_time >= $1::timestamp
@@ -142,6 +143,33 @@ AND   p.collection_time < $2::timestamp
 AND   p.sql_handle IS NOT NULL
 AND   {(withInline ? "(p.query_plan_digest IS NOT NULL OR p.query_plan_xml IS NOT NULL)" : "p.query_plan_digest IS NOT NULL")}
 ORDER BY p.server_id, p.sql_handle, p.collection_time DESC, p.collection_id DESC
+""";
+
+    /// <summary>
+    /// The write of one catch-up slice (#10482), the short statement after <see cref="CatchUpSliceReadSql"/> on the same transaction. It upserts
+    /// the slice's rows, newest winning against the stored row, in key order as the collector's write takes its keys. A <c>WHERE</c> on
+    /// <c>DO UPDATE</c> still locks the row it skips, so the filter in the SELECT leaves out, before any lock, a handle the write would not move
+    /// and one <see cref="UpsertSql"/> would not move either: its stored time is at or after the slice's, or its stored digest is the same and
+    /// its stored time is within <see cref="Heartbeat"/> of the slice's. The digest arm compares with <c>=</c>, so a NULL-digest inline row is
+    /// skipped only by time: two different inline plans both carry a NULL digest. The conflict arm moves a row only forward in time.
+    /// </summary>
+    public const string CatchUpSliceWriteSql = """
+INSERT INTO collect.procedure_plan_locator AS l (server_id, sql_handle, collection_time, query_plan_digest)
+SELECT b.server_id, b.sql_handle, b.collection_time, b.query_plan_digest
+FROM ppl_catchup_slice AS b
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM collect.procedure_plan_locator AS s
+          WHERE s.server_id = b.server_id
+          AND   s.sql_handle = b.sql_handle
+          AND   (
+                    s.collection_time >= b.collection_time
+                 OR (s.query_plan_digest = b.query_plan_digest AND s.collection_time >= b.collection_time - interval '1 hour')
+                )
+          OFFSET 0
+      )
+ORDER BY b.server_id, b.sql_handle
 ON CONFLICT (server_id, sql_handle) DO UPDATE SET
     collection_time = EXCLUDED.collection_time,
     query_plan_digest = EXCLUDED.query_plan_digest
@@ -298,6 +326,12 @@ ORDER BY range_start
     /// </summary>
     internal static Func<CancellationToken, Task>? SliceHookForTests { get; set; }
 
+    /// <summary>
+    /// Test seam: awaited inside each catch-up's first slice after its read and before its write, on the slice's open transaction, so a test
+    /// can hold a slice whose read is done (#10482). Reset it in a finally.
+    /// </summary>
+    internal static Func<CancellationToken, Task>? SliceWriteHookForTests { get; set; }
+
     /// <summary>Test seam: the slice limit <see cref="CatchUpAfterCollectorsStartAsync"/> passes, so a test can cut the service's catch-up.</summary>
     internal static int? SliceLimitForTests { get; set; }
 
@@ -402,8 +436,8 @@ ORDER BY range_start
     /// <see cref="NeedsCatchUp"/> true. With a mark it walks the procedure_stats rows from
     /// the mark less <see cref="CatchUpOverlap"/>; without one it walks from <c>backfill_cursor</c>, or from the oldest row when that is NULL too,
     /// and sets the mark when the walk ends. One slice per
-    /// TimescaleDB chunk (one day per slice on a plain table), each its own statement and commit, and the mark or cursor moves as each slice
-    /// commits, so a walk cut by <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes at the next run. The mark never
+    /// TimescaleDB chunk (one day per slice on a plain table), each its own transaction (a read that takes no locator lock, then one short
+    /// write, <see cref="CatchUpSliceAsync"/>), and the mark or cursor moves as each slice commits, so a walk cut by <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes at the next run. The mark never
     /// moves past the walk's own start time, so a row an older build writes later is still ahead of it. A walk that reaches its last slice sets
     /// <see cref="CaughtUpThisProcess"/> and heals the lost writes counted when it started (<see cref="LostWriteOutstanding"/>); one lost while
     /// it ran waits for the next. A first slice that alone outlasts the budget is logged with its bounds, so a run that every hourly pass relaunches
@@ -458,22 +492,17 @@ ORDER BY range_start
                 await hook(cancellationToken);
             }
 
-            await using (var slice = new NpgsqlCommand(CatchUpSliceSql(withInline: full), connection) { CommandTimeout = left })
+            try
             {
-                slice.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = lo });
-                slice.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hi });
-                try
-                {
-                    written += await slice.ExecuteNonQueryAsync(cancellationToken);
-                }
-                catch (Exception ex) when (done == 0 && IsTimeout(ex) && !cancellationToken.IsCancellationRequested)
-                {
-                    logger?.LogWarning(
-                        "Procedure plan locator catch-up (#10442): the slice from {Lo} to {Hi} alone took longer than the {Budget} s budget, so every " +
-                        "run, at each start and each hourly pass, stops at it and the plan read keeps walking procedure_stats.",
-                        lo, hi, budgetSeconds);
-                    throw;
-                }
+                written += await CatchUpSliceAsync(connection, full, lo, hi, left, done == 0, budgetSeconds, time, started, cancellationToken);
+            }
+            catch (Exception ex) when (done == 0 && IsTimeout(ex) && !cancellationToken.IsCancellationRequested)
+            {
+                logger?.LogWarning(
+                    "Procedure plan locator catch-up (#10442): the slice from {Lo} to {Hi} alone took longer than the {Budget} s budget, so every " +
+                    "run, at each start and each hourly pass, stops at it and the plan read keeps walking procedure_stats.",
+                    lo, hi, budgetSeconds);
+                throw;
             }
 
             var reached = hi < now ? hi : now;
@@ -503,6 +532,48 @@ ORDER BY range_start
             }
         }
 
+        return written;
+    }
+
+    /// <summary>
+    /// One slice on its own transaction (#10482): <see cref="CatchUpSliceReadSql"/> within <paramref name="left"/> seconds, then
+    /// <see cref="CatchUpSliceWriteSql"/> within what is left of the budget (at least one second), then the commit. Locator row locks are taken
+    /// only by the write and held only until that commit, so a collector's locator write waits at most for one short upsert, never for the
+    /// slice's read. A fault or a cancellation rolls the slice back whole. Returns the locator rows written.
+    /// </summary>
+    private static async Task<int> CatchUpSliceAsync(
+        NpgsqlConnection connection,
+        bool withInline,
+        DateTime lo,
+        DateTime hi,
+        int left,
+        bool first,
+        int budgetSeconds,
+        TimeProvider time,
+        long started,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var read = new NpgsqlCommand(CatchUpSliceReadSql(withInline), connection, transaction) { CommandTimeout = left })
+        {
+            read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = lo });
+            read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hi });
+            await read.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (first && SliceWriteHookForTests is { } between)
+        {
+            await between(cancellationToken);
+        }
+
+        int written;
+        var writeTimeout = Math.Max(1, budgetSeconds - (int)time.GetElapsedTime(started).TotalSeconds);
+        await using (var write = new NpgsqlCommand(CatchUpSliceWriteSql, connection, transaction) { CommandTimeout = writeTimeout })
+        {
+            written = await write.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
         return written;
     }
 
