@@ -380,4 +380,31 @@ public sealed class GridValueFilterBehaviourTests
         // A stored set over 1,000 values is refused on the way in.
         Assert.Equal(2, r.GetProperty("refusedLong").GetInt32());
     }
+
+    [Fact]
+    public void TheIdentityCapacityBandColumn_SortsListsAndExportsAnExcludedColumnAsExcluded_NotAsItsOwnGrade()
+    {
+        // #10472: the shipped IDENTITY_COLUMNS over three rows in this order: LookupId (critical, covered by an exclusion), OrderId (warning)
+        // and EventId (critical). The excluded row's band field keeps its grade, critical, and its cell says Excluded.
+        var r = Run("identityBandExcluded");
+        Assert.Equal(
+            new[] { "Database", "Table", "Column", "Type", "Percent used", "Values remaining", "Rate per day", "Days to exhaustion", "Band", "Excluded because" },
+            Strs(r.GetProperty("headers")));
+        Assert.Equal(
+            new[] { ("LookupId", "Excluded"), ("OrderId", "Warning"), ("EventId", "Critical") },
+            r.GetProperty("bandCells").EnumerateArray().Select(t => (t[0].GetString()!, t[1].GetString()!)).ToArray());
+        // Sorted by Band, A to Z: critical, excluded, warning. A sort on the grade would put LookupId first, beside EventId.
+        Assert.Equal(new[] { "EventId", "LookupId", "OrderId" }, Strs(r.GetProperty("sortedAsc")));
+        // Export CSV carries the word each Band cell shows, in the sorted order.
+        Assert.Equal(
+            new[] { ("EventId", "Critical"), ("LookupId", "Excluded"), ("OrderId", "Warning") },
+            r.GetProperty("csvBand").EnumerateArray().Select(t => (t[0].GetString()!, t[1].GetString()!)).ToArray());
+        // The value list offers excluded beside the other band values, in their lower case, and unticking it hides only the excluded row.
+        Assert.Equal(new[] { "critical", "excluded", "warning" }, Strs(r.GetProperty("bandValues")));
+        Assert.Equal(new[] { "EventId", "OrderId" }, Strs(r.GetProperty("shownWithoutExcluded")));
+        // With no excluded row the reason column is not drawn (hideWhenEmpty).
+        Assert.Equal(
+            new[] { "Database", "Table", "Column", "Type", "Percent used", "Values remaining", "Rate per day", "Days to exhaustion", "Band" },
+            Strs(r.GetProperty("headersNoExclusion")));
+    }
 }
