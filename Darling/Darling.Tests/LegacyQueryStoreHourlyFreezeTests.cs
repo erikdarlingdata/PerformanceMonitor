@@ -1103,7 +1103,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
                 await ExecAsync(connection, $"ALTER MATERIALIZED VIEW collect.{CorrectedHourly} SET (timescaledb.compress = true)", ct);
             }
 
-            Assert.Equal(chunks, await ScalarLongAsync(connection, $"SELECT count(compress_chunk(c, true)) FROM show_chunks('collect.{CorrectedHourly}') AS c", ct));
+            await ExecAsync(connection, $"SELECT count(compress_chunk(c, true)) FROM show_chunks('collect.{CorrectedHourly}') AS c", ct);
             Assert.Equal(chunks, await ScalarLongAsync(connection,
                 $"SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = '{mat.Schema}' AND hypertable_name = '{mat.Name}' AND is_compressed", ct));
             var materializedOnly = await ScalarStringAsync(connection,

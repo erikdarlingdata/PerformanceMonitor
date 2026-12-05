@@ -131,10 +131,11 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
     /// <see cref="LegacyQueryStoreFreeze.NotReached"/> while the corrected daily copy is not whole, with no milestone read, and once the
     /// copy's marker is done it is <see cref="LegacyQueryStoreFreeze.Frozen"/> at the milestone. Once the legacy hourly's policy is
     /// detached it stays <see cref="LegacyQueryStoreFreeze.Frozen"/> while the marker is done (read before the four views are checked,
-    /// so a sweep rebuilding one of them does not re-attach the policy, and with no milestone read). Short of a whole copy the freeze
-    /// latch is read next: a detached policy with no latch was never frozen and is <see cref="LegacyQueryStoreFreeze.NotReached"/>
-    /// with no milestone read, and with the latch the store is <see cref="LegacyQueryStoreFreeze.Frozen"/> while the milestone holds
-    /// and <see cref="LegacyQueryStoreFreeze.Unknown"/> once it has slipped.
+    /// so a sweep rebuilding one of them does not re-attach the policy, and with no milestone read). The freeze latch is read only for a
+    /// detached policy short of a whole copy, and before the milestone: with no latch the policy was never frozen and the store is
+    /// <see cref="LegacyQueryStoreFreeze.NotReached"/> with no milestone read, and with the latch it is
+    /// <see cref="LegacyQueryStoreFreeze.Frozen"/> while the milestone holds and <see cref="LegacyQueryStoreFreeze.Unknown"/> once
+    /// it has slipped.
     /// <see cref="LegacyQueryStoreFreeze.NotReached"/> when the store has no TimescaleDB or lacks any of the four views (nothing
     /// to freeze, or nothing to stitch to). <see cref="LegacyQueryStoreFreeze.Unknown"/> when a read fails: an answer that cannot
     /// be measured is not an answer, and no consumer acts on it. A cancelled read throws.
@@ -224,14 +225,6 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
         return await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
     }
 
-    /// <summary>The materialization hypertable of the continuous aggregate <c>collect.$1</c> from two TimescaleDB catalog rows (no
-    /// chunk is opened to answer it). No row when the view is not a continuous aggregate.</summary>
-    internal const string MaterializationFromCatalogSql = @"
-SELECT h.schema_name, h.table_name
-FROM _timescaledb_catalog.continuous_agg AS ca
-JOIN _timescaledb_catalog.hypertable AS h ON h.id = ca.mat_hypertable_id
-WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = $1";
-
     /// <summary>
     /// The corrected hourly's oldest bucket, null when it holds none: the answer <c>min(bucket)</c> over the view gives
     /// (<see cref="BaselineCoverageOldestSql"/>). The view is a compressed continuous aggregate, and a min(bucket) over it is planned
@@ -244,18 +237,7 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = $1";
     /// </summary>
     internal static async Task<DateTime?> ReadCorrectedHourlyOldestBucketAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
-        (string Schema, string Name)? mat = null;
-        using (var probe = new NpgsqlCommand(MaterializationFromCatalogSql, connection) { CommandTimeout = SetupTimeoutSeconds })
-        {
-            probe.Parameters.AddWithValue(QueryStoreStatsCorrectedHourlyView);
-            await using var reader = await probe.ExecuteReaderAsync(cancellationToken);
-            if (await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) && !reader.IsDBNull(1))
-            {
-                mat = (reader.GetString(0), reader.GetString(1));
-            }
-        }
-
-        if (mat is { } materialization
+        if (await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedHourlyView, cancellationToken) is { } materialization
             && await ReadMaterializationOldestBucketAsync(connection, materialization, cancellationToken) is DateTime oldest)
         {
             return oldest;
