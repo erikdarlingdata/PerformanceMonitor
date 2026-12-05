@@ -624,8 +624,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// hourly <see cref="BuildMidSql"/> makes. On a compressed store each hourly arm is a ColumnarScan that decompresses a chunk to keep the
     /// rows of one hash, the cost the daily rollup (24 times fewer rows) takes out of the days between the edges.
     /// <para>#10415: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the probes run after them, once
-    /// for each row the reply lists and never for a pair the cap or the server filter drops, the shape <see cref="BuildMidSql"/> has had since
-    /// #10007. Each probe is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the mid.</para>
+    /// for each row the reply lists and never for a pair the cap or the server filter drops. Each probe is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the mid.</para>
     /// </summary>
     public static string BuildQueryStoreMidSql(bool byServerIndex = false)
     {

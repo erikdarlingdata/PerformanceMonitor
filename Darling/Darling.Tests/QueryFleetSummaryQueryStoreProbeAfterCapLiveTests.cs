@@ -26,8 +26,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10415: the Query Store daily-mid statement (<see cref="DarlingMcpQueryFleetSummaryTools.BuildQueryStoreMidSql"/>) probes first_hour and
-/// last_hour only for the rows it lists, after the server filter, the pair count, the order and the cap. The statement it replaces, whose
-/// <c>probe</c> arm ran two LIMIT 1 reads for every (server, database) pair of the mid before any of those, is kept here as a fixed copy.
+/// last_hour only for the rows it lists, after the server filter, the pair count, the order and the cap. A fixed reference copy that probes
+/// every pair is kept here: its <c>probe</c> arm runs two LIMIT 1 reads for every (server, database) pair of the mid before any of those.
 /// On one store and one window the two return the same rows in the same order (first_hour and last_hour to the microsecond) for a cap that
 /// cuts the list, for the server filter NULL and set, and with and without the per-server raw arm. EXPLAIN (ANALYZE) shows the probe nodes
 /// run once for each listed row where the old statement ran them once for each pair.
@@ -51,6 +51,10 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
         public DateTime Start => End.AddHours(-HoursBack);
         public DateTime DStart => Start.Date.AddDays(1);
         public DateTime DEnd => End.Date;
+
+        /// <summary>The hourly rollups are refreshed below this instant only, so the last two hours of the window are the raw tail
+        /// (<c>rawFrom</c> equals it). Both stay above <see cref="DEnd"/>, so the mid route still holds.</summary>
+        public DateTime RollupCeiling => End.AddHours(-2);
     }
 
     private static Timeline NewTimeline()
@@ -59,7 +63,7 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
         return new Timeline(end, 167);
     }
 
-    /// <summary>The Query Store raw arm (<c>placed</c> and <c>tail</c>) of the statement as it stood before #10415, shared by the old text below.
+    /// <summary>The Query Store raw arm (<c>placed</c> and <c>tail</c>) of the reference statement below (#10415).
     /// A FIXED COPY: a later edit to the product must not move this oracle.</summary>
     private static string OldTailCtes(bool byServerIndex)
     {
@@ -111,7 +115,7 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
         """;
     }
 
-    /// <summary>The Query Store daily-mid statement as it stood before #10415: the <c>probe</c> arm runs the two
+    /// <summary>The reference Query Store daily-mid statement that probes every pair (#10415): its <c>probe</c> arm runs the two
     /// LIMIT 1 reads for every pair of the mid, before the server filter $6 and the cap $5. A FIXED COPY, built from the product's own relation names.</summary>
     private static string OldMidSql(bool byServerIndex)
     {
@@ -266,7 +270,8 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
     /// <summary>A store where the cap binds and the probes decide first_hour and last_hour. One pair (one, Alpha) runs every hour of the window.
     /// Every other server has <see cref="Dbs"/> pairs that live only in the mid, on one or two days, in groups that tie on CPU across databases and
     /// servers (a NULL database name among them), so the cut falls inside a tie. Four pairs reach an edge: first edge day only, first edge day and
-    /// the mid, the mid and the last edge day, and one whose first and last mid day are the same day. Rows of another hash sit beside them.</summary>
+    /// the mid, the mid and the last edge day, and one whose first and last mid day are the same day. Two more pairs have no mid day: one only in the
+    /// last edge day, one only in the raw tail. Rows of another hash sit beside them.</summary>
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct, Timeline t)
     {
         var from = t.Start.Date;
@@ -299,12 +304,19 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
         await Snapshot(c, ct, 1, "MidEdgeLast", t.DEnd.AddHours(3), 8, 2_000, 2_100);
         await Snapshot(c, ct, 2, "OneMidDay", t.DEnd.AddDays(-1).AddHours(2), 8, 1_500, 1_600);
         await Snapshot(c, ct, 2, "OneMidDay", t.DEnd.AddDays(-1).AddHours(22), 8, 1_500, 1_600);
+
+        /* Pairs with no mid day and no first-edge row: the probes' first_day and last_day gates are NULL for them, so first_hour and last_hour must
+           come from their own edge_end rows and their own raw tail rows. Both sit below the lowest CPU of the five rows the cap test lists. */
+        await Snapshot(c, ct, 1, "EdgeEndOnly", t.DEnd.AddHours(2), 8, 1_200, 1_300);
+        await Snapshot(c, ct, 1, "EdgeEndOnly", t.DEnd.AddHours(5), 8, 1_200, 1_300);
+        await Snapshot(c, ct, 2, "TailOnly", t.RollupCeiling, 8, 1_100, 1_200);
+        await Snapshot(c, ct, 2, "TailOnly", t.RollupCeiling.AddHours(1), 8, 1_100, 1_200);
     }
 
     private static async Task RefreshAllAsync(NpgsqlConnection c, CancellationToken ct, Timeline t)
     {
-        await Refresh(c, TimescaleSupport.QueryStoreStatsIntervalHourlyView, t.Start.Date.AddDays(-1), t.End, ct);
-        await Refresh(c, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, t.Start.Date.AddDays(-1), t.End, ct);
+        await Refresh(c, TimescaleSupport.QueryStoreStatsIntervalHourlyView, t.Start.Date.AddDays(-1), t.RollupCeiling, ct);
+        await Refresh(c, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, t.Start.Date.AddDays(-1), t.RollupCeiling, ct);
         await Refresh(c, TimescaleSupport.QueryStoreStatsCorrectedDailyView, t.Start.Date, t.DEnd, ct);
     }
 
@@ -422,7 +434,8 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
 
             /* The seed reaches what the probes are for: the answer the oracle and the new statement share holds hours that only a probe can supply. */
             var all = await RunAsync(pg, DarlingMcpQueryFleetSummaryTools.BuildQueryStoreMidSql(), t, rawFrom, plan, 200, null, ct);
-            Assert.Equal(Dbs * 3 + 4 + 1, all.Count);
+            Assert.Equal(Dbs * 3 + 4 + 1 + 2, all.Count);
+            Assert.Equal(t.RollupCeiling, rawFrom);
             Row Pair(int server, string? db) => all.Single(r => r.Server == Servers[server].Name && r.Database == db);
             Assert.Equal(t.DStart.AddDays(1).AddHours(5), Pair(0, "M01").First);
             Assert.Equal(t.DStart.AddDays(1).AddHours(5), Pair(0, "M01").Last);
@@ -434,6 +447,10 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
             Assert.Equal(t.DEnd.AddHours(3), Pair(1, "MidEdgeLast").Last);
             Assert.Equal(t.DEnd.AddDays(-1).AddHours(2), Pair(2, "OneMidDay").First);
             Assert.Equal(t.DEnd.AddDays(-1).AddHours(22), Pair(2, "OneMidDay").Last);
+            Assert.Equal(t.DEnd.AddHours(2), Pair(1, "EdgeEndOnly").First);
+            Assert.Equal(t.DEnd.AddHours(5), Pair(1, "EdgeEndOnly").Last);
+            Assert.Equal(t.RollupCeiling, Pair(2, "TailOnly").First);
+            Assert.Equal(t.RollupCeiling.AddHours(1), Pair(2, "TailOnly").Last);
             Assert.Equal(t.Start, Pair(0, "Alpha").First);
             Assert.Equal(t.End.AddHours(-1), Pair(0, "Alpha").Last);
             bodySucceeded = true;
@@ -445,9 +462,11 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
     }
 
     /// <summary>Red on the old statement, whose probes run for every pair of the mid (more than the cap), green on the new, whose probes run for the
-    /// listed rows only.</summary>
-    [Fact]
-    public async Task ProbesRunOncePerListedRow_NotOncePerPair()
+    /// listed rows only, with and without the per-server raw arm.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProbesRunOncePerListedRow_NotOncePerPair(bool byServerIndex)
     {
         var ct = TestContext.Current.CancellationToken;
         var t = NewTimeline();
@@ -463,15 +482,16 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
             var (plan, rawFrom) = await PlanAsync(pg, t, ct);
 
             const int cap = 5;
-            var listed = await RunAsync(pg, DarlingMcpQueryFleetSummaryTools.BuildQueryStoreMidSql(), t, rawFrom, plan, cap, null, ct);
+            var newSql = DarlingMcpQueryFleetSummaryTools.BuildQueryStoreMidSql(byServerIndex);
+            var listed = await RunAsync(pg, newSql, t, rawFrom, plan, cap, null, ct);
             Assert.Equal(cap, listed.Count);
             Assert.True(listed[0].Pairs > cap, "the cap must cut the pair list");
 
-            var oldLoops = await ProbeLoopsAsync(pg, OldMidSql(false), t, rawFrom, plan, cap, ct);
+            var oldLoops = await ProbeLoopsAsync(pg, OldMidSql(byServerIndex), t, rawFrom, plan, cap, ct);
             Assert.NotEmpty(oldLoops);
             Assert.All(oldLoops, loops => Assert.True(loops > cap, $"the old statement probes every mid pair, more than the cap {cap}: {loops} loops"));
 
-            var newLoops = await ProbeLoopsAsync(pg, DarlingMcpQueryFleetSummaryTools.BuildQueryStoreMidSql(), t, rawFrom, plan, cap, ct);
+            var newLoops = await ProbeLoopsAsync(pg, newSql, t, rawFrom, plan, cap, ct);
             Assert.NotEmpty(newLoops);
             Assert.All(newLoops, loops => Assert.Equal(cap, loops));
             bodySucceeded = true;
