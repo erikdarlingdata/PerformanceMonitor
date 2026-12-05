@@ -42,7 +42,8 @@ public sealed class McpPlanCorrectionTools
         [Description("Maximum recommendation rows to return, newest capture first. Default 25. This is what bounds the page - read truncated to know whether the window held more.")] int limit = 25,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each row's full query_text instead of a 150-character preview. Default false.")] bool full_text = false,
-        [Description("Limit to one database. Omit for all databases.")] string? database_name = null)
+        [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
+        McpCollectorRunTimes? runTimes = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -131,6 +132,23 @@ public sealed class McpPlanCorrectionTools
                 query_text_truncated = !full_text && r.QueryText != null && r.QueryText.Length > QueryTextPreviewLength,
             }).ToList();
 
+            /* #10488: the automatic-tuning snapshot is the latest capture whatever its age, so the note says when it is old, as Darling's
+               twin does: a readable secondary's reason first, then the staleness against the plan_correction collector's schedule on this
+               server (the shipped one when the schedules cannot say). The age is measured at the window's end (as_of when given), so a
+               read of a past instant is not graded against the present. */
+            string? automaticTuningNote = null;
+            if (tuning.Count > 0)
+            {
+                automaticTuningNote = QueryStoreSnapshotStaleness.Join(
+                    await McpRuntimePrecondition.QueryStoreReadableSecondaryMessageAsync(dataService, resolved.ServerId, resolved.DisplayName),
+                    QueryStoreSnapshotStaleness.Note(
+                        DateTime.SpecifyKind(tuning.Max(t => t.CollectionTime), DateTimeKind.Utc), windowEnd, "plan_correction",
+                        runTimes?.IsCollectorEnabled(resolved.ServerId, "plan_correction") ?? true,
+                        runTimes?.CollectorIntervalMinutes(resolved.ServerId, "plan_correction")
+                            ?? CollectorScheduleDefaults.All["plan_correction"].FrequencyMinutes,
+                        "the as_of on each automatic_tuning row"));
+            }
+
             /* The newest capture rows that fit the response budget: rows are left off the end whole, never cut, and every field that describes
                the page (the count and the span) is that of the rows it kept. `truncated` is true for either cut, the row limit or the
                budget; budget_truncated is the budget alone, as on Darling's twin. */
@@ -155,6 +173,8 @@ public sealed class McpPlanCorrectionTools
                         force_last_good_plan_reason = t.Reason,
                         as_of = t.CollectionTime.ToString("o"),
                     }),
+                    /* #10488: null while the snapshot is fresh, the key always present, as on Darling's twin. */
+                    automatic_tuning_note = automaticTuningNote,
                     /* #3541 A3: the page described as a page, on Darling's names. Newest-capture-first makes it a
                        contiguous slice of the window's tail, so the oldest stamp IS the reach; null when the window
                        held no recommendation rows and only the tuning snapshot answered. */
