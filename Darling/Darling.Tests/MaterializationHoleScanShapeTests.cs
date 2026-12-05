@@ -174,8 +174,9 @@ ORDER BY b.bucket";
     }
 
     /// <summary>
-    /// #10415: the scan with the materialization probed first, as <see cref="TimescaleSupport.MaterializationHoleScanSql"/>
-    /// stood at f735a98282b48feb717224d3037e12c7b4ebff35 (dev before #10415). The oracle for the source-first text.
+    /// #10415: the hole scan with the materialization probed first and the source only for the buckets the
+    /// materialization lacks. It is the oracle for <see cref="TimescaleSupport.MaterializationHoleScanSql"/>, which
+    /// probes the source first: both orders must return the same buckets in the same order.
     /// </summary>
     private static string MaterializationFirstScanSql(TimescaleSupport.MaterializationHoleTarget target, (string Schema, string Name) materialization)
     {

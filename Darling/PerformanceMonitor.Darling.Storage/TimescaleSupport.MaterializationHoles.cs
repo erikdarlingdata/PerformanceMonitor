@@ -288,10 +288,11 @@ public static partial class TimescaleSupport
     /// and <c>EXISTS</c>, PostgreSQL pulls both up into joins, and neither join can push the per-bucket bound into
     /// its scan. The planner made the materialization side a merge anti-join that read the WHOLE materialization
     /// hypertable (every server, its whole retention, decompressing every compressed chunk to sort it by bucket),
-    /// and the source side a semi-join over a <c>Materialize</c> of the WHOLE source table. On a healthy store
-    /// the second never runs, because no bucket survives the first. After an outage, which is the case this pass
-    /// exists for, every outage bucket survives, holds no source row, and reads the entire materialized source
-    /// through once; the first one builds it, spilling past <c>work_mem</c>. That is the #3905 defect in
+    /// and the source side a semi-join over a <c>Materialize</c> of the WHOLE source table. In that unfenced form
+    /// the source join sees only the buckets the materialization lacks, so a healthy store never reaches it. After
+    /// an outage, which is the case this pass exists for, every outage bucket reaches it, holds no source row, and
+    /// reads the entire materialized source through once, and the first one builds it, spilling past
+    /// <c>work_mem</c>. That is the #3905 defect in
     /// <see cref="DailySummarySql"/>'s not-carried probes without the <c>server_id</c> that bounded it there to
     /// one server's rows. So each probe carries <c>OFFSET 0</c>, which PostgreSQL will not pull up into a join
     /// (<c>simplify_EXISTS_query</c>: "OFFSET 0 ... traditionally is used as an optimization fence"), and runs as
