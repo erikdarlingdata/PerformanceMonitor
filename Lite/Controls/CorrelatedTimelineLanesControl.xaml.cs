@@ -699,8 +699,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
         {
             var maxVal = data.Max(d => d.Value);
             var minVal = data.Min(d => d.Value);
-            /* #10497: the padded range is held to a floor so a flat series at a large value does not label three ticks alike. */
-            PerformanceMonitor.Ui.TimelineLaneYRange.Apply(chart.Plot, minVal, maxVal);
+            var padding = Math.Max((maxVal - minVal) * 0.1, 1);
+            chart.Plot.Axes.SetLimitsY(Math.Max(0, minVal - padding), maxVal + padding);
         }
 
         chart.Refresh();
