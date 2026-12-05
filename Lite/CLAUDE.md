@@ -12,7 +12,7 @@
 - MCP tools: `Mcp/Mcp*Tools.cs`. Each tool's `Description(...)` is one long line, so pipe grep through `cut -c1-200`.
 
 ## Tests
-- `Lite.Tests/` holds them. Run `Lite.Tests.exe` from `Lite.Tests/bin/Debug/net10.0-windows/` with `-class "*Name*"`.
+- `Lite.Tests/` at the repository root (not under `Lite/`) holds them. Run `Lite.Tests.exe` from `Lite.Tests/bin/Debug/net10.0-windows/` with `-class "*Name*"`.
 - Layout test classes (for example `PageLayoutLooksWrongTests`) open real WPF windows on an STA thread. They need an interactive desktop session.
 
 ## Parity with Darling
