@@ -334,6 +334,41 @@ public sealed class McpRequestTimingLogTests
     }
 
     [Fact]
+    public async Task RefusedSummary_IsStillWritten_AfterRequestLinesFillTheFile_ToItsCap()
+    {
+        /* #10446: a cap smaller than one request line stands for a file that real traffic already filled. Request lines are dropped
+           behind one # stopped note, and the refused counts, which have no line of their own, must not vanish with them. */
+        var folder = NewFolder();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var log = new McpRequestTimingLog(folder, logger: null, maxFileBytes: 16);
+            for (var i = 0; i < 3; i++)
+            {
+                await RunAsync(log, Encoding.UTF8.GetBytes("{\"method\":\"tools/list\"}"), StatusCodes.Status200OK, passThroughPeek: true);
+            }
+
+            for (var i = 0; i < 4; i++)
+            {
+                await RunAsync(log, body: null, StatusCodes.Status403Forbidden, passThroughPeek: false);
+            }
+
+            await log.DisposeAsync();
+
+            var lines = LinesOf(folder);
+            var stopped = Array.FindIndex(lines, l => l.StartsWith("# stopped", StringComparison.Ordinal));
+            var refused = Array.IndexOf(lines, "# refused status=403 n=4");
+            Assert.True(stopped >= 0, "the cap note is missing");
+            Assert.DoesNotContain(lines, l => l.StartsWith("arrived=", StringComparison.Ordinal));
+            Assert.True(refused > stopped, "the refused summary is missing after the cap note");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RefusedCounts_LandInTheDayTheyHappened_WhenTheDayRollsOverBeforeTheFlush()
     {
         var folder = NewFolder();

@@ -99,7 +99,8 @@ internal readonly record struct McpTimingLine(
 ///
 /// <para>Lines are written off the request thread: a request queues its line on a bounded channel and one writer task appends them
 /// in batches. A full queue drops the line and counts it (a <c>#</c> line says how many), never blocks the request. A day's file is held
-/// to <see cref="MaxFileBytes"/>: past it the lines are dropped and counted until the next UTC day. The service log's daily sweep
+/// to <see cref="MaxFileBytes"/>: past it the request lines are dropped and counted until the next UTC day, but a <c># refused</c> summary line is still
+/// written, so the refused counts do not vanish once real traffic fills the file. The service log's daily sweep
 /// (<see cref="DarlingFileLoggerProvider.SweepOldFiles(string)"/>) deletes these files with the same retention as the service log,
 /// so the folder holds at most <see cref="DarlingFileLoggerProvider.RetentionDays"/> files of <see cref="MaxFileBytes"/> each.</para>
 /// </summary>
@@ -553,7 +554,11 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
             }
 
             var size = s_utf8.GetByteCount(text);
-            if (_fileBytes + size > _maxFileBytes)
+
+            /* A refused summary (lines == 0) is written past the cap (#10446): without it the counts vanish for the rest of the day once
+               request lines fill the file. It is bounded: at most one line per refused status (5) per SummaryInterval (a minute), plus the
+               day-end and dispose flushes, so about 7,200 short lines a day. */
+            if (lines > 0 && _fileBytes + size > _maxFileBytes)
             {
                 Interlocked.Add(ref _sizeDroppedTotal, lines);
                 if (!_capNoted)
