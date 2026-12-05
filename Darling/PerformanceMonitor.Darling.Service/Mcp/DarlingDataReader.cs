@@ -3516,7 +3516,7 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopSuffix"/> (the raw and the interval-table reads) and <see cref="QueryStoreTopDailyTableSql"/>
     /// (the daily-summary read) share this one text and cannot drift apart below <c>ranked</c>.</summary>
     private const string QueryStoreTopTail = $$"""
-        /* #10417: the text of every candidate key, resolved once for the whole set in place of one lookup for each row the page reaches.
+        /* #10417: the text of every candidate key, resolved once for the whole set, not once for each row the page reaches.
            txt is the collect.query_store_text row by key (one row per query_id, where the collector lands text once the separate fetch
            is on), and fb is the newest inline text collected inside the read's own window ($2 through $3) for the keys txt has none for,
            which is where text lived before the cutover. Both are MATERIALIZED so each runs once. A key with neither stays NULL. */
@@ -3562,8 +3562,8 @@ internal static partial class DarlingDataReader
             ROW_NUMBER() OVER (ORDER BY p.sort_cost DESC, p.database_name, p.query_id, p.plan_id, p.query_hash, p.execution_type_desc, p.replica_role) AS page_ord
         FROM (
             /* #5815: the candidates are sorted BEFORE the text join and the page keeps that order, so the LIMIT $4 below stops at the
-               row that fills the page. The old shape filtered every candidate, sorted, then numbered the rows. The order is page_ord's
-               own, so the rows, their order and page_ord are what they were for every candidate limit. sort_cost is the page_ord sort
+               row that fills the page. The order is page_ord's
+               own, so the rows, their order and page_ord are the same for every candidate limit. sort_cost is the page_ord sort
                expression, projected so the outer ORDER BY matches the inner sort and the planner adds no second sort above the join. */
             SELECT r.*, t.query_text
             FROM (
@@ -3573,7 +3573,7 @@ internal static partial class DarlingDataReader
             ) AS r
             /* #2150, #10417: the text is resolved in one place so the projection and the WAITFOR and self-statement tests below all read
                one t.query_text: the query_store_text row first, else the newest inline text (txt and fb above). A key with a NULL
-               database or query id matches nothing in either, so its text is NULL as the per-row lookup's was. */
+               database or query id matches nothing in either, so its text is NULL. */
             LEFT JOIN (
                 SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_text
                 FROM txt
@@ -3603,8 +3603,8 @@ internal static partial class DarlingDataReader
 
     /// <summary>
     /// The text lookup of one key, keyed on <c>r</c> (database, query id): the <c>query_store_text</c> row by key, else the newest
-    /// inline text collected inside <c>$2</c> through <c>$3</c>. Used by <see cref="QueryStoreWindowProbeTextTestSql"/> alone since
-    /// #10417: <see cref="QueryStoreTopTail"/> resolves the same text for its whole candidate set with its <c>txt</c> and <c>fb</c> CTEs,
+    /// inline text collected inside <c>$2</c> through <c>$3</c>. Used by <see cref="QueryStoreWindowProbeTextTestSql"/> alone:
+    /// <see cref="QueryStoreTopTail"/> resolves the same text for its whole candidate set with its <c>txt</c> and <c>fb</c> CTEs,
     /// and the probe tests a few keys and stops at the first showable one, so it keeps the per-key lookup: a batch would read the text
     /// of keys its EXISTS never reaches. The batch and this lookup return the same text for a key. Each line carries the indentation
     /// it renders with inside the probe, which interpolates it at its literal's left margin.

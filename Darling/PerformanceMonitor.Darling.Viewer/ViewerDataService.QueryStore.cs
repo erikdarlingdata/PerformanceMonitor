@@ -537,7 +537,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>The page and its candidate count, from <c>page AS (</c> down, shared by the raw and the interval-table reads.</summary>
     private const string QueryStoreTopTail = $$"""
-        /* #10417: the text of every candidate key, resolved once for the whole set in place of one lookup for each row the page reaches.
+        /* #10417: the text of every candidate key, resolved once for the whole set, not once for each row the page reaches.
            txt is the collect.query_store_text row by key, and fb is the newest inline text collected inside the read's own window for the
            keys txt has none for (see the #2150 note below for the two sources). Both are MATERIALIZED so each runs once. A key with neither
            stays NULL. Twins the MCP reader's QueryStoreTopTail; keep them matching. */
@@ -553,7 +553,7 @@ public sealed partial class ViewerDataService
             SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, s.query_text
             FROM query_store_stats AS s
             WHERE s.server_id = $1
-            /* #5420, #7776: bounded to the read's own window ($2 through $3). Without it a query with no inline text anywhere walked every
+            /* #5420, #7776: bounded to the read's own window ($2 through $3). Without it a query with no inline text anywhere reads every
                retained chunk of query_store_stats on the time index looking for one. A query whose only inline text is older than the
                window shows none, as a query with no text at all does. The ceiling is the one the fact rows are read with
                (CollectionCeilingSql), not the bare $3, because the fact rows are windowed by interval start and an interval started in the
@@ -638,7 +638,7 @@ public sealed partial class ViewerDataService
                (server, database, query_id), which is where the collector lands text once the separate fetch is on (txt). Second source:
                the newest inline query_text on the fact row, which is where text lived BEFORE the cutover (fb). It stays because dropping
                it would blank the text on all existing history. A key with a NULL database or query id matches nothing in either, so its
-               text is NULL as the per-row lookup's was. */
+               text is NULL. */
             LEFT JOIN (
                 SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_text
                 FROM txt

@@ -54,10 +54,11 @@ internal static class DarlingQueryStoreAbortsReader
 
     /// <summary>The raw dedupe: <c>DarlingDataReader.QueryStoreTopSql</c>'s own, with no outcome filter (the denominator needs the Regular rows).
     /// <para>#10417: <c>failing</c> first finds the (database, query id) pairs with an Aborted or Exception row in the window, and the dedupe
-    /// numbers the rows of those pairs only, in place of every row of the server in the window. The tail keeps a pair only when its deduped rows
-    /// hold a failed run, so the rows it reads are the same: a pair with no failed row never passed it. Each pair keeps all its rows, the Regular
+    /// numbers the rows of those pairs only, not every row of the server in the window. The tail keeps a pair only when its deduped rows
+    /// hold a failed run, so a pair with no failed row is never read: it could not pass the tail. Each pair keeps all its rows, the Regular
     /// ones too, because they are the denominator. The join is NULL-safe (a NULL database or query id joins its own kind), as the tail's GROUP BY
-    /// treats NULL keys as one group.</para></summary>
+    /// treats NULL keys as one group. The COALESCE join also matches a NULL database name to '' and a NULL query id to -1. That only adds
+    /// groups with no failed row, which the tail's HAVING drops.</para></summary>
     private const string RawPrefix = $$"""
         WITH failing AS MATERIALIZED (
             SELECT DISTINCT database_name AS failing_database_name, query_id AS failing_query_id

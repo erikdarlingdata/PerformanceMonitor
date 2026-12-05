@@ -525,14 +525,14 @@ public static class PgTableTuning
     /// #10417: <c>(server_id, database_name, query_id, collection_time DESC, collection_id DESC) WHERE query_text IS NOT NULL</c> on
     /// <c>collect.query_store_stats</c>. The Query Store top read's inline text fallback (<c>fb</c> in <c>DarlingDataReader</c>'s tail,
     /// and the Viewer's twin) takes the newest inline text of each key without text in <c>query_store_text</c> in the window, and this
-    /// index gives it the key and the order. The statement carries the whole account.
+    /// index gives it the key and the order.
     /// </summary>
     public const string QueryStoreTextLookupIndexName = "idx_query_store_stats_server_db_query_text_time";
 
     /// <summary>
     /// #10417: <c>(server_id, collection_time) WHERE execution_type_desc IN ('Aborted', 'Exception')</c> on <c>collect.query_store_stats</c>.
     /// <c>get_query_store_aborts</c> finds the keys with a failed run in the window (<c>failing</c> in <c>DarlingQueryStoreAbortsReader</c>)
-    /// through it. The statement carries the whole account.
+    /// through it.
     /// </summary>
     public const string QueryStoreFailingRowIndexName = "idx_query_store_stats_server_time_failing";
 

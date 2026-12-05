@@ -24,11 +24,9 @@ namespace Darling.Tests;
 /// <summary>
 /// #5815: the server-wide 24 h Query Store top read (<see cref="DarlingDataReader.QueryStoreTopTableSql"/>, no database
 /// filter) on a planted busy server, several databases, interleaved with eleven other servers the way a collection cycle writes
-/// them. Pins three things: (1) one run at <see cref="TopFill.FinalCandidates"/> returns exactly the rows, in the order,
-/// that the old fill rounds return, on a window whose WAITFOR shells make the rounds run more than once (the reader and the
-/// viewer used to re-read the window from the wide table once per round); (2) the executed plan reads the wide table
-/// through the <c>(server_id, first_execution_time)</c> background index and touches no other server's row; (3) the
-/// page looks up text only until it is full, not for every candidate of the final limit.
+/// them. Pins two things: (1) one run at <see cref="TopFill.FinalCandidates"/> returns exactly the rows, in the order,
+/// that the fill rounds return, on a window whose WAITFOR shells make the rounds run more than once; (2) the executed plan
+/// reads the wide table through the <c>(server_id, first_execution_time)</c> background index and touches no other server's row.
 /// </summary>
 /* #1776 own-store: reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres and then
    works entirely inside it, the same shape as QueryStoreWideUpperBoundLiveTests. */
@@ -80,7 +78,7 @@ public sealed class QueryStoreTopServerWideReadLiveTests
         var (viewerOnce, _) = await RunViewerPageAsync(connection, viewerSql, TopFill.FinalCandidates(Top), ct);
         Assert.Equal(viewerRounds, viewerOnce);
 
-        /* (2) and (3) from the executed plan's JSON nodes. */
+        /* (2) from the executed plan's JSON nodes. */
         var serverIndex = await ScalarAsync<string>(connection, """
             SELECT c.relname
             FROM pg_index AS i
