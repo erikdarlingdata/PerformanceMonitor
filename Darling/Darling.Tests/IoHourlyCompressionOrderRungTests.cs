@@ -40,7 +40,7 @@ public sealed class IoHourlyCompressionOrderRungTests
         "SELECT count(*) FROM collect.aggregate_compression_order_history WHERE view_name = '" + View + "' AND compress_orderby = '" + IoHourlyCompressionOrder.OrderBy + "' AND " + outcomeFilter;
 
     [Fact]
-    public async Task AFreshStoresEnsure_GivesTheIoHourlyTheHashOrder_AndOtherHourliesKeepTheBucketOrder()
+    public async Task AFreshStoresEnsure_GivesTheIoHourlyTheHashOrder_AndTheProcedureIoDailyKeepsTheBucketOrder()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V337 live pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
@@ -58,8 +58,7 @@ public sealed class IoHourlyCompressionOrderRungTests
             await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
 
             Assert.Equal("query_hash ASC, bucket DESC", await HypertableOrderAsync(connection, View, ct));
-            Assert.Equal("bucket DESC", await HypertableOrderAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, ct));
-            Assert.Equal("bucket DESC", await HypertableOrderAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct));
+            Assert.Equal("bucket DESC", await HypertableOrderAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, ct));
             bodySucceeded = true;
         }
         finally
