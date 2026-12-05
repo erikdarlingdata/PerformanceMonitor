@@ -39,7 +39,7 @@ internal enum PerfmonRegroupRunEnd
 internal readonly record struct PerfmonRegroupRunResult(int Done, PerfmonRegroupRunEnd End);
 
 /// <summary>
-/// (#10007) The same loop also recompresses the chunks of an aggregate whose compression order was changed (V279, V294, V324, an
+/// (#10007) The same loop also recompresses the chunks of an aggregate whose compression order was changed (V279, V294, V324, V337, an
 /// <c>applied</c> row in <c>collect.aggregate_compression_order_history</c>) that were compressed before the change and so keep their old
 /// order, in the hypertable's current settings, within <see cref="TimescaleSupport.AggregateRecompressReachDays"/> (less
 /// <see cref="TimescaleSupport.AggregateRecompressRetentionMarginDays"/> days under the aggregate's retention), and only for an aggregate that has a compression
