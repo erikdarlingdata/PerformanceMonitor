@@ -360,6 +360,57 @@ public sealed class McpRequestTimingLogTests
     }
 
     [Fact]
+    public async Task AResponseNobodyFlushed_ShowsItsFirstByteAtTheEnd_WhateverTheWriterReadsLater()
+    {
+        var folder = NewFolder();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var log = new McpRequestTimingLog(folder, logger: null);
+            await RunAsync(log, Encoding.UTF8.GetBytes("{\"method\":\"notifications/initialized\"}"), StatusCodes.Status202Accepted, passThroughPeek: true);
+            await log.DisposeAsync();
+
+            var line = Assert.Single(LinesOf(folder));
+            Assert.Equal("202", Field(line, "status"));
+            Assert.Equal(Field(line, "end_ms"), Field(line, "first_byte_ms"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ARequestTheClientAbandonedBeforeAnyResponse_ShowsNoStatusAndNoFirstByte()
+    {
+        var folder = NewFolder();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var log = new McpRequestTimingLog(folder, logger: null);
+            using var gone = new System.Threading.CancellationTokenSource();
+            var context = new DefaultHttpContext { RequestAborted = gone.Token };
+            context.Request.Method = "POST";
+            context.Request.Path = "/";
+            await Assert.ThrowsAsync<OperationCanceledException>(() => log.InvokeAsync(context, _ =>
+            {
+                gone.Cancel();
+                throw new OperationCanceledException(gone.Token);
+            }));
+            await log.DisposeAsync();
+
+            var line = Assert.Single(LinesOf(folder));
+            Assert.Equal("-", Field(line, "status"));
+            Assert.Equal("-", Field(line, "first_byte_ms"));
+            Assert.Equal("1", Field(line, "aborted"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ABodylessResponseTheSdkNeverFlushes_ShowsItsFirstByteAtTheEnd()
     {
         var folder = NewFolder();
