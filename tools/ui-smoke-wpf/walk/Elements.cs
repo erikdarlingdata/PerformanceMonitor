@@ -85,6 +85,16 @@ internal static class Elements
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 
+    /// <summary>Reads <paramref name="child"/> and <paramref name="parent"/> again and says whether the child still reaches past the
+    /// parent. A virtualized row WPF recycled while <see cref="Dump"/> ran has settled by now, so a stale read no longer shows the
+    /// cut-off, and a real clip still does (#10500). An element that cannot be read any more reads as an empty rectangle, which
+    /// overlaps nothing, so a row that went away is not a finding.</summary>
+    public static bool StillCutOff(Node child, Node parent)
+    {
+        if (child.Element is null || parent.Element is null) return true;
+        return CutOffGeometry.Parts(Rect(child.Element), Rect(parent.Element)).Count > 0;
+    }
+
     /// <summary>The layout as text: two reads that give the same text mean the rectangles have stopped moving.</summary>
     public static string Signature(List<Node> nodes) =>
         string.Join("|", nodes.Select(n => n.ControlType + "/" + n.AutomationId + "/" + n.Rect.X + "," + n.Rect.Y + "," + n.Rect.Width + "," + n.Rect.Height));

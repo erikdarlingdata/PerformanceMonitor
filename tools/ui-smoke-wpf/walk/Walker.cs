@@ -437,16 +437,23 @@ internal sealed class Walker : IDisposable
 
     private void VisitStrip(AutomationElement strip, List<string> path)
     {
-        // The item list is read again on every step and the loop ends when the index passes its current length, so a tab that is
-        // added while the walk runs is visited too (#10490).
-        for (var i = 0; ; i++)
+        // The item list is read again on every step and the next step takes the first tab not handled yet, by name, so a tab that is
+        // added while the walk runs is visited too, wherever in the strip it lands (#10490), and exactly once (#10500: by index,
+        // a tab added in the middle after the walk passed its position made the tab now at the current index run twice and the
+        // new one never run). The loop ends when every tab is handled, and Expired bounds it if a tab keeps changing its name.
+        var handled = new Dictionary<string, int>(StringComparer.Ordinal);
+        while (true)
         {
             if (Expired) return;
             AutomationElement item;
+            var i = -1;
             try
             {
                 var items = strip.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem));
-                if (i >= items.Length) return;
+                var keys = items.Select(StripKey).ToList();
+                i = StripOrder.NextUnvisited(keys, handled);
+                if (i < 0) return;
+                handled[keys[i]] = handled.GetValueOrDefault(keys[i]) + 1;
                 item = items[i];
                 // Lite keeps a tab per opened server in the top strip. Another server's tab belongs to that server's own pass.
                 if (path.Count == 0 && IsOtherServersTab(item.Properties.Name.ValueOrDefault ?? "")) continue;
@@ -477,6 +484,15 @@ internal sealed class Walker : IDisposable
 
             foreach (var nested in NestedStrips(item)) VisitStrip(nested, here);
         }
+    }
+
+    /// <summary>What names a tab in the walk's own count of visits: its name, else its automation id, else empty.</summary>
+    private static string StripKey(AutomationElement tab)
+    {
+        var name = tab.Properties.Name.ValueOrDefault;
+        if (!string.IsNullOrWhiteSpace(name)) return name;
+        var id = tab.Properties.AutomationId.ValueOrDefault;
+        return string.IsNullOrWhiteSpace(id) ? "" : id;
     }
 
     private bool Matches(List<string> path)
@@ -595,7 +611,7 @@ internal sealed class Walker : IDisposable
 
         // The picture lets the dead-space check tell an empty band from a chart that UI Automation shows no elements for (#10490).
         (List<string> Findings, int Band) analysed;
-        try { analysed = Analysis.Analyze(nodes, picture?.Bitmap, clip.Location); }
+        try { analysed = Analysis.Analyze(nodes, picture?.Bitmap, clip.Location, Elements.StillCutOff); }
         finally { picture?.Dispose(); }
         var (findings, band) = analysed;
         // A finding the tab's earlier frames already carry is not repeated: a scrolled frame lists only what is new in it.
