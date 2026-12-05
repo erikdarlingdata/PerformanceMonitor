@@ -3,14 +3,11 @@
 ## Git workflow
 - Never commit to `dev` or `main`. Work on a branch named `fix/{issue}-{slug}` made from `origin/dev`, and reach `dev` through a pull request. Only `dev` merges to `main`, at a release.
 - Stage only the files you changed. Other changed or untracked files can belong to another session working in parallel.
-- Don't edit `CHANGELOG.md` in a fix. Release notes are written at release.
 
 ## What is where
 - `Lite/`: the desktop app with its own DuckDB store. See `Lite/CLAUDE.md`.
 - `Darling/`: the collector service, the viewer and their PostgreSQL store. See `Darling/CLAUDE.md`.
 - `install/`, `upgrades/`: the T-SQL the frozen installer deploys. It must stay idempotent.
-- `deprecated/`: the Full Dashboard and CLI Installer, frozen in `deprecated/dashboard-installer-source.zip` (#6973). CI builds none of them, and nothing there is edited. `deprecated/README.md` says how to build them.
-- `.claude/skills/`: `lane-orders`, `release-checklist`, `build`, `duckdb`, `maintenance`.
 
 ## Build and test
 - Lite: `dotnet build Lite/PerformanceMonitorLite.csproj -c Debug`
