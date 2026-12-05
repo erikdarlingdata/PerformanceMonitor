@@ -47,6 +47,11 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public partial class StoreHealthTab : UserControl
 {
+    /// <summary>#10499: the page scrolls as one, and the tables and indexes grids fill most of it at a small window. A grid's own scroll viewer marks
+    /// the wheel handled even when it is at its end, so without this the page moves only over the header text. A wheel over a grid at its end moves
+    /// the page (<see cref="PageScroll.ForwardWheel"/>), while a grid that can still scroll that way keeps it.</summary>
+    private void StoreHealthPageScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
+
     private ViewerDataService? _dataService;
     private readonly ScopedLoadGenerations _loads = new();
     private bool _measuring;
