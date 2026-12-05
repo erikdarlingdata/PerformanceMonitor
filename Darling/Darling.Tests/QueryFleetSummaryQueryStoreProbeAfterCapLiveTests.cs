@@ -111,7 +111,7 @@ public sealed class QueryFleetSummaryQueryStoreProbeAfterCapLiveTests
         """;
     }
 
-    /// <summary>The Query Store daily-mid statement as it stood before #10415 (the merge of PR #10413 into dev): the <c>probe</c> arm runs the two
+    /// <summary>The Query Store daily-mid statement as it stood before #10415: the <c>probe</c> arm runs the two
     /// LIMIT 1 reads for every pair of the mid, before the server filter $6 and the cap $5. A FIXED COPY, built from the product's own relation names.</summary>
     private static string OldMidSql(bool byServerIndex)
     {
