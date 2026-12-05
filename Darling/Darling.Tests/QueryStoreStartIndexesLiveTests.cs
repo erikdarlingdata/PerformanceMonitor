@@ -68,13 +68,13 @@ public sealed class QueryStoreStartIndexesLiveTests
     private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
 
     private static async Task InsertAsync(
-        NpgsqlConnection connection, string database, long queryId, long planId, long intervalId, DateTime collectionTime, long executions, string outcome, CancellationToken ct)
+        NpgsqlConnection connection, string database, long queryId, long planId, long intervalId, DateTime collectionTime, long executions, string outcome, CancellationToken ct, DateTime? firstExecution = null)
     {
         await using var command = new NpgsqlCommand(@"
 INSERT INTO collect.query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_id, query_hash, plan_id, runtime_stats_interval_id,
      first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, is_forced_plan, execution_type_desc)
-VALUES ($1, $2, $3, 'a10417', $4, $5, $6, $7, $8, $2, $2, $9, 5000, 5000, FALSE, $10)", connection);
+VALUES ($1, $2, $3, 'a10417', $4, $5, $6, $7, $8, COALESCE($11, $2), $2, $9, 5000, 5000, FALSE, $10)", connection);
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = Interlocked.Increment(ref s_collectionId) });
         command.Parameters.Add(QueryStoreTopSplitLiveTests.Timestamp(collectionTime));
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
@@ -85,6 +85,7 @@ VALUES ($1, $2, $3, 'a10417', $4, $5, $6, $7, $8, $2, $2, $9, 5000, 5000, FALSE,
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = intervalId });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = executions });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = outcome });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = firstExecution is { } f ? DateTime.SpecifyKind(f, DateTimeKind.Unspecified) : DBNull.Value });
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -98,8 +99,8 @@ VALUES ($1, $2, $3, 'a10417', $4, $5, $6, $7, $8, $2, $2, $9, 5000, 5000, FALSE,
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, "a10417-aborts", ct);
         var t = end.AddHours(-2);
         await InsertAsync(connection, "A", 1, 11, 1, t, 10, "Regular", ct);
-        await InsertAsync(connection, "A", 1, 11, 2, t.AddMinutes(1), 2, "Aborted", ct);
-        await InsertAsync(connection, "A", 1, 11, 2, t.AddMinutes(2), 4, "Aborted", ct);
+        await InsertAsync(connection, "A", 1, 11, 2, t.AddMinutes(1), 2, "Aborted", ct, t.AddMinutes(1));
+        await InsertAsync(connection, "A", 1, 11, 2, t.AddMinutes(2), 4, "Aborted", ct, t.AddMinutes(1));
         await InsertAsync(connection, "A", 2, 21, 1, t, 500, "Regular", ct);
         await InsertAsync(connection, "A", 3, 31, 1, t, 7, "Regular", ct);
         await InsertAsync(connection, "A", 3, 31, 2, t, 3, "Exception", ct);
