@@ -18,6 +18,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -211,5 +212,178 @@ public sealed class McpRequestTimingLogTests
         McpRequestTimingLog.Scan("not json"u8, out method, out tool);
         Assert.Null(method);
         Assert.Null(tool);
+    }
+
+    private static async Task<DefaultHttpContext> RunAsync(
+        McpRequestTimingLog log, byte[]? body, int statusAtEnd, bool passThroughPeek, bool setContentLength = true, Action<bool>? reached = null)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = "POST";
+        context.Request.Path = "/";
+        context.Connection.Id = "conn-1";
+        if (body is not null)
+        {
+            context.Request.Body = new MemoryStream(body);
+            if (setContentLength)
+            {
+                context.Request.ContentLength = body.Length;
+            }
+        }
+
+        RequestDelegate last = c =>
+        {
+            reached?.Invoke(true);
+            c.Response.StatusCode = statusAtEnd;
+            return Task.CompletedTask;
+        };
+        await log.InvokeAsync(context, passThroughPeek ? c => log.PeekAsync(c, last) : last);
+        return context;
+    }
+
+    private static string[] LinesOf(string folder)
+    {
+        var file = Assert.Single(Directory.GetFiles(folder, McpRequestTimingLog.FilePattern));
+        return File.ReadAllLines(file);
+    }
+
+    private static string Field(string line, string key) =>
+        line.Split(' ').Single(p => p.StartsWith(key + "=", StringComparison.Ordinal))[(key.Length + 1)..];
+
+    [Fact]
+    public async Task ABodyWithInvalidUtf8InTheMethod_RecordsNoMethod_AndStillReachesTheEndpoint()
+    {
+        var body = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"tools/list");
+        var broken = body.Concat(new byte[] { 0xFF }).Concat(Encoding.UTF8.GetBytes("\"}")).ToArray();
+
+        McpRequestTimingLog.Scan(broken, out var method, out var tool);
+        Assert.Null(method);
+        Assert.Null(tool);
+
+        var folder = NewFolder();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var log = new McpRequestTimingLog(folder, logger: null);
+            var reached = false;
+            await RunAsync(log, broken, StatusCodes.Status400BadRequest, passThroughPeek: true, reached: _ => reached = true);
+            await log.DisposeAsync();
+
+            Assert.True(reached);
+            var line = Assert.Single(LinesOf(folder));
+            Assert.Equal("-", Field(line, "method"));
+            Assert.Equal("400", Field(line, "status"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task APostWithNoContentLength_RecordsNoMethod_AndStillReachesTheEndpoint()
+    {
+        var folder = NewFolder();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var log = new McpRequestTimingLog(folder, logger: null);
+            var reached = false;
+            await RunAsync(
+                log, Encoding.UTF8.GetBytes("{\"method\":\"tools/list\"}"), StatusCodes.Status200OK, passThroughPeek: true,
+                setContentLength: false, reached: _ => reached = true);
+            await log.DisposeAsync();
+
+            Assert.True(reached);
+            Assert.Equal("-", Field(Assert.Single(LinesOf(folder)), "method"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RefusedRequests_AddToACounter_NotToTheFile_AndOneSummaryLineCarriesTheCount()
+    {
+        var folder = NewFolder();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var log = new McpRequestTimingLog(folder, logger: null);
+            for (var i = 0; i < 50; i++)
+            {
+                await RunAsync(log, body: null, StatusCodes.Status403Forbidden, passThroughPeek: false);
+            }
+
+            await RunAsync(log, body: null, StatusCodes.Status401Unauthorized, passThroughPeek: false);
+
+            /* A request that got past the gates keeps its own line whatever its status. */
+            await RunAsync(log, Encoding.UTF8.GetBytes("{\"method\":\"tools/list\"}"), StatusCodes.Status403Forbidden, passThroughPeek: true);
+            await log.DisposeAsync();
+
+            var lines = LinesOf(folder);
+            Assert.Single(lines, l => l.StartsWith("arrived=", StringComparison.Ordinal));
+            Assert.Single(lines, l => l == "# refused status=403 n=50");
+            Assert.Single(lines, l => l == "# refused status=401 n=1");
+            Assert.Equal(3, lines.Length);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RefusedCounts_LandInTheDayTheyHappened_WhenTheDayRollsOverBeforeTheFlush()
+    {
+        var folder = NewFolder();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var now = new DateTime(2026, 5, 1, 23, 59, 30, DateTimeKind.Utc);
+            var log = new McpRequestTimingLog(folder, logger: null, utcNow: () => now);
+            for (var i = 0; i < 3; i++)
+            {
+                await RunAsync(log, body: null, StatusCodes.Status429TooManyRequests, passThroughPeek: false);
+            }
+
+            now = now.AddMinutes(2);
+            await log.DisposeAsync();
+
+            Assert.Equal(new[] { "# refused status=429 n=3" }, File.ReadAllLines(Path.Combine(folder, McpRequestTimingLog.FilePrefix + "20260501.log")));
+            Assert.False(File.Exists(Path.Combine(folder, McpRequestTimingLog.FilePrefix + "20260502.log")));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ABodylessResponseTheSdkNeverFlushes_ShowsItsFirstByteAtTheEnd()
+    {
+        var folder = NewFolder();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var timingLog = new McpRequestTimingLog(folder, logger: null);
+            var (server, app) = await BuildServerAsync(timingLog);
+            using (server)
+            {
+                Assert.Equal(202, await PostAsync(server, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
+            }
+
+            await app.StopAsync();
+            await timingLog.DisposeAsync();
+
+            var line = Assert.Single(LinesOf(folder));
+            Assert.Equal("202", Field(line, "status"));
+            Assert.Equal("notifications/initialized", Field(line, "method"));
+            Assert.Equal(Field(line, "end_ms"), Field(line, "first_byte_ms"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }

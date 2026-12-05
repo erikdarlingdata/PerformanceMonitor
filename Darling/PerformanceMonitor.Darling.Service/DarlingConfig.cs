@@ -1821,7 +1821,10 @@ public sealed class McpConfig
     /// milliseconds, the offset in milliseconds to the first response byte and to the end of the request, the HTTP status,
     /// the MCP method and tool name when the request names them, the endpoint path and the connection id (so a reconnect
     /// shows). It never holds an argument, a request body or a token. With it off, the pipeline has no timing step at all: no
-    /// file, no writer, no cost per request. A day's file is held to 8 MB and files are kept 7 days. File-only and
+    /// file, no writer, no cost per request. A response the pipeline had not started when the request ended goes out as the
+    /// pipeline returns, so its first-byte offset equals its end offset: a dash there means the client had gone. A request refused
+    /// before the MCP step (400, 401, 403, 415, 429) gets no line: a <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> line,
+    /// written at most once a minute, counts them. A day's file is held to 4 MB and files are kept 14 days. File-only and
     /// restart-only, like <see cref="AllowWrites"/>: darling.json is read when the service starts.
     /// </summary>
     [JsonPropertyName("requestTimingLog")]

@@ -22,9 +22,10 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// What the timing log notes about one MCP HTTP request (#10446): the instant the service first saw it, the instants its
-/// response started and ended (as offsets from that first sight), its status, and the MCP method and tool name when the request
-/// names them. Nothing from the arguments, the body or a header is held.
+/// What the timing log notes about one MCP HTTP request while it runs (#10446): the instant the service first saw it, the instant its
+/// response started, the MCP method and tool name when the request names them, and whether it reached the MCP step. The queued line is a
+/// <see cref="McpTimingLine"/> copied from this at the end of the request, so the writer never reads state a request thread still writes.
+/// Nothing from the arguments, the body or a header is held.
 /// </summary>
 internal sealed class McpRequestTiming
 {
@@ -47,13 +48,10 @@ internal sealed class McpRequestTiming
     /// <summary>The stopwatch instant the response started, or -1 while it has not. Set once, from the thread that starts the response.</summary>
     internal long FirstByteTimestamp = -1;
 
-    internal long EndTimestamp;
-
-    internal int Status;
-
-    internal bool Aborted;
-
     internal bool Failed;
+
+    /// <summary>True once the request got past every gate to the step just before the MCP endpoint. A request that did not is a refusal.</summary>
+    internal bool Reached;
 
     internal string? Method;
 
@@ -63,6 +61,20 @@ internal sealed class McpRequestTiming
     internal void MarkFirstByte() => Interlocked.CompareExchange(ref FirstByteTimestamp, Stopwatch.GetTimestamp(), -1);
 }
 
+/// <summary>One finished request, copied whole at the end of the request: every value the line needs, so formatting it later reads nothing that can change.
+/// <see cref="FirstByteTimestamp"/> is -1 and <see cref="Status"/> is null only for a request the client had abandoned before a response started.</summary>
+internal readonly record struct McpTimingLine(
+    DateTime ArrivedUtc,
+    long ArrivedTimestamp,
+    long FirstByteTimestamp,
+    long EndTimestamp,
+    int? Status,
+    bool Aborted,
+    string? Method,
+    string? Tool,
+    string Route,
+    string ConnectionId);
+
 /// <summary>
 /// The MCP request timing log (#10446): one line per MCP HTTP request in <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date) in the
 /// service's log folder, so that when a client sees a slow first byte an operator can tell whether the service saw the request
@@ -71,12 +83,19 @@ internal sealed class McpRequestTiming
 ///
 /// <para>A line is <c>arrived=&lt;UTC ms&gt; first_byte_ms=&lt;offset&gt; end_ms=&lt;offset&gt; status=&lt;code&gt; method=&lt;MCP method&gt;
 /// tool=&lt;tool name&gt; route=&lt;path&gt; conn=&lt;connection id&gt;</c>, with <c>aborted=1</c> appended when the client had gone by the end.
-/// Both offsets are milliseconds from the instant the first middleware saw the request. A field that was not seen is <c>-</c>:
-/// <c>first_byte_ms</c> when no response started, and <c>method</c> and <c>tool</c> for a request the pipeline refused before
+/// Both offsets are milliseconds from the instant the first middleware saw the request. A response the pipeline had not started when
+/// the request ended goes out as the pipeline returns (the SDK's 202 for a notification is one), so its <c>first_byte_ms</c> equals
+/// <c>end_ms</c>. A field that was not seen is <c>-</c>: <c>first_byte_ms</c> and <c>status</c> for a request the client abandoned
+/// before a response started, and <c>method</c> and <c>tool</c> for a request the pipeline refused before
 /// the body was read, for a body with no <c>Content-Length</c> or one over <see cref="MaxPeekBytes"/>, or for a body that is not a
 /// JSON-RPC message. The method and the tool name are the only two values taken from the body, cut to
 /// <see cref="MaxTextLength"/> characters with anything outside letters, digits and <c>_ - . / :</c> replaced by <c>?</c>, so a client
 /// cannot put a second line or an argument into the file.</para>
+///
+/// <para>A request that ended 400, 401, 403, 415 or 429 before it reached <see cref="PeekAsync"/> (a Host, address, token or media type
+/// refusal) gets no line: a scanner can send tens of thousands of them a day and fill the day's file, blinding the log to the requests
+/// that matter. It adds 1 to a counter for its status, and the writer appends <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> for each
+/// non-zero counter at most once a minute, on dispose, and before the UTC day rolls over so a count lands in the day it happened.</para>
 ///
 /// <para>Lines are written off the request thread: a request queues its line on a bounded channel and one writer task appends them
 /// in batches. A full queue drops the line and counts it (a <c>#</c> line says how many), never blocks the request. A day's file is held
@@ -100,11 +119,20 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
 
     internal const int MaxTextLength = 64;
 
+    /// <summary>How often the writer appends the refused-request counters.</summary>
+    internal static readonly TimeSpan SummaryInterval = TimeSpan.FromMinutes(1);
+
     private const string ItemKey = "darling.mcp.request-timing";
+
+    /// <summary>The statuses a request refused before the MCP step counts under instead of getting its own line (#10446).</summary>
+    private static readonly int[] s_refusedStatuses = [400, 401, 403, 415, 429];
 
     private static readonly UTF8Encoding s_utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
-    private readonly Channel<McpRequestTiming> _channel;
+    private readonly long[] _refused = new long[s_refusedStatuses.Length];
+    private string _summaryDay;
+    private DateTime _lastSummaryUtc;
+    private readonly Channel<McpTimingLine> _channel;
     private readonly string _directory;
     private readonly ILogger? _logger;
     private readonly Func<DateTime> _utcNow;
@@ -128,10 +156,12 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
         _logger = logger;
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
         _maxFileBytes = maxFileBytes;
+        _lastSummaryUtc = _utcNow();
+        _summaryDay = DayOf(_lastSummaryUtc);
 
         /* Wait, not DropWrite: with DropWrite TryWrite answers true for a line it threw away, so a drop could not be counted. TryWrite
            never waits, so a full queue returns false at once and the request goes on. */
-        _channel = Channel.CreateBounded<McpRequestTiming>(new BoundedChannelOptions(queueCapacity)
+        _channel = Channel.CreateBounded<McpTimingLine>(new BoundedChannelOptions(queueCapacity)
         {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
@@ -177,11 +207,43 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
         }
         finally
         {
-            timing.EndTimestamp = Stopwatch.GetTimestamp();
-            timing.Aborted = context.RequestAborted.IsCancellationRequested;
-            timing.Status = timing.Failed && timing.FirstByteTimestamp < 0 ? StatusCodes.Status500InternalServerError : context.Response.StatusCode;
-            Enqueue(timing);
+            /* #10446: everything the line needs is copied here, on the request's own thread, because the writer formats it later. Kestrel
+               fires OnStarting only after the outermost delegate returns, so a response nobody flushed (the SDK's 202 for a notification,
+               a session close, a refusal) has not started yet at this point: it goes out as the pipeline returns, which is the end instant.
+               A request the client abandoned first has no response to time, so it shows - for both the first byte and the status. */
+            var ended = Stopwatch.GetTimestamp();
+            var aborted = context.RequestAborted.IsCancellationRequested;
+            var started = context.Response.HasStarted;
+            var firstByte = Volatile.Read(ref timing.FirstByteTimestamp);
+            if (firstByte < 0 && !started && !aborted)
+            {
+                firstByte = ended;
+            }
+
+            int? status = aborted && !started
+                ? null
+                : timing.Failed && !started ? StatusCodes.Status500InternalServerError : context.Response.StatusCode;
+
+            if (timing.Reached || status is not { } refused || !CountRefused(refused))
+            {
+                Enqueue(new McpTimingLine(
+                    timing.ArrivedUtc, timing.ArrivedTimestamp, firstByte, ended, status, aborted,
+                    timing.Method, timing.Tool, timing.Route, timing.ConnectionId));
+            }
         }
+    }
+
+    /// <summary>Counts a refused request under its status and answers true, or answers false for a status that keeps its own line.</summary>
+    private bool CountRefused(int status)
+    {
+        var slot = Array.IndexOf(s_refusedStatuses, status);
+        if (slot < 0)
+        {
+            return false;
+        }
+
+        Interlocked.Increment(ref _refused[slot]);
+        return true;
     }
 
     /// <summary>
@@ -192,7 +254,14 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
     /// </summary>
     internal async Task PeekAsync(HttpContext context, RequestDelegate next)
     {
-        if (context.Items.TryGetValue(ItemKey, out var item) && item is McpRequestTiming timing
+        context.Items.TryGetValue(ItemKey, out var item);
+        var timing = item as McpRequestTiming;
+        if (timing is not null)
+        {
+            timing.Reached = true;
+        }
+
+        if (timing is not null
             && HttpMethods.IsPost(context.Request.Method)
             && context.Request.ContentLength is { } length and > 0 and <= MaxPeekBytes)
         {
@@ -288,9 +357,10 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
                 }
             }
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            /* Not a JSON-RPC message: the line shows no method. The endpoint refuses it as it always did. */
+            /* Not a JSON-RPC message, or a string that is not valid UTF-8 (GetString throws InvalidOperationException for it): the line
+               shows no method and the request goes on to the endpoint, which refuses it as it always did (#10446). */
             method = null;
             tool = null;
         }
@@ -317,7 +387,7 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
     }
 
     /// <summary>One line for <paramref name="timing"/>, with no line break.</summary>
-    internal static string Format(McpRequestTiming timing)
+    internal static string Format(McpTimingLine timing)
     {
         var inv = CultureInfo.InvariantCulture;
         var firstByte = timing.FirstByteTimestamp < 0
@@ -327,7 +397,7 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
             .Append("arrived=").Append(timing.ArrivedUtc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", inv))
             .Append(" first_byte_ms=").Append(firstByte)
             .Append(" end_ms=").Append(OffsetMs(timing.ArrivedTimestamp, timing.EndTimestamp).ToString("0.0", inv))
-            .Append(" status=").Append(timing.Status.ToString(inv))
+            .Append(" status=").Append(timing.Status?.ToString(inv) ?? "-")
             .Append(" method=").Append(timing.Method ?? "-")
             .Append(" tool=").Append(timing.Tool ?? "-")
             .Append(" route=").Append(timing.Route)
@@ -343,7 +413,7 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
     private static double OffsetMs(long fromTimestamp, long toTimestamp) =>
         Math.Round(Stopwatch.GetElapsedTime(fromTimestamp, toTimestamp).TotalMilliseconds, 1, MidpointRounding.AwayFromZero);
 
-    private void Enqueue(McpRequestTiming timing)
+    private void Enqueue(McpTimingLine timing)
     {
         if (!_channel.Writer.TryWrite(timing))
         {
@@ -370,8 +440,30 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
     {
         var reader = _channel.Reader;
         var text = new StringBuilder();
-        while (await reader.WaitToReadAsync())
+        while (true)
         {
+            /* The wait ends at the next summary or the next UTC midnight, whichever is first, so the counters are written on time even
+               while no line is queued, and a count lands in the day it happened. */
+            bool more;
+            using (var wake = new CancellationTokenSource(NextWake()))
+            {
+                try
+                {
+                    more = await reader.WaitToReadAsync(wake.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    WriteRefusedSummary(final: false);
+                    continue;
+                }
+            }
+
+            if (!more)
+            {
+                break;
+            }
+
+            WriteRefusedSummary(final: false);
             text.Clear();
             var lines = 0;
             while (reader.TryRead(out var timing))
@@ -388,16 +480,70 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
 
             if (lines > 0 || dropped > 0)
             {
-                Append(text.ToString(), lines);
+                Append(text.ToString(), lines, DayOf(_utcNow()));
             }
+        }
+
+        WriteRefusedSummary(final: true);
+    }
+
+    private static string DayOf(DateTime utc) => utc.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+
+    private TimeSpan NextWake()
+    {
+        var now = _utcNow();
+        var untilSummary = SummaryInterval - (now - _lastSummaryUtc);
+        var untilMidnight = now.Date.AddDays(1) - now;
+        var wait = untilSummary < untilMidnight ? untilSummary : untilMidnight;
+        return wait < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : wait;
+    }
+
+    /// <summary>
+    /// Appends the refused-request counters (#10446) and resets them. A counter taken after the UTC day changed went to the day before it,
+    /// so a day that has just ended is written first, into its own file. Otherwise they are written once <see cref="SummaryInterval"/> has
+    /// passed since the last write, or when <paramref name="final"/> says the writer is ending.
+    /// </summary>
+    private void WriteRefusedSummary(bool final)
+    {
+        var now = _utcNow();
+        var day = DayOf(now);
+        if (!string.Equals(day, _summaryDay, StringComparison.Ordinal))
+        {
+            AppendRefused(_summaryDay);
+            _summaryDay = day;
+            _lastSummaryUtc = now;
+        }
+
+        if (final || now - _lastSummaryUtc >= SummaryInterval)
+        {
+            AppendRefused(day);
+            _lastSummaryUtc = now;
         }
     }
 
-    private void Append(string text, int lines)
+    private void AppendRefused(string day)
+    {
+        StringBuilder? text = null;
+        for (var i = 0; i < _refused.Length; i++)
+        {
+            var count = Interlocked.Exchange(ref _refused[i], 0);
+            if (count > 0)
+            {
+                (text ??= new StringBuilder()).Append("# refused status=").Append(s_refusedStatuses[i].ToString(CultureInfo.InvariantCulture))
+                    .Append(" n=").Append(count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            }
+        }
+
+        if (text is not null)
+        {
+            Append(text.ToString(), 0, day);
+        }
+    }
+
+    private void Append(string text, int lines, string day)
     {
         try
         {
-            var day = _utcNow().ToString("yyyyMMdd", CultureInfo.InvariantCulture);
             if (!string.Equals(day, _fileDay, StringComparison.Ordinal))
             {
                 _fileDay = day;

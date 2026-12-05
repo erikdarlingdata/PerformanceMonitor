@@ -379,7 +379,7 @@ internal sealed class ReadScope
 
         /* #10446: a clock step between the scope's start and the statement's can make the difference negative; an offset is never before the scope. */
         var startMs = Math.Max(0, ((startedUtc ?? DateTime.UtcNow.AddMilliseconds(-durationMs)) - StartedUtc).TotalMilliseconds);
-        var timing = new StatementTiming(ordinal,StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows, startMs);
+        var timing = new StatementTiming(ordinal, StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows, startMs);
         lock (_statementGate)
         {
             _statements.Enqueue(timing, (durationMs, -ordinal));

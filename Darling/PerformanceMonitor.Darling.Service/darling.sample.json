@@ -464,7 +464,8 @@
 
     // Default off. A diagnostic for a slow first byte (#10446): each MCP HTTP request adds one line to darling-mcp-timing_yyyyMMdd.log (UTC date)
     // in the service log folder: arrival time, the offsets in milliseconds to the first response byte and to the end, the HTTP status, the MCP
-    // method and tool name, the endpoint and the connection id. It never holds arguments, a body or a token. A day's file is held to 4 MB and
+    // method and tool name, the endpoint and the connection id. It never holds arguments, a body or a token. A request refused before the MCP step
+    // (400, 401, 403, 415, 429) gets no line: a "# refused status=<code> n=<count>" line, written at most once a minute, counts them. A day's file is held to 4 MB and
     // files go with the service log's 14-day sweep. Read when the service starts: a change needs a restart.
     // "requestTimingLog": true,
 
