@@ -4220,6 +4220,11 @@ END $$;";
         /* V336 (#10154): config.identity_capacity_exclusions, the identity columns an operator excludes from Identity Capacity (one server or every
            server, the database by LIKE). A new empty table, so no row moves. An older build never reads it: see the rollback list. */
         new Migration(IdentityCapacityExclusionStore.Version, "identity-capacity-exclusions", IdentityCapacityExclusionStore.MigrationSql),
+        /* V337 (#10415): the query io hourly's compression order becomes query_hash then bucket, as V324 did for the plan cache dailies, so one query's hours sit
+           together in a compressed batch and the fleet summary's plan cache statement skips the batches of other hashes. A catalog-only ALTER: compressed chunks
+           keep their order until the recompress drain rewrites them, new ones take the new one. An older build ignores the order and the sentinel index, and its
+           ensure enables compression only on an aggregate that has none, so it never changes this order back. */
+        new Migration(IoHourlyCompressionOrder.Version, "io-hourly-compress-orderby", IoHourlyCompressionOrder.MigrationSql(MigrationCommandTimeoutSeconds - 20)),
     };
 
     /// <summary>

@@ -588,6 +588,13 @@ public sealed class MigrationDataMovingRungCensusPins
             + "cache daily rollups' compression settings (no chunk is rewritten) and an INSERT of one history row each. Far inside one command timeout, "
             + "so it does not move the MigrationLockWaitTimeoutSeconds multiple."),
         new(
+            337,
+            SetsTheFloor: false,
+            "#10415: CREATE INDEX on collect.aggregate_compression_order_history (created V279), the rung's sentinel. V324's case on the same table, "
+            + "which holds a handful of rows on any store, so the build is instant. The rung's other statements are a catalog-only ALTER of the query io "
+            + "hourly's compression settings (no chunk is rewritten) and an INSERT of one history row. Far inside one command timeout, "
+            + "so it does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
             330,
             SetsTheFloor: false,
             "#10262: an UPDATE of rehash_due on collect.plan_regression_daily_built (created V168), V175's shape on the same table, in the same "

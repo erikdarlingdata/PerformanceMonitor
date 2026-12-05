@@ -1099,6 +1099,9 @@ END $$;"),
         new(335, "hasProcedurePlanLocator", "DROP TABLE IF EXISTS collect.procedure_plan_locator_state; DROP TABLE IF EXISTS collect.procedure_plan_locator;"),
         // V336 (#10154): the Identity Capacity exclusions table, the probe's newest sentinel. The rewind drops it, so a re-run of V336 creates it again, empty.
         new(336, "hasIdentityCapacityExclusions", "DROP TABLE IF EXISTS config.identity_capacity_exclusions;"),
+        // V337 (#10415): the orderby index on the compression order history, the probe's newest sentinel. The rewind drops it, so a re-run of V337 makes it again and
+        // re-applies the io hourly order, which is idempotent. Safe on a store that never had it.
+        new(337, "hasIoHourlyCompressionOrder", "DROP INDEX IF EXISTS collect.ix_aggregate_compression_order_history_orderby;"),
     ];
 
     /// <summary>

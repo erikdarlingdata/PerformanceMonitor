@@ -3312,7 +3312,7 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     /// <summary>The per-query hourly rollup that CARRIES LOGICAL READS (#5329): <see cref="QueryStatsIntervalHourlyView"/>'s
     /// text, every column, plus the three I/O sums the database-grain rollup carries. Named "io" for them. Its daily is
     /// <see cref="QueryStatsIoDailyView"/>, which holds the frozen interval daily's band hour (#10226); see
-    /// <see cref="CreateQueryStatsIoHourlySql"/>.</summary>
+    /// <see cref="CreateQueryStatsIoHourlySql"/>. It compresses ordered by <c>query_hash, bucket DESC</c> (#10415, <see cref="AggregateCompressionOrderByFor"/>).</summary>
     public const string QueryStatsIoHourlyView = "query_stats_io_hourly";
 
     /// <summary><see cref="QueryStatsIoHourlyView"/>'s procedure_stats sibling (#5329).</summary>
@@ -11161,6 +11161,9 @@ AND   j.hypertable_name = '{relation}'";
     /// day, each decompressing a batch of other hashes to keep one row. A store compressed before this order existed is moved to it by
     /// <see cref="PlanCacheDailyCompressionOrder"/>. <see cref="QueryStatsIoDailyView"/> takes it as well (#10226): it is the plan cache daily the
     /// fleet summary's <c>mid</c> arm names once it reaches back as far as the frozen interval daily, and it is created with this order, so no rung moves it.
+    /// <see cref="QueryStatsIoHourlyView"/> takes it too (#10415): the same statement's <c>mid</c> arm reads one hash over the io hourly's compressed chunks, and in
+    /// the bucket order the <c>query_hash</c> bloom filter passes most batches. A store compressed before this order existed is moved to it by
+    /// <see cref="IoHourlyCompressionOrder"/>.
     /// </summary>
     public static string AggregateCompressionOrderByFor(string view)
     {
@@ -11170,6 +11173,7 @@ AND   j.hypertable_name = '{relation}'";
             || string.Equals(view, QueryStatsIntervalDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStatsDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStatsIoDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
             ? $"query_hash, {bucket} DESC"
             : $"{bucket} DESC";
     }
@@ -16709,7 +16713,7 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
 
     /// <summary>
     /// The compressed chunks of the aggregates whose compression order was changed (an <c>applied</c> row in
-    /// <c>collect.aggregate_compression_order_history</c>, written by V279, V294 and V324) that were compressed with other settings than
+    /// <c>collect.aggregate_compression_order_history</c>, written by V279, V294, V324 and V337) that were compressed with other settings than
     /// the aggregate's materialization hypertable has now, newest first: $1 the reach in days, $2 the clock (a <c>timestamptz</c> bind), $3 the
     /// retention margin in days (<see cref="AggregateRecompressRetentionMarginDays"/>). Each chunk's OWN settings are read, as
     /// <see cref="PerfmonRegroupCandidatesSql"/> does, because a catalog-only settings change never touches a chunk compressed before
