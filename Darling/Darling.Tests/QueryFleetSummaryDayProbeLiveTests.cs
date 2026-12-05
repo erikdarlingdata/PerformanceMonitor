@@ -319,7 +319,7 @@ public sealed class QueryFleetSummaryDayProbeLiveTests
             var ceiling = coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, t.Start);
             Assert.NotNull(ceiling);
             var rawFrom = ceiling!.Value > t.Start ? ceiling.Value : t.Start;
-            var plan = DarlingMcpQueryFleetSummaryTools.PlanDailyMid(coverage, hourlyRelation, t.Start, t.End, ceiling, LiveClock.Now());
+            var plan = DarlingMcpQueryFleetSummaryTools.PlanDailyMid(coverage, hourlyRelation, t.Start, t.End, ceiling, t.Now);
             Assert.NotNull(plan);
             Assert.True(await DarlingMcpQueryFleetSummaryTools.DailyHasNoHoleAsync(pg, plan!, ct));
             Assert.Equal(t.DStart, plan!.DStart);
