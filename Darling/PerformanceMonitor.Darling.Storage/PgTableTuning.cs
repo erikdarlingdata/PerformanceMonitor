@@ -338,6 +338,8 @@ public static class PgTableTuning
         QueryStoreServerHashIndexName,
         CollectionLogHourlyCoverIndexName,
         QueryStoreTopDailyServerDayIndexName,
+        QueryStoreTextLookupIndexName,
+        QueryStoreFailingRowIndexName,
     };
 
     /// <summary>True for an index whose build shares the start's build time budget.</summary>
@@ -518,6 +520,21 @@ public static class PgTableTuning
     /// is wide (nine columns), so a bitmap index scan over it reads many more index pages for the same rows.
     /// </summary>
     public const string QueryStoreTopDailyServerDayIndexName = "idx_query_store_top_daily_server_day";
+
+    /// <summary>
+    /// #10417: <c>(server_id, database_name, query_id, collection_time DESC, collection_id DESC) WHERE query_text IS NOT NULL</c> on
+    /// <c>collect.query_store_stats</c>. The Query Store top read's inline text fallback (<c>fb</c> in <c>DarlingDataReader</c>'s tail,
+    /// and the Viewer's twin) takes the newest inline text of each key without text in <c>query_store_text</c> in the window, and this
+    /// index gives it the key and the order. The statement carries the whole account.
+    /// </summary>
+    public const string QueryStoreTextLookupIndexName = "idx_query_store_stats_server_db_query_text_time";
+
+    /// <summary>
+    /// #10417: <c>(server_id, collection_time) WHERE execution_type_desc IN ('Aborted', 'Exception')</c> on <c>collect.query_store_stats</c>.
+    /// <c>get_query_store_aborts</c> finds the keys with a failed run in the window (<c>failing</c> in <c>DarlingQueryStoreAbortsReader</c>)
+    /// through it. The statement carries the whole account.
+    /// </summary>
+    public const string QueryStoreFailingRowIndexName = "idx_query_store_stats_server_time_failing";
 
     /// <summary>#9171: the narrow <c>database_states</c> index the cover replaces. It was created by migration rung 49.</summary>
     public const string DatabaseStatesNarrowIndexName = "idx_database_states_time";
@@ -1090,6 +1107,26 @@ public static class PgTableTuning
            start's build time budget (s_startBuildBudget), and it is last in the list so the other builds go first. The read does not
            wait for the index: the per-day ranges run on the unique key until it exists. */
         "CREATE INDEX IF NOT EXISTS " + QueryStoreTopDailyServerDayIndexName + " ON collect.query_store_top_daily (server_id, day)",
+        /* #10417: the top read's inline text fallback (fb in DarlingDataReader's tail, the Viewer's twin) is one DISTINCT ON over the
+           window's rows of the keys that have no text in query_store_text, newest first by collection_time then collection_id. The key
+           leads and the order follows it, so each key is a short descent that stops at its newest row. Partial on query_text IS NOT NULL,
+           which the read states in the same words: a Query Store with the separate text fetch on stores no inline text, so the index holds
+           only the rows of stores that predate it and stays small. Without the index the same statement runs as a scan of the window.
+
+           WHY THE START PATH: the plain CREATE INDEX takes a ShareLock on the hypertable root for the whole build: reads proceed, every
+           INSERT queues. That is safe before collectors start and not while they write, and CONCURRENTLY is refused on a hypertable
+           (see QueryStoreServerHashIndexName). The hourly pass never builds it: it warns once that the next start does (as for
+           LegacyRowIndexName). It shares the start's build time budget (s_startBuildBudget, #9795). Compressed chunks get an empty
+           8 KB index and are read through the columnar scan as before. */
+        "CREATE INDEX IF NOT EXISTS " + QueryStoreTextLookupIndexName + " ON collect.query_store_stats (server_id, database_name, query_id, collection_time DESC, collection_id DESC) WHERE query_text IS NOT NULL",
+        /* #10417: get_query_store_aborts (DarlingQueryStoreAbortsReader) first finds the keys with an Aborted or Exception run in the
+           window, then reads the rows of those keys only. The keys come from this index: the time range of one server, over only the
+           rows of those two outcomes, which are a small share of a store. Partial on the read's own IN list, written as the read writes
+           it, so the planner can prove the index applies. Without it the same statement reads the window's rows to find them.
+
+           WHY THE START PATH: as for QueryStoreTextLookupIndexName. The hourly pass never builds it, and it shares the start's build
+           time budget (s_startBuildBudget, #9795). */
+        "CREATE INDEX IF NOT EXISTS " + QueryStoreFailingRowIndexName + " ON collect.query_store_stats (server_id, collection_time) WHERE execution_type_desc IN ('Aborted', 'Exception')",
     };
 
     /// <summary>

@@ -39,17 +39,9 @@ internal static class DarlingQueryStoreAbortsReader
     /// <summary>The rows, the interval-table plan when that table served them (null when the raw tier did).</summary>
     internal readonly record struct AbortsRead(List<AbortRow> Rows, QueryStoreIntervalWide.WideReadPlan? Table);
 
-    /// <summary>The raw dedupe: <c>DarlingDataReader.QueryStoreTopSql</c>'s own, with no outcome filter (the denominator needs the Regular rows).</summary>
-    private const string RawPrefix = $$"""
-        WITH deduped AS (
-            SELECT
-                database_name, query_id, query_hash, execution_type_desc, execution_count, avg_duration_us, last_execution_time,
-                ROW_NUMBER() OVER
-                (
-                    PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-                    ORDER BY collection_time DESC, execution_count DESC
-                ) AS rn
-            FROM query_store_stats
+    /// <summary>The raw window both steps of <see cref="RawPrefix"/> read: the server, the interval's start placed in the window, the
+    /// collection_time slack and ceiling, and the database list. Columns are unqualified, so the join's own columns carry other names.</summary>
+    private const string RawWindowWhere = $$"""
             WHERE server_id = $1
             /* #7814: placed by the interval's start and bounded by collection_time for chunk exclusion only, as the top read's raw dedupe is
                (DarlingDataReader.QueryStoreTopSql), so this read and get_query_store_top list the same intervals for one window. */
@@ -58,6 +50,34 @@ internal static class DarlingQueryStoreAbortsReader
             AND   collection_time >= $2 - {{QueryStoreIntervalWide.CollectionFloorSlackSql}}
             AND   collection_time <= $3 + {{QueryStoreIntervalWide.CollectionCeilingSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
+        """;
+
+    /// <summary>The raw dedupe: <c>DarlingDataReader.QueryStoreTopSql</c>'s own, with no outcome filter (the denominator needs the Regular rows).
+    /// <para>#10417: <c>failing</c> first finds the (database, query id) pairs with an Aborted or Exception row in the window, and the dedupe
+    /// numbers the rows of those pairs only, in place of every row of the server in the window. The tail keeps a pair only when its deduped rows
+    /// hold a failed run, so the rows it reads are the same: a pair with no failed row never passed it. Each pair keeps all its rows, the Regular
+    /// ones too, because they are the denominator. The join is NULL-safe (a NULL database or query id joins its own kind), as the tail's GROUP BY
+    /// treats NULL keys as one group.</para></summary>
+    private const string RawPrefix = $$"""
+        WITH failing AS MATERIALIZED (
+            SELECT DISTINCT database_name AS failing_database_name, query_id AS failing_query_id
+            FROM query_store_stats
+        {{RawWindowWhere}}
+            AND   execution_type_desc IN ('Aborted', 'Exception')
+        ),
+        deduped AS (
+            SELECT
+                database_name, query_id, query_hash, execution_type_desc, execution_count, avg_duration_us, last_execution_time,
+                ROW_NUMBER() OVER
+                (
+                    PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+                    ORDER BY collection_time DESC, execution_count DESC
+                ) AS rn
+            FROM query_store_stats
+            JOIN failing
+              ON COALESCE(failing_database_name, '') = COALESCE(database_name, '')
+             AND COALESCE(failing_query_id, -1) = COALESCE(query_id, -1)
+        {{RawWindowWhere}}
         ),
         """;
 
