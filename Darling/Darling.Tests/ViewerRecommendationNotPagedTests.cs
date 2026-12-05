@@ -56,10 +56,11 @@ public sealed class ViewerRecommendationNotPagedTests
             new[] { row }, "SQL2022", routingLens: RecommendationsViewModel.RoutingLensFor(settings)));
 
     [Fact]
-    public void AHeldLoneFact_ShowsNotPagedWithTheGatesReason()
+    public void AHeldLoneFact_UnderANullRouteColumn_SaysItAssumedTheDigestRoute()
     {
-        /* A notify-worthy lone fact at the confidence floor, under the store's default knobs (floor 1.5, the route column NULL so the
-           shipped digest default governs): the gate held it, so the card says so with the gate's own sentence. */
+        /* A notify-worthy lone fact at the confidence floor, under the store's default knobs (floor 1.5, the route column NULL). NULL
+           means darling.json's knob governs, which the Viewer cannot read: it judges by the shipped digest default, and the line says
+           that, since a deployment that sets "page" there paged this finding. */
         var row = Row(severity: 1.8, factCount: 1, confidence: StoryConfidence.Floor);
         var settings = new AlertSettingsRow { AnalysisNotifySeverity = 1.5, AnalysisUncorroboratedRoute = null };
         var expected = new FindingRoutingLens(1.5, FindingRoute.Digest).NotPagedReason(row.Finding);
@@ -68,8 +69,43 @@ public sealed class ViewerRecommendationNotPagedTests
         var card = CardFor(row, settings);
 
         Assert.True(card.ShowNotPaged);
-        Assert.Equal("Not paged: " + expected, card.NotPagedText);
+        Assert.Equal("Not paged (assuming the default digest route): " + expected, card.NotPagedText);
         Assert.Equal(expected, card.Item.NotPagedReason);
+    }
+
+    [Fact]
+    public void AHeldLoneFact_UnderASetDigestRoute_KeepsThePlainWording()
+    {
+        /* The store column holds the route, so the Viewer read the knob the gate applied and the line states the hold plainly. */
+        var row = Row(severity: 1.8, factCount: 1, confidence: StoryConfidence.Floor);
+        var settings = new AlertSettingsRow { AnalysisNotifySeverity = 1.5, AnalysisUncorroboratedRoute = "digest" };
+        var expected = new FindingRoutingLens(1.5, FindingRoute.Digest).NotPagedReason(row.Finding);
+        Assert.False(string.IsNullOrEmpty(expected));
+
+        var card = CardFor(row, settings);
+
+        Assert.True(card.ShowNotPaged);
+        Assert.Equal("Not paged: " + expected, card.NotPagedText);
+    }
+
+    [Fact]
+    public void AnOutOfRangeStoredFloor_IsClampedAsTheServiceClampsIt()
+    {
+        /* A stored floor of 5 reads as 2.0: a 2.0 lone fact at the confidence floor is a paging candidate the gate held. Unclamped,
+           2.0 is under 5 and the line would vanish. */
+        var high = Row(severity: 2.0, factCount: 1, confidence: StoryConfidence.Floor);
+        var highCard = CardFor(high, new AlertSettingsRow { AnalysisNotifySeverity = 5.0, AnalysisUncorroboratedRoute = "digest" });
+        var highExpected = new FindingRoutingLens(2.0, FindingRoute.Digest).NotPagedReason(high.Finding);
+        Assert.False(string.IsNullOrEmpty(highExpected));
+        Assert.Equal("Not paged: " + highExpected, highCard.NotPagedText);
+
+        /* A stored floor of -1 reads as 0.0: a 0.1 lone fact with a matched co-fire check is one fact at the bar (under 0.0 + 0.25),
+           held, and the reason names the 0.00 bar. Unclamped, 0.1 clears -1 + 0.25, the finding pages and the line would vanish. */
+        var low = Row(severity: 0.1, factCount: 1, confidence: 0.5);
+        var lowCard = CardFor(low, new AlertSettingsRow { AnalysisNotifySeverity = -1.0, AnalysisUncorroboratedRoute = "digest" });
+        var lowExpected = new FindingRoutingLens(0.0, FindingRoute.Digest).NotPagedReason(low.Finding);
+        Assert.False(string.IsNullOrEmpty(lowExpected));
+        Assert.Equal("Not paged: " + lowExpected, lowCard.NotPagedText);
     }
 
     [Fact]

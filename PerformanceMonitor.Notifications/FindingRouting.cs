@@ -57,6 +57,13 @@ public sealed record FindingRouteDecision(FindingRoute Route, string Reason)
 public sealed record FindingRoutingLens(double NotifySeverity, FindingRoute UncorroboratedRoute)
 {
     /// <summary>
+    /// #10486: true when <see cref="UncorroboratedRoute"/> is not a value the reader read but the shipped default it took: the Darling
+    /// Viewer cannot read darling.json's knob, which governs when the store column is NULL. Every hold this lens reports depends on
+    /// that route, so a reader that shows the reason says the route was assumed. Lite reads its own setting and never sets it.
+    /// </summary>
+    public bool RouteAssumed { get; init; }
+
+    /// <summary>
     /// The reason a persisted finding did NOT page, or null when it paged or was never a paging candidate
     /// (below the notify floor). Built from the persisted fields only — the root key, the confidence and the
     /// chain length — through <see cref="FindingRouting.ClassifyPersisted"/>, whose reason says when the

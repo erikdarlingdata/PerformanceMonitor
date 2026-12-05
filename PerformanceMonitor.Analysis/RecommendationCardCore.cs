@@ -37,6 +37,12 @@ public sealed class RecommendationCardCore
     /// <summary>The prefix of the not-paged line, so the line reads as a delivery status rather than as more advice.</summary>
     public const string NotPagedPrefix = "Not paged: ";
 
+    /// <summary>
+    /// #10486: the prefix when the reader did not know the uncorroborated route and took the shipped default, so the line says the
+    /// hold it reports rests on that assumption (a route set only in darling.json may have paged the finding).
+    /// </summary>
+    public const string NotPagedAssumedRoutePrefix = "Not paged (assuming the default digest route): ";
+
     /// <summary>The text shown when the engine has not yet collected its minimum history and supplied no message of its own.</summary>
     public const string DefaultInsufficientDataMessage =
         "Still collecting: recommendations appear once the engine has at least 24 hours of history. " +
@@ -71,10 +77,16 @@ public sealed class RecommendationCardCore
     /// <param name="windowStartUtc">UTC start of the finding's window, or null.</param>
     /// <param name="windowEndUtc">UTC end of the finding's window, or null.</param>
     /// <param name="serverClock">The monitored server's clock (#4766), for the Ask-AI window. Null reads the window in UTC.</param>
+    /// <param name="notPagedRouteAssumed">
+    /// #10486: true when the uncorroborated route behind <paramref name="notPagedReason"/> was the shipped default the reader took,
+    /// not a value it read. The line then says so.
+    /// </param>
     public RecommendationCardCore(
         RecommendationSeverityBand severity, string title, string? database, string? adviceText, string? copyPasteSql,
-        string? notPagedReason, string serverName, DateTime? windowStartUtc, DateTime? windowEndUtc, ServerClock? serverClock = null)
+        string? notPagedReason, string serverName, DateTime? windowStartUtc, DateTime? windowEndUtc, ServerClock? serverClock = null,
+        bool notPagedRouteAssumed = false)
     {
+        NotPagedRouteAssumed = notPagedRouteAssumed;
         Severity = severity;
         Title = title ?? string.Empty;
         Database = string.IsNullOrEmpty(database) ? null : database;
@@ -104,6 +116,9 @@ public sealed class RecommendationCardCore
 
     /// <summary>Why the finding did not page, or null.</summary>
     public string? NotPagedReason { get; }
+
+    /// <summary>Whether the route behind <see cref="NotPagedReason"/> was assumed rather than read (#10486).</summary>
+    public bool NotPagedRouteAssumed { get; }
 
     /// <summary>The monitored server's name.</summary>
     public string ServerName { get; }
@@ -138,7 +153,9 @@ public sealed class RecommendationCardCore
     public bool ShowCopyFix => !string.IsNullOrEmpty(CopyPasteSql);
 
     /// <summary>#3712: the "Not paged" line, the gate's reason with its prefix, or empty when there is none.</summary>
-    public string NotPagedText => NotPagedReason is null ? string.Empty : NotPagedPrefix + NotPagedReason;
+    public string NotPagedText => NotPagedReason is null
+        ? string.Empty
+        : (NotPagedRouteAssumed ? NotPagedAssumedRoutePrefix : NotPagedPrefix) + NotPagedReason;
 
     /// <summary>Whether the not-paged line is shown (a delivered finding, or one below the notify floor, has nothing to say here).</summary>
     public bool ShowNotPaged => NotPagedReason is not null;

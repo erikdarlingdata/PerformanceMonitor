@@ -159,6 +159,12 @@ public sealed class RecommendationItem
     /// Null when it paged, was below the notify floor, or no lens was supplied. The card shows it as the muted "Not paged" line.
     /// </summary>
     public string? NotPagedReason { get; init; }
+
+    /// <summary>
+    /// #10486: true when <see cref="NotPagedReason"/> rests on the shipped default route because the store's route column is NULL
+    /// (darling.json's knob governs and the Viewer cannot read it). The card's line then says the route was assumed.
+    /// </summary>
+    public bool NotPagedRouteAssumed { get; init; }
 }
 
 /// <summary>
@@ -181,7 +187,7 @@ public sealed class RecommendationCardViewModel
         Core = new RecommendationCardCore(
             (RecommendationSeverityBand)item.Severity, RecommendationTitleText.Readable(item.Title), item.Database,
             item.AdviceText, item.CopyPasteSql, item.NotPagedReason, item.ServerName, item.WindowStartUtc, item.WindowEndUtc,
-            serverClock);
+            serverClock, item.NotPagedRouteAssumed);
     }
 
     /// <summary>The underlying advise-only recommendation row.</summary>
@@ -221,7 +227,8 @@ public sealed class RecommendationCardViewModel
     public bool HasAdvice => Core.HasAdvice;
 
     /// <summary>#10486: the "Not paged" line, the routing gate's reason this finding was kept off email and the webhooks,
-    /// prefixed so the line reads as a status rather than as more advice. Empty when there is none.</summary>
+    /// prefixed so the line reads as a status rather than as more advice. The prefix says the digest route was assumed when the
+    /// store's route column is NULL. Empty when there is none.</summary>
     public string NotPagedText => Core.NotPagedText;
 
     /// <summary>Whether the not-paged line is shown (a delivered finding, or one below the notify floor, has nothing to say here).</summary>
@@ -587,22 +594,32 @@ public sealed class RecommendationsViewModel
             IsPostgres = isPostgres,
             /* #10486: read off the persisted fields (root key, confidence, chain length) through the shared lens, as Lite's
                card is; null when the finding paged, was below the floor, or no lens was supplied. */
-            NotPagedReason = routingLens?.NotPagedReason(finding)
+            NotPagedReason = routingLens?.NotPagedReason(finding),
+            NotPagedRouteAssumed = routingLens?.RouteAssumed == true
         };
     }
 
     /// <summary>
     /// #10486: the lens the cards' "Not paged" line is judged by, from the store's alert settings row: its notify floor (clamped as
     /// the service clamps it) and its uncorroborated-finding route. A NULL route column means darling.json's knob governs, which the
-    /// Viewer cannot read, so it takes that knob's shipped default, the digest. Null for no row, so no card shows the line.
+    /// Viewer cannot read, so it takes that knob's shipped default, the digest, and marks the lens so the line says it assumed the
+    /// route. Null for no row, so no card shows the line.
     /// </summary>
-    internal static PerformanceMonitor.Notifications.FindingRoutingLens? RoutingLensFor(AlertSettingsRow? row) =>
-        row is null
-            ? null
-            : new PerformanceMonitor.Notifications.FindingRoutingLens(
-                Math.Clamp(row.AnalysisNotifySeverity, 0.0, 2.0),
-                PerformanceMonitor.Notifications.FindingRouting.TryParseRoute(row.AnalysisUncorroboratedRoute)
-                    ?? PerformanceMonitor.Notifications.FindingRoute.Digest);
+    internal static PerformanceMonitor.Notifications.FindingRoutingLens? RoutingLensFor(AlertSettingsRow? row)
+    {
+        if (row is null)
+        {
+            return null;
+        }
+
+        var route = PerformanceMonitor.Notifications.FindingRouting.TryParseRoute(row.AnalysisUncorroboratedRoute);
+        return new PerformanceMonitor.Notifications.FindingRoutingLens(
+            Math.Clamp(row.AnalysisNotifySeverity, 0.0, 2.0),
+            route ?? PerformanceMonitor.Notifications.FindingRoute.Digest)
+        {
+            RouteAssumed = route is null
+        };
+    }
 
     /// <summary>
     /// Maps an engine finding's <c>double</c> severity onto the canonical band with the SAME cutoffs
