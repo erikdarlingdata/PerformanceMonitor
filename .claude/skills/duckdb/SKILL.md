@@ -45,35 +45,3 @@ con.close()
 2. **Use forward slashes** in the path (Python on Windows handles this fine)
 3. **Close the connection** when done, so no read lock is left dangling
 4. **Use Python** with its `duckdb` module
-
-## Common Queries
-
-List all tables:
-```sql
-SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' ORDER BY table_name;
-```
-
-List columns for a table:
-```sql
-SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'TABLE_NAME' ORDER BY ordinal_position;
-```
-
-List all views:
-```sql
-SELECT table_name FROM information_schema.tables WHERE table_type = 'VIEW' ORDER BY table_name;
-```
-
-Row counts:
-```sql
-SELECT table_name, estimated_size FROM duckdb_tables() ORDER BY estimated_size DESC;
-```
-
-## DuckDB vs SQL Server Syntax Notes
-
-- String concatenation: `||` (not `+`)
-- ILIKE for case-insensitive LIKE
-- `EPOCH_MS(timestamp_col)` to convert to epoch
-- `strftime('%Y-%m-%d %H:%M:%S', ts)` for formatting
-- No `TOP N` -- use `LIMIT N` instead
-- `EXCLUDE` clause: `SELECT * EXCLUDE (col1, col2) FROM table`
-

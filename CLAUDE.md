@@ -9,8 +9,6 @@
 - `Lite/`: the desktop app with its own DuckDB store. See `Lite/CLAUDE.md`.
 - `Darling/`: the collector service, the viewer and their PostgreSQL store. See `Darling/CLAUDE.md`.
 - `install/`, `upgrades/`: the T-SQL the frozen installer deploys. It must stay idempotent.
-- `deprecated/`: the Full Dashboard and CLI Installer, frozen in `deprecated/dashboard-installer-source.zip` (#6973). CI builds none of them, and nothing there is edited. `deprecated/README.md` says how to build them.
-- `.claude/skills/`: `lane-orders`, `release-checklist`, `build`, `duckdb`, `maintenance`.
 
 ## Build and test
 - Lite: `dotnet build Lite/PerformanceMonitorLite.csproj -c Debug`
