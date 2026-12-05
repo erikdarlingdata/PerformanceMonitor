@@ -11173,6 +11173,7 @@ AND   j.hypertable_name = '{relation}'";
             || string.Equals(view, QueryStatsIntervalDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStatsDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStatsIoDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
             ? $"query_hash, {bucket} DESC"
             : $"{bucket} DESC";
     }
