@@ -326,10 +326,10 @@ internal sealed class Walker : IDisposable
     /// <summary>Lite opens a server asynchronously: it checks the connection, builds the server's tab and adds it to the top strip some
     /// time after Enter. Walking the strip before that leaves the server's own tab (Blocking, CPU, Queries and the rest) out, which
     /// the first pass of the run that found this did (#10490). So the walk waits for the tab, up to a minute, and the report names
-    /// the pair when it never appears. The viewer shows the selected server in its main tabs and has no tab to wait for.</summary>
+    /// the pair when it never appears. The viewer also adds a tab for the server to its top strip when the server opens, headed with the
+    /// server's display name, so it gets the same wait. Without it ui-sql at the maximized size walked only the main window's tabs.</summary>
     private string WaitForServerTab()
     {
-        if (_o.App != "lite") return "not applicable";
         var sw = Stopwatch.StartNew();
         do
         {
@@ -357,7 +357,8 @@ internal sealed class Walker : IDisposable
         return "never opened";
     }
 
-    /// <summary>Lite's tab header is the server's display name, with " (RO)" after it for a read-only server.</summary>
+    /// <summary>The server tab's header is the server's display name in both apps. Lite adds " (RO)" after it for a read-only server,
+    /// and the viewer adds nothing.</summary>
     private bool IsOwnTab(string tabName) => tabName == _server || tabName == _server + " (RO)";
 
     /// <summary>Another server's tab in Lite's top strip belongs to that server's own pass.</summary>
@@ -523,10 +524,12 @@ internal sealed class Walker : IDisposable
         var clip = Rectangle.Intersect(rect, Native.VirtualScreen());
         var png = Path.Combine(dir, stem + ".png");
         var shot = "ok";
+        FlaUI.Core.Capturing.CaptureImage? picture = null;
         try
         {
             if (clip.Width <= 0 || clip.Height <= 0) throw new InvalidOperationException("the window has no area on the screen (minimized, or the session is not rendering)");
-            FlaUI.Core.Capturing.Capture.Rectangle(clip).ToFile(png);
+            picture = FlaUI.Core.Capturing.Capture.Rectangle(clip);
+            picture.ToFile(png);
         }
         catch (Exception ex)
         {
@@ -534,7 +537,11 @@ internal sealed class Walker : IDisposable
             _log.Notes.Add(Where() + " / " + tabPath + ": " + shot);
         }
 
-        var (findings, band) = Analysis.Analyze(nodes);
+        // The picture lets the dead-space check tell an empty band from a chart that UI Automation shows no elements for (#10490).
+        (List<string> Findings, int Band) analysed;
+        try { analysed = Analysis.Analyze(nodes, picture?.Bitmap, clip.Location); }
+        finally { picture?.Dispose(); }
+        var (findings, band) = analysed;
         // A finding the tab's earlier frames already carry is not repeated: a scrolled frame lists only what is new in it.
         findings = findings.Where(f => _tabFindings.Add(f)).ToList();
         var frame = new FrameRecord

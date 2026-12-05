@@ -92,7 +92,7 @@ The checks are plain geometry on the rectangles that UI Automation reports. A fl
 
 * Cut off by the parent. An element is flagged when it reaches more than 2 pixels past the edge of its parent. Parents that scroll their content (scroll viewers, grids, lists, trees) and tab items are skipped, because their children are clipped on purpose.
 * Charts in one row with different heights. A chart is an element at least 80 by 40 pixels whose class name contains `plot` or `chart`. Two charts are in one row when they sit side by side and overlap vertically by at least half the height of the shorter one. A row is flagged when its tallest chart is more than 4 pixels taller than its shortest.
-* The tallest band that no element covers. UiWalk looks at the vertical axis of the window. Only elements with no visible children count, and an unnamed panel with no AutomationId counts for nothing. A band is flagged when it is at least 15 percent of the window height.
+* The tallest band that no element covers. UiWalk looks at the vertical axis of the window. Only elements with no visible children count, and an unnamed panel with no AutomationId counts for nothing. A band is flagged when it is at least 15 percent of the window height and the frame's pixels in it are nearly one colour (at least 99.5 percent of a grid of samples every 3 pixels within 8 levels of the commonest colour). The ScottPlot charts show no elements to UI Automation, so the pixel test keeps a band with a chart in it from being flagged. The Uncovered band column holds the height of the flagged band, or 0.
 
 Tooltips and popups are skipped as parents in the cut off check, because they are sized to their text and float over the window.
 

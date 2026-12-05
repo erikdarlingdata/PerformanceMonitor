@@ -35,13 +35,15 @@ internal static class Analysis
 
     private static readonly HashSet<string> s_scrollHostTypes = new() { "List", "DataGrid", "Table", "Tree", "TabItem", "Tab", "Window", "TitleBar", "Header" };
 
-    public static (List<string> Findings, int UncoveredBandPx) Analyze(List<Node> nodes)
+    /// <summary><paramref name="shot"/> is the frame's picture and <paramref name="shotOrigin"/> the screen position of its top left
+    /// corner. Without a picture the uncovered band is reported as UI Automation shows it.</summary>
+    public static (List<string> Findings, int UncoveredBandPx) Analyze(List<Node> nodes, Bitmap? shot = null, Point shotOrigin = default)
     {
         var findings = new List<string>();
         if (nodes.Count == 0) return (findings, 0);
         CutOff(nodes, findings);
         ChartHeights(nodes, findings);
-        var band = UncoveredBand(nodes, findings);
+        var band = UncoveredBand(nodes, findings, shot, shotOrigin);
         return (findings, band);
     }
 
@@ -113,10 +115,21 @@ internal static class Analysis
         return false;
     }
 
-    /// <summary>The tallest horizontal band of the window that no element covers. Only leaf elements count, because a container
-    /// spans its whole area whether or not anything shows in it. A leaf container with no name and no id is an empty panel, so it
-    /// covers nothing.</summary>
-    private static int UncoveredBand(List<Node> nodes, List<string> findings)
+    /// <summary>A sample within this many levels of the band's most common colour, on every channel, counts as that colour.</summary>
+    private const int ColourTolerance = 8;
+
+    /// <summary>A band is blank when at least this share of its samples are the most common colour.</summary>
+    private const double BlankShare = 0.995;
+
+    /// <summary>Spacing in pixels of the sample grid inside a band.</summary>
+    private const int SampleStepPx = 3;
+
+    /// <summary>The tallest horizontal band of the window that no element covers and that shows nothing. Only leaf elements count,
+    /// because a container spans its whole area whether or not anything shows in it. A leaf container with no name and no id is an
+    /// empty panel, so it covers nothing. The ScottPlot charts expose no child elements, so a chart's band looks uncovered to UI
+    /// Automation. When the frame's pixels are known, a band is reported only if a sparse grid of samples inside it is nearly one
+    /// colour, so a band with a chart in it is not dead space (#10490). The bands are tried tallest first.</summary>
+    private static int UncoveredBand(List<Node> nodes, List<string> findings, Bitmap? shot, Point shotOrigin)
     {
         var window = nodes[0].Rect;
         var spans = new List<(int Top, int Bottom)>();
@@ -130,19 +143,63 @@ internal static class Analysis
             if (bottom > top) spans.Add((top, bottom));
         }
 
-        var best = 0;
-        var bestTop = window.Top;
+        var bands = new List<(int Top, int Height)>();
         var cursor = window.Top;
         foreach (var s in spans.OrderBy(s => s.Top))
         {
-            if (s.Top - cursor > best) { best = s.Top - cursor; bestTop = cursor; }
+            if (s.Top - cursor > 0) bands.Add((cursor, s.Top - cursor));
             cursor = Math.Max(cursor, s.Bottom);
         }
 
-        if (window.Bottom - cursor > best) { best = window.Bottom - cursor; bestTop = cursor; }
+        if (window.Bottom - cursor > 0) bands.Add((cursor, window.Bottom - cursor));
 
-        if (window.Height > 0 && best >= UncoveredBandShare * window.Height)
-            findings.Add("dead space: the tallest band no element covers is " + best + "px (" + (100 * best / window.Height) + "% of the window height), from y=" + bestTop + " to y=" + (bestTop + best));
-        return best;
+        foreach (var (bandTop, height) in bands.OrderByDescending(b => b.Height))
+        {
+            if (window.Height <= 0 || height < UncoveredBandShare * window.Height) break;
+            if (shot is not null && !IsBlank(shot, shotOrigin, window.Left, window.Right, bandTop, bandTop + height)) continue;
+            findings.Add("dead space: the tallest band no element covers is " + height + "px (" + (100 * height / window.Height) + "% of the window height), from y=" + bandTop + " to y=" + (bandTop + height));
+            return height;
+        }
+
+        return 0;
     }
+
+    /// <summary>Samples the screen rectangle on a grid and says whether nearly all of it is one colour. A rectangle the picture does
+    /// not hold, or one with no samples, is not blank, since nothing shows that it is empty.</summary>
+    private static bool IsBlank(Bitmap shot, Point origin, int left, int right, int top, int bottom)
+    {
+        var x0 = Math.Max(left - origin.X, 0);
+        var x1 = Math.Min(right - origin.X, shot.Width);
+        var y0 = Math.Max(top - origin.Y, 0);
+        var y1 = Math.Min(bottom - origin.Y, shot.Height);
+        if (x1 <= x0 || y1 <= y0) return false;
+
+        var data = shot.LockBits(new Rectangle(0, 0, shot.Width, shot.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            var stride = data.Stride;
+            var row = new byte[shot.Width * 4];
+            var samples = new List<int>();
+            for (var y = y0; y < y1; y += SampleStepPx)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * stride, row, 0, row.Length);
+                for (var x = x0; x < x1; x += SampleStepPx)
+                    samples.Add(row[x * 4] | row[x * 4 + 1] << 8 | row[x * 4 + 2] << 16);
+            }
+
+            if (samples.Count == 0) return false;
+            var common = samples.GroupBy(c => c).OrderByDescending(g => g.Count()).First().Key;
+            var near = samples.Count(c => Near(c, common));
+            return near >= BlankShare * samples.Count;
+        }
+        finally
+        {
+            shot.UnlockBits(data);
+        }
+    }
+
+    private static bool Near(int a, int b) =>
+        Math.Abs((a & 0xFF) - (b & 0xFF)) <= ColourTolerance
+        && Math.Abs(((a >> 8) & 0xFF) - ((b >> 8) & 0xFF)) <= ColourTolerance
+        && Math.Abs(((a >> 16) & 0xFF) - ((b >> 16) & 0xFF)) <= ColourTolerance;
 }

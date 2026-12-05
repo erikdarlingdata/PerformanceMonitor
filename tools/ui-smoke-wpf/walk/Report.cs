@@ -25,9 +25,9 @@ internal sealed class FrameRecord
     public int UncoveredBandPx { get; init; }
 }
 
-/// <summary>How far one server's walk at one size got. <see cref="ServerTab"/> is "opened", "never opened" (Lite keeps the server's
-/// own tab, with Blocking, CPU, Queries and the rest, apart from the main window's tabs) or "not applicable" (the viewer shows the
-/// selected server in its main tabs).</summary>
+/// <summary>How far one server's walk at one size got. <see cref="ServerTab"/> is "opened", "never opened" (both apps keep the
+/// server's own tab, with Blocking, CPU, Queries and the rest, apart from the main window's tabs) or "not applicable" (no server row
+/// was found or opened, so there was no tab to wait for).</summary>
 internal sealed record CoverageEntry(string Server, string Size, string ServerTab);
 
 internal sealed class RunLog
