@@ -1585,6 +1585,10 @@ GRANT INSERT, UPDATE, DELETE ON {config}.custom_alert_rules TO {mcp};
 -- read, get_database_state_expectations, already runs on mcp's SELECT on all of config. Nothing wider, and no sibling table.
 GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {web};
 GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {mcp};
+-- The MCP Identity Capacity exclusion tools (#10154): set_identity_capacity_exclusion upserts (INSERT, UPDATE) one row of
+-- config.identity_capacity_exclusions and remove_identity_capacity_exclusion deletes one (DELETE). The reads that apply them run on
+-- SELECT on all of config. Created by V336, so provisioning runs after migration. Nothing wider, and no grant to web (no web editor).
+GRANT INSERT, UPDATE, DELETE ON {config}.identity_capacity_exclusions TO {mcp};
 
 -- 8. Alert tuning (the MCP alert-tuning write tools): the mcp role's alert-config writes, mirroring section 7's
 --    custom_views grant model (EXPLICIT single-table statements, NO ALTER DEFAULT PRIVILEGES). update_alert_settings

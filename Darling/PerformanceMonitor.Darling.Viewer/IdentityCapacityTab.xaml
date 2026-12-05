@@ -43,7 +43,8 @@
                     <DataGridTextColumn Header="Values remaining" Binding="{Binding ValuesRemaining}" Width="200"/>
                     <DataGridTextColumn Header="Rate per day" Binding="{Binding RatePerDay}" Width="100"/>
                     <DataGridTextColumn Header="Days to exhaustion" Binding="{Binding DaysToExhaustion}" Width="120"/>
-                    <DataGridTextColumn Header="Band" Binding="{Binding Band}" Width="*"/>
+                    <DataGridTextColumn Header="Band" Binding="{Binding Band}" Width="90"/>
+                    <DataGridTextColumn Header="Excluded because" Binding="{Binding Excluded}" Width="*"/>
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="ColumnsEmptyMessage" Visibility="Collapsed" TextWrapping="Wrap" Margin="4,36,4,6"
