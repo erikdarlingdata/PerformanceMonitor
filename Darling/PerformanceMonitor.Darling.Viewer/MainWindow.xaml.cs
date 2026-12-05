@@ -163,6 +163,10 @@ public partial class MainWindow : Window
     private bool _alertsEnabled;
     private int _alertCooldownMinutes;
 
+    /* #10486: the notify floor and routing knob the service's gate applies, read with the toast knobs from the same store row, so
+       the Recommendations cards say why a finding did not page without a read of their own. Null until that row has been read. */
+    private PerformanceMonitor.Notifications.FindingRoutingLens? _recommendationsRoutingLens;
+
     /// <summary>How far back each toast poll reads alert history; the coordinator dedupes the overlap.</summary>
     private static readonly TimeSpan s_alertPollWindow = TimeSpan.FromMinutes(15);
 
@@ -771,6 +775,7 @@ public partial class MainWindow : Window
             {
                 _alertsEnabled = row.Enabled;
                 _alertCooldownMinutes = row.CooldownMinutes;
+                _recommendationsRoutingLens = RecommendationsViewModel.RoutingLensFor(row);
             }
         }
         catch (Exception ex)
@@ -2164,7 +2169,8 @@ public partial class MainWindow : Window
                 windowEmptyMessage: analysisState?.Message,
                 isPostgres: server.IsPostgres,
                 forcePlanStates: forcePlanStates,
-                forcePlanStateUnavailableReason: forcePlanStateUnavailableReason).WithReplicaNote(replicaNote));
+                forcePlanStateUnavailableReason: forcePlanStateUnavailableReason,
+                routingLens: _recommendationsRoutingLens).WithReplicaNote(replicaNote));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display

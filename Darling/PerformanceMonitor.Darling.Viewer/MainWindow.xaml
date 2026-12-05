@@ -1433,6 +1433,14 @@
                                                Visibility="{Binding HasAdvice, Converter={StaticResource RecoBoolToVis}}"
                                                Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
 
+                                    <!-- #10486: why this finding did not page, muted like Lite's line: a status about
+                                         delivery, not more advice. Collapsed for a delivered finding and for one
+                                         below the notify floor. -->
+                                    <TextBlock Text="{Binding NotPagedText}" TextWrapping="Wrap"
+                                               Visibility="{Binding ShowNotPaged, Converter={StaticResource RecoBoolToVis}}"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,4"/>
+
                                     <!-- Affordances (advise-only): Open in Active Queries (incidents), Copy
                                          fix (when derivable), Ask AI. -->
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">

@@ -320,8 +320,8 @@ WHERE server_id = $1";
             throw new ArgumentNullException(nameof(finding));
         }
 
-        var advice = FactAdvice.GetComposedForFinding(finding);
-        return !string.IsNullOrEmpty(advice?.Headline) ? advice!.Headline : finding.RootFactKey;
+        /* #10486: one derivation for both apps' cards, the shared core's. */
+        return RecommendationCardCore.TitleFor(finding);
     }
 
     /// <summary>
