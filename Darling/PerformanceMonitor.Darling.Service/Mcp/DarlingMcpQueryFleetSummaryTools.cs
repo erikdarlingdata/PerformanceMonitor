@@ -623,6 +623,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// carries no hour, so first_hour and last_hour of a pair that is only in the mid are the two ordered LIMIT 1 probes of the corrected
     /// hourly <see cref="BuildMidSql"/> makes. On a compressed store each hourly arm is a ColumnarScan that decompresses a chunk to keep the
     /// rows of one hash, the cost the daily rollup (24 times fewer rows) takes out of the days between the edges.
+    /// <para>#10415: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the probes run after them, once
+    /// for each row the reply lists and never for a pair the cap or the server filter drops, the shape <see cref="BuildMidSql"/> has had since
+    /// #10007. Each probe is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the mid.</para>
     /// </summary>
     public static string BuildQueryStoreMidSql(bool byServerIndex = false)
     {
@@ -663,50 +666,54 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             AND   d.bucket < $8
             GROUP BY d.server_id, d.database_name
         ),
-        mid_edges AS
-        (
-            SELECT m.server_id, m.database_name, m.executions, m.cpu_us, m.elapsed_us, m.first_day, m.last_day,
-                   EXISTS (SELECT 1 FROM edge_start AS es WHERE es.server_id = m.server_id AND es.database_name IS NOT DISTINCT FROM m.database_name) AS in_start,
-                   EXISTS (SELECT 1 FROM edge_end AS ee WHERE ee.server_id = m.server_id AND ee.database_name IS NOT DISTINCT FROM m.database_name) AS in_end
-            FROM mid AS m
-        ),
-        probe AS
-        (
-            SELECT m.server_id, m.database_name, m.executions, m.cpu_us, m.elapsed_us, fh.bucket AS first_hour, lh.bucket AS last_hour
-            FROM mid_edges AS m
-            LEFT JOIN LATERAL
-            (
-                SELECT f.bucket FROM {hourlyRelation}
-                WHERE NOT m.in_start
-                AND   f.query_hash = $1 AND f.server_id = m.server_id AND f.database_name IS NOT DISTINCT FROM m.database_name
-                AND   f.bucket >= m.first_day AND f.bucket < m.first_day + interval '1 day'
-                ORDER BY f.bucket LIMIT 1
-            ) AS fh ON true
-            LEFT JOIN LATERAL
-            (
-                SELECT f.bucket FROM {hourlyRelation}
-                WHERE NOT m.in_end
-                AND   f.query_hash = $1 AND f.server_id = m.server_id AND f.database_name IS NOT DISTINCT FROM m.database_name
-                AND   f.bucket >= m.last_day AND f.bucket < m.last_day + interval '1 day'
-                ORDER BY f.bucket DESC LIMIT 1
-            ) AS lh ON true
-        ),
         {QueryStoreTailCtes(byServerIndex)}
         pairs AS
         (
             SELECT server_id, database_name,
                    COALESCE(SUM(executions), 0)::bigint AS executions, COALESCE(SUM(cpu_us), 0)::bigint AS cpu_us,
-                   COALESCE(SUM(elapsed_us), 0)::bigint AS elapsed_us, MIN(first_hour) AS first_hour, MAX(last_hour) AS last_hour
-            FROM (SELECT * FROM edge_start UNION ALL SELECT * FROM probe UNION ALL SELECT * FROM edge_end UNION ALL SELECT * FROM tail) AS u
+                   COALESCE(SUM(elapsed_us), 0)::bigint AS elapsed_us, MIN(first_hour) AS first_hour, MAX(last_hour) AS last_hour,
+                   MIN(first_day) AS first_day, MAX(last_day) AS last_day, bool_or(part = 's') AS in_start, bool_or(part = 'e') AS in_end
+            FROM
+            (
+                SELECT 's' AS part, server_id, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, NULL::timestamp AS first_day, NULL::timestamp AS last_day FROM edge_start
+                UNION ALL SELECT 'm', server_id, database_name, executions, cpu_us, elapsed_us, NULL::timestamp, NULL::timestamp, first_day, last_day FROM mid
+                UNION ALL SELECT 'e', server_id, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, NULL::timestamp, NULL::timestamp FROM edge_end
+                UNION ALL SELECT 't', server_id, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, NULL::timestamp, NULL::timestamp FROM tail
+            ) AS u
             GROUP BY server_id, database_name
+        ),
+        listed AS
+        (
+            SELECT s.server_name, s.display_name, p.server_id, p.database_name, p.executions, p.cpu_us, p.elapsed_us, p.first_hour, p.last_hour,
+                   p.first_day, p.last_day, p.in_start, p.in_end, COUNT(*) OVER () AS pairs
+            FROM pairs AS p
+            JOIN servers AS s ON s.server_id = p.server_id
+            WHERE ($6::integer[] IS NULL OR p.server_id = ANY($6))
+            ORDER BY p.cpu_us DESC, s.server_name, p.database_name
+            LIMIT $5
         )
-        SELECT s.server_name, s.display_name, p.database_name, p.executions, p.cpu_us, p.elapsed_us, p.first_hour, p.last_hour,
-               COUNT(*) OVER () AS pairs
-        FROM pairs AS p
-        JOIN servers AS s ON s.server_id = p.server_id
-        WHERE ($6::integer[] IS NULL OR p.server_id = ANY($6))
-        ORDER BY p.cpu_us DESC, s.server_name, p.database_name
-        LIMIT $5
+        SELECT l.server_name, l.display_name, l.database_name, l.executions, l.cpu_us, l.elapsed_us,
+               LEAST(l.first_hour, fh.bucket) AS first_hour, GREATEST(l.last_hour, lh.bucket) AS last_hour, l.pairs
+        FROM listed AS l
+        LEFT JOIN LATERAL
+        (
+            SELECT f.bucket FROM {hourlyRelation}
+            WHERE l.first_day IS NOT NULL AND NOT l.in_start
+            AND   f.query_hash = $1 AND f.server_id = l.server_id AND f.database_name IS NOT DISTINCT FROM l.database_name
+            AND   f.bucket >= l.first_day AND f.bucket < l.first_day + interval '1 day'
+            AND   f.bucket >= $7 AND f.bucket < $8
+            ORDER BY f.bucket LIMIT 1
+        ) AS fh ON true
+        LEFT JOIN LATERAL
+        (
+            SELECT f.bucket FROM {hourlyRelation}
+            WHERE l.last_day IS NOT NULL AND NOT l.in_end
+            AND   f.query_hash = $1 AND f.server_id = l.server_id AND f.database_name IS NOT DISTINCT FROM l.database_name
+            AND   f.bucket >= l.last_day AND f.bucket < l.last_day + interval '1 day'
+            AND   f.bucket >= $7 AND f.bucket < $8
+            ORDER BY f.bucket DESC LIMIT 1
+        ) AS lh ON true
+        ORDER BY l.cpu_us DESC, l.server_name, l.database_name
         """;
     }
 
