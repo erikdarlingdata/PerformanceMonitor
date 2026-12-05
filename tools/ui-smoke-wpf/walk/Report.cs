@@ -25,9 +25,11 @@ internal sealed class FrameRecord
     public int UncoveredBandPx { get; init; }
 }
 
-/// <summary>How far one server's walk at one size got. <see cref="ServerTab"/> is "opened", "never opened" (both apps keep the
-/// server's own tab, with Blocking, CPU, Queries and the rest, apart from the main window's tabs) or "not applicable" (no server row
-/// was found or opened, so there was no tab to wait for).</summary>
+/// <summary>How far one server's walk at one size got. <see cref="ServerTab"/> is "opened" (the server's own tab was not in the strip
+/// before Enter and showed up after it), "already open" (it was in the strip before Enter, as it is at the second size, so its
+/// appearing proves nothing), "never opened" (it did not show within a minute, or the walk's time ran out first) or "not applicable"
+/// (no server row was found or opened, so there was no tab to wait for). Both apps keep the server's own tab, with Blocking, CPU,
+/// Queries and the rest, apart from the main window's tabs.</summary>
 internal sealed record CoverageEntry(string Server, string Size, string ServerTab);
 
 internal sealed class RunLog
@@ -37,6 +39,9 @@ internal sealed class RunLog
     public List<SizeResult> Sizes { get; } = new();
     public List<FrameRecord> Frames { get; } = new();
     public List<string> Notes { get; } = new();
+
+    /// <summary>The names given to --servers that matched no row in the server list.</summary>
+    public List<string> MissingServers { get; } = new();
 }
 
 internal static class Report
@@ -109,6 +114,10 @@ internal static class Report
         var warnings = new List<string>();
         if (log.Partial) warnings.Add("the walk stopped at --max-minutes and is partial");
         if (servers.Count == 0) warnings.Add("no server was walked at any size");
+        foreach (var missing in log.MissingServers) warnings.Add("--servers name '" + missing + "' matched no row in the server list");
+        // No server row (or no --servers match) leaves a "no-server" entry, so the check above never sees an empty list.
+        foreach (var size in log.Coverage.Where(c => c.Server == Walker.NoServer).Select(c => c.Size).Distinct())
+            warnings.Add("no server row was found at size " + size + ", so only the window as it stood was walked");
 
         sb.AppendLine("## Coverage");
         sb.AppendLine();

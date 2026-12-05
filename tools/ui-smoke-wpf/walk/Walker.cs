@@ -16,7 +16,7 @@ namespace UiWalk;
 ///
 /// <para><b>What it may do to the app.</b> It selects tab items and list rows, scrolls, presses Enter once on a selected server
 /// row to open it (the keyboard path of a double-click, and only after it has checked that the server list holds the focus),
-/// presses Escape once on a window it did not expect, and invokes the controls in <see cref="AllowedInvokeIds"/>. It also moves
+/// presses Escape once on a window it did not expect when that window is the foreground window, and invokes the controls in <see cref="AllowedInvokeIds"/>. It also moves
 /// the pointer once per window size to the main window's title bar (<see cref="ParkPointer"/>, a move and never a click), so no
 /// chart shows a hover. There is no other call that clicks, types or toggles anything, and <see cref="InvokeAllowed"/> is the
 /// only place an Invoke pattern is called. The viewer has controls that act on monitored servers, so that list is the whole safety rule: add to it only a
@@ -26,6 +26,9 @@ internal sealed class Walker : IDisposable
 {
     /// <summary>The AutomationIds the walk may invoke: navigation controls only.</summary>
     internal static readonly IReadOnlySet<string> AllowedInvokeIds = new HashSet<string>(StringComparer.Ordinal) { "SidebarToggleButton" };
+
+    /// <summary>The server name of the coverage entry for a size where no server row was found.</summary>
+    internal const string NoServer = "no-server";
 
     private const string ServerPickerId = "ServerPicker";
     private const int MaxScrollFrames = 25;
@@ -48,6 +51,9 @@ internal sealed class Walker : IDisposable
     private SizeResult _size = null!;
     private string _server = "";
     private int _tabCounter;
+    // Folder names for the servers of this run: two names that differ only in punctuation share a slug, so the second gets a suffix (#10490).
+    private readonly Dictionary<string, string> _serverDirs = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _usedServerDirs = new(StringComparer.OrdinalIgnoreCase);
 
     public Walker(Options o, RunLog log)
     {
@@ -113,7 +119,7 @@ internal sealed class Walker : IDisposable
             if (servers.Count == 0)
             {
                 _log.Notes.Add("size " + size.Label + ": no server rows found in the server list, so the walk covers the window as it stands");
-                _server = "no-server";
+                _server = NoServer;
                 _log.Coverage.Add(new CoverageEntry(_server, size.Label, "not applicable"));
                 WalkTabs();
                 continue;
@@ -123,6 +129,7 @@ internal sealed class Walker : IDisposable
             {
                 if (Expired) { Stopped(); return; }
                 _server = name;
+                var tabWasOpen = HasOwnTab();
                 if (!OpenServer(name))
                 {
                     _log.Notes.Add("size " + size.Label + ": could not open server '" + name + "' (not selectable, or the list did not hold the focus), skipped");
@@ -131,10 +138,14 @@ internal sealed class Walker : IDisposable
                     continue;
                 }
 
-                _log.Coverage.Add(new CoverageEntry(name, size.Label, WaitForServerTab()));
+                _log.Coverage.Add(new CoverageEntry(name, size.Label, tabWasOpen ? "already open" : WaitForServerTab()));
                 WalkTabs();
             }
         }
+
+        // The time can run out inside the last server of the last size: the tab walk and the scroll loop return early and the checks
+        // at the top of the loops never see it, so the report would read as complete without this.
+        if (Expired) Stopped();
     }
 
     private void Stopped()
@@ -257,7 +268,11 @@ internal sealed class Walker : IDisposable
             {
                 var hit = rows.FirstOrDefault(r => r.Name.Equals(want, StringComparison.OrdinalIgnoreCase));
                 if (hit.Name is null) hit = rows.FirstOrDefault(r => r.Name.Contains(want, StringComparison.OrdinalIgnoreCase));
-                if (hit.Name is null) _log.Notes.Add("server '" + want + "' is not in the server list");
+                if (hit.Name is null)
+                {
+                    _log.Notes.Add("server '" + want + "' is not in the server list");
+                    if (!_log.MissingServers.Contains(want)) _log.MissingServers.Add(want);
+                }
                 else if (!chosen.Contains(hit.Name)) chosen.Add(hit.Name);
             }
         }
@@ -308,11 +323,20 @@ internal sealed class Walker : IDisposable
         return false;
     }
 
+    /// <summary>True when the focused element is the server list itself, or a row of it. A control inside a row, or any other
+    /// control under the list, is not enough: Enter would go to it (#10490).</summary>
     private bool FocusIsInPicker()
     {
         try
         {
-            for (var el = _automation.FocusedElement(); el is not null; el = el.Parent)
+            var focused = _automation.FocusedElement();
+            if (focused is null) return false;
+            var type = focused.Properties.ControlType.ValueOrDefault;
+            var cls = focused.Properties.ClassName.ValueOrDefault ?? "";
+            if ((focused.Properties.AutomationId.ValueOrDefault ?? "") == ServerPickerId)
+                return type == ControlType.List || cls is "ListBox" or "ListView" or "InvokableListBox";
+            if (type != ControlType.ListItem && cls is not ("ListBoxItem" or "ListViewItem")) return false;
+            for (var el = focused.Parent; el is not null; el = el.Parent)
                 if ((el.Properties.AutomationId.ValueOrDefault ?? "") == ServerPickerId) return true;
         }
         catch (Exception)
@@ -333,28 +357,37 @@ internal sealed class Walker : IDisposable
         var sw = Stopwatch.StartNew();
         do
         {
-            var strips = SafeFind(() => _main.FindAllDescendants(cf => cf.ByControlType(ControlType.Tab))).Where(t => !HasTabAncestor(t));
-            foreach (var strip in strips)
-            {
-                foreach (var item in SafeFind(() => strip.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem))))
-                {
-                    try
-                    {
-                        if (IsOwnTab(item.Properties.Name.ValueOrDefault ?? "")) return "opened";
-                    }
-                    catch (Exception)
-                    {
-                        // the tab went away while it was read: look again
-                    }
-                }
-            }
-
+            if (HasOwnTab()) return "opened";
             CheckStrayWindows();
             Thread.Sleep(500);
-        } while (sw.Elapsed < TimeSpan.FromSeconds(60));
+        } while (sw.Elapsed < TimeSpan.FromSeconds(60) && !Expired);
 
-        Console.WriteLine("waited 60s for the tab of server '" + _server + "' and it did not appear");
+        Console.WriteLine(Expired
+            ? "stopped waiting for the tab of server '" + _server + "': the walk's time is up"
+            : "waited 60s for the tab of server '" + _server + "' and it did not appear");
         return "never opened";
+    }
+
+    /// <summary>True when the server's own tab is in a top-level tab strip.</summary>
+    private bool HasOwnTab()
+    {
+        var strips = SafeFind(() => _main.FindAllDescendants(cf => cf.ByControlType(ControlType.Tab))).Where(t => !HasTabAncestor(t));
+        foreach (var strip in strips)
+        {
+            foreach (var item in SafeFind(() => strip.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem))))
+            {
+                try
+                {
+                    if (IsOwnTab(item.Properties.Name.ValueOrDefault ?? "")) return true;
+                }
+                catch (Exception)
+                {
+                    // the tab went away while it was read: look again
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>The server tab's header is the server's display name in both apps. Lite adds " (RO)" after it for a read-only server,
@@ -477,7 +510,7 @@ internal sealed class Walker : IDisposable
 
     private void CaptureTab(List<string> path)
     {
-        var dir = Path.Combine(_o.Out, Slug(_size.Label), Slug(_server), (++_tabCounter).ToString("00") + "-" + Slug(string.Join("-", path), 80));
+        var dir = Path.Combine(_o.Out, Slug(_size.Label), ServerDir(_server), (++_tabCounter).ToString("00") + "-" + Slug(string.Join("-", path), 80));
         Directory.CreateDirectory(dir);
         var tabPath = string.Join(" > ", path);
         _tabFindings.Clear();
@@ -695,8 +728,17 @@ internal sealed class Walker : IDisposable
                 var key = handle != IntPtr.Zero ? "h" + handle.ToInt64() : "r" + string.Join(".", w.Properties.RuntimeId.ValueOrDefault ?? Array.Empty<int>());
                 if (!_seenStrayWindows.Add(key)) continue;
 
-                _log.Notes.Add(Where() + ": an unexpected window '" + w.Properties.Name.ValueOrDefault + "' (" + w.Properties.ClassName.ValueOrDefault + ") opened, Escape pressed once");
-                try { w.Focus(); } catch (Exception) { /* Escape still goes to the foreground window */ }
+                var what = "an unexpected window '" + w.Properties.Name.ValueOrDefault + "' (" + w.Properties.ClassName.ValueOrDefault + ") opened";
+                // Escape goes to the foreground window, so it goes out only when the focus call worked and that window is the stray one.
+                var focused = false;
+                try { w.Focus(); focused = true; } catch (Exception) { /* left alone below */ }
+                if (!focused || handle == IntPtr.Zero || Native.Foreground() != handle)
+                {
+                    _log.Notes.Add(Where() + ": " + what + ", left alone (it could not be brought to the front, so Escape was not sent)");
+                    continue;
+                }
+
+                _log.Notes.Add(Where() + ": " + what + ", Escape pressed once");
                 Keyboard.Type(VirtualKeyShort.ESCAPE);
                 Thread.Sleep(500);
                 try { _main.SetForeground(); } catch (Exception) { /* the next frame retries */ }
@@ -730,6 +772,17 @@ internal sealed class Walker : IDisposable
 
         Console.WriteLine("waited " + timeout.TotalSeconds + "s for " + what + " and it did not appear");
         return null;
+    }
+
+    /// <summary>The folder name of a server: its slug, with -2, -3 and so on when another server of this run already has the slug.</summary>
+    private string ServerDir(string server)
+    {
+        if (_serverDirs.TryGetValue(server, out var known)) return known;
+        var slug = Slug(server);
+        var dir = slug;
+        for (var n = 2; !_usedServerDirs.Add(dir); n++) dir = slug + "-" + n;
+        _serverDirs[server] = dir;
+        return dir;
     }
 
     internal static string Slug(string s, int max = 60)

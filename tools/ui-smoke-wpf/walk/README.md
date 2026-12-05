@@ -56,7 +56,7 @@ UiWalk.exe --app viewer --attach 4242 --out C:\walk\viewer
 | `--max-servers <N>` | Walk at most N servers. |
 | `--tabs <list>` | Comma list of text pieces. UiWalk captures a tab only when its path contains one of them. A path reads like `Queries > Top Queries by Duration`. |
 | `--settle-ms <N>` | The pause between two reads of the layout. The default is 800. |
-| `--max-minutes <N>` | Stop cleanly after N minutes and say so in the report. The default is no limit. |
+| `--max-minutes <N>` | Stop cleanly after N minutes and say so in the report. A value of 0 or less means no limit, which is also the default. |
 
 The exit code is 0 when the walk saved frames. It is 1 when it saved none or failed, and 2 when the command line is wrong.
 
@@ -78,23 +78,39 @@ The exit code is 0 when the walk saved frames. It is 1 when it saved none or fai
 
 Before it saves a frame, UiWalk reads the rectangles of the visible elements until two reads in a row match. If they never match, the frame is saved anyway and the report says the layout was still moving.
 
-UiWalk scrolls in steps of 90 percent of the viewport. Each frame must overlap the one before it by about a tenth of the viewport. The JSON of a scrolled frame states the overlap that was measured from the positions the control reported. A tab has at most 6 scrollable areas, and an area has at most 40 frames.
+UiWalk scrolls in steps of 90 percent of the viewport. Each frame must overlap the one before it by about a tenth of the viewport. The JSON of a scrolled frame states the overlap that was measured from the positions the control reported. A tab has at most 6 scrollable areas. An area has at most 25 scrolled frames, plus one frame of the bottom when the cap stopped the steps before the end. That last frame says where the steps stopped, so the part between is not framed.
 
 Each JSON file has the screen size, the window rectangle, the findings for that frame, and one entry for every visible element. Each entry has the control type, the AutomationId, the class name, the name, and the rectangle. A frame records at most 3000 elements.
 
 ## Coverage
 
-The report opens with a table of tab views and frames for every server at every size. Lite keeps a server's own tab (Blocking, CPU, Queries and the rest) apart from the main window's tabs, and it adds that tab some time after the server is opened. UiWalk waits up to a minute for it. A server and size whose own tab never opened, a server that was not walked at a size, a pair that saved no frames, and a walk that stopped at `--max-minutes` each get a line that starts with `WARNING:` under the table.
+The report opens with a table of tab views and frames for every server at every size. Lite keeps a server's own tab (Blocking, CPU, Queries and the rest) apart from the main window's tabs, and it adds that tab some time after the server is opened. UiWalk waits up to a minute for it. Each of these gets a line that starts with `WARNING:` under the table:
+
+* A server and size whose own tab never opened.
+* A server that was not walked at a size.
+* A pair that saved no frames.
+* A walk that stopped at `--max-minutes`, including one that ran out of time inside its last server.
+* A size where no server row was found. The walk then covers the window as it stands, under the server name `no-server`.
+* A `--servers` name that matched no row in the server list.
+
+The Server tab column says how the tab came up:
+
+* `opened`: the tab was not in the strip before Enter and it appeared afterwards.
+* `already open`: the tab was in the strip before Enter, as it is at the second size, so its being there proves nothing about this Enter.
+* `never opened`: the tab did not appear within a minute, or the time set by `--max-minutes` ran out first.
+* `not applicable`: no server row was found, so there was no tab to wait for.
+
+A server's folder under the size folder is its name with other characters turned into `_`. When two servers of one run give the same folder name, the later one gets `-2`, then `-3`, and so on.
 
 ## What the report flags
 
 The checks are plain geometry on the rectangles that UI Automation reports. A flag is a place to look. It is not proof of a defect.
 
-* Cut off by the parent. An element is flagged when it reaches more than 2 pixels past the edge of its parent. Parents that scroll their content (scroll viewers, grids, lists, trees) and tab items are skipped, because their children are clipped on purpose.
+* Cut off by the parent. An element is flagged when it reaches more than 2 pixels past the edge of its parent. Parents that scroll their content or frame it are skipped, because their children are clipped on purpose. The skipped parents are the controls with a control type of List, DataGrid, Table, Tree, TabItem, Tab, Window, TitleBar or Header, the controls with a class of ScrollViewer, DataGrid, ListBox, ListView, TreeView, DataGridRowsPresenter, VirtualizingStackPanel, DataGridColumnHeadersPresenter, DataGridCellsPresenter or DataGridRow, and tooltips and popups.
 * Charts in one row with different heights. A chart is an element at least 80 by 40 pixels whose class name contains `plot` or `chart`. Two charts are in one row when they sit side by side and overlap vertically by at least half the height of the shorter one. A row is flagged when its tallest chart is more than 4 pixels taller than its shortest.
-* The tallest band that no element covers. UiWalk looks at the vertical axis of the window. Only elements with no visible children count, and an unnamed panel with no AutomationId counts for nothing. A band is flagged when it is at least 15 percent of the window height and the frame's pixels in it are nearly one colour (at least 99.5 percent of a grid of samples every 3 pixels within 8 levels of the commonest colour). The ScottPlot charts show no elements to UI Automation, so the pixel test keeps a band with a chart in it from being flagged. The Uncovered band column holds the height of the flagged band, or 0.
+* The tallest band that no element covers. UiWalk looks at the vertical axis of the window. Only elements with no visible children count, and an unnamed panel with no AutomationId counts for nothing. A band is flagged when it is at least 15 percent of the window height and the frame's pixels in it are nearly one colour (at least 99.5 percent of a grid of samples every 3 pixels within 8 levels of the commonest colour). The ScottPlot charts show no elements to UI Automation, so the pixel test keeps a band with a chart in it from being flagged. The Dead band column of the Frames table holds the height of the flagged band, or 0.
 
-Tooltips and popups are skipped as parents in the cut off check, because they are sized to their text and float over the window.
+A tooltip or popup is skipped because it is sized to its text and floats over the window. A parent counts as one when its control type is ToolTip or its class name contains `ToolTip` or `Popup`.
 
 The report also lists unexpected windows, servers it failed to open, tabs it skipped, and the point where `--max-minutes` stopped it.
 
@@ -105,9 +121,10 @@ UiWalk writes only to the `--out` folder. It sends nothing over the network. It 
 In the app, UiWalk does only these things:
 
 * It selects tab items and list rows, and it scrolls.
-* It presses Enter once on a server row that it selected, to open that server. It does this only after it checks that the keyboard focus is in the server list.
+* It presses Enter once on a server row that it selected, to open that server. It does this only after it checks that the keyboard focus is on the server list or on a row in it.
 * It invokes the controls in one list in the code, `Walker.AllowedInvokeIds`. The list holds `SidebarToggleButton`, which opens the sidebar when the window is narrow.
-* If a window that it did not expect opens, it presses Escape once and notes the window in the report.
+* If a window that it did not expect opens, it brings that window to the front and presses Escape once, and notes the window in the report. When the window cannot be brought to the front, it sends no Escape and notes that it left the window alone.
+* It resizes, moves and maximizes the main window for each size. With `--attach`, the window stays in the state of the last size when the walk ends.
 * It moves the mouse pointer once for each window size, to the main window's title bar about 40 percent across, away from its buttons. A chart under the pointer shows a hover tooltip and a crosshair in every frame, and the pointer starts at the middle of the screen. This is a move only. The pointer never presses a button.
 
 It never clicks, presses another button, toggles a check box, types text, or opens a context menu. The viewer has controls that act on monitored servers, so add to the invoke list only a control that moves around the window.

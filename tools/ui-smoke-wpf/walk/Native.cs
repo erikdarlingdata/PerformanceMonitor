@@ -9,6 +9,7 @@ internal static class Native
 {
     [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool SystemParametersInfo(uint action, uint param, out RECT rect, uint winIni);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -19,6 +20,9 @@ internal static class Native
         // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { /* an old Windows: coordinates stay as they are */ }
     }
+
+    /// <summary>The top-level window that holds the keyboard focus, or zero when there is none.</summary>
+    public static IntPtr Foreground() => GetForegroundWindow();
 
     /// <summary>The primary screen.</summary>
     public static Size Screen() => new(GetSystemMetrics(0), GetSystemMetrics(1));
