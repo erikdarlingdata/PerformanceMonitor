@@ -160,9 +160,9 @@ public sealed class MaterializationHoleRepairTests
             TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.IoDailyOf(successorDaily)), ("s", "m"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("FROM collect.query_stats_io_hourly AS s", unfiltered, StringComparison.Ordinal);
-        Assert.Contains("s.bucket >= c.bucket", unfiltered, StringComparison.Ordinal);
+        Assert.Contains("s.bucket >= b.bucket", unfiltered, StringComparison.Ordinal);
         /* No filter: the source probe's fence follows straight after the width bound. */
-        Assert.Contains("s.bucket < c.bucket + $3::interval\n    OFFSET 0)", unfiltered, StringComparison.Ordinal);
+        Assert.Contains("s.bucket < b.bucket + $3::interval\n        OFFSET 0)", unfiltered, StringComparison.Ordinal);
     }
 
     [Fact]
