@@ -44,9 +44,8 @@ if [ "${DECIDE_ONLY:-false}" = "true" ]; then
   exit 0
 fi
 
-# The path rules (ci-path-rules.py): a pull request that changes a file under deprecated/, or that changes CHANGELOG.md
-# into dev from a branch that is not a release branch, fails here with the reason, before the plan. It runs in the plan
-# job only: the build jobs return above.
+# The path rules (ci-path-rules.py): a pull request that changes a file under deprecated/ fails here with the reason,
+# before the plan. It runs in the plan job only: the build jobs return above.
 python -I .github/scripts/ci-path-rules.py --event "${EVENT_NAME}" --base "${BASE_REF}" --head-ref "${HEAD_REF}" \
   --files-file changed.txt
 
