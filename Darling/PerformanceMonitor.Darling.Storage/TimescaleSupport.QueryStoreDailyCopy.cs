@@ -493,7 +493,7 @@ LIMIT $3";
                that bucket and any below it. Reading the oldest bucket itself needs the oldest chunk's edge from the chunk view first,
                and a min(bucket) with no bound is planned over every chunk, which the session's first plan of it opens one by one. */
             if (marker is { IsDone: true, AnalyzeFrom: null } && marker.HealedDay == utcNow.Date
-                && await ReadCorrectedDailyMaterializationFromCatalogAsync(connection, cancellationToken) is { } current
+                && await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } current
                 && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current))
                 && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken))
             {
@@ -600,18 +600,22 @@ LIMIT $3";
         }
     }
 
-    /// <summary>The corrected daily's materialization hypertable from the TimescaleDB catalog (the same schema and name
-    /// <see cref="ResolveMaterializationAsync"/> reads from the information view), or null when it is not a continuous aggregate.</summary>
-    internal static readonly string CorrectedDailyMaterializationFromCatalogSql = $@"
+    /// <summary>The materialization hypertable of the continuous aggregate <c>collect.$1</c> from two TimescaleDB catalog rows (the same
+    /// schema and name <see cref="ResolveMaterializationAsync"/> reads from the information view, and no chunk is opened to answer it).
+    /// No row when the view is not a continuous aggregate.</summary>
+    internal const string MaterializationFromCatalogSql = @"
 SELECT h.schema_name, h.table_name
 FROM _timescaledb_catalog.continuous_agg AS ca
 JOIN _timescaledb_catalog.hypertable AS h ON h.id = ca.mat_hypertable_id
-WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsCorrectedDailyView}'";
+WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = $1";
 
-    private static async Task<(string Schema, string Name)?> ReadCorrectedDailyMaterializationFromCatalogAsync(
-        NpgsqlConnection connection, CancellationToken cancellationToken)
+    /// <summary>The materialization hypertable of <c>collect.</c><paramref name="view"/> (<see cref="MaterializationFromCatalogSql"/>), or
+    /// null when it is not a continuous aggregate. Throws when the catalog cannot be read.</summary>
+    internal static async Task<(string Schema, string Name)?> ReadMaterializationFromCatalogAsync(
+        NpgsqlConnection connection, string view, CancellationToken cancellationToken)
     {
-        using var probe = new NpgsqlCommand(CorrectedDailyMaterializationFromCatalogSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        using var probe = new NpgsqlCommand(MaterializationFromCatalogSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        probe.Parameters.AddWithValue(view);
         await using var reader = await probe.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0) || reader.IsDBNull(1))
         {

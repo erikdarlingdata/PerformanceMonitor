@@ -1016,6 +1016,182 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         });
 
     /// <summary>
+    /// #10474: the freeze read reads the corrected hourly's oldest bucket only where it decides the verdict. On a store at the milestone,
+    /// an attached policy with no marker and with a copy one batch in, and a detached policy with no freeze latch, are NotReached with
+    /// no floor read at all. With the latch the floor is read once per call, from the oldest chunk alone (the bounded min), and the store
+    /// is Frozen at the milestone and Unknown short of it.
+    /// </summary>
+    [Fact]
+    public Task TheFloorRead_IsSkippedShortOfAWholeCopy_UntilTheLatchIsRead()
+        => RunLiveAsync("floor read short of a whole copy", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.True(TimescaleSupport.LegacyQueryStoreHourlyFreezes(await FloorAsync(connection, CorrectedHourly, ct), Reached));
+            Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
+            Assert.Null(await MarkerAsync(connection, ct));
+
+            using var floorReads = new NpgsqlCommandCounter(connection.Database, "min(bucket)");
+            using var boundedReads = new NpgsqlCommandCounter(connection.Database, "min(bucket)", "WHERE bucket <");
+            await AssertControlCountedAsync(connection, floorReads, boundedReads, ct);
+
+            /* Attached, no marker. */
+            Assert.Equal((0L, 0L), await FloorReadsDuringAsync(floorReads, boundedReads,
+                async () => Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, Reached, ct))));
+
+            /* Attached, the copy one batch in: the state the copy holds for a whole pass or more on a deep store. */
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1));
+            Assert.Equal(QueryStoreDailyCopyMarker.Copying, (await MarkerAsync(connection, ct))!.State);
+            Assert.Equal((0L, 0L), await FloorReadsDuringAsync(floorReads, boundedReads,
+                async () => Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, Reached, ct))));
+
+            /* Detached, no latch. */
+            await using (var remove = new NpgsqlCommand($"SELECT remove_continuous_aggregate_policy('collect.{LegacyHourly}')", connection))
+            {
+                await remove.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+            Assert.Equal((0L, 0L), await FloorReadsDuringAsync(floorReads, boundedReads,
+                async () => Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, Reached, ct))));
+
+            /* Detached, the latch written: the floor decides, read once from the oldest chunk. */
+            await WriteLatchAsync(connection, ct);
+            Assert.Equal((1L, 1L), await FloorReadsDuringAsync(floorReads, boundedReads,
+                async () => Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, Reached, ct))));
+            Assert.Equal((1L, 1L), await FloorReadsDuringAsync(floorReads, boundedReads,
+                async () => Assert.Equal(LegacyQueryStoreFreeze.Unknown, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, NotReached, ct))));
+        });
+
+    /// <summary>
+    /// #10474: with the policy attached and the copy whole the floor decides the first detach, so the freeze read reads it once per call,
+    /// from the oldest chunk alone (the bounded min), and the store is Frozen at the milestone and NotReached short of it.
+    /// </summary>
+    [Fact]
+    public Task TheFloorRead_RunsOnceFromTheOldestChunk_WhenTheCopyIsWholeAndThePolicyAttached()
+        => RunLiveAsync("floor read on a whole copy", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.True((await MarkerAsync(connection, ct))!.IsDone);
+            Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            using var floorReads = new NpgsqlCommandCounter(connection.Database, "min(bucket)");
+            using var boundedReads = new NpgsqlCommandCounter(connection.Database, "min(bucket)", "WHERE bucket <");
+            await AssertControlCountedAsync(connection, floorReads, boundedReads, ct);
+
+            Assert.Equal((1L, 1L), await FloorReadsDuringAsync(floorReads, boundedReads,
+                async () => Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, Reached, ct))));
+            Assert.Equal((1L, 1L), await FloorReadsDuringAsync(floorReads, boundedReads,
+                async () => Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, NotReached, ct))));
+        });
+
+    /// <summary>
+    /// #10474: on a compressed corrected hourly the floor read answers what min(bucket) over the view answers, and plans one chunk of the
+    /// materialization (a min(bucket) over the view plans, and so locks, every chunk): with every chunk compressed, with the oldest chunk
+    /// holding no row, with every chunk empty and with no chunk at all.
+    /// </summary>
+    [Fact]
+    public Task TheCorrectedHourlyFloorRead_OnACompressedView_AnswersWhatMinBucketAnswers()
+        => RunLiveAsync("corrected hourly floor read", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var mat = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedHourly, ct))!.Value;
+            var chunks = await ChunkCountAsync(connection, mat, ct);
+            Assert.True(chunks > 2);
+            if (await ScalarStringAsync(connection, $"SELECT compression_enabled::text FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{CorrectedHourly}'", ct) != "true")
+            {
+                await ExecAsync(connection, $"ALTER MATERIALIZED VIEW collect.{CorrectedHourly} SET (timescaledb.compress = true)", ct);
+            }
+
+            await ExecAsync(connection, $"SELECT count(compress_chunk(c, true)) FROM show_chunks('collect.{CorrectedHourly}') AS c", ct);
+            Assert.Equal(chunks, await ScalarLongAsync(connection,
+                $"SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = '{mat.Schema}' AND hypertable_name = '{mat.Name}' AND is_compressed", ct));
+            var materializedOnly = await ScalarStringAsync(connection,
+                $"SELECT materialized_only::text FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{CorrectedHourly}'", ct) == "true";
+
+            /* Every chunk compressed: the oldest bucket, from one chunk. */
+            var viewFloor = await FloorAsync(connection, CorrectedHourly, ct);
+            Assert.NotNull(viewFloor);
+            await using (var tx = await connection.BeginTransactionAsync(ct))
+            {
+                var oldest = await TimescaleSupport.ReadCorrectedHourlyOldestBucketAsync(connection, ct);
+                Assert.Equal(1L, await ChunkLocksHeldAsync(connection, mat, ct));
+                Assert.Equal(viewFloor, oldest);
+                await tx.RollbackAsync(ct);
+            }
+
+            /* The oldest chunk holds no row: the read falls through to the chunks above it. */
+            var oldestChunk = (await ScalarStringAsync(connection,
+                $"SELECT format('%I.%I', chunk_schema, chunk_name) FROM timescaledb_information.chunks WHERE hypertable_schema = '{mat.Schema}' AND hypertable_name = '{mat.Name}' ORDER BY range_start LIMIT 1", ct))!;
+            await ExecAsync(connection, $"SELECT decompress_chunk('{oldestChunk}')", ct);
+            Assert.True(await ScalarLongAsync(connection, $"WITH gone AS (DELETE FROM {oldestChunk} RETURNING 1) SELECT count(*) FROM gone", ct) > 0);
+            Assert.Equal(chunks, await ChunkCountAsync(connection, mat, ct));
+            var above = await FloorAsync(connection, CorrectedHourly, ct);
+            Assert.NotNull(above);
+            Assert.True(above > viewFloor);
+            Assert.Equal(above, await TimescaleSupport.ReadCorrectedHourlyOldestBucketAsync(connection, ct));
+
+            /* Every chunk empty. */
+            await ExecAsync(connection, $"SELECT count(decompress_chunk(c, true)) FROM show_chunks('collect.{CorrectedHourly}') AS c", ct);
+            Assert.Equal(0L, await ScalarLongAsync(connection,
+                $"SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = '{mat.Schema}' AND hypertable_name = '{mat.Name}' AND is_compressed", ct));
+            await ExecAsync(connection, $"DELETE FROM \"{mat.Schema}\".\"{mat.Name}\"", ct);
+            Assert.Equal(chunks, await ChunkCountAsync(connection, mat, ct));
+            var emptied = await TimescaleSupport.ReadCorrectedHourlyOldestBucketAsync(connection, ct);
+            Assert.Equal(await FloorAsync(connection, CorrectedHourly, ct), emptied);
+            if (materializedOnly)
+            {
+                Assert.Null(emptied);
+            }
+
+            /* No chunk at all. */
+            await ExecAsync(connection, $"SELECT drop_chunks('collect.{CorrectedHourly}', older_than => '3000-01-01'::timestamp)", ct);
+            Assert.Equal(0L, await ChunkCountAsync(connection, mat, ct));
+            var none = await TimescaleSupport.ReadCorrectedHourlyOldestBucketAsync(connection, ct);
+            Assert.Equal(await FloorAsync(connection, CorrectedHourly, ct), none);
+            if (materializedOnly)
+            {
+                Assert.Null(none);
+            }
+        });
+
+    /// <summary>The counters see a control statement that carries both fragments, once each, so a count of 0 is never a renamed tag.</summary>
+    private static async Task AssertControlCountedAsync(
+        NpgsqlConnection connection, NpgsqlCommandCounter floorReads, NpgsqlCommandCounter boundedReads, CancellationToken ct)
+    {
+        await using (var control = new NpgsqlCommand("SELECT min(bucket) FROM (SELECT 1 AS bucket) AS c WHERE bucket < 2", connection))
+        {
+            await control.ExecuteScalarAsync(ct);
+        }
+
+        Assert.Equal(1L, floorReads.Count);
+        Assert.Equal(1L, boundedReads.Count);
+    }
+
+    /// <summary>How many floor reads (any min(bucket)) and bounded floor reads (min(bucket) below an edge) <paramref name="read"/> ran.</summary>
+    private static async Task<(long Floor, long Bounded)> FloorReadsDuringAsync(
+        NpgsqlCommandCounter floorReads, NpgsqlCommandCounter boundedReads, Func<Task> read)
+    {
+        var floor = floorReads.Count;
+        var bounded = boundedReads.Count;
+        await read();
+        return (floorReads.Count - floor, boundedReads.Count - bounded);
+    }
+
+    /// <summary>Writes the freeze latch row the first detach writes.</summary>
+    private static async Task WriteLatchAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var write = new NpgsqlCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC') "
+            + "ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value",
+            connection);
+        write.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+        write.Parameters.AddWithValue(TimescaleSupport.LegacyQueryStoreFreezeLatchKey);
+        write.Parameters.AddWithValue("2026-06-11 00:00:00");
+        await write.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
     /// The done shortcut runs five statements (the extension, the legacy pair, the marker, the catalog row and the oldest-bucket check),
     /// and its oldest-bucket check plans one chunk. A bucket below the stamped one the same UTC day is still seen: the next pass checks
     /// again and stamps the new oldest bucket, and the pass after it takes the shortcut.
