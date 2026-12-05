@@ -754,6 +754,271 @@ public sealed class ProcedurePlanLocatorLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    /* #10482: a catch-up slice takes locator row locks only in its short write. Held after its read, on its open transaction, it holds none, so
+       the collector's locator write for a key the slice read completes inside a short deadline and no write is lost. Released, the slice's write
+       keeps the newer of the two rows for each key: the batch's for 0x1501, the slice's for 0x1502. */
+    [Fact]
+    public async Task ACollectorWrite_WhileASliceIsHeldAfterItsRead_CompletesInsideItsDeadline_AndTheNewerRowWins()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        foreach (var digest in new[] { "s1", "s2", "b1", "b2" })
+        {
+            await rig.DimAsync(digest, ct);
+        }
+
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+
+        /* Rows an older build wrote, with no locator row. */
+        await rig.RawAsync(Base, "0x1501", digest: "s1", ct);
+        await rig.RawAsync(Base.AddMinutes(2), "0x1502", digest: "s2", ct);
+
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int>? catchUp = null;
+        try
+        {
+            ProcedurePlanLocator.SliceWriteHookForTests = async token =>
+            {
+                read.TrySetResult();
+                await release.Task.WaitAsync(token);
+            };
+            catchUp = CatchUpOnOwnConnectionAsync(rig, Clock, ct);
+            await read.Task.WaitAsync(ct);
+
+            Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(1), "0x1501", "b1", ct, commandTimeoutSeconds: 5));
+            Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(1).AddSeconds(1), "0x1502", "b2", ct, commandTimeoutSeconds: 5));
+            Assert.Equal(0L, ProcedurePlanLocator.LostWrites);
+
+            release.TrySetResult();
+            Assert.Equal(1, await catchUp);
+        }
+        finally
+        {
+            release.TrySetResult();
+            ProcedurePlanLocator.SliceWriteHookForTests = null;
+            await DrainAsync(catchUp);
+        }
+
+        Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+        Assert.Equal((Base.AddMinutes(1), "b1"), await rig.RowAsync("0x1501", ct));
+        Assert.Equal((Base.AddMinutes(2), "s2"), await rig.RowAsync("0x1502", ct));
+        await rig.AssertDevEqualAsync("0x1501", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x1502", expectPlan: true, ct);
+    }
+
+    /* #10482: a key the collector already wrote is left out of the slice's write before any lock is taken: 0x1601 has the same plan stored
+       within the heartbeat, 0x1602 has a stored time at or after the slice's. Another transaction holds both rows FOR UPDATE, as an open batch
+       holds the keys it wrote, and the catch-up still finishes inside its budget, leaves both rows as they are, and writes the one key it moves. */
+    [Fact]
+    public async Task KeysTheCollectorAlreadyWrote_AreLeftOutOfTheSliceWrite_AndNeverLocked()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        foreach (var digest in new[] { "h1", "n1", "n2", "m1" })
+        {
+            await rig.DimAsync(digest, ct);
+        }
+
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base), ct);
+
+        Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(1), "0x1601", "h1", ct));
+        await rig.RawAsync(Base.AddMinutes(2), "0x1601", digest: "h1", ct);
+        await rig.RawAsync(Base.AddMinutes(2), "0x1602", digest: "n1", ct);
+        Assert.Equal(1, await rig.BatchAsync(Base.AddMinutes(3), "0x1602", "n2", ct));
+        await rig.RawAsync(Base.AddMinutes(2), "0x1603", digest: "m1", ct);
+
+        await using (var holder = await rig.NewConnectionAsync(ct))
+        await using (var held = await holder.BeginTransactionAsync(ct))
+        {
+            Assert.Equal(2L, await ScalarOnAsync<long>(
+                holder,
+                "WITH locked AS (SELECT 1 FROM collect.procedure_plan_locator WHERE sql_handle IN ('0x1601', '0x1602') FOR UPDATE) SELECT count(*) FROM locked",
+                ct));
+            Assert.Equal(1, await CatchUpOnOwnConnectionAsync(rig, new FixedClock(Base.AddHours(1)), ct, budgetSeconds: 10));
+            await held.RollbackAsync(ct);
+        }
+
+        Assert.Equal((Base.AddMinutes(1), "h1"), await rig.RowAsync("0x1601", ct));
+        Assert.Equal((Base.AddMinutes(3), "n2"), await rig.RowAsync("0x1602", ct));
+        Assert.Equal((Base.AddMinutes(2), "m1"), await rig.RowAsync("0x1603", ct));
+        await rig.AssertDevEqualAsync("0x1601", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x1602", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x1603", expectPlan: true, ct);
+    }
+
+    /* #10482: the fault paths of one slice. A read that outlasts the budget (behind a lock on procedure_stats taken once the slices are listed)
+       and a write that does (behind another transaction's uncommitted row for a key the slice moves) each fail the catch-up with the first
+       slice's warning, roll the slice back whole, the key written before the wait included, and move no mark. The next catch-up takes the rows. */
+    [Fact]
+    public async Task ASliceWhoseReadOrWriteOutlastsTheBudget_FailsTheCatchUp_RollsBackWhole_AndMovesNoMark()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("t1", ct);
+        await rig.DimAsync("t2", ct);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        await rig.RawAsync(Base, "0x1701", digest: "t1", ct);
+        await rig.RawAsync(Base.AddMinutes(1), "0x1702", digest: "t2", ct);
+
+        const string StateSql = "SELECT coalesce(high_water::text, '-') || '|' || coalesce(backfill_cursor::text, '-') FROM collect.procedure_plan_locator_state WHERE id = 1";
+        const string CountSql = "SELECT count(*) FROM collect.procedure_plan_locator";
+        var logger = new WarningCounter();
+        await using var holder = await rig.NewConnectionAsync(ct);
+
+        NpgsqlTransaction? lockTable = null;
+        try
+        {
+            ProcedurePlanLocator.SliceHookForTests = async token =>
+            {
+                lockTable = await holder.BeginTransactionAsync(token);
+                await ExecOnAsync(holder, "LOCK TABLE collect.procedure_stats IN ACCESS EXCLUSIVE MODE", token);
+            };
+            await using var own = await rig.NewConnectionAsync(ct);
+            var thrown = await Record.ExceptionAsync(() => ProcedurePlanLocator.CatchUpAsync(own, logger, Clock, ct, budgetSeconds: 2));
+            Assert.True(IsTimeout(thrown), "the held read did not time out: " + thrown);
+        }
+        finally
+        {
+            ProcedurePlanLocator.SliceHookForTests = null;
+            if (lockTable is not null)
+            {
+                await lockTable.RollbackAsync(ct);
+            }
+        }
+
+        Assert.Equal(1, logger.Warnings);
+        Assert.Equal(0L, await rig.ScalarAsync<long>(CountSql, ct));
+        Assert.Equal("-|-", await rig.ScalarAsync<string>(StateSql, ct));
+
+        await using (var lockRow = await holder.BeginTransactionAsync(ct))
+        {
+            await ExecOnAsync(
+                holder,
+                "INSERT INTO collect.procedure_plan_locator (server_id, sql_handle, collection_time, query_plan_digest) VALUES (7, '0x1702', '2026-11-29 00:00:00', NULL)",
+                ct);
+            await using (var own = await rig.NewConnectionAsync(ct))
+            {
+                var thrown = await Record.ExceptionAsync(() => ProcedurePlanLocator.CatchUpAsync(own, logger, Clock, ct, budgetSeconds: 2));
+                Assert.True(IsTimeout(thrown), "the held write did not time out: " + thrown);
+            }
+
+            await lockRow.RollbackAsync(ct);
+        }
+
+        Assert.Equal(2, logger.Warnings);
+        Assert.Equal(0L, await rig.ScalarAsync<long>(CountSql, ct));
+        Assert.Equal("-|-", await rig.ScalarAsync<string>(StateSql, ct));
+
+        Assert.Equal(2, await ProcedurePlanLocator.CatchUpAsync(rig.Connection, logger, Clock, ct));
+        Assert.Equal(2, logger.Warnings);
+        Assert.Equal((Base, "t1"), await rig.RowAsync("0x1701", ct));
+        Assert.Equal((Base.AddMinutes(1), "t2"), await rig.RowAsync("0x1702", ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1701", expectPlan: true, ct);
+        await rig.AssertDevEqualAsync("0x1702", expectPlan: true, ct);
+    }
+
+    /* #10482: a collector's locator write that fails while a slice is held after its read counts as lost once its batch commits. That catch-up
+       started before the loss, so it heals nothing and the read stays on dev's walk; the next catch-up takes the batch's row and heals it. */
+    [Fact]
+    public async Task ALocatorWriteLostWhileASliceIsHeld_StaysOutstanding_AndTheNextCatchUpHealsIt()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(ct);
+        await rig.DimAsync("l1", ct);
+        await rig.DimAsync("l2", ct);
+        ProcedurePlanLocator.ResetLostWritesForTests();
+        ProcedurePlanLocator.ResetCaughtUpForTests();
+        await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base), ct);
+        await rig.RawAsync(Base.AddMinutes(1), "0x1801", digest: "l1", ct);
+
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int>? catchUp = null;
+        try
+        {
+            ProcedurePlanLocator.SliceWriteHookForTests = async token =>
+            {
+                read.TrySetResult();
+                await release.Task.WaitAsync(token);
+            };
+            catchUp = CatchUpOnOwnConnectionAsync(rig, new FixedClock(Base.AddMinutes(30)), ct);
+            await read.Task.WaitAsync(ct);
+
+            ProcedurePlanLocator.UpsertSqlOverride = "SELECT 1 / 0 WHERE $1::integer IS NOT NULL AND $2::timestamp IS NOT NULL";
+            Assert.Equal(-1, await rig.BatchAsync(Base.AddMinutes(5), "0x1801", "l2", ct, commandTimeoutSeconds: 5));
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+            Assert.Equal(1L, ProcedurePlanLocator.LostWrites);
+
+            release.TrySetResult();
+            Assert.Equal(1, await catchUp);
+        }
+        finally
+        {
+            release.TrySetResult();
+            ProcedurePlanLocator.SliceWriteHookForTests = null;
+            ProcedurePlanLocator.UpsertSqlOverride = null;
+            await DrainAsync(catchUp);
+        }
+
+        Assert.True(ProcedurePlanLocator.NeedsCatchUp);
+        Assert.Equal((Base.AddMinutes(1), "l1"), await rig.RowAsync("0x1801", ct));
+        Assert.False(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1801", expectPlan: true, ct);
+
+        Assert.Equal(1, await ProcedurePlanLocator.CatchUpAsync(rig.Connection, null, new FixedClock(Base.AddHours(2)), ct));
+        Assert.False(ProcedurePlanLocator.NeedsCatchUp);
+        Assert.Equal((Base.AddMinutes(5), "l2"), await rig.RowAsync("0x1801", ct));
+        Assert.True(await ProcedurePlanLocator.IsCaughtUpAsync(rig.DataSource, 20, ct));
+        await rig.AssertDevEqualAsync("0x1801", expectPlan: true, ct);
+    }
+
+    /// <summary>A catch-up on a connection of its own, as the post-start catch-up runs, so a test can hold it while another connection writes.</summary>
+    private static async Task<int> CatchUpOnOwnConnectionAsync(Rig rig, TimeProvider clock, CancellationToken ct, int budgetSeconds = ProcedurePlanLocator.CatchUpBudgetSeconds)
+    {
+        await using var connection = await rig.NewConnectionAsync(ct);
+        return await ProcedurePlanLocator.CatchUpAsync(connection, null, clock, ct, budgetSeconds);
+    }
+
+    /// <summary>The product's own timeout shapes: Npgsql's command timeout, or the server's cancel of the statement.</summary>
+    private static bool IsTimeout(Exception? ex) =>
+        ex is TimeoutException || ex?.InnerException is TimeoutException || ex is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled };
+
+    /// <summary>Counts the warnings a catch-up logs.</summary>
+    private sealed class WarningCounter : Microsoft.Extensions.Logging.ILogger
+    {
+        private int _warnings;
+
+        public int Warnings => Volatile.Read(ref _warnings);
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                Interlocked.Increment(ref _warnings);
+            }
+        }
+    }
+
     /* #10442 review S3: a locator row whose digest has no dimension content is found but cannot be resolved; the read takes dev's walk, which
        answers with the older row's plan. */
     [Fact]
@@ -992,11 +1257,11 @@ public sealed class ProcedurePlanLocatorLiveTests
         /// One batch of one row, then the product's locator write on the same transaction, then the commit, and a lost write counted after it,
         /// as the runner's batch write does.
         /// </summary>
-        public async Task<int> BatchAsync(DateTime time, string handle, string digest, CancellationToken ct)
+        public async Task<int> BatchAsync(DateTime time, string handle, string digest, CancellationToken ct, int commandTimeoutSeconds = 30)
         {
             await using var transaction = await Connection.BeginTransactionAsync(ct);
             await InsertRawAsync(Connection, transaction, time, handle, digest, null, ct);
-            var written = await ProcedurePlanLocator.TryWriteBatchAsync(Connection, transaction, ServerId, time, 1, 30, null, "srv", ct);
+            var written = await ProcedurePlanLocator.TryWriteBatchAsync(Connection, transaction, ServerId, time, 1, commandTimeoutSeconds, null, "srv", ct);
             await transaction.CommitAsync(ct);
             if (written < 0)
             {
