@@ -37,8 +37,6 @@ public sealed class QueryStoreTextBatchLiveTests
     private const int OtherServerId = 10418;
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static long s_collectionId = 7_000_000;
-
     /// <summary>The per-row lookup of <see cref="DarlingDataReader"/>'s tail as 3.14.0 has it, with its own $2 through $3 bound.</summary>
     private const string OldMcpLateral = @"LEFT JOIN LATERAL (
 SELECT COALESCE(
