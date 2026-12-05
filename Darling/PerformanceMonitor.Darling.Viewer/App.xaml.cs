@@ -101,6 +101,9 @@ public partial class App : Application
             ThemeManager.Apply("Dark");
         }
 
+        /* #10487: the themed keyboard focus cue becomes every control's default focus visual, as in Lite (#8222). */
+        KeyboardFocusCue.Install(Current);
+
         ThemeManager.WatchOverridesFile();
 
         /* #1050 (companion to the ported tray's WindowResumeGuard): WPF's GPU render thread can zombie its
