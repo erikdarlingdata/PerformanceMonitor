@@ -17,7 +17,7 @@
 ## Store migrations
 - They are the `Scripts` list in `PerformanceMonitor.Darling.Storage/PgMigrations.cs`.
 - Never edit an existing migration. Append a new one.
-- Versions stay dense. `MigrationLadderPins` in `Darling.Tests` checks this and names the top rung.
+- A new migration takes the next free number. `MigrationLadderPins` in `Darling.Tests` checks the ladder and names the top rung.
 - A version bump has follow-on edits. The "Store migrations" section of `.claude/skills/lane-orders/SKILL.md` lists them.
 
 ## Tests
