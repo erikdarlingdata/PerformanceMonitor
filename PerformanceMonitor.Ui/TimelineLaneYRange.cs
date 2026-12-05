@@ -12,9 +12,9 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// The Y range of an Overview timeline lane that has no fixed limits (#10497). The lane pads the data's range by a tenth, and by at
-/// least one unit so a flat series is not a line on the plot's edge. A flat series at a large value then got a two-unit range, which
-/// ScottPlot labels every half unit, and its whole-number labels read 18,001, 18,000, 18,000, 18,000, 17,999. The padded range is now
-/// held to <see cref="ChartYSpan"/>'s floor (2 % of the value's magnitude, at least one unit), so a flat or nearly flat lane gets
+/// least one unit so a flat series is not a line on the plot's edge. That padding alone gives a flat series at a large value a two-unit
+/// range, which ScottPlot labels every half unit, so its whole-number labels would read 18,001, 18,000, 18,000, 18,000, 17,999. So the
+/// padded range is held to <see cref="ChartYSpan"/>'s floor (2 % of the value's magnitude, at least one unit), so a flat or nearly flat lane gets
 /// ticks a whole step apart. A lane whose range is already at least the floor keeps the range the padding gave it.
 /// </summary>
 internal static class TimelineLaneYRange
