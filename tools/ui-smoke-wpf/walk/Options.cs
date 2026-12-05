@@ -69,6 +69,7 @@ internal sealed class Options
         if (o.MaxServers < 1) throw new ArgumentException("--max-servers must be 1 or more");
         if (o.SettleMs < 50) throw new ArgumentException("--settle-ms must be 50 or more");
         o.Out = Path.GetFullPath(o.Out);
+        if (o.Exe is not null) o.Exe = Path.GetFullPath(o.Exe);
         o.Sizes = ParseSizes(sizes ?? "max,1280x800");
         return o;
     }

@@ -680,6 +680,7 @@ jobs:
           trap 'echo "::error title=The WPF smoke harness failed its locked-mode restore::If the errors above are NU1004, the harness lock file is out of step with its package graph: regenerate it on Windows with '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' and commit tools/ui-smoke-wpf/packages.lock.json. The harness is outside PerformanceMonitor.sln, so a solution restore does not rewrite it. Do not remove --locked-mode. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
 
           dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
+          dotnet restore tools/ui-smoke-wpf/walk/UiWalk.csproj --locked-mode
 
   test:
     name: Test leg ${{ matrix.leg }}/${{ needs.plan.outputs.legs }}
