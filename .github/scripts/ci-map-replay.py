@@ -116,8 +116,14 @@ class Replay:
 
     def select(self, files: "list[str]", sha: str, base_sha: "str | None" = None, with_named: bool = False) -> dict:
         diff = None
-        if any(f.startswith(CS.SHARED_PROJECT_DIRS) for f in files):
+        compiled = None
+        shared = [f for f in files if f.startswith(CS.SHARED_PROJECT_DIRS)]
+        if shared:
             diff = CS.symbol_diff_text(ROOT, base_sha or sha + "^", sha)
+            if diff is not None:
+                # #10543: the plan narrows a const or enum change by its readers, so the replay does too. A row whose diff cannot
+                # be read has no readers to name: it keeps the answer it had (FULL for a const or an enum).
+                compiled = CS.compiled_readers(self.tree_root, CS.compiled_names(shared, diff), self.index)
         named = None
         if with_named:
             text = CS.symbol_diff_text(ROOT, base_sha or sha + "^", sha)
@@ -125,7 +131,7 @@ class Replay:
                 tokens, _tests = CS.changed_symbols(text)
                 named = CS.named_classes(CS.symbol_matches(tokens, set(), self.index, None))
         return CS.map_select(self.map, files, [], self.found, event="pull_request", base_ref="dev", max_age_days=None,
-                             shared_diff=diff, named=named, **self.extra)
+                             shared_diff=diff, named=named, compiled=compiled, **self.extra)
 
     def count(self, sel: dict) -> "dict[str, int]":
         if sel["full"]:
