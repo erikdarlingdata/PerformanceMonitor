@@ -648,6 +648,39 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         });
     }
 
+    /* #10588: the properties captures' UTC offset and time zone id are read with the count series, the newest capture before the
+       window and every one inside it, and an answer with an offset captured is keyed on the local clock (local_hours, no utc_hours). */
+    [Fact]
+    public async Task PropertiesCapturesCarryTheServerClockIntoTheProjection()
+    {
+        var from = AsOf.AddDays(-14);
+        var change = AsOf.AddDays(-7);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 25);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 4);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count, utc_offset_minutes, time_zone_id) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL, -240, 'Eastern Standard Time'), ($5, $6, $3, $4, 'Enterprise Edition', 3, 4, NULL, -300, 'Eastern Standard Time'), ($7, $8, $3, $4, 'Enterprise Edition', 3, 4, NULL, NULL, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), BoxId, BoxServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(change),
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            var clock = read.ClockCaptures!;
+            Assert.Equal(new DateTime?[] { AsOf.AddDays(-20), change, AsOf.AddDays(-1) }, clock.Select(c => (DateTime?)c.CapturedAtUtc).ToArray());
+            Assert.Equal(new int?[] { -240, -300, null }, clock.Select(c => c.UtcOffsetMinutes).ToArray());
+            Assert.Equal(new[] { "Eastern Standard Time", "Eastern Standard Time", null }, clock.Select(c => c.TimeZoneId).ToArray());
+            Assert.All(clock, c => Assert.Equal(DateTimeKind.Utc, c.CapturedAtUtc.Kind));
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var keys = root.GetProperty("cpu").GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+            Assert.Contains("local_hours", keys);
+            Assert.DoesNotContain("utc_hours", keys);
+        });
+    }
+
     /* A box server on 8 CPUs before the window, with no cpu_scheduler_stats row in its first hour and 16 CPUs from the second: the
        newest collection before the window carries the 8 in, so the first hour is counted on 8 and the scale is a change. */
     [Fact]
