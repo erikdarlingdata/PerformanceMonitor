@@ -147,7 +147,8 @@ DECLARE
     @physical_memory_mb bigint = NULL,
     @socket_count integer = NULL,
     @cores_per_socket integer = NULL,
-    @sqlserver_start_time datetime = NULL;
+    @sqlserver_start_time datetime = NULL,
+    @virtual_machine_type nvarchar(60) = NULL;
 
 BEGIN TRY
     SELECT
@@ -158,23 +159,21 @@ BEGIN TRY
         @cores_per_socket = osi.cores_per_socket,
         @sqlserver_start_time = osi.sqlserver_start_time
     FROM sys.dm_os_sys_info AS osi;
+
+    /* #10573: whether the engine runs on a physical host or in a virtual machine, which decides whether the edition core limit
+       counts cores or logical processors. Read in its own sp_executesql batch inside a nested TRY/CATCH, so an engine whose
+       sys.dm_os_sys_info lacks the column or refuses the read leaves NULL and keeps the hardware values read above. */
+    BEGIN TRY
+        EXEC sys.sp_executesql
+            N'SELECT /* PerformanceMonitorLite */ @vm = osi.virtual_machine_type_desc FROM sys.dm_os_sys_info AS osi;',
+            N'@vm nvarchar(60) OUTPUT', @vm = @virtual_machine_type OUTPUT;
+    END TRY
+    BEGIN CATCH
+        SET @virtual_machine_type = NULL;
+    END CATCH;
 END TRY
 BEGIN CATCH
     /* Permission denied (or the DMV is unavailable): leave every hardware value NULL. */
-END CATCH;
-
-/* #10573: whether the engine runs on a physical host or in a virtual machine, which decides whether the edition core limit counts
-   cores or logical processors. Read in its own sp_executesql batch inside TRY/CATCH, so an engine whose sys.dm_os_sys_info lacks the
-   column or refuses the read leaves NULL instead of failing the row, the isolation the time zone read below has. */
-DECLARE @virtual_machine_type nvarchar(60) = NULL;
-
-BEGIN TRY
-    EXEC sys.sp_executesql
-        N'SELECT /* PerformanceMonitorLite */ @vm = osi.virtual_machine_type_desc FROM sys.dm_os_sys_info AS osi;',
-        N'@vm nvarchar(60) OUTPUT', @vm = @virtual_machine_type OUTPUT;
-END TRY
-BEGIN CATCH
-    SET @virtual_machine_type = NULL;
 END CATCH;
 
 /* #3653 item 13 (Q8): the engine's own time-zone id, beside the offset the projection below computes.

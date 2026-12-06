@@ -22,6 +22,7 @@ namespace Darling.Tests;
 /// Darling rung V341 (#10573): <c>collect.server_properties.virtual_machine_type</c> and <c>database_name</c>, two nullable text columns
 /// with no DEFAULT, and the stamp that writes them onto the row the COPY stores.
 /// </summary>
+[Collection("live-postgres")]
 public sealed class ServerPropertiesHostFactsRungTests
 {
     private const int RungVersion = 341;

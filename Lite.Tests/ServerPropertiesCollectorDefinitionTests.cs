@@ -107,10 +107,12 @@ public sealed class ServerPropertiesCollectorDefinitionTests
         var catchLeavesNull = code.IndexOf("SET @time_zone_id = NULL;", StringComparison.Ordinal);
         Assert.True(gate < tryOpen && tryOpen < exec && exec < catchLeavesNull, "the dynamic batch must sit inside the gate AND inside TRY/CATCH that leaves NULL");
 
-        /* Declared NULL, bound last in the projection right after the offset it disambiguates. */
+        /* Declared NULL, bound last among the payload columns right after the offset it disambiguates. Only the two
+           Darling-read outputs of #10573 follow it. */
         Assert.Contains("DECLARE @time_zone_id nvarchar(128) = NULL;", text, StringComparison.Ordinal);
         Assert.Contains("DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()),", text, StringComparison.Ordinal);
-        Assert.Contains("    time_zone_id =\n        @time_zone_id\nOPTION(RECOMPILE);", text, StringComparison.Ordinal);
+        Assert.Contains("    time_zone_id =\n        @time_zone_id,\n", text, StringComparison.Ordinal);
+        Assert.Contains("    database_name =\n        CONVERT(nvarchar(128), DB_NAME())\nOPTION(RECOMPILE);", text, StringComparison.Ordinal);
     }
 
     [Fact]
