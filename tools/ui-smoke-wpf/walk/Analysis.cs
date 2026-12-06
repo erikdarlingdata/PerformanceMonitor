@@ -8,7 +8,7 @@ namespace UiWalk;
 internal static class Analysis
 {
     /// <summary>An element can reach this far past its parent before it counts as cut off: borders and rounding.</summary>
-    private const int CutOffTolerancePx = 2;
+    private const int CutOffTolerancePx = CutOffGeometry.TolerancePx;
 
     /// <summary>Two charts side by side whose heights differ by more than this are flagged.</summary>
     private const int ChartHeightTolerancePx = 4;
@@ -37,11 +37,12 @@ internal static class Analysis
 
     /// <summary><paramref name="shot"/> is the frame's picture and <paramref name="shotOrigin"/> the screen position of its top left
     /// corner. Without a picture the uncovered band is reported as UI Automation shows it.</summary>
-    public static (List<string> Findings, int UncoveredBandPx) Analyze(List<Node> nodes, Bitmap? shot = null, Point shotOrigin = default)
+    public static (List<string> Findings, int UncoveredBandPx) Analyze(List<Node> nodes, Bitmap? shot = null, Point shotOrigin = default,
+        Func<Node, Node, bool>? stillCutOff = null)
     {
         var findings = new List<string>();
         if (nodes.Count == 0) return (findings, 0);
-        CutOff(nodes, findings);
+        CutOff(nodes, findings, stillCutOff);
         ChartHeights(nodes, findings);
         var band = UncoveredBand(nodes, findings, shot, shotOrigin);
         return (findings, band);
@@ -50,7 +51,10 @@ internal static class Analysis
     private static string Label(Node n) =>
         n.ControlType + " '" + (n.AutomationId.Length > 0 ? n.AutomationId : n.Name.Length > 0 ? n.Name : n.ClassName) + "'";
 
-    private static void CutOff(List<Node> nodes, List<string> findings)
+    /// <param name="stillCutOff">Asked for each candidate finding: reads the child and its parent again after the frame's elements were
+    /// read, and says whether the child still reaches past the parent. A row WPF recycled while the elements were read has
+    /// settled by then (#10500). Null keeps every candidate.</param>
+    private static void CutOff(List<Node> nodes, List<string> findings, Func<Node, Node, bool>? stillCutOff)
     {
         var count = 0;
         foreach (var n in nodes)
@@ -59,12 +63,9 @@ internal static class Analysis
             var p = nodes[n.Parent];
             if (s_scrollHostTypes.Contains(p.ControlType) || s_scrollHostClasses.Contains(p.ClassName) || IsFloating(p)) continue;
 
-            var parts = new List<string>();
-            if (n.Rect.Right - p.Rect.Right > CutOffTolerancePx) parts.Add((n.Rect.Right - p.Rect.Right) + "px past the right");
-            if (p.Rect.Left - n.Rect.Left > CutOffTolerancePx) parts.Add((p.Rect.Left - n.Rect.Left) + "px past the left");
-            if (n.Rect.Bottom - p.Rect.Bottom > CutOffTolerancePx) parts.Add((n.Rect.Bottom - p.Rect.Bottom) + "px past the bottom");
-            if (p.Rect.Top - n.Rect.Top > CutOffTolerancePx) parts.Add((p.Rect.Top - n.Rect.Top) + "px past the top");
+            var parts = CutOffGeometry.Parts(n.Rect, p.Rect);
             if (parts.Count == 0) continue;
+            if (stillCutOff is not null && !stillCutOff(n, p)) continue;
 
             count++;
             if (count <= MaxFindingsPerRule)
