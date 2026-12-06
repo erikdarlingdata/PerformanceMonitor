@@ -223,6 +223,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_finops_recommendations 11111 FanOut server_name",
         "get_fleet_overview 11111 FanOut",
         "get_forced_plans 11111 FanOut server_name",
+        "get_headroom_projection 11111 FanOut server_name",
         "get_health_parser_cpu_tasks 11111 FanOut server_name",
         "get_health_parser_io_issues 11111 FanOut server_name",
         "get_health_parser_memory_broker 11111 FanOut server_name",
