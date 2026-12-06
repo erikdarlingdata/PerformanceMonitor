@@ -23,8 +23,9 @@ namespace Darling.Tests;
 /// on the outage shape itself in <see cref="MaterializationHoleRepairLiveTests"/>.
 ///
 /// <para><b>The shape the pins hold.</b> The targets are every registered aggregate in dependency order with
-/// the source, time column, width and CREATE the scan reads; the scan SQL is two index probes per bucket with
-/// the aggregate's own filter on the source side; contiguous hole buckets fold into one refresh each; the cap is
+/// the source, time column, width and CREATE the scan reads; the source filter the scan applies is the
+/// aggregate's own WHERE (<c>TheSourceFilter_IsTheAggregatesOwnWhere_Verbatim_OrEmpty</c>); contiguous
+/// hole buckets fold into one refresh each; the cap is
 /// one policy window per aggregate per start, oldest first, splitting a straddling range exactly; the horizon
 /// is the source's own retention. Each is a function of the registry or of its arguments and nothing else, so
 /// each is walked without a store.</para>
@@ -799,8 +800,8 @@ public sealed class MaterializationHoleRepairLiveTests
         /* THE CONTROL on the source filter (#3653 LC): pre-freeze this planted a restart-only row and
            contrasted the legacy (admits it) against the successor (excludes it, scan and all) — two live
            relations reading the same collect.query_stats. The legacy no longer repairs at all, so only the
-           successor's own half still runs live (MaterializationHoleScanShapeTests/MaterializationHoleRepairTests'
-           pure pins still hold the CreateSql contrast). What remains provable here: an hour holding ONLY a
+           successor's own half still runs live (the MaterializationHoleSourceFilterFor asserts in
+           TheSourceFilter_IsTheAggregatesOwnWhere_Verbatim_OrEmpty hold the CreateSql contrast). What remains provable here: an hour holding ONLY a
            restart row is neither materialized NOR reported as a hole — the scan applies view's own filter, so
            an uncovered hour the filter would reject is not a false positive. */
         await using (var restartOnly = new NpgsqlCommand(@"
