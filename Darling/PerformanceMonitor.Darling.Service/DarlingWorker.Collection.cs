@@ -1808,6 +1808,17 @@ public sealed partial class DarlingWorker
                 TryStartModuleMapRecentTick(token => RefreshModuleMapRecentAsync(token), stoppingToken);
             }
 
+            /* #10580: the Query Store corrected daily copy's long-batch step, on a tracked task of its own like the module-map refresh above, and
+               not a tenant of the hourly tick: its batch runs up to 15 minutes, and neither that tick's tenants nor the hourly retention pass's
+               reserved steps may wait on it. The due stamp advances at the launch; the step reads one marker row and returns when no long day is
+               owed, runs a day at most once per UTC day, and holds the copy's lock, so it never runs beside the hourly pass's copy.
+               #4732: NextGridStamp writes at most one interval ahead, and s_queryStoreLongBatchInterval is the one it uses. */
+            if (StampIsDue(_nextQueryStoreLongBatchUtc, s_queryStoreLongBatchInterval, DateTime.UtcNow))
+            {
+                _nextQueryStoreLongBatchUtc = NextGridStamp(_nextQueryStoreLongBatchUtc, DateTime.UtcNow, s_queryStoreLongBatchInterval);
+                TryStartQueryStoreLongBatchStep(token => RunQueryStoreLongBatchAsync(token), stoppingToken);
+            }
+
             /* #10442: the procedure plan locator's catch-up, once per start, launched on this loop's first pass, which runs after the collectors
                start, the #5578 shape. A tracked background run, so no collector and no later pass of this loop waits on its walk of
                procedure_stats; until it has walked every slice, the plan read walks procedure_stats. */
@@ -1957,6 +1968,13 @@ public sealed partial class DarlingWorker
         if (_moduleMapRecentTick is { IsCompleted: false })
         {
             inFlightSweeps.Add(_moduleMapRecentTick);
+        }
+
+        /* #10580: and the Query Store corrected daily copy's long-batch step, which ends on the same cancellation: its batch rolls back with
+           its transaction, so the drain does not wait out the step's 15-minute budget. */
+        if (_queryStoreLongBatchStep is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_queryStoreLongBatchStep);
         }
 
         /* #10442: and the procedure plan locator's catch-up, which ends on the same cancellation; a slice it cuts commits nothing. Taken under

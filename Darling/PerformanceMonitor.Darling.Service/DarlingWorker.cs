@@ -686,6 +686,11 @@ public sealed partial class DarlingWorker : BackgroundService
        watermark). Every 15 minutes it is 10 to 25. Each refresh re-reads its 10-minute slack, so the store reads about 1.4 times the rows an hour. */
     private static readonly TimeSpan s_moduleMapRecentInterval = TimeSpan.FromMinutes(15);
 
+    /* #10580: how often the launch loop looks for the Query Store corrected daily copy's long batch. The step reads one marker row and returns
+       when no long day is owed or it already ran that day today, so ten minutes costs one small read, and a step that found the copy's lock held
+       (the hourly pass's copy takes it for up to two minutes) runs again within a tick or two. */
+    private static readonly TimeSpan s_queryStoreLongBatchInterval = TimeSpan.FromMinutes(10);
+
     /* #4823: the checkpointer's cumulative sync time is read once a minute, so the hourly Store Checkpointer Pressure
        evaluation knows which minutes a sync ran in (#9549: it fires when a store read or write suffered inside one) and
        can state the LONGEST single sync as well as the hour's average (a difference of two hourly rows is the hour's
@@ -1418,6 +1423,12 @@ public sealed partial class DarlingWorker : BackgroundService
     internal Task? ProcedurePlanLocatorCatchUpForTests => _procedurePlanLocatorCatchUp;
     private DateTime _nextModuleMapRecentUtc = DateTime.MinValue;
     private DateTime _nextComposeStampUtc = DateTime.MinValue;
+
+    /// <summary>#10580: the Query Store corrected daily copy's long-batch step, a tracked task of its own on the launch loop (null before its first launch).</summary>
+    private Task? _queryStoreLongBatchStep;
+
+    private DateTime _nextQueryStoreLongBatchUtc = DateTime.MinValue;
+    internal Task? QueryStoreLongBatchStepForTests => _queryStoreLongBatchStep;
 
     /* MinValue = the first loop pass after startup runs the fleet sweep (#3466 lane 2), then on the
        operator-configured cadence (fleet_sweep_interval_minutes, default hourly, clamped by
