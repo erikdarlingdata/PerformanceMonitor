@@ -513,7 +513,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                 AND   collection_time <= $3 + interval '1 day'
                 AND   interval_start_time_utc IS NOT NULL
             ) AS identified
-            WHERE identified.rn > 0
+            WHERE identified.rn = 1
 
             UNION ALL
 
@@ -560,7 +560,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         return $"""
         WITH {ctes[..^1]}
         SELECT {QueryStoreTailColumns} FROM tail
-        WHERE ($5::integer[] IS NULL OR TRUE)
+        WHERE ($5::integer[] IS NULL OR server_id = ANY($5))
         """;
     }
 
