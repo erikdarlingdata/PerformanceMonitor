@@ -26,12 +26,11 @@ public sealed class RetentionTailReserveTests
     /// the same arithmetic the pass hands the copy.
     /// </summary>
     private static TimeSpan CopyBatchBudget() =>
-        DarlingWorker.RetentionPassBudget
-        - (TimescaleSupport.QueryStoreDailyCopyFinishBudget
-           + DarlingWorker.RetentionSeamRepairBudget + DarlingWorker.RetentionTailReserve);
+        DarlingWorker.RetentionPassBudget - DarlingWorker.RetentionCopyReserve;
 
     private static TimeSpan Cap(TimeSpan stepBudget, TimeSpan elapsed) =>
-        DarlingWorker.CapRetentionStepBudget(stepBudget, DarlingWorker.RetentionPassBudget, elapsed, DarlingWorker.RetentionTailReserve);
+        DarlingWorker.CapRetentionStepBudget(stepBudget, DarlingWorker.RetentionPassBudget, elapsed, DarlingWorker.RetentionTailReserve,
+            DarlingWorker.RetentionStepMinimumBudget);
 
     [Fact]
     public void CopyAndSeamRepairAtTheirFullBudgets_LeaveTheRefillNothing_AndItIsSkipped()
@@ -82,7 +81,24 @@ public sealed class RetentionTailReserveTests
     public void ACappedBudget_IsNeverMoreThanTheStepsOwnBudget()
     {
         var own = TimeSpan.FromMinutes(2);
-        Assert.Equal(own, DarlingWorker.CapRetentionStepBudget(own, TimeSpan.FromMinutes(5), TimeSpan.Zero, TimeSpan.FromMinutes(1)));
-        Assert.Equal(TimeSpan.FromSeconds(30), DarlingWorker.CapRetentionStepBudget(own, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(210), TimeSpan.FromMinutes(1)));
+        Assert.Equal(own, DarlingWorker.CapRetentionStepBudget(own, TimeSpan.FromMinutes(5), TimeSpan.Zero, TimeSpan.FromMinutes(1), TimeSpan.Zero));
+        Assert.Equal(TimeSpan.FromSeconds(30), DarlingWorker.CapRetentionStepBudget(own, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(210), TimeSpan.FromMinutes(1), TimeSpan.Zero));
+    }
+
+    /// <summary>
+    /// A capped budget under the minimum is zero, so the step is skipped instead of starting and pausing at once. Exactly the
+    /// minimum still runs. A 5-minute pass, a 1-minute reserve and a 2-minute step leave 300 s less the elapsed time less 60 s.
+    /// </summary>
+    [Theory]
+    [InlineData(239.5, 0)]
+    [InlineData(231, 0)]
+    [InlineData(230, 10)]
+    [InlineData(180, 60)]
+    public void ACappedBudgetUnderTheMinimum_IsZero_AndExactlyTheMinimumRuns(double elapsedSeconds, double expectedSeconds)
+    {
+        var capped = DarlingWorker.CapRetentionStepBudget(
+            TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(elapsedSeconds), TimeSpan.FromMinutes(1),
+            TimeSpan.FromSeconds(10));
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), capped);
     }
 }

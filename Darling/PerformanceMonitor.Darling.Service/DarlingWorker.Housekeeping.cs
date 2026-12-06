@@ -708,12 +708,14 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// #10609: a retention pass step's budget, capped so the pass keeps its tail reserve (the coverage sweep, the raw purge trigger and
     /// the epoch relaunch): the smaller of the step's own budget and what the pass has left after the reserve. Zero or less means the
-    /// step has no time this pass and is skipped. No I/O.
+    /// step has no time this pass and is skipped. A capped value under <paramref name="minimumBudget"/> also returns
+    /// <see cref="TimeSpan.Zero"/>, so a step is never started on a budget too small to do anything. No I/O.
     /// </summary>
-    internal static TimeSpan CapRetentionStepBudget(TimeSpan stepBudget, TimeSpan passBudget, TimeSpan elapsed, TimeSpan tailReserve)
+    internal static TimeSpan CapRetentionStepBudget(TimeSpan stepBudget, TimeSpan passBudget, TimeSpan elapsed, TimeSpan tailReserve, TimeSpan minimumBudget)
     {
         var remaining = passBudget - elapsed - tailReserve;
-        return remaining < stepBudget ? remaining : stepBudget;
+        var capped = remaining < stepBudget ? remaining : stepBudget;
+        return capped < minimumBudget ? TimeSpan.Zero : capped;
     }
 
     /// <summary>
@@ -733,7 +735,10 @@ public sealed partial class DarlingWorker
             var refill = await TimescaleSupport.RefillRebuiltRollupsAsync(
                 connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
                 token => DarlingCliCommands.ResolveStoreFreeSpaceAsync(connection, null, token),
-                stepBudget, refillBudget.Token, _rebuiltRollupRefillWarnings);
+                /* #10609: the width rule and the 55P03 wait judge a cut against the refill's full budget, not the capped one. A cut the tail
+                   cap caused then counts as "reached with seconds left" (RebuiltRollupRefill's contract), exactly as when the pass's own
+                   budget cut the refill, instead of halving the width or writing the once-a-day no-progress WARNING that blames the rollup. */
+                s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings);
             if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
             {
                 _logger.LogInformation(
@@ -826,7 +831,7 @@ public sealed partial class DarlingWorker
                itself. */
             await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
                 connection, _logger, DateTime.UtcNow, s_retentionReevaluationBudget - passClock.Elapsed,
-                TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + s_retentionTailReserve, budget.Token);
+                RetentionCopyReserve, budget.Token);
 
             /* #10429: the copy's refusal on a 53400 closed this connection, and every step below failed with "Connection is not open". */
             await ReopenPassConnectionAsync(connection, "the Query Store corrected daily copy", _logger, budget.Token);
@@ -849,7 +854,7 @@ public sealed partial class DarlingWorker
                would refresh the same aggregate on two connections at the same time for no gain. */
             /* #10609: capped at what the pass has left after the tail reserve, so the seam repair cannot take the time the coverage sweep and
                the purge trigger keep. A step with nothing left is skipped, and the next pass resumes it. */
-            var seamStepBudget = CapRetentionStepBudget(s_seamRepairBudget, s_retentionReevaluationBudget, passClock.Elapsed, s_retentionTailReserve);
+            var seamStepBudget = CapRetentionStepBudget(s_seamRepairBudget, s_retentionReevaluationBudget, passClock.Elapsed, s_retentionTailReserve, s_retentionStepMinimumBudget);
             if (_materializationHoleRepairRunning)
             {
                 _logger.LogDebug("Retention re-evaluation: skipping the seam-only repair this pass — a full materialization-hole repair is already running in this process and covers the same seam.");
@@ -936,7 +941,7 @@ public sealed partial class DarlingWorker
             else
             {
                 /* #10609: capped the same way as the seam repair, so the refill cannot take the tail reserve either. */
-                var refillStepBudget = CapRetentionStepBudget(s_rebuiltRollupRefillBudget, s_retentionReevaluationBudget, passClock.Elapsed, s_retentionTailReserve);
+                var refillStepBudget = CapRetentionStepBudget(s_rebuiltRollupRefillBudget, s_retentionReevaluationBudget, passClock.Elapsed, s_retentionTailReserve, s_retentionStepMinimumBudget);
                 if (refillStepBudget <= TimeSpan.Zero)
                 {
                     _logger.LogInformation("Retention re-evaluation: skipped the rebuilt rollup refill this pass to keep the reserve for the policy sweep and the raw purge; the next pass resumes it.");
