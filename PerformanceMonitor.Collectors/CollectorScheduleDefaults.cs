@@ -94,7 +94,9 @@ public static class CollectorScheduleDefaults
         ["running_jobs"] = new(5, 7),
         ["database_size_stats"] = new(60, 90),
         ["index_object_stats"] = new(1440, 90),
-        ["server_properties"] = new(0, 365),
+        /* #10530: 396 days, the horizon of Darling's hourly CPU rollups, whose reader takes each hour's CPU count from the newest
+           server_properties row at or before it. A year of CPU and the same weeks of the year before then each have a count. */
+        ["server_properties"] = new(0, 396),
         ["session_stats"] = new(5, 30),
         ["session_summary_stats"] = new(5, 30),
         ["system_health_events"] = new(5, 30),
@@ -426,7 +428,7 @@ public static class CollectorScheduleDefaults
         /* #3691 (V136) per-database size. HOURLY: a database's size moves in checkpoint- and
            autovacuum-sized steps, and the questions the series answers ("how fast is it growing", "when
            does it cross the volume") are rates over days, not minutes. A YEAR of retention — the existing
-           365-day tier, beside server_properties and the PostgreSQL configuration snapshots — because
+           365-day tier, beside job_history and the PostgreSQL configuration snapshots — because
            "how has this grown since last year" is what a size series is for, and the row cost is trivial:
            ~50 clusters × ~5 databases × 24 rows a day is ~6,000 rows a day fleet-wide, a rounding error
            beside any per-minute family. One read of a shared catalog per cycle, no per-database fan-out. */

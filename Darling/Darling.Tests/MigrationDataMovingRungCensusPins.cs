@@ -595,6 +595,15 @@ public sealed class MigrationDataMovingRungCensusPins
             + "day, and the UPDATE touches at most one row per server and day of the window (PlanRegressionDaily.WindowDays), joined to the "
             + "interval coverage claim, one row per server, so it is milliseconds. The three ADD COLUMNs are nullable with no default or carry "
             + "the constant default false, so each is catalog-only and rewrites no row. It does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            337,
+            SetsTheFloor: false,
+            "#10530: an UPDATE of retention_days on config.config_collector_schedules, only the server_properties rows still at 365, "
+            + "one fleet row and at most one row per server on the narrow schedule table, so it is milliseconds. Where a raw CPU table is a "
+            + "hypertable, the rung creates its hourly rollup WITH NO DATA, which is catalog-only and reads no row, and when it created it over "
+            + "a raw table that holds rows it INSERTs one refill marker row into collect.collector_state (created V44), found by one "
+            + "EXISTS (... LIMIT 1) probe that reads at most one raw row. Far inside one command timeout, so it does not move the "
+            + "MigrationLockWaitTimeoutSeconds multiple."),
     ];
 
     /// <summary>
