@@ -60,8 +60,8 @@ public sealed class LiteInvestigationEvidenceTests : IDisposable
     /* #9873: the capture's statement filter runs on a budget whose clock never moves unless a test hands in another, so a loaded runner
        cannot spend the 1.5 second read budget and have the filter withhold a graph, report or plan whole under a test that asserts what
        the row keeps. A test of the withheld path hands in a budget that is already spent. */
-    private LiteInvestigationEvidenceCapture Capture(Func<SensitiveStatements.JudgeBudget>? judgeBudget = null) =>
-        new(_db, _store, null, () => _now, null, null, judgeBudget ?? FrozenClockBudget);
+    private LiteInvestigationEvidenceCapture Capture(Func<SensitiveStatements.JudgeBudget>? judgeBudget = null, Func<string, int, int>? intervalMinutes = null) =>
+        new(_db, _store, null, () => _now, intervalMinutes, null, judgeBudget ?? FrozenClockBudget);
 
     private static SensitiveStatements.JudgeBudget FrozenClockBudget() =>
         new(SensitiveStatements.ReadBudget, judge: null, clock: static () => TimeSpan.Zero);
@@ -861,7 +861,8 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
                     (9005, TIMESTAMP '{at2}', {Server}, 'srv', 88, 0, 'SalesDb', 'app_writer', 'app-worker', 'OrderService',
                      'running', 'WRITELOG', 9000, 0.0, 0.0, 5000.0, TIMESTAMP '{beginAt}', 1, 'UPDATE dbo.Orders SET Status = 1')");
         Exec($@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
-                VALUES (9004, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
+                VALUES (9004, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS'),
+                       (9004 + 1, {Server}, 'srv', 'query_snapshots', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
 
         await Capture().CaptureOnceAsync(Ct);
 
@@ -971,6 +972,146 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         Assert.Equal(20, row["timeline"]!.AsArray().Count);
     }
 
+    /// <summary>#10519: a tempdb section frozen with <c>query_snapshots</c> not run gets <c>collectors_not_run</c> from
+    /// <c>Fit</c>, and those bytes count against the cap. <c>FitTempDbRow</c> is told the same list, so a row it fits within the
+    /// key's own bytes of the cap loses an entry instead of being dropped whole by <c>Fit</c>. The sweep walks the query size
+    /// through one whole trim step, and asserts it reaches rows that fit only without the key.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenCollectorsNotRunIsAdded_KeepsTheRowOneEntryShorterInsteadOfDroppingIt()
+    {
+        var notRun = new List<string> { "query_snapshots" };
+        var timeline = TempDbTimelineRows(20, 0);
+        var holders = TempDbHolderRows();
+        var keyBytes = LiteInvestigationEvidenceCapture.StoredBytes(LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject>(), null, notRun))
+            - LiteInvestigationEvidenceCapture.StoredBytes(LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject>()));
+        var nearCap = 0;
+        for (var textChars = 3600; textChars < 4000; textChars++)
+        {
+            var queries = TempDbQueryRows(10, textChars);
+            var withoutKey = LiteInvestigationEvidenceCapture.FitTempDbRow(TempDbFrom, TempDbTo, timeline, holders, queries);
+            var withoutKeyBytes = LiteInvestigationEvidenceCapture.StoredBytes(
+                LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject> { withoutKey }));
+            if (withoutKeyBytes > LiteInvestigationEvidenceCapture.MaxSectionBytes - keyBytes)
+                nearCap++;
+
+            var fitted = LiteInvestigationEvidenceCapture.FitTempDbRow(TempDbFrom, TempDbTo, timeline, holders, queries, notRun);
+            var stored = LiteInvestigationEvidenceCapture.Fit(TempDbFrom, TempDbTo, new List<JsonObject> { fitted }, null, notRun);
+            Assert.True(LiteInvestigationEvidenceCapture.StoredBytes(stored) <= LiteInvestigationEvidenceCapture.MaxSectionBytes);
+            var content = JsonNode.Parse(stored)!.AsObject();
+            Assert.Single(content["rows"]!.AsArray());
+            Assert.Null(content["rows_dropped"]);
+            Assert.Equal("query_snapshots", Assert.Single(content["collectors_not_run"]!.AsArray())!.GetValue<string>());
+        }
+
+        Assert.True(nearCap > 0, "the sweep never reached a row that fits only without collectors_not_run");
+    }
+
+    private void PlantTempDbFixture(string ranCollector, int logId)
+    {
+        var at = T0.AddMinutes(-2).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var ranAt = (T0 + LiteInvestigationEvidenceCapture.BreachTail + TimeSpan.FromSeconds(5)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        Exec($@"INSERT INTO tempdb_stats
+                    (collection_id, collection_time, server_id, server_name,
+                     user_object_reserved_mb, internal_object_reserved_mb, version_store_reserved_mb,
+                     total_reserved_mb, unallocated_mb, max_size_mb,
+                     log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc, log_truncation_holdup_reason,
+                     holder_session_id, holder_login_name, holder_program_name, holder_begin_time, holder_log_bytes_used)
+                VALUES
+                    ({logId}, TIMESTAMP '{at}', {Server}, 'srv', 256, 128, 128, 512, 4096, 8192,
+                     128, 96, 75.0, 'NOTHING', 'NOTHING', NULL, NULL, NULL, NULL, NULL)");
+        Exec($@"INSERT INTO query_snapshots
+                    (collection_id, collection_time, server_id, server_name, session_id, request_id,
+                     database_name, login_name, host_name, program_name, status, wait_type,
+                     total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
+                     tran_start_time, open_transaction_count, query_text)
+                VALUES
+                    ({logId + 1}, TIMESTAMP '{at}', {Server}, 'srv', 72, 0, 'SalesDb', 'etl_writer', 'etl-batch-host', 'BulkLoader',
+                     'running', 'WRITELOG', 12000, 1800.0, 1800.0, 620.0, TIMESTAMP '{at}', 1, 'INSERT INTO #stage SELECT 1')");
+        Exec($@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+                VALUES ({logId + 2}, {Server}, 'srv', '{ranCollector}', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
+    }
+
+    /// <summary>#10519: the tempdb section reads two collectors' tables, so a <c>tempdb_stats</c> run past the window end does not
+    /// freeze it while <c>query_snapshots</c> has not run past it.</summary>
+    [Fact]
+    public async Task ATempDbSection_StaysPending_UntilQuerySnapshotsHasAlsoRunPastTheWindowEnd()
+    {
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        PlantTempDbFixture("tempdb_stats", 9700);
+        await Capture().CaptureOnceAsync(Ct);
+        Assert.Equal("pending", Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb").State);
+
+        var ranAt = (T0 + LiteInvestigationEvidenceCapture.BreachTail + TimeSpan.FromSeconds(5)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        Exec($@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+                VALUES (9710, {Server}, 'srv', 'query_snapshots', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
+        await Capture().CaptureOnceAsync(Ct);
+
+        var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
+        Assert.Equal("ready", section.State);
+        var row = Assert.Single(JsonNode.Parse(section.ContentJson!)!["rows"]!.AsArray())!.AsObject();
+        Assert.Single(row["active_queries"]!.AsArray());
+        Assert.Null(JsonNode.Parse(section.ContentJson!)!["collectors_not_run"]);
+    }
+
+    /// <summary>#10519: a <c>query_snapshots</c> that never runs does not leave the tempdb section pending for good, or turn it
+    /// <c>not_collected</c> while <c>tempdb_stats</c> has data: once the grace is over it freezes with what ran.</summary>
+    [Fact]
+    public async Task ATempDbSection_WithQuerySnapshotsNeverRunning_FreezesWithWhatRan_OnceItsGraceIsOver()
+    {
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        PlantTempDbFixture("tempdb_stats", 9800);
+        await Capture().CaptureOnceAsync(Ct);
+        Assert.Equal("pending", Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb").State);
+
+        _now = T0.AddMinutes(21);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
+        Assert.Equal("ready", section.State);
+        var row = Assert.Single(JsonNode.Parse(section.ContentJson!)!["rows"]!.AsArray())!.AsObject();
+        Assert.Single(row["timeline"]!.AsArray());
+        /* The active_queries for a collector that never ran are not a true "nothing found": the section says so. */
+        var notRun = JsonNode.Parse(section.ContentJson!)!["collectors_not_run"]!.AsArray();
+        Assert.Equal("query_snapshots", Assert.Single(notRun)!.GetValue<string>());
+    }
+
+    /// <summary>#10519: <c>query_snapshots</c> ran past the window end but <c>tempdb_stats</c> never did. The section's own collector
+    /// is the missing one, so frozen it would read as an all-clear (#3553): after the grace it is <c>not_collected</c>.</summary>
+    [Fact]
+    public async Task ATempDbSection_WithOnlyQuerySnapshotsRun_IsNotCollected_OnceItsGraceIsOver()
+    {
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        PlantTempDbFixture("query_snapshots", 9900);
+        await Capture().CaptureOnceAsync(Ct);
+        Assert.Equal("pending", Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb").State);
+
+        _now = T0.AddMinutes(21);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
+        Assert.Equal("not_collected", section.State);
+        Assert.Null(section.ContentJson);
+    }
+
+    /// <summary>#10519: the grace of a section on two collectors follows the slower one. <c>query_snapshots</c> every 30 minutes gives
+    /// the tempdb section sixty, so with <c>query_snapshots</c> not yet run it is still pending after the base grace.</summary>
+    [Fact]
+    public async Task ATempDbSection_WaitsForTheSlowerCollectorsGrace()
+    {
+        Func<string, int, int> interval = (collector, _) => collector == "query_snapshots" ? 30 : 5;
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        PlantTempDbFixture("tempdb_stats", 9950);
+        Assert.Equal(TimeSpan.FromMinutes(60), Capture(intervalMinutes: interval).GraceFor("tempdb", Server));
+
+        _now = T0.AddMinutes(21);
+        await Capture(intervalMinutes: interval).CaptureOnceAsync(Ct);
+        Assert.Equal("pending", Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb").State);
+
+        _now = T0.AddMinutes(61);
+        await Capture(intervalMinutes: interval).CaptureOnceAsync(Ct);
+        Assert.Equal("ready", Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb").State);
+    }
+
     /// <summary>#10367: ten active queries whose host names the statement filter replaces (a long value that names a password)
     /// are over the cap as read and well under it once scrubbed. The capture scrubs before it fits, so every query stays and
     /// nothing is cut. Fitting the unscrubbed row first would drop queries the stored section could have held.</summary>
@@ -995,7 +1136,8 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         }
 
         Exec($@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
-                VALUES (9200, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
+                VALUES (9200, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS'),
+                       (9200 + 1, {Server}, 'srv', 'query_snapshots', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
 
         await Capture().CaptureOnceAsync(Ct);
 
@@ -1155,7 +1297,8 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         }
 
         Exec($@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
-                VALUES (9500, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
+                VALUES (9500, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS'),
+                       (9500 + 1, {Server}, 'srv', 'query_snapshots', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
 
         await Capture().CaptureOnceAsync(Ct);
 
