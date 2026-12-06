@@ -39,7 +39,6 @@ namespace PerformanceMonitorLite.Tests;
 /// CI test leg. Each test builds the v81 store, climbs it and loads a fresh one, so the one class outlasted a leg. Split by test, the
 /// packer spreads the parts over legs. Each test keeps its own temp folder and stores, since the housekeeping passes change them.</para>
 /// </summary>
-[Collection(Lite313StoreUpgradeReadsCollection.Name)]
 public sealed class Lite313StoreUpgradeReadsTests : IDisposable
 {
     private readonly string _root;
@@ -66,16 +65,4 @@ public sealed class Lite313StoreUpgradeReadsTests : IDisposable
         Assert.True(run.McpReadsWithRows > 20, $"only {run.McpReadsWithRows} MCP tools answered rows on the fresh store: the row count reads nothing, or the seeded rows are not visible to the tools");
         Assert.True(run.Reads.Count == 0, Report("the reads", run.Reads, run));
     }
-}
-
-/// <summary>
-/// The non-parallel bucket for <see cref="Lite313StoreUpgradeReadsTests"/> (#10606). The test sweeps every read on an upgraded store and a fresh one and
-/// compares the answers. <c>LocalDataService.GetDatabaseStateDeviationsAsync</c> takes the process-wide database write lock under a 5 s budget and,
-/// when another class's compaction holds it, skips its maintenance and answers without it, so the two stores could differ for a reason that is not
-/// the upgrade. <c>DisableParallelization</c> runs this collection alone, after the parallel classes. It has a collection of its own so no other class is held back with it.
-/// </summary>
-[CollectionDefinition(Lite313StoreUpgradeReadsCollection.Name, DisableParallelization = true)]
-public sealed class Lite313StoreUpgradeReadsCollection
-{
-    public const string Name = "lite-313-upgrade-reads";
 }

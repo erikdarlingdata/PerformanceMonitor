@@ -67,10 +67,10 @@ public sealed class Lite313StoreUpgradeHousekeepingTests : IDisposable
 
 /// <summary>
 /// The non-parallel bucket for <see cref="Lite313StoreUpgradeHousekeepingTests"/> (#10606). The test runs the archival, purge and size-reset passes
-/// on an upgraded store and then a fresh one and compares the outcomes. Those passes take the process-wide database write lock under a budget
-/// (<c>DuckDbInvestigationStore.PurgeAsync</c> waits 5 s, and archive compaction returns false when it cannot get the lock), so another class's
-/// compaction holding the lock reads as a store difference. <c>DisableParallelization</c> runs this collection alone, after the parallel classes.
-/// It has a collection of its own so no other class is held back with it.
+/// on an upgraded store and then a fresh one and compares the outcomes. The purge (<c>DuckDbInvestigationStore.PurgeAsync</c>) waits a fixed 5 s
+/// (<c>LocalDataService.DefaultWriteLockBudget</c>) for the process-wide database write lock, while compaction and the other passes wait the test host's
+/// 150 s budget, so the purge is the exposed step: another class's compaction holding the lock past 5 s reads as a store difference.
+/// <c>DisableParallelization</c> runs this collection alone, after the parallel classes. It has a collection of its own so no other class is held back with it.
 /// </summary>
 [CollectionDefinition(Lite313StoreUpgradeHousekeepingCollection.Name, DisableParallelization = true)]
 public sealed class Lite313StoreUpgradeHousekeepingCollection
