@@ -52,7 +52,7 @@ UiWalk.exe --app viewer --attach 4242 --out C:\walk\viewer
 | `--attach <pid>` | Walk the running process with this id. Give either `--exe` or `--attach`, not both. |
 | `--out <dir>` | The only folder that UiWalk writes to. Required. |
 | `--sizes <list>` | Comma list of `max` or `WxH`. The default is `max,1280x800`. |
-| `--servers <list>` | Comma list of server names. A name matches exactly first, then as part of a name. The default is every server in the list. |
+| `--servers <list>` | Comma list of server names. A name matches exactly first, then as part of a name. The default is every server in the list. The list scrolls and shows only the rows it has drawn, so UiWalk scrolls it through its range to read every row, then back to the top, and the report states the rows read on the first read and after the full read beside the count in the viewer's sidebar label. |
 | `--max-servers <N>` | Walk at most N servers. |
 | `--tabs <list>` | Comma list of text pieces. UiWalk captures a tab only when its path contains one of them. A path reads like `Queries > Top Queries by Duration`. |
 | `--settle-ms <N>` | The pause between two reads of the layout. The default is 800. |
@@ -92,6 +92,7 @@ The report opens with a table of tab views and frames for every server at every 
 * A walk that stopped at `--max-minutes`, including one that ran out of time inside its last server.
 * A size where no server row was found. The walk then covers the window as it stands, under the server name `no-server`.
 * A `--servers` name that matched no row in the server list.
+* A server list read that ended before its last row: the step limit, the walk's time, a read that failed, or a list that does not scroll while the sidebar states more rows than were read.
 
 The Server tab column says how the tab came up:
 
@@ -113,6 +114,10 @@ The checks are plain geometry on the rectangles that UI Automation reports. A fl
 * The tallest band that no element covers. UiWalk looks at the vertical axis of the window. Only elements with no visible children count, and an unnamed panel with no AutomationId counts for nothing. A band is flagged when it is at least 15 percent of the window height and the frame's pixels in it are nearly one colour (at least 99.5 percent of a grid of samples every 3 pixels within 8 levels of the commonest colour). The ScottPlot charts show no elements to UI Automation, so the pixel test keeps a band with a chart in it from being flagged. The Dead band column of the Frames table holds the height of the flagged band, or 0.
 
 A tooltip or popup is skipped because it is sized to its text and floats over the window. A parent counts as one when its control type is ToolTip or its class name contains `ToolTip` or `Popup`.
+
+The cut-off check compares an element with what the user can see of its parent: the parent is clipped to the window and to every ancestor that is a real viewport (a ScrollViewer, DataGrid, ListBox, ListView or TreeView, or the DataGrid rows presenter, or any element whose control type is List, DataGrid, Table or Tree), never to a tab item, a data grid row or any header, whose rectangles are sized to themselves or to a tab header and not to what shows. A parent with nothing left on screen is skipped, and on a side where the window or a viewport cuts the parent's own edge nothing is judged. Everywhere else the child is measured against the whole parent, so the amount is the real overflow. So a cell below a grid's last visible row, or past the window's edge, is not flagged, and a visible cell that cuts its own text still is.
+
+Before UiWalk saves a tab's top frame it waits, for up to 30 seconds, while any visible Text on the page starts with "Loading" (ignoring case). A page that has loaded adds no time. When the wait runs out the frame is saved anyway, its row in the Frames table and the Notes say it was saved while the page still read Loading, and the summary counts those frames. `--max-minutes` still ends the wait.
 
 The report also lists unexpected windows, servers it failed to open, tabs it skipped, and the point where `--max-minutes` stopped it.
 

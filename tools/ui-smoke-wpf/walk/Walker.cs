@@ -31,6 +31,9 @@ internal sealed class Walker : IDisposable
     internal const string NoServer = "no-server";
 
     private const string ServerPickerId = "ServerPicker";
+
+    /// <summary>The viewer's sidebar label, "Servers: N" or "Servers: N of M" while a search narrows the list (#10507). Lite has none.</summary>
+    private const string ServerCountLabelId = "ServerCountText";
     private const int MaxScrollFrames = 25;
     private const int MaxScrollersPerTab = 6;
     private const double ScrollStepOfViewport = 0.9;
@@ -261,10 +264,38 @@ internal sealed class Walker : IDisposable
         var rows = new List<(string Name, bool Header)>();
         if (Picker() is { } picker)
         {
-            foreach (var item in picker.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem)))
+            // The picker virtualizes, so UI Automation shows only the rows it has realized (#10507): the first read is the top of the
+            // list, then the picker is scrolled a page at a time and read at each stop, and finally put back at the top.
+            var headers = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var firstPass = -1;
+            // Why the read ended before the end of the list. A list that does not scroll is a reason only when the sidebar's count says
+            // there are more rows than were read, since a short list that fits needs no scroll.
+            var stops = new List<(string Reason, bool OnlyIfShort)>();
+            try
             {
-                var name = item.Properties.Name.ValueOrDefault ?? "";
-                if (name.Length > 0 && rows.All(r => r.Name != name)) rows.Add((name, IsGroupHeader(item)));
+                ScrollPickerToTop(picker);
+                var names = PickerRows.Collect(() =>
+                {
+                    var visible = ReadPickerRows(picker, headers);
+                    if (firstPass < 0) firstPass = visible.Where(n => !headers[n]).Distinct().Count();
+                    return visible;
+                }, () => PickerPageDown(picker, (reason, onlyIfShort) => stops.Add((reason, onlyIfShort))),
+                stopped: reason => stops.Add((reason, false)));
+                rows.AddRange(names.Select(n => (n, headers[n])));
+            }
+            catch (Exception ex)
+            {
+                _log.Notes.Add("size " + _size.Label + ": reading the server list stopped (" + ex.Message.ReplaceLineEndings(" ") + ")");
+            }
+
+            ScrollPickerToTop(picker);
+            var read = rows.Count(r => !r.Header);
+            var shown = RecordPickerCount(Math.Max(firstPass, 0), read);
+            foreach (var (reason, onlyIfShort) in stops)
+            {
+                if (onlyIfShort && !(shown is { } n && read < n)) continue;
+                _log.Notes.Add("size " + _size.Label + ": the server list read is partial, " + reason + ", " + read + " rows read"
+                    + (shown is { } total ? " of " + total + " the sidebar states" : ""));
             }
         }
 
@@ -292,6 +323,93 @@ internal sealed class Walker : IDisposable
         return chosen.Take(_o.MaxServers).ToList();
     }
 
+    /// <summary>The names of the rows realized now, and for each new name whether it is a group header.</summary>
+    private List<string> ReadPickerRows(AutomationElement picker, Dictionary<string, bool> headers)
+    {
+        var names = new List<string>();
+        foreach (var item in picker.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem)))
+        {
+            var name = item.Properties.Name.ValueOrDefault ?? "";
+            if (name.Length == 0) continue;
+            names.Add(name);
+            if (!headers.ContainsKey(name)) headers[name] = IsGroupHeader(item);
+        }
+
+        return names;
+    }
+
+    private static AutomationElement? RealizedPickerRow(AutomationElement picker, string name) =>
+        picker.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem)).FirstOrDefault(i => (i.Properties.Name.ValueOrDefault ?? "") == name);
+
+    /// <summary>The row named <paramref name="name"/>: the realized one when there is one, else the one the picker shows after it scrolls
+    /// from the top a page at a time until the row is realized. Null when the list ends first.</summary>
+    private AutomationElement? FindPickerRow(AutomationElement picker, string name)
+    {
+        var row = RealizedPickerRow(picker, name);
+        if (row is not null) return row;
+        ScrollPickerToTop(picker);
+        PickerRows.ScrollUntil(() => (row = RealizedPickerRow(picker, name)) is not null, () => PickerPageDown(picker));
+        return row;
+    }
+
+    /// <summary>Moves the picker one page down and says whether its position moved. False when it does not scroll, when it is at the
+    /// end, and when the walk's time has run out, which ends the loops that call it.</summary>
+    private bool PickerPageDown(AutomationElement picker, Action<string, bool>? why = null)
+    {
+        if (Expired)
+        {
+            why?.Invoke("the walk's time ran out", false);
+            return false;
+        }
+
+        var sp = picker.Patterns.Scroll.PatternOrDefault;
+        if (sp is null || !sp.VerticallyScrollable.ValueOrDefault)
+        {
+            why?.Invoke("the list does not scroll", true);
+            return false;
+        }
+
+        var before = sp.VerticalScrollPercent.ValueOrDefault;
+        sp.Scroll(ScrollAmount.NoAmount, ScrollAmount.LargeIncrement);
+        Thread.Sleep(_o.SettleMs);
+        return sp.VerticalScrollPercent.ValueOrDefault > before + 0.01;
+    }
+
+    private void ScrollPickerToTop(AutomationElement picker)
+    {
+        try
+        {
+            var sp = picker.Patterns.Scroll.PatternOrDefault;
+            if (sp is null || !sp.VerticallyScrollable.ValueOrDefault) return;
+            sp.SetScroll(-1, 0);
+            Thread.Sleep(_o.SettleMs);
+        }
+        catch (Exception ex)
+        {
+            _log.Notes.Add("size " + _size.Label + ": the server list did not scroll back to the top (" + ex.Message.ReplaceLineEndings(" ") + ")");
+        }
+    }
+
+    /// <summary>Keeps the rows read on the first pass and after the full read, and the count the viewer's sidebar label states, so the
+    /// report measures what one read of the picker missed (#10507). Lite has no such label.</summary>
+    private int? RecordPickerCount(int firstPass, int afterFullRead)
+    {
+        string? labelText = null;
+        try
+        {
+            labelText = _main.FindFirstDescendant(cf => cf.ByAutomationId(ServerCountLabelId))?.Properties.Name.ValueOrDefault;
+        }
+        catch (Exception ex)
+        {
+            // ChooseServers' caller does not catch, so a throw here would end the walk and every remaining size with it.
+            _log.Notes.Add("size " + _size.Label + ": the sidebar's server count label could not be read (" + ex.Message.ReplaceLineEndings(" ") + ")");
+        }
+
+        var shown = PickerRows.ShownCount(labelText);
+        _log.PickerCounts.Add(new PickerCount(_size.Label, firstPass, afterFullRead, shown, labelText ?? ""));
+        return shown;
+    }
+
     /// <summary>Selects the server's row, then presses Enter with the list focused, as the harness does. Enter goes out only when the
     /// element holding the keyboard focus is the server list or a row in it, so a stray focus cannot press a button.</summary>
     private bool OpenServer(string name)
@@ -301,10 +419,12 @@ internal sealed class Walker : IDisposable
             try
             {
                 var picker = Picker();
-                var item = picker?.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem))
-                    .FirstOrDefault(i => (i.Properties.Name.ValueOrDefault ?? "") == name);
+                var item = picker is null ? null : FindPickerRow(picker, name);
                 if (picker is not null && item is not null)
                 {
+                    // A row below the realized ones has no element until the list scrolls to it (#10507).
+                    try { item.Patterns.ScrollItem.PatternOrDefault?.ScrollIntoView(); }
+                    catch (Exception) { /* the row is realized and selectable without it */ }
                     var selection = item.Patterns.SelectionItem.Pattern;
                     selection.Select();
                     if (selection.IsSelected.ValueOrDefault)
@@ -554,7 +674,8 @@ internal sealed class Walker : IDisposable
         _tabFindings.Clear();
 
         var nodes = SettleAndDump(6);
-        SaveFrame(dir, "top", tabPath, "", nodes);
+        nodes = WaitWhileLoading(nodes, out var stillLoading);
+        SaveFrame(dir, "top", tabPath, "", nodes, stillLoading);
 
         foreach (var (scroller, index) in FindScrollers(nodes).Select((s, i) => (s, i + 1)))
         {
@@ -562,6 +683,30 @@ internal sealed class Walker : IDisposable
             ScrollFrames(dir, tabPath, scroller, index);
         }
     }
+
+    /// <summary>Reads the page again while a visible Text on it starts with "Loading", for at most <see cref="LoadingRule.MaxWait"/>
+    /// (#10506). A loaded page returns at once. <see cref="Expired"/> ends the wait too, so --max-minutes still bounds the walk.
+    /// <paramref name="stillLoading"/> says whether the page still read Loading when the wait ended.</summary>
+    private List<Node> WaitWhileLoading(List<Node> nodes, out bool stillLoading)
+    {
+        var sw = Stopwatch.StartNew();
+        var waited = false;
+        while (ReadsLoading(nodes) && sw.Elapsed < LoadingRule.MaxWait && !Expired)
+        {
+            waited = true;
+            Thread.Sleep(_o.SettleMs);
+            nodes = SettleAndDump(2, pause: false);
+        }
+
+        // The wait's reads settle on two reads. The frame that is saved settles as long as the first read of a page does.
+        if (waited) nodes = SettleAndDump(6);
+
+        stillLoading = ReadsLoading(nodes);
+        return nodes;
+    }
+
+    private static bool ReadsLoading(List<Node> nodes) =>
+        LoadingRule.StillLoading(nodes.Where(n => n.ControlType == "Text").Select(n => n.Name));
 
     /// <summary>Reads the window's elements until two reads in a row give the same rectangles, at most <paramref name="attempts"/> reads.</summary>
     private List<Node> SettleAndDump(int attempts, bool pause = true)
@@ -585,7 +730,7 @@ internal sealed class Walker : IDisposable
     private bool _lastStable;
     private readonly HashSet<string> _tabFindings = new();
 
-    private void SaveFrame(string dir, string stem, string tabPath, string scroll, List<Node> nodes)
+    private void SaveFrame(string dir, string stem, string tabPath, string scroll, List<Node> nodes, bool stillLoading = false)
     {
         var stable = _lastStable;
         try { _main.SetForeground(); }
@@ -631,8 +776,10 @@ internal sealed class Walker : IDisposable
             Screenshot = shot,
             Findings = findings,
             UncoveredBandPx = band,
+            SavedWhileLoading = stillLoading,
         };
         _log.Frames.Add(frame);
+        if (stillLoading) _log.Notes.Add(Where() + " / " + tabPath + ": saved while the page still read Loading");
 
         var doc = new
         {
@@ -645,6 +792,7 @@ internal sealed class Walker : IDisposable
             window = new { x = rect.X, y = rect.Y, width = rect.Width, height = rect.Height },
             layoutStable = stable,
             elementCapReached = frame.Capped,
+            savedWhileLoading = stillLoading,
             findings,
             elements = nodes.Select(n => new
             {
