@@ -235,6 +235,9 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (server_id, problem_key) DO NOTHING
 """;
 
+    /// <summary>Removes one server's mark of one problem and answers the row it removed, or no row when there was no such mark.</summary>
+    public const string RemoveMarkSql = "DELETE FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = $2 RETURNING " + MarkColumns;
+
     /// <summary>The second dismissal of a mark, with its reason. It sets once: a mark already dismissed again keeps the first one.</summary>
     public const string DismissAgainSql = """
 UPDATE config.perfcast_problem_marks
@@ -497,6 +500,19 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         command.Parameters.AddWithValue(markedBy);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)reason ?? DBNull.Value });
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    /// <summary>Removes one server's mark of one problem. Answers the mark as it was, or null when the problem had no mark there.</summary>
+    public static async Task<PerfCastProblemMark?> RemoveMarkAsync(
+        NpgsqlDataSource postgres, int serverId, string problemKey, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(RemoveMarkSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(problemKey);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadMark(reader) : null;
     }
 
     /// <summary>Records the second dismissal of a mark; true when it was recorded, false when the mark has one already or does not exist.</summary>

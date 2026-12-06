@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -26,8 +27,9 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// The saved PerfCast projections and the marks of resolved (#10531). <c>get_saved_perfcast_projections</c> lists a server's saved projections
-/// with its marks, or one projection in full. <c>mark_perfcast_problem_resolved</c> marks a problem resolved and <c>dismiss_perfcast_problem</c>
-/// dismisses one that came back. Both writes run <see cref="PerfCastSavedProjectionStore"/>, are served only with <c>mcp.allowWrites</c>, record
+/// with its marks, or one projection in full. <c>mark_perfcast_problem_resolved</c> marks a problem resolved, only for a kind in
+/// <see cref="PerfCastProblemKinds"/>, <c>dismiss_perfcast_problem</c> dismisses one that came back and <c>remove_perfcast_problem_mark</c>
+/// removes one. The writes run <see cref="PerfCastSavedProjectionStore"/>, are served only with <c>mcp.allowWrites</c>, record
 /// who made the call from the caller's token identity (<see cref="DarlingMcpServerActionTools.ActorOf"/>), never from an argument, and are on
 /// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: a mark hides a problem's highlight, so an agent working an alert never sets one.
 /// A mark never changes what a projection holds or computes.
@@ -204,11 +206,13 @@ public sealed class DarlingMcpPerfCastSavedTools
         "The projection still uses the data and keeps the problem's effect. PerfCast keeps checking with the rule that raised the problem, and when it is still in the data 7 days after the mark it comes back once, as marked resolved on MM-DD, still in the data since MM-DD. " +
         "dismiss_perfcast_problem with a reason then dismisses it for good. One mark per problem: marking a problem already marked changes nothing and answers the mark as it stands. " +
         "A reason is one line with no control characters. A dismissed mark stays dismissed while its problem is still seen, and goes once the problem has not been seen for a year. " +
+        "A key is kind or kind:detail, and a kind that is not one of " + PerfCastProblemKinds.Listed + " is refused. " +
+        "remove_perfcast_problem_mark removes a mark made by mistake. " +
         "Writes only config.perfcast_problem_marks, one row. Answer: {status:\"marked\"|\"unchanged\", mark}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
     public static Task<string> MarkPerfCastProblemResolved(
         NpgsqlDataSource postgres,
         [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
-        [Description("The problem's key, as the projection names it. 1-200 of A-Za-z0-9._:/-")] string problem_key,
+        [Description("The problem's key, kind or kind:detail, as the projection names it (e.g. cpu:crossed). 1-200 of A-Za-z0-9._:/-")] string problem_key,
         [Description("Optional: why it is resolved, e.g. 'fixed', 'accepted risk' or 'known batch job'. At most 500 characters.")] string? reason = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
@@ -223,6 +227,11 @@ public sealed class DarlingMcpPerfCastSavedTools
             if (!ProblemKeyShape.IsMatch(key))
             {
                 return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be 1-200 of A-Za-z0-9._:/- as the projection names it. Nothing was changed.");
+            }
+
+            if (!PerfCastProblemKinds.IsKnown(key))
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", PerfCastProblemKinds.RefusalOf(key));
             }
 
             var why = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
@@ -341,6 +350,62 @@ public sealed class DarlingMcpPerfCastSavedTools
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("dismiss_perfcast_problem", ex);
+        }
+    }
+
+    [DarlingToolAccess(ToolAccess.Write)]
+    [McpServerTool(Name = "remove_perfcast_problem_mark"), Description(
+        "Removes one server's mark of one PerfCast problem, so its highlight shows again. Who removed it comes from the token the call was made with. Changes shared configuration. Returns the mark it removed." +
+        "<<GUIDE>>" +
+        "For a mark made by mistake. It deletes only that server's mark of that problem: the same key on another server keeps its mark. A problem with no mark changes nothing and the answer says so. " +
+        "A mark never changes a projection, so removing one changes none either. Marking the problem again starts a new mark. " +
+        "Writes only config.perfcast_problem_marks, one row. Answer: {status:\"removed\"|\"unchanged\", removed_by, mark}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
+    public static Task<string> RemovePerfCastProblemMark(
+        NpgsqlDataSource postgres,
+        [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
+        [Description("The problem's key, as the mark shows it.")] string problem_key,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        RemovePerfCastProblemMarkAsync(postgres, server_name, problem_key, DateTime.UtcNow, logger, cancellationToken);
+
+    internal static async Task<string> RemovePerfCastProblemMarkAsync(
+        NpgsqlDataSource postgres, string server_name, string problem_key, DateTime now, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            /* The key's kind is not checked here: a mark whose kind a later build no longer raises can still be removed. */
+            var key = problem_key?.Trim() ?? "";
+            if (!ProblemKeyShape.IsMatch(key))
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be 1-200 of A-Za-z0-9._:/- as the mark shows it. Nothing was changed.");
+            }
+
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken, NameClash.Refuse);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            var by = DarlingMcpServerActionTools.ActorOf();
+            var removed = await PerfCastSavedProjectionStore.RemoveMarkAsync(postgres, resolved.ServerId, key, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (removed is null)
+            {
+                return DarlingMcpAlertTools.Outcome("unchanged", $"Problem '{key}' on server '{resolved.DisplayName}' has no mark, so there is nothing to remove. Nothing was changed.");
+            }
+
+            logger?.LogInformation("MCP write remove_perfcast_problem_mark by {Identity}: {Server} {Problem}", ReadCaller.WriteIdentity(), resolved.DisplayName, key);
+            return JsonSerializer.Serialize(new
+            {
+                status = "removed",
+                server = resolved.DisplayName,
+                removed_by = by,
+                mark = MarkNode(removed, now),
+                message = "The mark is removed, so the problem's highlight shows again. The projection is unchanged.",
+            }, McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("remove_perfcast_problem_mark", ex);
         }
     }
 

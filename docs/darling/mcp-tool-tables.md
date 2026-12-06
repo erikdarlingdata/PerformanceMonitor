@@ -313,6 +313,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `reload_config` | `config.config_service` |
 | `remove_alert_source` | `config.external_alert_source` (delete, as the store owner)<br>`config.external_alert_pending` (delete, as the store owner) |
 | `remove_identity_capacity_exclusion` | `config.identity_capacity_exclusions` (delete) |
+| `remove_perfcast_problem_mark` | `config.perfcast_problem_marks` (delete) |
 | `remove_server` | `config.config_monitored_servers` (delete)<br>`config.server_tag_map` (delete)<br>`config.query_tag_assignments` (delete)<br>`config.query_tag_rules` (delete)<br>`config.query_tag_map` (delete)<br>`config.config_collector_schedules` (delete)<br>`config.config_collector_run_times` (delete) |
 | `remove_webhook_signing_key` | `config.config_notification`<br>`config.config_notification_routes` |
 | `rotate_alert_source` | `config.external_alert_source` (read, as the store owner)<br>a database login (new password, as the store owner) |

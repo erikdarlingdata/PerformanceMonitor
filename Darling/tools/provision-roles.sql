@@ -3101,9 +3101,10 @@ END $do$;
 
 -- 3e4. PerfCast marks of resolved (#10531): the MCP mark_perfcast_problem_resolved tool inserts one
 --      config.perfcast_problem_marks row and dismiss_perfcast_problem sets one's second dismissal. UPDATE is by column: the
---      dismissal's three and the sighting and check columns RecordSeenAsync and RecordCheckedAsync write. Their read, get_saved_perfcast_projections,
+--      dismissal's three and the sighting and check columns RecordSeenAsync and RecordCheckedAsync write. remove_perfcast_problem_mark
+--      deletes one mark: DELETE has no column form, so it is on this one table only. Their read, get_saved_perfcast_projections,
 --      runs on SELECT on all of config (step 2). The table is created by V337: on a store below it the block warns and skips, so
---      the rest of the script still runs. Re-run the script once the service has migrated the store. Until then the two writes
+--      the rest of the script still runs. Re-run the script once the service has migrated the store. Until then the three writes
 --      answer a permission error.
 DO $do$
 BEGIN
@@ -3113,6 +3114,7 @@ BEGIN
    END IF;
 
    GRANT INSERT, UPDATE (dismissed_again_at, dismissed_again_by, dismissed_again_reason, seen_since, last_seen_at, last_checked_at) ON config.perfcast_problem_marks TO mcp;
+   GRANT DELETE ON config.perfcast_problem_marks TO mcp;
 END $do$;
 
 -- 3f. The rest of the MCP tools' writes, mirroring managed provisioning's grants exactly:

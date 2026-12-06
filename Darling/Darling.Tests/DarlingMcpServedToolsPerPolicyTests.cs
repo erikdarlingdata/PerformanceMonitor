@@ -385,6 +385,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "reload_config 01100 StoreRequired",
         "remove_alert_source 00100 StoreRequired",
         "remove_identity_capacity_exclusion 01100 StoreRequired",
+        "remove_perfcast_problem_mark 01100 StoreRequired server_name",
         "remove_server 00100 StoreRequired server_name",
         "remove_webhook_signing_key 01100 StoreRequired",
         "reset_collector_schedules 01100 StoreRequired server_name",

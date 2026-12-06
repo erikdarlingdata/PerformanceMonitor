@@ -121,6 +121,7 @@ public sealed class PerfCastProblemMarkTests
     [Theory]
     [InlineData("mark_perfcast_problem_resolved")]
     [InlineData("dismiss_perfcast_problem")]
+    [InlineData("remove_perfcast_problem_mark")]
     public void TheMarkWrites_AreServedOnlyWithWritesOn_AndNeverToAnAgent(string tool)
     {
         Assert.True(DarlingMcpWritePolicy.IsWrite(tool));
@@ -128,6 +129,29 @@ public sealed class PerfCastProblemMarkTests
         Assert.False(DarlingMcpWritePolicy.Effective.Off.Offers(tool, DarlingMcpWritePolicy.AgentActionTools));
         Assert.False(new DarlingMcpWritePolicy.Effective(Writes: false, ServerAdmin: false, Investigations: true).Offers(tool, DarlingMcpWritePolicy.AgentActionTools));
         Assert.True(new DarlingMcpWritePolicy.Effective(Writes: true, ServerAdmin: false).Offers(tool, DarlingMcpWritePolicy.AgentActionTools));
+    }
+
+    [Fact]
+    public void AKeyOfAKnownKind_IsKnown_AndAnyOtherKindIsNot_AndTheRefusalNamesEveryKind()
+    {
+        foreach (var key in new[] { "cpu:crossed", "storage:data", "worker_threads", "file_size:db1.log1", "database_size:instance", "edition_cores:needed",
+            "edition_memory", "databases_per_instance", "identity_column:db1.dbo.t.id", "maintenance:nightly-backup" })
+        {
+            Assert.True(PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.IsKnown(key), key);
+        }
+
+        Assert.Equal(10, PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.All.Count);
+        foreach (var key in new[] { "memory:pressure", "CPU:crossed", "cpux:crossed", ":cpu", "cpu.crossed", "crossed" })
+        {
+            Assert.False(PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.IsKnown(key), key);
+        }
+
+        var refusal = PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.RefusalOf("memory:pressure");
+        Assert.Contains("'memory'", refusal, StringComparison.Ordinal);
+        foreach (var kind in PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.All)
+        {
+            Assert.Contains(kind, refusal, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -271,6 +295,109 @@ public sealed class PerfCastSavedProjectionLiveTests
                 ReadCaller.SetAmbientMcpToken(null);
                 ReadCaller.SetAmbientMcpCaller(null);
             }
+        });
+    }
+
+    [Fact]
+    public async Task AMarkOfAKindPerfCastDoesNotRaise_IsRefused_NamingTheKinds_AndNothingIsWritten()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            foreach (var key in new[] { "memory:pressure", "CPU:crossed", "cpux:crossed", "crossed" })
+            {
+                var refused = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, key, "fixed", T0, NullLogger.Instance, ct));
+                Assert.Equal("invalid", refused.GetProperty("status").GetString());
+                var message = refused.GetProperty("message").GetString()!;
+                foreach (var kind in PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.All)
+                {
+                    Assert.Contains(kind, message, StringComparison.Ordinal);
+                }
+            }
+
+            Assert.Equal(0L, await CountMarksAsync(postgres, ct));
+            Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, "worker_threads", "fixed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+            Assert.Equal(1L, await CountMarksAsync(postgres, ct));
+        });
+    }
+
+    [Fact]
+    public async Task WhoRemovedAMark_ComesFromTheCallersToken()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            try
+            {
+                ReadCaller.SetAmbientMcpCaller("claude-desktop 1.2.3");
+                ReadCaller.SetAmbientMcpToken("named token ops");
+                await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:crossed", T0, "mcp:someone else", "fixed", 30, ct);
+                var removed = Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(postgres, Server, "cpu:crossed", T0.AddDays(1), NullLogger.Instance, ct));
+                Assert.Equal("removed", removed.GetProperty("status").GetString());
+                Assert.Equal("mcp:named token ops, client says: claude-desktop 1.2.3", removed.GetProperty("removed_by").GetString());
+                Assert.Equal("mcp:someone else", removed.GetProperty("mark").GetProperty("marked_by").GetString());
+                Assert.Equal(0L, await CountMarksAsync(postgres, ct));
+            }
+            finally
+            {
+                ReadCaller.SetAmbientMcpToken(null);
+                ReadCaller.SetAmbientMcpCaller(null);
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ARemoveOnOneServer_LeavesTheOtherServersMarkOfTheSameKey()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:crossed", T0, "mcp:test", "fixed", 30, ct);
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, OtherServerId, "cpu:crossed", T0, "mcp:test", "on the other server", 30, ct);
+            var other = await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, OtherServerId, "cpu:crossed", 30, ct);
+
+            Assert.Equal("removed", Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(
+                postgres, Server, "cpu:crossed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+            Assert.Null(await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "cpu:crossed", 30, ct));
+            Assert.Equal(other, await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, OtherServerId, "cpu:crossed", 30, ct));
+            Assert.Equal(1L, await CountMarksAsync(postgres, ct));
+
+            /* A name that fits both servers removes neither. */
+            Assert.Equal("invalid", Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(
+                postgres, "perfcast-saved", "cpu:crossed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+            Assert.Equal(1L, await CountMarksAsync(postgres, ct));
+        });
+    }
+
+    [Fact]
+    public async Task ARemoveOfAMissingMark_SaysSo_AndChangesNothing()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:crossed", T0, "mcp:test", "fixed", 30, ct);
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "storage:data", T0, "mcp:test", null, 30, ct);
+            var before = await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, ServerId, 100, 30, ct);
+
+            foreach (var key in new[] { "cpu:other", "storage:log", "memory:pressure" })
+            {
+                var answer = Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(postgres, Server, key, T0, NullLogger.Instance, ct));
+                Assert.Equal("unchanged", answer.GetProperty("status").GetString());
+                var message = answer.GetProperty("message").GetString()!;
+                Assert.Contains($"'{key}'", message, StringComparison.Ordinal);
+                Assert.Contains("has no mark", message, StringComparison.Ordinal);
+            }
+
+            Assert.Equal("invalid", Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(
+                postgres, Server, "cpu:crossed'; DELETE FROM config.perfcast_problem_marks; --", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            var after = await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, ServerId, 100, 30, ct);
+            Assert.Equal(before.Marks, after.Marks);
+            Assert.Equal(2L, await CountMarksAsync(postgres, ct));
+
+            /* A mark removed once is missing the second time. */
+            Assert.Equal("removed", Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(
+                postgres, Server, "cpu:crossed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+            Assert.Equal("unchanged", Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(
+                postgres, Server, "cpu:crossed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+            Assert.Equal(1L, await CountMarksAsync(postgres, ct));
         });
     }
 
@@ -534,7 +661,7 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal(SqlText, (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "cpu:crossed", 30, ct))!.Reason);
             var longest = new string('r', PerfCastSavedProjectionStore.MaxReasonLength);
             Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
-                postgres, Server, new string('k', PerfCastSavedProjectionStore.MaxProblemKeyLength), longest, T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+                postgres, Server, "cpu:" + new string('k', PerfCastSavedProjectionStore.MaxProblemKeyLength - 4), longest, T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
 
             await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:crossed", T0.AddDays(8), 30, ct);
             Assert.Equal("invalid", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
