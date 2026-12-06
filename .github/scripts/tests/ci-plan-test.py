@@ -801,6 +801,38 @@ with tempfile.TemporaryDirectory() as groot:
           cs.compiled_readers(groot, _got_names, _idx)["named"]["lite"] - {"FlagTests"}, {"SqlTests", "OtherTests", "SmallTests"})
     check("compiled: a class that reads an enum of a test file with no class, whose member reads the changed const, runs (#10590)",
           cs.compiled_readers(groot, {"Small"}, _idx)["named"], {"lite": {"SmallTests", "FlagTests"}})
+    # #10590 (outside comment): a pull request that edits ONLY a continuation line of a multiline shared const (no `const` header
+    # line in the diff, no other const edit) still selects the const's readers: shared_change_reason() reads the hunk against the
+    # file's const spans. A private multiline const keeps the private_const_reason answer: no reason, so the map's edges select.
+    _PRIV = "PerformanceMonitor.Common/Priv.cs"
+    _commit = lambda msg: (run_git("add", "-A"), run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", msg))
+    put(_PRIV, 'class Priv {\n    private const string P =\n        "a";\n}\n')
+    _commit("three")
+    put(_BAR, _bar("z"))
+    _commit("four")
+    _bar_only = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    put(_PRIV, 'class Priv {\n    private const string P =\n        "b";\n}\n')
+    _commit("five")
+    _priv_only = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    _only_map = {"schema": 1, "sha": "abc", "built_at": "2026-11-05T06:00:00Z", "tool": "ci-plan-test",
+                 "files": [_BAR, _PRIV, "Lite.Tests/OtherTests.cs"],
+                 "classes": {"lite": {"OtherTests": {"own": 2, "files": [], "seconds": 1.0}}}, "text_patterns": {}}
+    _only_found = {"lite": {"OtherTests": set()}}
+    _bar_readers = cs.compiled_readers(groot, cs.compiled_names([_BAR], _bar_only), _idx)
+    check("compiled: a continuation-only edit of a multiline shared const names the const (#10590)", cs.compiled_names([_BAR], _bar_only), {"Other"})
+    check("compiled: a continuation-only edit of a multiline shared const is a compiled change (#10590)",
+          cs.shared_change_reason([_BAR], _bar_only) is not None, True)
+    _bar_sel = cs.map_select(_only_map, [_BAR], [], _only_found, max_age_days=None, shared_diff=_bar_only, compiled=_bar_readers)
+    check("map: a continuation-only edit of a multiline shared const runs the classes that read it (#10590)",
+          (_bar_sel["full"], _bar_sel["why"]["lite"].get("OtherTests")), (False, "names a changed shared const or enum"))
+    check("map: a continuation-only edit of a multiline shared const with no readers given is FULL (#10590)",
+          cs.map_select(_only_map, [_BAR], [], _only_found, max_age_days=None, shared_diff=_bar_only, compiled=None)["full"], True)
+    check("compiled: a continuation-only edit of a private multiline const is not a compiled change (#10590)",
+          cs.shared_change_reason([_PRIV], _priv_only), None)
+    _priv_sel = cs.map_select(_only_map, [_PRIV], [], _only_found, max_age_days=None, shared_diff=_priv_only,
+                              compiled=cs.compiled_readers(groot, cs.compiled_names([_PRIV], _priv_only), _idx))
+    check("map: a continuation-only edit of a private multiline const selects by the map's edges (#10590)",
+          (_priv_sel["full"], _priv_sel["compiled"], _priv_sel["why"]["lite"]), (False, "", {}))
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
@@ -1352,6 +1384,26 @@ with tempfile.TemporaryDirectory() as _qd:
         check(f"quarantine plan: a pull request that does not reach {_cls} still leaves it out (#10590)",
               [h["name"] for h in json.loads(cp.quarantine_for_run("pull_request", False, _qt, {"sel": _gate_far}, _now)[0])["honored"]],
               [f"Darling.Tests.{_cls}.Runs"])
+    # #10590 (outside comment): a class the map's text rule reads as "reads the tree" is selected for that reason first, and the
+    # changed shared const that also reaches it used to be dropped from `reach`, so its quarantined test was still left out.
+    _tree_map = make_map()
+    _tree_map["text_patterns"] = {"D3": "tree", "D4": "tree"}
+    _tree_sel = cs.map_select(_tree_map, [SHARED], [], cc_cat["classes"], max_age_days=None, shared_diff=shared_const, compiled=readers_10543)
+    check("quarantine plan: a tree-reading class keeps 'reads the tree' as its display reason (#10590)",
+          (_tree_sel["why"]["darling"].get("D3"), _tree_sel["why"]["darling"].get("D4")), ("reads the tree", "reads the tree"))
+    for _cls, _reason in (("D4", "names a changed shared const or enum"), ("D3", "covers a file a changed shared const or enum is compiled into")):
+        _qt = f"Darling.Tests.{_cls}.Runs | 1 | 2026-12-04T10:00:00Z | #6003\n"
+        check(f"quarantine plan: {_cls} reads the tree and '{_reason}' reaches it, so reach says so (#10590)",
+              _tree_sel["reach"]["darling"].get(_cls), _reason)
+        check(f"quarantine plan: a pull request that reaches the tree-reading {_cls} runs its quarantined test (#10590)",
+              cp.quarantine_for_run("pull_request", False, _qt, {"sel": _tree_sel}, _now)[0], "")
+    # A reached class of one suite does not refuse a same-named quarantined test of the other suite.
+    _scoped = {"sel": {"full": False, "why": {"lite": {"OwnTests": "run in the guard stage"}}, "reach": {"lite": {"OwnTests": "own file changed"}}}}
+    check("quarantine plan: a reached Lite class does not refuse a same-named Darling test (#10590)",
+          [h["name"] for h in json.loads(cp.quarantine_for_run("pull_request", False, "Darling.Tests.OwnTests.Runs | 1 | 2026-12-04T10:00:00Z | #6004\n", _scoped, _now)[0])["honored"]],
+          ["Darling.Tests.OwnTests.Runs"])
+    check("quarantine plan: a reached Lite class still runs its own quarantined test (#10590)",
+          cp.quarantine_for_run("pull_request", False, "Lite.Tests.OwnTests.Runs | 1 | 2026-12-04T10:00:00Z | #6004\n", _scoped, _now)[0], "")
     for _event in ("push", "workflow_dispatch"):
         _dev = cp.quarantine_for_run(_event, True, _qtext, None, _now)[0]
         check(f"quarantine plan: a {_event} on dev honors the entry in dev mode", (json.loads(_dev)["mode"], len(json.loads(_dev)["honored"])), ("dev", 1))
