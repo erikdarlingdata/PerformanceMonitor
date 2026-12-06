@@ -184,7 +184,8 @@ jobs:
       # so there is one copy of the patterns. A run that plans every area (the hourly dispatch, a push the map answered FULL for),
       # a pull request that is not against dev, an empty file list and a file list that cannot be trusted all run it; a dev push
       # with a file list follows the pull request's rule (#7819). Root files (the solution, Directory.*.props, global.json,
-      # nuget.config) are in the `root` filter.
+      # nuget.config) are in the `root` filter. A change to this workflow runs it too (ci-select.py's exporter_run, #10543): the plan
+      # narrows that change to the classes that read the file, and the jobs it defines still run to test their own edit.
       - name: Decide whether the exporter job runs
         id: exporter
         if: steps.skip.outputs.skip != 'true'
