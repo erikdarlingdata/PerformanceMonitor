@@ -1141,10 +1141,26 @@ LIMIT 1";
 
         /* #10581: an owed day cleared above with no rewrite does not settle the boundary day, so this runs after it, not instead of it. */
         var legacyHoldsBoundary = false;
+        var keptKeys = false;
         if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
         {
             legacyHoldsBoundary = await ScalarAsync(
                 connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, boundaryDay) is true;
+
+            /* #10581: the one-time rewrite deletes the whole boundary day and puts back the legacy daily's rows, so a key the corrected
+               daily holds on that day and the legacy daily lacks (a legacy refresh that missed a key the source captured) would be
+               deleted with nothing to put back. One bounded read of that one day. A day that holds such a key is not rewritten, and the
+               key is written as for a legacy gap below: the day keeps what it holds, as it did before the one-time rewrite existed. */
+            keptKeys = legacyHoldsBoundary
+                && await QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync(connection, materialization, boundaryDay, cancellationToken);
+            if (keptKeys)
+            {
+                legacyHoldsBoundary = false;
+                logger?.LogInformation(
+                    "Query Store corrected daily copy (#10581) leaves the boundary day {Day:yyyy-MM-dd} as it is: it holds a key the legacy daily lacks, and rewriting it from the legacy daily would delete that key.",
+                    boundaryDay);
+            }
+
             if (!legacyHoldsBoundary)
             {
                 /* #10581: a frozen store (the heal range exists only on one) whose legacy daily has no row for the boundary day has nothing
@@ -1173,7 +1189,7 @@ LIMIT 1";
                when it completes (the done commit below), so its first boundary day is not rewritten: no older-build cut ever ran on it. */
             shortDay = boundaryDay;
         }
-        else if (shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
+        else if (shortDay is null && !keptKeys && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
         {
             shortDay = boundaryDay;
         }
@@ -1562,6 +1578,20 @@ LIMIT 1";
         var at = day.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         return await ScalarAsync(connection,
             $"SELECT (SELECT count(*) FROM {materialization} WHERE bucket = '{at}'::timestamp) < (SELECT count(*) FROM collect.{QueryStoreStatsDailyView} WHERE bucket = '{at}'::timestamp)",
+            cancellationToken) is true;
+    }
+
+    /// <summary>Does the corrected daily's materialization hold a key on <paramref name="day"/> that the legacy daily lacks (#10581)? The
+    /// key is the corrected daily's group-by columns, which the legacy daily groups by too, compared NULL-safe. The day is written into
+    /// the statement, so each side plans the chunk that holds it alone.</summary>
+    private static async Task<bool> QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync(
+        NpgsqlConnection connection, string materialization, DateTime day, CancellationToken cancellationToken)
+    {
+        var at = day.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        return await ScalarAsync(connection,
+            $"SELECT EXISTS (SELECT 1 FROM {materialization} AS m WHERE m.bucket = '{at}'::timestamp AND NOT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} AS l "
+            + $"WHERE l.bucket = '{at}'::timestamp AND l.server_id IS NOT DISTINCT FROM m.server_id AND l.server_name IS NOT DISTINCT FROM m.server_name "
+            + "AND l.database_name IS NOT DISTINCT FROM m.database_name AND l.module_name IS NOT DISTINCT FROM m.module_name AND l.query_hash IS NOT DISTINCT FROM m.query_hash))",
             cancellationToken) is true;
     }
 

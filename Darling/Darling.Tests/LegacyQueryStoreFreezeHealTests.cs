@@ -547,6 +547,54 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>
+    /// #10581: a frozen store with no boundary_done key whose corrected daily holds a key on the boundary day that the legacy daily lacks
+    /// (a legacy refresh that missed a key the source captured) does not have that day rewritten, since the rewrite deletes the whole
+    /// day and puts back the legacy daily's rows only. Day 15 holds key A on both dailies and key B on the corrected daily alone, no day
+    /// is missing and no rewrite is owed. The pass names the key and leaves day 15 with both keys and every value it held.
+    /// </summary>
+    [Fact]
+    public Task AFrozenStoreWithNoKey_LeavesABoundaryDayAlone_WhenItHoldsAKeyTheLegacyDailyLacks()
+        => RunLiveAsync("boundary day holds a corrected-only key", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            await AddCorrectedKeyAsync(connection, day15, ct);
+
+            var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
+            var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(1L, legacy15.Rows);
+            Assert.Equal(2L, corrected15.Rows);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>Adds a second key (another query hash) to the corrected daily's <paramref name="day"/>, copied from its first row.</summary>
+    private static async Task AddCorrectedKeyAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        await using var add = new NpgsqlCommand(
+            $"INSERT INTO {await MaterializationAsync(connection, CorrectedDaily, ct)} (server_id, server_name, database_name, module_name, query_hash, bucket, "
+            + "execution_count_sum, duration_us_weighted_sum, cpu_us_weighted_sum, max_duration_us_max, max_cpu_time_us_max, sample_count) SELECT m.server_id, m.server_name, m.database_name, m.module_name, md5('extra'), m.bucket, "
+            + "m.execution_count_sum, m.duration_us_weighted_sum, m.cpu_us_weighted_sum, m.max_duration_us_max, m.max_cpu_time_us_max, m.sample_count "
+            + $"FROM {await MaterializationAsync(connection, CorrectedDaily, ct)} AS m WHERE m.bucket = $1 LIMIT 1", connection);
+        add.Parameters.AddWithValue(day);
+        Assert.Equal(1, await add.ExecuteNonQueryAsync(ct));
+    }
+
+    /// <summary>
     /// #10581: a frozen, done store with no boundary_done key whose legacy daily is empty (a legacy hourly rebuilt with CASCADE) can
     /// never rewrite a boundary day, so the first pass writes the key (the marker's floor). Without it the full heal check, the day
     /// copy included, ran on every hourly pass for good. The second pass on the same UTC day takes the done shortcut: it writes
