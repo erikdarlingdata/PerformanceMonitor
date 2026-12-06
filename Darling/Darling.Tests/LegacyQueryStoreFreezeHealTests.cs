@@ -440,7 +440,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var calls = 0;
             using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                /* #10580: the pass stops at a one-server day it leaves to the long-batch step, on a whole copy: Done. */
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
                     connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ =>
                     {
                         if (++calls == 1)
@@ -451,7 +452,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             }
 
             Assert.Equal(1, calls);
-            var owing = (await MarkerAsync(connection, ct))!;
+            var owing =(await MarkerAsync(connection, ct))!;
             Assert.Equal(day15, owing.BoundaryRewrite);
             Assert.NotNull(owing.BoundaryDigest);
             var cut15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
@@ -692,7 +693,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var calls = 0;
             using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                /* #10580: the pass stops at a one-server day it leaves to the long-batch step, on a whole copy: Done. */
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
                     connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ =>
                     {
                         if (++calls == 1)
