@@ -370,7 +370,7 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
         sel = _CS.map_select(test_map, files, [], catalog["classes"], event="pull_request", base_ref=base,
                              now=selection.get("now"), max_age_days=MAP_MAX_AGE_HOURS / 24.0, named=selection.get("named"),
                              shared_diff=selection.get("shared_diff"), listed=catalog.get("listed"), quiet=set(quiet or ()),
-                             **_CS.selection_args(rules))
+                             compiled=selection.get("compiled"), **_CS.selection_args(rules))
         selection["sel"] = sel  # #10400: the quarantine decision reads which classes the change reaches, and why
         if sel["full"]:
             return None, f"{sel['reason']} ({age})"
@@ -420,35 +420,54 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     quiet: "list[str]" = []
     if decide_only and odd:
         return {**everything, "reason": f"{odd[0]} is a file no area knows, so a build is assumed (decide only)."}
-    if odd and not any(keeps_full(f) for f in odd):
-        quiet = odd  # #9441: files no area knows and no build reads: they select only the classes that read them, below
-    elif odd:
+    # A CI script an area knows (a shard runner in a paths filter) keeps that area's rule. A CI workflow counts even when an area
+    # knows it.
+    ci = [f for f in files if (f in odd and _is_ci_script(f)) or f in CI_WORKFLOWS]
+    if ci and not decide_only and not any(keeps_full(f) and f not in ci for f in odd):
+        # #7743, #10543: CI scripts and the CI's own workflows, whether an area knows them (build.yml is in `root`, and runs only on
+        # a release) or not. A pull request's own run goes through its changed workflows and scripts, so they add the script tests,
+        # the Guard classes of both suites, the classes that read them as text and, for the plan's own scripts or a workflow, the
+        # self-test leg, to the plan of the rest of the change.
         docs = set(rules._hits(rules.build["docs"], files))
-        # #7743: documentation plus files under .github/scripts/ that no area knows is the CI scripts area. Any other mix keeps the rule.
-        if not all(f.startswith(SCRIPTS_TREE) or f in SCRIPT_TOOL_FILES for f in odd) or any(f not in docs and f not in odd for f in files):
-            return {**everything, "reason": f"no area knows {next(f for f in odd if keeps_full(f))}, so every area runs."}
         picks = scripts_only_picks(catalog if catalog is not None else load_catalog())
         if picks is None:
-            return {**everything, "reason": f"{odd[0]} is a CI script, but the catalog has no Guard class to run, so every area runs."}
-        self_test = any(f in SELF_TEST_TRIGGERS for f in odd)
+            return {**everything, "reason": f"{ci[0]} is a CI script, but the catalog has no Guard class to run, so every area runs."}
+        self_test = any(f in SELF_TEST_TRIGGERS or f in CI_WORKFLOWS for f in ci)
+        if any(f not in docs and f not in ci for f in files):
+            rest = classify(rules, event, base, [f for f in files if f not in ci], catalog, selection, readers_of)
+            what = ci[0] + (f" and {len(ci) - 1} more" if len(ci) > 1 else "")
+            if rest["areas"] == "all":
+                return {**rest, "reason": f"{rest['reason']} The CI files ({what}) add the script tests."}
+            cat = catalog if catalog is not None else load_catalog()
+            try:
+                extra = _readers(cat, ci, selection, readers_of, rules)
+            except Exception as exc:  # a scan that fails is never a reason for a red run
+                return {**everything, "reason": f"the scan for test classes that read {ci[0]} failed ({type(exc).__name__}), so every area runs."}
+            for suite in extra:
+                extra[suite] = picks[suite] + [c for c in extra[suite] if c not in picks[suite]]
+            out = _with_classes(rest, cat, extra)
+            out["self_test"] = self_test
+            out["reason"] = (f"{rest['reason']} The CI files ({what}) add the script tests, the Guard classes of both suites and the "
+                             f"classes that read them" + (", and the self-test leg." if self_test else "."))
+            return out
+        # Documentation plus CI files only is the CI scripts area.
         return {"areas": "classes", "darling_scope": "classes" if picks["darling"] else "none",
                 "lite_scope": "classes" if picks["lite"] else "none",
                 "darling_classes": picks["darling"], "lite_classes": picks["lite"], "scripts_only": True, "self_test": self_test,
                 "reason": "CI scripts only: script tests, build, Guard, and one map-selected leg." if self_test
                           else "CI scripts only: script tests, build and Guard."}
+    if odd and not any(keeps_full(f) for f in odd):
+        quiet = odd  # #9441: files no area knows and no build reads: they select only the classes that read them, below
+    elif odd:
+        return {**everything, "reason": f"no area knows {next(f for f in odd if keeps_full(f))}, so every area runs."}
     all_files = files
     readers: "dict[str, list[str]]" = {"darling": [], "lite": []}
     if quiet:
         cat = catalog if catalog is not None else load_catalog()
         try:
-            found = (readers_of or _reader_scan)(quiet)
             # The classes the nightly map saw read one of the files as text join the scan's, whatever the map's age: a pattern is
             # about the test source, not the product code. (Its "reads the tree" classes do not: they would run for any file.)
-            seen = _CS.text_pattern_classes((selection or {}).get("map"), quiet, rules.build["docs"])
-            for suite in readers:
-                runs = {c for c, t in cat["classes"].get(suite, {}).items() if _CS.NO_TESTS_TRAIT not in t}
-                names = list(found.get(suite, [])) + sorted(seen.get(suite, ()))
-                readers[suite] = _real(cat, suite, [c for c in dict.fromkeys(names) if c in runs])
+            readers = _readers(cat, quiet, selection, readers_of, rules)
         except Exception as exc:  # a scan that fails is never a reason for a red run
             return {**everything, "reason": f"the scan for test classes that read {quiet[0]} failed ({type(exc).__name__}), so every area runs."}
         quiet_set = set(quiet)
@@ -476,10 +495,14 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
             out["reason"] += (f" No area knows {what}, so it adds only the classes that read it "
                               f"({len(readers['darling'])} Darling, {len(readers['lite'])} Lite).")
             return out
-        # One suite or both run in scope. A reader in a suite that is not in full scope would be missed, so that is every area.
-        for suite in ("darling", "lite"):
-            if readers[suite] and res[f"{suite}_scope"] != "full":
-                return {**everything, "reason": f"{what} is read by {suite.capitalize()} test classes this plan does not run in full, so every area runs."}
+        # One suite or both run in scope. A reader in a suite that is not in full scope would be missed, so the plan is written out
+        # as class lists with the readers added (#10543): the runners take a class list of both suites, not a suite in full beside
+        # a list of the other.
+        if any(readers[s] and res[f"{s}_scope"] != "full" for s in readers):
+            out = _with_classes(res, catalog, readers)
+            out["reason"] = (f"{res['reason']} No area knows {what}, so it adds the classes that read it "
+                             f"({len(readers['darling'])} Darling, {len(readers['lite'])} Lite).")
+            return out
         return res
 
     a = rules.areas(files)
@@ -695,19 +718,19 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         out["script_tests"] = _bool(c.get("scripts_only", False)
                                     or any(_is_ci_script(f) or f.startswith(".github/workflows/") for f in files)
                                     or (event != "pull_request" and c["areas"] == "all"))
-        if c.get("scripts_only"):
-            if c.get("self_test"):
-                if self_test_map is not None:
-                    test_map, map_error = self_test_map()
-                else:
-                    test_map, map_error = (selection or {}).get("map"), (selection or {}).get("error", "")
-                st, note = self_test_picks(rules, catalog, test_map, map_error, now)
-                out.update(self_test_darling=",".join(st["darling"]), self_test_lite=",".join(st["lite"]), self_test_note=note)
-                out["why"] += " " + note
-                # One more leg, the last: run-ci-leg.ps1 finds it by the self-test files beside the class lists.
-                s_d, s_l = estimate(catalog, "classes", "classes", st)
-                total += s_d + s_l
-                n += 1
+        # #10543: a CI scripts change, alone or beside other files the plan narrows (classify sets self_test only then).
+        if c.get("self_test"):
+            if self_test_map is not None:
+                test_map, map_error = self_test_map()
+            else:
+                test_map, map_error = (selection or {}).get("map"), (selection or {}).get("error", "")
+            st, note = self_test_picks(rules, catalog, test_map, map_error, now)
+            out.update(self_test_darling=",".join(st["darling"]), self_test_lite=",".join(st["lite"]), self_test_note=note)
+            out["why"] += " " + note
+            # One more leg, the last: run-ci-leg.ps1 finds it by the self-test files beside the class lists.
+            s_d, s_l = estimate(catalog, "classes", "classes", st)
+            total += s_d + s_l
+            n += 1
         out["test_minutes"] = f"{total:.1f}"
         out["legs"] = str(n)
         out["legs_json"] = json.dumps(list(range(1, n + 1)), separators=(",", ":"))
@@ -717,6 +740,42 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
 def _is_ci_script(f: str) -> bool:
     """True for a file under SCRIPTS_TREE or one of SCRIPT_TOOL_FILES: a change to it runs the script tests (#10424)."""
     return f.startswith(SCRIPTS_TREE) or f in SCRIPT_TOOL_FILES
+
+
+def _readers(catalog: dict, files: "list[str]", selection: "dict | None",
+             readers_of: "Callable[[list[str]], dict[str, list[str]]] | None", rules) -> "dict[str, list[str]]":
+    """{suite: [class names]} of the test classes that read `files` as text (#9441, #10543): the source scan's, plus the classes
+    the nightly map saw read one of them, that run a test and that the test host lists. Raises when the scan fails."""
+    found = (readers_of or _reader_scan)(files)
+    seen = _CS.text_pattern_classes((selection or {}).get("map"), files, rules.build["docs"])
+    out: "dict[str, list[str]]" = {}
+    for suite in ("darling", "lite"):
+        runs = {c for c, t in catalog["classes"].get(suite, {}).items() if _CS.NO_TESTS_TRAIT not in t}
+        names = list(found.get(suite, [])) + sorted(seen.get(suite, ()))
+        out[suite] = _real(catalog, suite, [c for c in dict.fromkeys(names) if c in runs])
+    return out
+
+
+# The trait of the classes a suite runs when only the files it reads changed (estimate's reads_trait).
+READS_TRAITS = {"darling": "Reads=Lite", "lite": "Reads=Darling"}
+
+
+def _with_classes(res: dict, catalog: dict, extra: "dict[str, list[str]]") -> dict:
+    """The plan `res` as an explicit class list for each suite, plus the `extra` classes (#10543). The runners take a suite in
+    full or a class list of both, so a suite `res` runs in full (or as its reads scope) is written out as the classes it runs:
+    the same classes, by the rule _selected applies. A plan of every area is returned as it is: it already runs every class."""
+    if res["areas"] == "all":
+        return res
+    out = {k: v for k, v in res.items() if k not in ("darling_classes", "lite_classes")}
+    out["areas"] = "classes"
+    for suite in ("darling", "lite"):
+        scope = res.get(f"{suite}_scope", "none")
+        base = list(res.get(f"{suite}_classes", [])) if scope == "classes" else _real(
+            catalog, suite, _selected(catalog["classes"].get(suite, {}), scope, READS_TRAITS[suite]))
+        names = list(dict.fromkeys(base + list(extra.get(suite, []))))
+        out[f"{suite}_classes"] = names
+        out[f"{suite}_scope"] = "classes" if names else "none"
+    return out
 
 
 def _all_docs(rules, files: "list[str]") -> bool:
@@ -759,7 +818,8 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
     range; pr.yml has already made sure the push is that one commit. A map that cannot be read, or a diff that cannot be read,
     leaves `map` None: the run is FULL. `files` (the change's file list) adds to `named` the classes that measure served MCP tool
     descriptions when a changed file declares MCP tools (#9779)."""
-    out: dict = {"map": None, "error": map_error or "no test map was downloaded", "now": None, "shared_diff": None, "named": None}
+    out: dict = {"map": None, "error": map_error or "no test map was downloaded", "now": None, "shared_diff": None, "named": None,
+                 "compiled": None}
     if not map_path or not os.path.isfile(map_path):
         return out
     loaded = _CS.load_map(map_path)
@@ -778,9 +838,13 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
             out["error"] = "the pull request's diff could not be read"
             return out
         tokens, _tests = _CS.changed_symbols(text)
+        index = _CS.test_file_index(root)
         out["named"] = _CS.with_description_classes(
-            _CS.named_classes(_CS.symbol_matches(tokens, set(), _CS.test_file_index(root), None)), files or [], root)
+            _CS.named_classes(_CS.symbol_matches(tokens, set(), index, None)), files or [], root)
         out["shared_diff"] = text
+        # #10543: the readers of a shared const or enum the change edits, so map_select narrows that change instead of FULL.
+        shared = [f for f in files or [] if f.startswith(_CS.SHARED_PROJECT_DIRS)]
+        out["compiled"] = _CS.compiled_readers(root, _CS.compiled_names(shared, text), index)
     except Exception as exc:  # never red because of the map
         out["error"] = f"the pull request's diff could not be read ({type(exc).__name__})"
         return out

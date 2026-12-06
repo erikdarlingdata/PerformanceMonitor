@@ -1498,14 +1498,16 @@ def private_const_reason(f: str, const_lines: "list[str]", source: "str | None")
 
 
 def shared_change_reason(shared: list[str], diff_text: "str | None",
-                         registrations: "dict[str, str]" = REGISTRATION_FILES) -> "str | None":
+                         registrations: "dict[str, str]" = REGISTRATION_FILES, compiled: bool = True) -> "str | None":
     """Why a change to these shared-project files runs everything (#5951), or None when the map may select by edges.
 
     A file in `registrations` is FULL. Otherwise `diff_text` (`git diff -U0` with the csharp driver's hunk headers, as
     symbol_diff_text() builds it) is read: FULL when a `+` or `-` line declares a `const` or an `enum`, or a hunk
     sits inside an enum body (its header is the enum's declaration, the nearest type or member line above it).
     Without a diff, or for a `.cs` file the diff does not hold, the answer is FULL: a change that is not read is not
-    narrowed. A shared file that is not C# holds no constant or enum, so it is never FULL for this rule."""
+    narrowed. A shared file that is not C# holds no constant or enum, so it is never FULL for this rule.
+    compiled=False (#10543) leaves the const and enum checks out: the answer is then only a registration file or a diff
+    that cannot be read, the two reasons map_select keeps FULL when it is given the readers of the changed compiled values."""
     for f in shared:
         if f in registrations:
             return f"{f} is a shared-project registration file ({registrations[f]})"
@@ -1514,6 +1516,10 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
         return None
     if diff_text is None:
         return f"{cs_files[0]} is in a shared project and its diff could not be read (keep-full)"
+    if not compiled:
+        sections = {m.group(1) for m in re.finditer(r"^diff --git a/.+? b/(.+)$", diff_text, re.M)}
+        missing = [f for f in cs_files if f not in sections]
+        return f"{missing[0]} is in a shared project and the diff does not hold it (keep-full)" if missing else None
     sections: dict[str, list[str]] = {}
     sources: dict[str, list[str]] = {}
     current: "list[str] | None" = None
@@ -1563,6 +1569,70 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
             if why:
                 return why
     return None
+
+
+_ENUM_NAME = re.compile(r"\benum\s+(\w+)")
+
+
+def compiled_names(shared: list[str], diff_text: "str | None") -> "set[str]":
+    """The names of the consts and enums a shared-project diff declares, changes or removes on a `+` or `-` line, and of the
+    enum whose body a hunk sits in (its header names it), in the `.cs` files of `shared` (#10543). Every name of a
+    `const int A = 1, B = 2;` line counts. Empty without a diff."""
+    if not diff_text:
+        return set()
+    wanted = {f for f in shared if f.endswith(".cs")}
+    names: set[str] = set()
+    current = False
+    for line in diff_text.split("\n"):
+        if line.startswith(_SRC_MARK):
+            continue
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
+            current = bool(m) and m.group(2) in wanted
+        elif not current:
+            continue
+        elif line.startswith("@@"):
+            header = line.split("@@", 2)[2] if line.count("@@") >= 2 else ""
+            names.update(m.group(1) for m in _ENUM_NAME.finditer(header))
+        elif line[:1] in ("+", "-") and not line.startswith(("+++", "---")):
+            text = line[1:]
+            if _CONST_DECL.match(text):
+                stmt = _CONST_STMT.search(text)
+                names.update(m.group(1) for m in re.finditer(r"(?:^|,)\s*(\w+)\s*=", stmt.group(2) if stmt else ""))
+                m = _CONST_MODS.match(text)
+                if m:
+                    names.add(m.group(2))
+            elif _ENUM_DECL.match(text):
+                names.update(m.group(1) for m in _ENUM_NAME.finditer(text))
+    return {n for n in names if n}
+
+
+def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) -> "dict | None":
+    """{"named": {suite: {Class, ...}}, "files": [repo paths]} for the changed compiled values `names` (#10543): every test
+    class whose source names one of them as a whole word, with no cap (a value compiled into its caller has no call edge
+    to its file, so the map alone cannot find who reads it), and every product .cs file outside the test projects that
+    names one, so map_select also runs the classes that ran code from a file the value is compiled into. None when git
+    cannot list the files: map_select then keeps the change FULL."""
+    out: dict = {"named": {}, "files": []}
+    if not names:
+        return out
+    listing = _git(root, "ls-files", "--", "*.cs")
+    if listing is None:
+        return None
+    for suite, _rel, classes, _rig, words in (index if index is not None else test_file_index(root)):
+        if names & words:
+            out["named"].setdefault(suite, set()).update(classes)
+    pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
+    for rel in listing.splitlines():
+        if not rel or _TEST_PROJECT_FILE.search(rel):
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+                if pattern.search(fh.read()):
+                    out["files"].append(rel)
+        except OSError:
+            continue
+    return out
 
 
 # map_select()'s `reason` for a change that holds documentation files only (#5894).
@@ -1677,7 +1747,8 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
                max_drift: int = MAP_MAX_DRIFT, base_ref: str = "",
                named: "dict[str, set[str]] | None" = None, guard_stage_separate: bool = False,
                shared_diff: "str | None" = None, shared_dirs: "tuple[str, ...]" = SHARED_PROJECT_DIRS,
-               listed: "Callable[[str, str], bool] | None" = None, quiet: "set[str] | None" = None) -> dict:
+               listed: "Callable[[str, str], bool] | None" = None, quiet: "set[str] | None" = None,
+               compiled: "dict | None" = None) -> dict:
     """Which test classes a pull request runs, from a class-to-file map. Pure: no file, git or clock access
     (`now` is the clock; `max_age_days=None` turns the age check off, for a replay of old runs).
 
@@ -1720,6 +1791,10 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     `-U0` diff text; None means the diff could not be read, which is FULL). Any other shared file selects by the
     map's edges. A keep-full file forces FULL only when the pull request's own change holds it: one that changed on dev since
     the map goes through the class links like any other drifted file.
+    `compiled` (#10543) is compiled_readers()' answer for the consts and enums the shared diff changes. Given, a const or enum
+    change is not FULL: it selects by the map's edges as any shared change does, plus every class `compiled` names and every
+    class that covers a file in `compiled["files"]` (a file the value is compiled into). A registration file or a diff that
+    cannot be read stays FULL. None keeps the const and enum rule FULL.
 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
     "seconds": {suite: float}, "total": {suite: int}}`. FULL (never "nothing") whenever the map cannot be trusted:
@@ -1764,10 +1839,14 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         if any(matches(p, f) for p in keep_full):
             return _full(f"{f} is a keep-full file")
     shared = [f for f in changed if f.startswith(shared_dirs) and not f.endswith(".md")]
+    compiled_why = ""
     if shared:
         why_shared = shared_change_reason(shared, shared_diff)
         if why_shared:
-            return _full(why_shared)
+            # #10543: with the readers of the changed values, only a registration file or an unread diff stays FULL.
+            if compiled is None or shared_change_reason(shared, shared_diff, compiled=False):
+                return _full(why_shared)
+            compiled_why = why_shared
     known: set[str] = {u for u in universe if isinstance(u, str)}
     parsed: dict[str, dict[str, tuple[set[str], set[str]]]] = {}
     for suite, entries in classes.items():
@@ -1902,6 +1981,16 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         for cls in sorted({} if docs_only else (named or {}).get(suite, ())):
             if cls in mapped or cls in found:
                 reasons.setdefault(cls, "names a changed symbol")
+        # #10543: a changed shared const or enum is compiled into each caller, so its readers run: the classes whose source
+        # names it, and the classes that ran code from a file that names it.
+        if compiled_why:
+            callers = set(compiled.get("files", ())) & known
+            for cls in sorted(compiled.get("named", {}).get(suite, ())):
+                if cls in mapped or cls in found:
+                    reasons.setdefault(cls, "names a changed shared const or enum")
+            for cls, (_own, covered) in mapped.items():
+                if callers & covered:
+                    reasons.setdefault(cls, "covers a file a changed shared const or enum is compiled into")
         # #7739: a class the map has never seen (it only reaches `reasons` through the tree scan's text rules) must be one the
         # test host lists, or a plan that names it stops its leg (#6734).
         if listed is not None:
@@ -1917,7 +2006,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         total[suite] = len(set(mapped) | set(found))
     return {"full": False, "reason": DOCS_ONLY_REASON if docs_only else "", "selected": selected, "why": why,
             "seconds": seconds, "total": total, "via": via, "drift": len(drift) if drift_applies else 0,
-            "unknown": unknown, "docs_only": docs_only,
+            "unknown": unknown, "docs_only": docs_only, "compiled": compiled_why,
             "guard_stage_separate": guard_stage_separate}
 
 
