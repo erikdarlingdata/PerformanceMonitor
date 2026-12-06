@@ -91,11 +91,17 @@ public sealed class QueryStoreOversizedDayLiveTests
             Assert.Equal(QueryStoreDailyCopyOutcome.NotDue, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
                 connection, longLog, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct));
 
-            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            /* One day a batch and 12 batches a pass: the 70 days below day 10 take a few passes, none of them a failure. */
+            var passes = 0;
+            QueryStoreDailyCopyOutcome outcome;
+            do
             {
-                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
-                    connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct));
+                Assert.True(++passes <= 10, "the copy did not become whole in 10 passes");
+                using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                outcome = await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct);
+                Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             }
+            while (outcome != QueryStoreDailyCopyOutcome.Done);
 
             Assert.Equal(
                 await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), D0.AddDays(13), ct),
