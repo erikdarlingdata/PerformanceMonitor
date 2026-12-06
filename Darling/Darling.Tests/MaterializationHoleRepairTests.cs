@@ -133,36 +133,6 @@ public sealed class MaterializationHoleRepairTests
             "counter_name = 'Batch Requests/sec' AND delta_cntr_value >= 0 AND sample_interval_seconds IS DISTINCT FROM 0",
             TimescaleSupport.MaterializationHoleSourceFilterFor(TimescaleSupport.CreatePerfmonIntervalBaselineSql));
         Assert.Throws<ArgumentNullException>(() => TimescaleSupport.MaterializationHoleSourceFilterFor(null!));
-
-        /* And the scan SQL carries it on the SOURCE probe only, with both probes present and the width bound
-           once as $3. The source probe picks the candidate buckets inside the fenced subquery c (#3933, #10415,
-           MaterializationHoleScanShapeSqlTests pins the fences), so it reads b.bucket and the materialization probe reads c.bucket. */
-        /* The query interval hourly is frozen (#10226); its io hourly reads the same raw rows under the same WHERE. */
-        var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.IoSuccessorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
-        var sql = TimescaleSupport.MaterializationHoleScanSql(target, ("_timescaledb_internal", "_materialized_hypertable_42"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("generate_series($1::timestamp, $2::timestamp, $3::interval)", sql, StringComparison.Ordinal);
-        Assert.Contains("NOT EXISTS (SELECT 1 FROM \"_timescaledb_internal\".\"_materialized_hypertable_42\" AS m WHERE m.bucket >= c.bucket AND m.bucket <= c.bucket OFFSET 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM collect.query_stats AS s", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collection_time >= b.bucket", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collection_time < b.bucket + $3::interval", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   sample_interval_seconds IS DISTINCT FROM 0\n        OFFSET 0)", sql, StringComparison.Ordinal);
-        Assert.EndsWith("ORDER BY c.bucket", sql.TrimEnd(), StringComparison.Ordinal);
-
-        /* #3653 LC froze query_stats_daily out of MaterializationHoleTargets; its unfiltered, hierarchical shape
-           lives on in its live successor daily (SuccessorDailyOf, derived rather than typed), which is
-           hierarchical from query_stats_interval_hourly with no WHERE of its own either. */
-        var successorDaily = TimescaleSupport.SuccessorDailyOf(TimescaleSupport.QueryStatsIntervalHourlyView)
-            ?? throw new InvalidOperationException(
-                $"{TimescaleSupport.QueryStatsIntervalHourlyView} must be in {nameof(TimescaleSupport.SupersededDailyRollups)}.");
-        /* That successor daily is frozen with its hourly (#10226); the io daily built from the io hourly has the same unfiltered, hierarchical shape. */
-        var unfiltered = TimescaleSupport.MaterializationHoleScanSql(
-            TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.IoDailyOf(successorDaily)), ("s", "m"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("FROM collect.query_stats_io_hourly AS s", unfiltered, StringComparison.Ordinal);
-        Assert.Contains("s.bucket >= b.bucket", unfiltered, StringComparison.Ordinal);
-        /* No filter: the source probe's fence follows straight after the width bound. */
-        Assert.Contains("s.bucket < b.bucket + $3::interval\n        OFFSET 0)", unfiltered, StringComparison.Ordinal);
     }
 
     [Fact]

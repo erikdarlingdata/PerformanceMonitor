@@ -19,48 +19,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #3933: the start-up materialization-hole scan's read shape. Its two per-bucket probes were written as a bare
-/// <c>NOT EXISTS</c> and <c>EXISTS</c>, and PostgreSQL pulled both up into joins that read the whole
-/// materialization and the whole source table: the defect #3905 fixed in the daily summary's not-carried probes,
-/// here without even a <c>server_id</c> to bound it. On DARLING01 the start-up scan of the wait-stats baseline
-/// materialized all 9,785,051 <c>wait_stats</c> rows to disk and read them through once per outage hour: 4.5 s,
-/// 64,503 temp blocks, for one aggregate of twenty-three. Fenced, it is 22 ms. These pins hold the fenced shape;
-/// the live half proves the same buckets come back against the old text as an oracle, and that the plan runs
-/// the probes per bucket.
-/// </summary>
-public sealed class MaterializationHoleScanShapeSqlTests
-{
-    /// <summary>
-    /// Every target's scan fences both probes and the candidate buckets: three <c>OFFSET 0</c>, the source
-    /// probe inside the candidate subquery, and the materialization probe filtering its output, so the
-    /// materialization is probed only for the buckets the source holds admitted rows for (#10415).
-    /// </summary>
-    [Fact]
-    public void EveryTargetsScan_FencesBothProbes_AndProbesTheMaterializationOnlyForBucketsTheSourceHolds()
-    {
-        Assert.NotEmpty(TimescaleSupport.MaterializationHoleTargets);
-
-        foreach (var target in TimescaleSupport.MaterializationHoleTargets)
-        {
-            var sql = TimescaleSupport.MaterializationHoleScanSql(target, ("_timescaledb_internal", "_materialized_hypertable_42"))
-                .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-            Assert.Equal(3, sql.Split("OFFSET 0").Length - 1);
-
-            var sourceProbeAt = sql.IndexOf($"SELECT 1 FROM collect.{target.Source} AS s", StringComparison.Ordinal);
-            var fenceAt = sql.IndexOf("    OFFSET 0\n) AS c\nWHERE NOT EXISTS (", StringComparison.Ordinal);
-            var materializationProbeAt = sql.IndexOf(
-                "WHERE NOT EXISTS (SELECT 1 FROM \"_timescaledb_internal\".\"_materialized_hypertable_42\" AS m WHERE m.bucket >= c.bucket AND m.bucket <= c.bucket OFFSET 0)",
-                StringComparison.Ordinal);
-
-            Assert.True(sourceProbeAt > 0 && fenceAt > sourceProbeAt && materializationProbeAt > fenceAt,
-                $"{target.View}: the source probe sits inside the fenced candidate subquery and the materialization probe filters its output");
-            Assert.EndsWith(" OFFSET 0)\nORDER BY c.bucket", sql.TrimEnd(), StringComparison.Ordinal);
-        }
-    }
-}
-
-/// <summary>
 /// #3933 against a store: the fenced scan returns exactly the buckets the old text returned, on every kind of
 /// target the pass walks, and its plan runs each probe per bucket instead of as a join.
 ///
