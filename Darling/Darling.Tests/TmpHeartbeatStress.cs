@@ -22,7 +22,7 @@ public sealed class TmpHeartbeatStress
             using var c = await l.AcceptTcpClientAsync();
             var s = c.GetStream();
             var buf = new byte[4096];
-            await s.ReadAsync(buf.AsMemory(0, readBytes));
+            if (readBytes == 4096) { await s.ReadAsync(buf.AsMemory(0, readBytes)); } else { await s.ReadExactlyAsync(buf.AsMemory(0, readBytes)); }
             await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 204 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
             if (closeMode == 1) { c.Client.Shutdown(SocketShutdown.Send); }
         });
@@ -51,4 +51,14 @@ public sealed class TmpHeartbeatStress
 
     [Fact]
     public async Task Stress_ReadOneByte_Shutdown() => Assert.Fail("RESULT read1shut " + await RunAsync(1, 1, 1000, 8));
+
+    [Fact]
+    public async Task Stress_StarvedPool_OldStub()
+    {
+        ThreadPool.SetMinThreads(2, 2);
+        for (var i = 0; i < 400; i++) { _ = Task.Run(() => Thread.Sleep(9000)); }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var r = await OneAsync(4096, 0);
+        Assert.Fail("RESULT starved " + r + " after " + sw.ElapsedMilliseconds + " ms");
+    }
 }
