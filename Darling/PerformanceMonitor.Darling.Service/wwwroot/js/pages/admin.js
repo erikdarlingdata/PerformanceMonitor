@@ -131,6 +131,7 @@ const GROUP_LABELS = {
   tempdb_growth_fit: "TempDB growth fit",
   instance_restarted: "Instance restarted",
   memory_dumps: "Memory dumps",
+  severe_error: "Severe error",
   low_disk: "Low disk",
   self_alerts: "Monitor self-alerts",
   pvs: "Version store (PVS)",
@@ -188,7 +189,7 @@ export function settingLabel(prefix, key) {
 export const SETTING_SECTIONS = [
   {
     title: "Alert Thresholds",
-    groups: ["cpu", "blocking", "deadlocks", "poison_wait", "runnable_queue", "client_timeouts", "long_running_query", "tempdb_space", "tempdb_log_space", "tempdb_growth_fit", "instance_restarted", "memory_dumps", "low_disk",
+    groups: ["cpu", "blocking", "deadlocks", "poison_wait", "runnable_queue", "client_timeouts", "long_running_query", "tempdb_space", "tempdb_log_space", "tempdb_growth_fit", "instance_restarted", "memory_dumps", "severe_error", "low_disk",
       "self_alerts", "pvs", "file_growth", "long_running_job", "failed_job", "database_state", "agent_alert_gaps", "backup_overdue", "log_backup_overdue", "checkdb_overdue", "identity_capacity", "ag", "delivery"],
     top: ["alerts_enabled", "notify_connection_changes", "notify_connection_down_at_startup", "connection_refire_minutes",
       "cooldown_minutes"],
@@ -227,6 +228,7 @@ export const GROUP_FIELDS = {
   tempdb_growth_fit: ["enabled"],
   instance_restarted: ["enabled"],
   memory_dumps: ["enabled"],
+  severe_error: ["enabled"],
   low_disk: ["enabled", "threshold_percent", "threshold_gb", "critical_free_percent", "critical_free_gb"],
   self_alerts: ["disk_free_warn_percent", "disk_free_warn_gb", "collection_stale_minutes", "collection_failure_threshold",
     "store_job_cadence_warn_percent", "retention_hold_warn_ratio", "retention_hold_critical_ratio"],
@@ -1541,10 +1543,16 @@ function feedbackForm(r, rerender) {
 
 function feedbackCard(r, canEdit, rerender) {
   const lines = (r.feedback || []).map((f) => el("li", { "data-fb-line": r.request_id, text: feedbackLine(f) }));
+  /* #10245: the agent's dated corrections to the report, oldest first, each under its own time. The text skips localizeIsoText: it is the agent's, and a date in it stays as written. */
+  const corrections = (Array.isArray(r.corrections) ? r.corrections : []).flatMap((c) => [
+    el("p", { class: "mute-label", "data-fb-correction": r.request_id, text: localizeIsoText("Correction " + c.corrected_at_utc) }),
+    el("p", { text: c.text }),
+  ]);
   return el("section", { class: "feedback-card", "data-request-id": r.request_id }, [
     el("h4", { text: r.server_name + " - " + r.family + " - " + r.first_metric }),
     el("p", { class: "mute-label", text: localizeIsoText("Reported " + r.reported_at_utc + " by " + r.agent_id + ": " + r.report_verdict) }),
     el("p", { text: r.root_cause }),
+    ...corrections,
     lines.length ? el("ul", {}, lines) : el("p", { class: "mute-label", text: "No feedback yet." }),
     canEdit ? feedbackForm(r, rerender) : null,
   ]);

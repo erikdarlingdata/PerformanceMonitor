@@ -447,7 +447,7 @@ public static class DailySummarySql
     /// open day: 252 ms warm to 432 ms, 2,080 heap fetches to a bitmap heap scan over 39,228 heap blocks). This shape reads the
     /// pairs with no interval column, as the count did before, and takes away the restart-only pairs: a pair is restart-only when
     /// the day holds a restart row for the hash (<c>sample_interval_seconds = 0</c>, read through the partial index
-    /// <c>idx_query_stats_restart_rows_time</c>, about 1,600 rows a day across 42 servers) and no credited row for it under the same
+    /// <c>idx_query_stats_server_restart_rows_time</c>, one server's range of it, about 1,600 rows a day across 42 servers) and no credited row for it under the same
     /// <paramref name="rowPredicate"/>. The credited probe seeks <c>idx_query_stats_server_hash_time</c> by hash and day. A NULL
     /// interval counts as credited, as before. <paramref name="rowPredicate"/> is written once and used in all three reads, and its
     /// columns are unqualified so each read binds them to its own table. It must hold <c>server_id = $1</c>.</para>
@@ -657,8 +657,8 @@ public static class DailySummarySql
                         FROM collect.{relation}
                         WHERE server_id = $1 AND bucket >= $2 AND bucket < $3
                 """
-            : HeldDailyPairs(relation, heldDaily, boundary: null).Pairs;
-        var dailyCtes = heldDaily is null ? string.Empty : HeldDailyPairs(relation, heldDaily, boundary: null).Ctes;
+            : HeldDailyPairs($"collect.{relation}", heldDaily, boundary: null).Pairs;
+        var dailyCtes = heldDaily is null ? string.Empty : HeldDailyPairs($"collect.{relation}", heldDaily, boundary: null).Ctes;
 
         return $"""
         /* #7505: last_day is the newest day the rollup holds a bucket for. raw_from is the first day the rollup
@@ -746,7 +746,7 @@ public static class DailySummarySql
     /// The bucket's upper bound is written <c>bucket &lt;= $3 - 1 day</c>, the same test as the bucket plus a day ending inside the window, so the
     /// store's index serves it.</para>
     /// </summary>
-    private static (string Ctes, string Pairs) HeldDailyPairs(string hourly, string daily, string? boundary)
+    private static (string Ctes, string Pairs) HeldDailyPairs(string hourlyFrom, string dailyFrom, string? boundary)
     {
         var dayStart = boundary is null ? "$2::timestamp" : $"GREATEST($2::timestamp, {boundary})";
         var bucketBound = boundary is null ? string.Empty : $" AND bucket >= {boundary}";
@@ -756,7 +756,7 @@ public static class DailySummarySql
         /* #8549: the closed days the daily holds, as (day, query_hash) pairs, and the days they cover. See HeldDailyPairs. */
         queries_daily_pairs AS (
             SELECT DISTINCT bucket AS d, query_hash
-            FROM collect.{daily}
+            FROM {dailyFrom}
             WHERE server_id = $1 AND bucket >= $2 AND bucket <= $3 - INTERVAL '1 day'{bucketBound}
         ),
         queries_daily_days AS (
@@ -777,13 +777,65 @@ public static class DailySummarySql
                         ) AS p
                         CROSS JOIN LATERAL (
                             SELECT DISTINCT p.d AS d, h.query_hash
-                            FROM collect.{hourly} AS h
+                            FROM {hourlyFrom} AS h
                             WHERE h.server_id = $1 AND h.bucket >= GREATEST(p.d, $2) AND h.bucket < LEAST(p.d + INTERVAL '1 day', $3){hourlyBound}
                         ) AS r
                 """;
 
         return (ctes, pairs);
     }
+
+    /// <summary>
+    /// #10226: the FROM item of the daily an interval-honest query hourly <paramref name="hourly"/> counts its closed days from. The io hourly pairs with
+    /// the io daily built from it where <see cref="RollupCoverage.IoDailyFor"/> names that daily for the window, with the stitched daily (the frozen interval
+    /// daily below the io daily's boundary, <see cref="RollupCoverage.StitchFloor"/> of the io daily, and the io daily from it) where the io daily starts after
+    /// the window start, and with the interval daily otherwise (the two families hold the same pairs). The interval hourly pairs with the interval daily.
+    /// <paramref name="ioDailyCut"/> is the day an hourly read that keeps the interval hourly below its cut hour pairs with: where the io daily is named,
+    /// the interval daily holds the days below it and the io daily the days from it, the split the daily tier makes (<see cref="RollupCoverage.DailyStitchIoLegOf"/>),
+    /// so a day the grid reads from the interval hourly counts its pairs from the interval daily.
+    /// </summary>
+    private static string HeldDailyFor(RollupCoverage coverage, string hourly, DateTime windowStartUtc, DateTime? ioDailyCut = null)
+    {
+        const string interval = TimescaleSupport.QueryStatsIntervalDailyView;
+        if (!string.Equals(hourly, TimescaleSupport.QueryStatsIoHourlyView, StringComparison.Ordinal))
+        {
+            return $"collect.{interval}";
+        }
+
+        var served = coverage.IoDailyFor(interval, windowStartUtc);
+        if (TimescaleSupport.IoDailyOf(interval) is not string io)
+        {
+            return $"collect.{served}";
+        }
+
+        DateTime boundary;
+        if (string.Equals(served, io, StringComparison.Ordinal) && ioDailyCut is DateTime cut)
+        {
+            boundary = cut;
+        }
+        else if (!string.Equals(served, interval, StringComparison.Ordinal)
+            || coverage.StitchFloor(io, RollupCoverage.StitchTier.Daily, windowStartUtc) is not DateTime ioBoundary)
+        {
+            return $"collect.{served}";
+        }
+        else
+        {
+            boundary = ioBoundary;
+        }
+
+        /* #8604: invariant culture, so a host whose time separator is not a colon cannot spoil the literal. */
+        var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+        return $"(SELECT server_id, bucket, query_hash FROM collect.{interval} WHERE bucket < {literal} "
+            + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{io} WHERE bucket >= {literal}) AS held_daily";
+    }
+
+    /// <summary>
+    /// #10226: the day an hourly three-way stitch's held daily cuts at, from <paramref name="dailyCut"/> (the daily tier's io cut,
+    /// <see cref="RollupCoverage.DailyStitchIoLegOf"/>) and <paramref name="hourlyCut"/> (the hour the hourly reads the io hourly from): the later of the
+    /// daily cut and the hourly cut's day. Null when the daily tier has no io cut.
+    /// </summary>
+    private static DateTime? HeldDailyCut(DateTime? dailyCut, DateTime hourlyCut) =>
+        dailyCut is DateTime daily && daily < hourlyCut.Date ? hourlyCut.Date : dailyCut;
 
     /// <summary>Whether <paramref name="view"/> is a registered rollup, so a daily whose source is that name is hierarchical from it (#8549).</summary>
     private static bool IsRollup(string view)
@@ -874,8 +926,15 @@ public static class DailySummarySql
     /// legacy alone supplies every hour of the floor day (it is live and holds that day whole, before LC
     /// freezes it), and the successor's first live day is the NEXT calendar day.</para>
     /// </summary>
-    private static string QueriesCteForStitchedCagg(string legacy, string successor, DateTime successorFloor, string? successorDaily = null)
+    private static string QueriesCteForStitchedCagg(
+        string legacy, string successor, DateTime successorFloor, string? successorDaily = null, (string IoDaily, DateTime Boundary)? ioLeg = null,
+        (string IoHourly, DateTime Boundary)? hourlyIoLeg = null)
     {
+        if (ioLeg is not null && (successorDaily is not null || hourlyIoLeg is not null))
+        {
+            throw new ArgumentException("The io daily above a stitched successor is a daily-tier read, which pairs no held daily and no io hourly.", nameof(ioLeg));
+        }
+
         var legacyTarget = TimescaleSupport.RollupCoverageProbeTargets
             .FirstOrDefault(t => string.Equals(t.View, legacy, StringComparison.Ordinal));
         if (legacyTarget.View is null)
@@ -904,17 +963,68 @@ public static class DailySummarySql
         var legacyWidth = (long)legacyTarget.BucketWidth.TotalSeconds;
         var successorWidth = (long)successorTarget.BucketWidth.TotalSeconds;
 
+        /* #10226: a window that starts below the frozen interval daily's floor reads the io daily from the io boundary up (RollupCoverage.DailyStitchIoLegOf).
+           The successor half then reads the interval daily below the io boundary and the io daily from it, each day judged against its own hourly source. */
+        var successorRelation = $"collect.{successor}";
+        var successorFrom = successorRelation;
+        var successorSource = $"collect.{successorTarget.Source}";
+        string? ioSourceRead = null;
+        string? ioBoundaryLiteral = null;
+        if (ioLeg is { } io)
+        {
+            var ioTarget = TimescaleSupport.RollupCoverageProbeTargets.FirstOrDefault(t => string.Equals(t.View, io.IoDaily, StringComparison.Ordinal));
+            if (ioTarget.View is null || !IsRollup(ioTarget.Source) || !IsRollup(successorTarget.Source))
+            {
+                throw new ArgumentException(
+                    $"'{io.IoDaily}' is not a registered continuous aggregate over an hourly rollup, so the daily summary cannot read it above '{successor}' (#10226).",
+                    nameof(ioLeg));
+            }
+
+            var ioDay = io.Boundary == io.Boundary.Date ? io.Boundary : io.Boundary.Date.AddDays(1);
+            ioBoundaryLiteral = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{ioDay:yyyy-MM-dd HH:mm:ss.ffffff}'");
+            var ioFilter = TimescaleSupport.MaterializationHoleSourceFilterFor(ioTarget.CreateSql);
+            var ioSourceFilter = ioFilter.Length == 0 ? string.Empty : $" AND {ioFilter}";
+            successorRelation = $"(SELECT server_id, bucket, query_hash FROM collect.{successor} WHERE bucket < {ioBoundaryLiteral} "
+                + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{io.IoDaily} WHERE bucket >= {ioBoundaryLiteral})";
+            successorFrom = successorRelation + " AS successor_io";
+            successorSource = $"(SELECT s.server_id, s.bucket FROM collect.{successorTarget.Source} AS s WHERE s.bucket < {ioBoundaryLiteral}{successorSourceFilter.Replace("\n          ", " ", StringComparison.Ordinal)} "
+                + $"UNION ALL SELECT s.server_id, s.bucket FROM collect.{ioTarget.Source} AS s WHERE s.bucket >= {ioBoundaryLiteral}{ioSourceFilter})";
+            successorSourceFilter = string.Empty;
+            ioSourceRead = ioTarget.Source;
+        }
+
+        /* #10226: an hourly window that starts below the frozen interval hourly's floor reads the io hourly from its boundary hour up
+           (RollupCoverage.HourlyStitchIoLegOf), the hour StitchedRelationSql cuts the grids' read at. The successor half reads both hourlies under one
+           DISTINCT per day and hash, so a cut inside a day counts each hash once. Both hourlies are built from raw, so the not-carried probe keeps the
+           interval hourly's raw source. */
+        if (hourlyIoLeg is { } hourlyIo)
+        {
+            var ioHourLiteral = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{hourlyIo.Boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+            successorRelation = $"(SELECT server_id, bucket, query_hash FROM collect.{successor} WHERE bucket < {ioHourLiteral} "
+                + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{hourlyIo.IoHourly} WHERE bucket >= {ioHourLiteral})";
+            successorFrom = successorRelation + " AS successor_io";
+        }
+
         /* #8549: the closed-hours member, when both dailies read an hourly rollup. Hours before the boundary day read the legacy
            hourly and hours from it the successor's, the split the daily halves already make. See QueriesCteForCagg. */
         const string stitchedRawFrom = "COALESCE((SELECT raw_from FROM queries_ceiling_successor), (SELECT raw_from FROM queries_ceiling_legacy))";
         var hierarchical = IsRollup(legacyTarget.Source) && IsRollup(successorTarget.Source);
         var closedHours = hierarchical
-            ? ClosedHoursMember(
-                stitchedRawFrom,
-                $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacyTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) "
-                + $"ELSE EXISTS (SELECT 1 FROM collect.{successorTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) END",
-                (legacyTarget.Source, $" AND s.bucket < {boundary}"),
-                (successorTarget.Source, $" AND s.bucket >= {boundary}"))
+            ? ioSourceRead is null
+                ? ClosedHoursMember(
+                    stitchedRawFrom,
+                    $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacyTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) "
+                    + $"ELSE EXISTS (SELECT 1 FROM collect.{successorTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) END",
+                    (legacyTarget.Source, $" AND s.bucket < {boundary}"),
+                    (successorTarget.Source, $" AND s.bucket >= {boundary}"))
+                : ClosedHoursMember(
+                    stitchedRawFrom,
+                    $"CASE WHEN g.h < {boundary} THEN EXISTS (SELECT 1 FROM collect.{legacyTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) "
+                    + $"WHEN g.h < {ioBoundaryLiteral} THEN EXISTS (SELECT 1 FROM collect.{successorTarget.Source} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) "
+                    + $"ELSE EXISTS (SELECT 1 FROM collect.{ioSourceRead} AS s WHERE s.server_id = $1 AND s.bucket = g.h OFFSET 0) END",
+                    (legacyTarget.Source, $" AND s.bucket < {boundary}"),
+                    (successorTarget.Source, $" AND s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}"),
+                    (ioSourceRead, $" AND s.bucket >= {ioBoundaryLiteral}"))
             : string.Empty;
         var rawTailGate = hierarchical ? $"\n                  AND {stitchedRawFrom} IS NULL" : string.Empty;
         var tailRowPredicate =
@@ -925,11 +1035,11 @@ public static class DailySummarySql
         var successorPairs = successorDaily is null
             ? $"""
                 SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash
-                        FROM collect.{successor}
+                        FROM {successorFrom}
                         WHERE server_id = $1 AND bucket >= $2 AND bucket < $3 AND bucket >= {boundary}
                 """
-            : HeldDailyPairs(successor, successorDaily, boundary).Pairs;
-        var dailyCtes = successorDaily is null ? string.Empty : HeldDailyPairs(successor, successorDaily, boundary).Ctes;
+            : HeldDailyPairs(successorRelation, successorDaily, boundary).Pairs;
+        var dailyCtes = successorDaily is null ? string.Empty : HeldDailyPairs(successorRelation, successorDaily, boundary).Ctes;
 
         return $"""
         /* #7505: raw_from is the day in which each side's newest bucket ends, the first day that side does not
@@ -943,7 +1053,7 @@ public static class DailySummarySql
         queries_ceiling_successor AS (
             SELECT date_trunc('day', max(bucket)) AS last_day,
                    date_trunc('day', max(bucket) + INTERVAL '{successorWidth} seconds') AS raw_from
-            FROM collect.{successor}
+            FROM {successorFrom}
             WHERE server_id = $1 AND bucket >= {boundary}
         ),
         queries AS (
@@ -998,13 +1108,13 @@ public static class DailySummarySql
                   AND g.d >= {boundary}
                   AND g.d < COALESCE((SELECT last_day + INTERVAL '1 day' FROM queries_ceiling_successor), $2)
                   AND NOT EXISTS (
-                    SELECT 1 FROM collect.{successor} AS r
+                    SELECT 1 FROM {successorRelation} AS r
                     WHERE r.server_id = $1 AND r.bucket >= g.d AND r.bucket < g.d + INTERVAL '1 day'
                     OFFSET 0)
                 OFFSET 0
             ) AS b
             WHERE EXISTS (
-                SELECT 1 FROM collect.{successorTarget.Source} AS s
+                SELECT 1 FROM {successorSource} AS s
                 WHERE s.server_id = $1 AND s.{successorTarget.SourceTimeColumn} >= b.d AND s.{successorTarget.SourceTimeColumn} < b.d + INTERVAL '1 day'{successorSourceFilter}
                 OFFSET 0)
             ) AS u
@@ -1075,8 +1185,8 @@ public static class DailySummarySql
     /// empty one, or one that already covers the whole window — this is byte-identical to
     /// <see cref="RangeSqlFor(RetentionTier, string)"/> over the legacy name, because <c>StitchFloor</c> answers
     /// null in exactly the cases <see cref="RollupCoverage.StitchedRelationSql"/> would also answer legacy-only.
-    /// The daily tier's successor name comes off <see cref="TimescaleSupport.SupersededDailyRollups"/>, the same
-    /// registry <see cref="RollupCoverage.StitchedRelationSql"/> reads, rather than a second lookup that could
+    /// The daily tier's successor name comes off <see cref="RollupCoverage.DailyStitchSuccessorOf"/>, the same
+    /// name <see cref="RollupCoverage.StitchedRelationSql"/> splits to, rather than a second lookup that could
     /// drift from it.
     /// </summary>
     private static string RangeSqlForQueries(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
@@ -1111,12 +1221,50 @@ public static class DailySummarySql
             var relationEnd = singleSplice.IndexOf(" AS ", relationStart, StringComparison.Ordinal);
             var relationName = singleSplice[relationStart..relationEnd];
 
+            /* #10226: an io rollup that starts after the window start is read stitched to its frozen interval rollup below its floor
+               (RollupCoverage.StitchFloor of the io name), the split StitchedRelationSql makes for the same name. The frozen rollup answers
+               the days below the boundary and the io rollup the days from it, so the days after the freeze are counted, and a day neither
+               holds is a not-carried day that days_missing lists. */
+            var ioServed = tier == RetentionTier.Hourly
+                ? coverage.IoServedHourlyFor(legacy, windowStartUtc)
+                : coverage.IoServedDailyFor(legacy, windowStartUtc);
+            if (!string.Equals(ioServed, legacy, StringComparison.Ordinal)
+                && coverage.StitchFloor(ioServed, stitchTier, windowStartUtc) is DateTime ioBoundary)
+            {
+                var ioHeldDaily = tier == RetentionTier.Hourly && coverage.HasQueryStatsIntervalDaily
+                    ? HeldDailyFor(coverage, ioServed, windowStartUtc)
+                    : null;
+                var ioStitched = RangeSql.Replace(
+                    QueriesCteRaw, QueriesCteForStitchedCagg(relationName, ioServed, ioBoundary, ioHeldDaily), StringComparison.Ordinal);
+                if (string.Equals(ioStitched, RangeSql, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        "Daily-summary io stitch routing found no queries CTE to replace. QueriesCteRaw has drifted from RangeSql (#1661).");
+                }
+
+                return ioStitched;
+            }
+
+            /* #10226: the io hourly serves where the interval hourly alone would and the io view reaches as far back into the window. It holds the
+               same (day, query_hash) pairs under the same WHERE, so the count, the not-carried probe and the closed days are the interval view's. */
+            if (tier == RetentionTier.Hourly)
+            {
+                relationName = coverage.IoHourlyFor(relationName, windowStartUtc);
+            }
+            else
+            {
+                /* #10226: the daily tier reads the io daily where the interval daily alone would serve and the io daily reaches as far back. It holds
+                   the interval daily's (day, query_hash) pairs, built from the io hourly's rows under the same WHERE. */
+                relationName = coverage.IoDailyFor(relationName, windowStartUtc);
+            }
+
             /* #8549: the hourly tier's interval-honest relation counts its closed days from the interval daily when the store holds it.
-               The daily tier reads the daily already, and the legacy hourly keeps its own path. */
+               The daily tier reads the daily already, and the legacy hourly keeps its own path. The io hourly is the interval hourly's sibling, so
+               the interval daily built from the interval hourly is the family it pairs with. */
             var heldDaily = tier == RetentionTier.Hourly
                 && coverage.HasQueryStatsIntervalDaily
-                && string.Equals(relationName, TimescaleSupport.QueryStatsIntervalHourlyView, StringComparison.Ordinal)
-                    ? TimescaleSupport.QueryStatsIntervalDailyView
+                && string.Equals(TimescaleSupport.IntervalHourlyOf(relationName), TimescaleSupport.QueryStatsIntervalHourlyView, StringComparison.Ordinal)
+                    ? HeldDailyFor(coverage, relationName, windowStartUtc)
                     : null;
             var singleRouted = RangeSql.Replace(
                 QueriesCteRaw, QueriesCteForCagg(relationName, heldDaily), StringComparison.Ordinal);
@@ -1130,13 +1278,40 @@ public static class DailySummarySql
         }
 
         var successor = tier == RetentionTier.Hourly
-            ? TimescaleSupport.SuccessorOf(legacy)!
-            : TimescaleSupport.SupersededDailyRollups.First(p => string.Equals(p.LegacyDaily, legacy, StringComparison.Ordinal)).SuccessorDaily;
+            ? coverage.HourlyStitchSuccessorOf(legacy)!
+            : coverage.DailyStitchSuccessorOf(legacy)!;
+
+        /* #10226: the successor half reads what StitchedRelationSql reads above the legacy boundary: the io rollup alone where its leg starts at the
+           boundary, the interval rollup below the leg's boundary and the io rollup from it where the leg starts later, and the interval rollup where
+           there is no leg (RollupCoverage refuses one, for instance an io ceiling not measured where the interval ceiling is), so the Daily Summary and
+           the grids end at the same ceiling. */
+        var hourlyIoLeg = tier == RetentionTier.Hourly ? coverage.HourlyStitchIoLegOf(legacy, windowStartUtc) : null;
+        if (hourlyIoLeg is { } hourlyLeg && hourlyLeg.Boundary <= successorFloor.Value)
+        {
+            successor = hourlyLeg.IoHourly;
+            hourlyIoLeg = null;
+        }
+
+        /* An hourly read that keeps the interval hourly below its cut hour counts its closed days from the interval daily below the day the daily tier
+           cuts at and from the io daily from it, so a day the grid reads from the interval hourly is counted from the daily built from it. The daily tier
+           cuts below the hourly cut's day where the interval daily's ceiling is an earlier day, and the held daily does not: it cuts at the hourly cut's
+           day, so a day below it that the interval daily lacks is read from the hourly relation, the interval hourly the grid reads it from. */
         var successorDaily = tier == RetentionTier.Hourly && coverage.HasQueryStatsIntervalDaily
-            ? TimescaleSupport.QueryStatsIntervalDailyView
+            ? hourlyIoLeg is { } held
+                ? HeldDailyFor(coverage, held.IoHourly, windowStartUtc, HeldDailyCut(coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, windowStartUtc)?.Boundary, held.Boundary))
+                : HeldDailyFor(coverage, successor, windowStartUtc)
             : null;
+
+        /* #10226: a daily window below the frozen interval daily's floor reads the io daily above it, the three relations StitchedRelationSql splits. */
+        var ioLeg = tier == RetentionTier.Daily ? coverage.DailyStitchIoLegOf(legacy, windowStartUtc) : null;
+        if (ioLeg is { } leg && leg.Boundary <= successorFloor.Value)
+        {
+            successor = leg.IoDaily;
+            ioLeg = null;
+        }
+
         var routed = RangeSql.Replace(
-            QueriesCteRaw, QueriesCteForStitchedCagg(legacy, successor, successorFloor.Value, successorDaily), StringComparison.Ordinal);
+            QueriesCteRaw, QueriesCteForStitchedCagg(legacy, successor, successorFloor.Value, successorDaily, ioLeg, hourlyIoLeg), StringComparison.Ordinal);
 
         if (string.Equals(routed, RangeSql, StringComparison.Ordinal))
         {

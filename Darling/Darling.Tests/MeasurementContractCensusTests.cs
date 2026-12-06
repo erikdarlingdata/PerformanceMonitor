@@ -985,7 +985,14 @@ public sealed class MeasurementContractCensusTests
            retires through SupersededBaselineRelations once its cadence successor covers the tier). */
         var registeredHourlyOrBaseline = TimescaleSupport.HourlyAggregates.Concat(TimescaleSupport.BaselineAggregates).Select(a => a.View).ToHashSet(StringComparer.Ordinal);
         var supersededLegacies = TimescaleSupport.SupersededBaselineRelations.Select(s => s.Legacy).ToHashSet(StringComparer.Ordinal);
-        Assert.All(carrying, view => Assert.True(registeredHourlyOrBaseline.Contains(view) || supersededLegacies.Contains(view), $"{view} carries the predicate but is neither registered nor superseded"));
+        /* #10226: the query and procedure interval hourlies carry the predicate and are frozen behind their io hourlies
+           (IoSupersededHourlyRollups), which are registered and carry it too. */
+        var frozenBehindIo = TimescaleSupport.IoSupersededHourlyRollups.ToDictionary(s => s.IntervalHourly, s => s.IoHourly, StringComparer.Ordinal);
+        Assert.All(carrying, view => Assert.True(
+            registeredHourlyOrBaseline.Contains(view)
+                || supersededLegacies.Contains(view)
+                || (frozenBehindIo.TryGetValue(view, out var io) && registeredHourlyOrBaseline.Contains(io)),
+            $"{view} carries the predicate but is neither registered, superseded nor frozen behind a registered io hourly"));
 
         /* THE INVARIANT SINCE Q12: every aggregate that still admits the row is SUPERSEDED — named in one of the
            two supersession lists with a successor that is registered and carries the predicate. The roster

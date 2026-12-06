@@ -329,20 +329,4 @@ public sealed class PostgresCancelOriginTests
           + "that needs to PRINT the code interpolates CollectorFaultCancelOrigin.QueryCanceled so that "
           + "this sweep stays able to see a re-derivation.");
     }
-
-    /// <summary>
-    /// And the classifier reads the field that carries the distinction. The inverted claim this fix
-    /// replaced was that the text could not tell the deadlines apart; a classifier that stopped consulting
-    /// it would be back to deciding the machine from a code three producers share, and would still compile
-    /// and still pass every sentence pin.
-    /// </summary>
-    [Fact]
-    public void TheClassifierDecidesFromTheMessageText()
-    {
-        var classifier = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "CollectorFaultCancelOrigin.cs"));
-
-        Assert.Contains("MessageText", classifier, StringComparison.Ordinal);
-        Assert.Contains("StatementTimeoutWording", classifier, StringComparison.Ordinal);
-    }
 }

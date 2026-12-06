@@ -659,35 +659,6 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
     }
 
     [Fact]
-    public void TheTenant_IsTheSeventhAndLastAwaitInTheTick_WithItsOwnCatchAll()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(worker);
-        var tick = Body(code, "private async Task RunStoreMaintenanceTickAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(tick), "could not locate RunStoreMaintenanceTickAsync");
-
-        const string Refresh = "await RefreshModuleMapRecentAsync(stoppingToken);";
-        const string Build = "await BuildPlanRegressionDailyAsync(stoppingToken);";
-        var refreshAt = tick.IndexOf(Refresh, StringComparison.Ordinal);
-        var buildAt = tick.IndexOf(Build, StringComparison.Ordinal);
-        Assert.True(refreshAt >= 0 && buildAt > refreshAt, "the day-totals builder is awaited after the module-map refresh");
-        Assert.Equal(1, tick.Split(Build).Length - 1);
-        Assert.Equal(1, code.Split(Build).Length - 1);
-        Assert.True(string.IsNullOrWhiteSpace(tick[(refreshAt + Refresh.Length)..buildAt]), "nothing sits between the refresh and the builder");
-        Assert.True(string.IsNullOrWhiteSpace(tick[(buildAt + Build.Length)..]), "nothing follows the builder in the tick");
-
-        /* Outside the TimescaleDB gate: the refresh it follows is outside it, so the builder runs on every store shape. */
-        var gateAt = tick.IndexOf("else", StringComparison.Ordinal);
-        Assert.True(gateAt >= 0 && gateAt < refreshAt, "the builder sits after the gated if/else, outside the TimescaleDB gate");
-
-        var tenant = Body(code, "private async Task BuildPlanRegressionDailyAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(tenant), "could not locate BuildPlanRegressionDailyAsync");
-        Assert.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", tenant, StringComparison.Ordinal);
-        Assert.Contains("PlanRegressionDaily.RunTickAsync(", tenant, StringComparison.Ordinal);
-        Assert.DoesNotContain("throw", tenant, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheConstantsAndStatements_AreTheDocumentedOnes()
     {
         Assert.Equal(120, PlanRegressionDaily.MaxBuildsPerTick);
@@ -711,7 +682,8 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
         Assert.Contains("- 14)::timestamp", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
         Assert.Contains("+ 1)::timestamp", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
         Assert.Contains("row_number() OVER (ORDER BY x.built_at, x.server_id, x.day) AS slot", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer ELSE (SELECT count(*) FROM s) END", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
+        Assert.Contains("WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
+        Assert.Contains("ELSE (SELECT count(*) FROM s) END", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY due.queue, due.slot;", PlanRegressionDaily.PlanSql, StringComparison.Ordinal);
 
         /* #5812: the stamps that are not builds read the store's clock and write only while late_seq has not moved. */

@@ -160,10 +160,12 @@ public sealed class CollectionLogHourlyLiveTests
             }
 
             await PlantAsync(connection, runs, ct);
-            var upserted = await CollectionLogHourly.RollUpAsync(connection, Now, null, ct);
+            var pass = await CollectionLogHourly.RollUpAsync(connection, Now, null, ct);
 
+            /* On an empty table every recomputed row is new, so the pass writes each of them. */
             var expected = ExpectedRows(runs);
-            Assert.Equal(expected.Count, upserted);
+            Assert.Equal(expected.Count, pass.Recomputed);
+            Assert.Equal(expected.Count, pass.Written);
             var actual = await ReadHourlyAsync(connection, ct);
             Assert.Equal(expected.Keys.OrderBy(k => k), actual.Keys.OrderBy(k => k));
             foreach (var (key, row) in expected)

@@ -45,6 +45,26 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Equal(expected, QuerySnapshotsCollector.SupportsLiveQueryPlan(target));
     }
 
+    [Theory]
+    [InlineData(false, 16, false, true)]   /* modern boxed */
+    [InlineData(false, 13, false, true)]   /* 2016 boundary (matches collector floor) */
+    [InlineData(false, 0, false, true)]    /* version unknown — optimistic */
+    [InlineData(false, 12, false, false)]  /* 2014 boxed — column added in SP1, not RTM */
+    [InlineData(false, 11, false, false)]  /* 2012 boxed — column added in SP2, not RTM */
+    [InlineData(false, 12, true, true)]    /* Managed Instance overrides version */
+    [InlineData(true, 12, false, true)]    /* Azure SQL DB always has the column */
+    public void SupportsDeferredDealloc_PinsVersionGate(bool isAzureSqlDb, int major, bool isManagedInstance, bool expected)
+    {
+        var target = new CollectorTargetInfo
+        {
+            IsAzureSqlDb = isAzureSqlDb,
+            IsAzureManagedInstance = isManagedInstance,
+            SqlMajorVersion = major,
+        };
+
+        Assert.Equal(expected, QuerySnapshotsCollector.SupportsDeferredDealloc(target));
+    }
+
     [Fact]
     public void BuildSnapshotQuery_Standard_WithLivePlan_FillsBothHoles()
     {

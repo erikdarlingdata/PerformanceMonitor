@@ -3801,10 +3801,16 @@ internal sealed class DarlingSelfAlertEvaluator
     /// that times out or fails logs one warning, is counted in the alert-read-failure census, and leaves THAT source
     /// unread; the audit goes on with the others.</para>
     /// </summary>
-    public Task EvaluateCollectionHistoryAuditAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
-        => ApplyCollectionHistoryAuditAsync(
+    public async Task EvaluateCollectionHistoryAuditAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        /* #10227: a store at the legacy Query Store hourly's freeze point does not audit it, and neither does a store that could not be measured. */
+        var rollups = CollectionHistoryAudit.RollupsFor(
+            await CollectionHistoryAudit.ReadLegacyQueryStoreHourlyFreezeAsync(postgres, cancellationToken));
+
+        await ApplyCollectionHistoryAuditAsync(
             (rollup, from, to, token) => CollectionHistoryAudit.ReadAsync(postgres, rollup, from, to, token),
-            CollectionHistoryAudit.Rollups, cancellationToken);
+            rollups, cancellationToken);
+    }
 
     /// <summary>One audit day's held state: the sources read so far and the findings of the ones that flagged.</summary>
     private sealed class HistoryAuditDay
@@ -5505,7 +5511,9 @@ internal sealed class DarlingSelfAlertEvaluator
             token => DarlingIdentityCapacityReader.ReadNewestScansAsync(
                 postgres, serverId, DatabaseFilter.All, now - IdentityCapacityWindow, now, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, logger: _logger, cancellationToken: token),
             serverId, IdentityCapacityReadName, cancellationToken);
-        return read.HasScan ? read : null;
+        /* #10247: a read whose every scanned database was left out (set OFFLINE, or dropped) still judged them, and judged them clean, so an open
+           alert for them clears. A window with no scan at all judges nothing. */
+        return read.HasScan || read.Omitted.Count > 0 ? read : null;
     }
 
     /// <summary>
@@ -5515,7 +5523,8 @@ internal sealed class DarlingSelfAlertEvaluator
     /// (#8818: under 30 days is warning, under 7 critical, the worse grade wins, and no days grade without a rate). Fires once when a column
     /// reaches a bar, again when the worst band rises from warning to critical, re-fires after the cooldown while one stands, and writes one
     /// "Identity Capacity Cleared" history row when no column is at a bar any more. A null <paramref name="read"/> judges nothing. Off unless the
-    /// <c>identity_capacity_enabled</c> setting is on, and gated on the master alerts switch.
+    /// <c>identity_capacity_enabled</c> setting is on, and gated on the master alerts switch. A column an Identity Capacity exclusion covers (#10154) is
+    /// not judged: the read marks it, and the alert skips it.
     /// </summary>
     internal async Task ApplyIdentityCapacityAsync(
         int serverId, string serverName, IdentityCapacityRead? read, CancellationToken cancellationToken, int? sweepGeneration = null)
@@ -5532,7 +5541,9 @@ internal sealed class DarlingSelfAlertEvaluator
         var hits = new List<(IdentityColumnFact Column, double Percent, string Band, string? Reason, int Warning, int Critical)>();
         foreach (var column in read.Columns)
         {
-            if (column.PercentUsed is not double percent)
+            /* #10154: an excluded column is managed by hand (gaps reused with IDENTITY_INSERT, the negative side in use), so its percent does not say
+               the table is running out. It is not judged, so a server whose only column at a bar is excluded clears. */
+            if (column.PercentUsed is not double percent || column.IsExcluded)
             {
                 continue;
             }
@@ -11209,10 +11220,19 @@ ORDER BY ag_name, database_name, replica_server_name";
         }
         else
         {
-            _logger?.LogWarning(
-                "{Line}",
-                AlertFiringLog.Fired(
-                    serverName, metricName, severity?.ToString() ?? "Warning", shortMessage, isMuted, hold is not null));
+            /* #10047: a recovery fired as an alert of its own ("Server Restored", fired with no severity) is a clear,
+               not a fault. It is logged at Information in the RESOLVED shape, so it neither reads as TRIGGERED nor
+               counts in the Windows event log and the start's warning count. Delivery below is unchanged. */
+            var entry = AlertFiringLine.For(
+                serverName, metricName, severity?.ToString() ?? "Warning", shortMessage, isMuted, hold is not null);
+            if (entry.IsRecovery)
+            {
+                _logger?.LogInformation("{Line}", entry.Line);
+            }
+            else
+            {
+                _logger?.LogWarning("{Line}", entry.Line);
+            }
         }
 
         return await _deliverer.DeliverAndReportAsync(new AlertOutcome(

@@ -546,7 +546,7 @@ ORDER BY lower(l.database_name), l.database_name";
         using var command = connection.CreateCommand();
         command.CommandText = $@"
 WITH latest AS (
-    SELECT ds.database_name, {EffectiveStateSql} AS eff
+    SELECT ds.database_name, {EffectiveStateSql} AS eff, ds.log_reuse_wait_desc
     FROM {src} ds
     WHERE ds.server_id = $1
     AND   ds.collection_time = (SELECT MAX(collection_time) FROM {src} WHERE server_id = $1)
@@ -555,7 +555,8 @@ SELECT
     l.database_name,
     l.eff,
     e.expected_state,
-    e.is_user_override
+    e.is_user_override,
+    l.log_reuse_wait_desc
 FROM latest l
 LEFT JOIN config_database_state_expected e
   ON  e.server_id = $1
@@ -572,7 +573,8 @@ ORDER BY lower(l.database_name), l.database_name";
                 DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
                 CurrentState = reader.IsDBNull(1) ? "" : reader.GetString(1),
                 ExpectedState = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                IsUserOverride = !reader.IsDBNull(3) && reader.GetBoolean(3)
+                IsUserOverride = !reader.IsDBNull(3) && reader.GetBoolean(3),
+                LogReuseWaitDesc = reader.IsDBNull(4) ? null : reader.GetString(4)
             });
         }
 
@@ -648,6 +650,7 @@ public sealed class DatabaseStateExpectedRow
     public string CurrentState { get; set; } = "";
     public string ExpectedState { get; set; } = "";
     public bool IsUserOverride { get; set; }
+    public string? LogReuseWaitDesc { get; set; }
 
     public bool IsIgnored => ExpectedState == PerformanceMonitor.Alerting.DatabaseStateTokens.Ignore;
 

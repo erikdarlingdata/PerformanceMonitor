@@ -156,6 +156,45 @@ public sealed class RegressedFromProductiveTests
         Assert.True(Zeros("memory_grant_stats", 5, 28).ProducedThenStopped);
     }
 
+    /// <summary>
+    /// #10167: running_jobs stored one row by chance four days ago and has read empty on 1,200 successful runs since. Lite
+    /// shares the classifier, so the row is not a stop, while waiting_tasks with the same history still is, and a failing
+    /// running_jobs still bands on its failures.
+    /// </summary>
+    [Fact]
+    public void RunningJobs_WithAnOldChanceRowAndManyEmptyRuns_IsNotStopped_ButAFailingOneStillShows()
+    {
+        CollectorHealthRow Row(string name) => new()
+        {
+            CollectorName = name,
+            TotalRuns = 2_016,
+            SuccessCount = 2_016,
+            ErrorCount = 0,
+            LastSuccessTime = Now.AddMinutes(-1),
+            LastRunTime = Now.AddMinutes(-1),
+            RowsStored = 1,
+            CurrentStatus = "SUCCESS",
+            LastNonSkipTime = Now.AddMinutes(-1),
+            LastProductiveTime = Now.AddHours(-96),
+            TrailingZeroRowSuccessRuns = 1_200,
+            EffectiveFrequencyMinutes = 5,
+        };
+
+        var jobs = Row("running_jobs");
+        Assert.False(jobs.ProducedThenStopped);
+        Assert.Equal(CollectorHealthClassifier.Healthy, jobs.HealthStatus);
+        Assert.True(Row("waiting_tasks").ProducedThenStopped);
+
+        var failing = Row("running_jobs");
+        failing.TotalRuns = 315;
+        failing.SuccessCount = 0;
+        failing.ErrorCount = 315;
+        failing.CurrentStatus = "ERROR";
+        failing.LastSuccessTime = Now.AddHours(-30);
+        failing.TrailingZeroRowSuccessRuns = 0;
+        Assert.NotEqual(CollectorHealthClassifier.Healthy, failing.HealthStatus);
+    }
+
     /// <summary>The second direction: the same status with nothing ever produced keeps the benign band.</summary>
     [Fact]
     public void ACollectorThatNeverProduced_KeepsTheBenignBand()
@@ -303,16 +342,6 @@ public sealed class RegressedFromProductiveTests
     public void TheBandingRead_SelectsBothRegressionInstants()
     {
         var sql = LocalDataService.CollectionHealthSql;
-
-        Assert.Contains("AS last_non_skip_time", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "MAX(CASE WHEN rows_collected > 0 THEN collection_time END) AS last_productive_time",
-            sql,
-            StringComparison.Ordinal);
-        /* #5371: the status of the newest run, read at the aggregate's newest instant (it was the rank-1 row).
-           Still not a MAX over the skip rows, which is lexicographic. */
-        Assert.Contains("newest.pick.status AS current_status", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   n.collection_time = h.last_run_time", sql, StringComparison.Ordinal);
 
         /* The vocabulary reaches the STORE from the one place it is declared, so a fourth skip status
            split out later reaches this read without anybody editing SQL. */

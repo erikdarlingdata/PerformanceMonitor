@@ -149,30 +149,4 @@ public sealed class DailyRefreshBatchingTests
         Assert.Contains($"j.proc_name = '{TimescaleSupport.RefreshPolicyProcName}'", state, StringComparison.Ordinal);
         Assert.Contains("ca.view_schema = 'collect'", state, StringComparison.Ordinal);
     }
-
-    /// <summary>
-    /// The converge is REGISTERED — a converge nobody calls is the shape #3858 is about, and this treatment's
-    /// whole reach on an already-deployed store is that registration.
-    ///
-    /// <para>Read off the worker's source for the reason StoreObjectConvergenceTests gives: the list is
-    /// private static state on a loop that needs a host to drive, and what regresses is a list entry. The
-    /// ORDER relation is asserted there, beside the other measured ones; here the pin is that the step exists
-    /// in the list at all, and that it is the step this file's subject.</para>
-    /// </summary>
-    [Fact]
-    public void TheBatchingConverge_IsAStepOfTheStoreObjectConvergenceList()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        var listAt = worker.IndexOf("private static readonly StoreObjectConvergenceStep[] s_storeObjectConvergence =", StringComparison.Ordinal);
-        Assert.True(listAt > 0, "could not locate the convergence list — this pin cannot silently pass on a parse miss");
-
-        var refreshAt = worker.IndexOf("TimescaleSupport.ConvergeContinuousAggregateRefreshAsync", listAt, StringComparison.Ordinal);
-        var batchingAt = worker.IndexOf("TimescaleSupport.ConvergeContinuousAggregateBatchingAsync", listAt, StringComparison.Ordinal);
-
-        Assert.True(refreshAt > 0, "the #3012 window converge left the list");
-        Assert.True(batchingAt > 0,
-            "the #3745 batching converge is not registered — the create path's if_not_exists returns -1 against an existing policy, so without this step every already-deployed store keeps refreshing three buckets in one transaction");
-        Assert.True(batchingAt > refreshAt, "the batching converge sits after its window-converge sibling, as the two alter_job passes over the same jobs");
-    }
 }

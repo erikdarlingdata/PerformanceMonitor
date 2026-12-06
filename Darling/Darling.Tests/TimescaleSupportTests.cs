@@ -1278,6 +1278,54 @@ AND   (proc_name LIKE '%compression%' OR proc_name LIKE '%columnstore%')", conne
         }
     }
 
+    /// <summary>Live (#10264): the activity read carries the job's own <c>fixed_schedule</c>, so the clearance
+    /// exception can tell a fixed-schedule job from the #3112 store's finish-to-start one. A job converted with
+    /// <c>alter_job(fixed_schedule => true)</c> reads true, and the read still returns the policy's row.</summary>
+    [Fact]
+    public async Task EndToEnd_CompressionActivity_ReadsTheJobsFixedSchedule_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live compression-activity test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct),
+            "the dev fixture is expected to have TimescaleDB installed");
+
+        const string Table = "tick10264_fixed";
+
+        var bodySucceeded = false;
+        try
+        {
+            await DropTickTableAsync(connection, Table, ct);
+            await CreateTickTableAsync(connection, Table, ct);
+            await AddCompressionPolicyParkedAsync(connection, Table, ct);
+
+            var before = await TimescaleSupport.ReadCompressionActivityAsync(connection, null, ct);
+            var policy = Assert.Single(before, a => string.Equals(a.HypertableName, Table, StringComparison.Ordinal));
+            Assert.NotNull(policy.JobId);
+            Assert.NotNull(policy.JobOnFixedSchedule);
+
+            await ExecAsync(connection,
+                $"SELECT alter_job({policy.JobId}, fixed_schedule => true, initial_start => date_trunc('hour', now()) + INTERVAL '2 hours 17 minutes')", ct);
+
+            var after = await TimescaleSupport.ReadCompressionActivityAsync(connection, null, ct);
+            var fixedJob = Assert.Single(after, a => string.Equals(a.HypertableName, Table, StringComparison.Ordinal));
+            Assert.True(fixedJob.JobOnFixedSchedule);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DropTickTableAsync(cleanup, Table, cleanupCt));
+        }
+    }
+
     /// <summary>
     /// THE REFRESH-WINDOW PIN (#3012), live — the half that reaches already-deployed stores, which is the
     /// only population the incident was reported from.
@@ -1338,8 +1386,10 @@ AND   (proc_name LIKE '%compression%' OR proc_name LIKE '%columnstore%')", conne
            no longer run against them at all (AddHourlyRefreshPolicySql(Hourly) throws before ever reaching
            Postgres). query_stats_interval_hourly/query_stats_interval_daily are still on the grid and still
            refreshing the same way the legacy pair used to, so they stand in as the example. */
-        const string Hourly = TimescaleSupport.QueryStatsIntervalHourlyView;
-        const string Daily = TimescaleSupport.QueryStatsIntervalDailyView;
+        /* #10226: the query interval pair is frozen too, so the db-grain interval pair, still on the grid and refreshing,
+           stands in. */
+        const string Hourly = TimescaleSupport.QueryStatsDbIntervalHourlyView;
+        const string Daily = TimescaleSupport.QueryStatsDbIntervalDailyView;
 
         /* This test MUTATES the shared fixture's shape (creating the hourly/daily CAGGs changes compose's tier
            routing), so it restores it: snapshot what already exists and drop only what it creates. */
@@ -2201,6 +2251,11 @@ AND   j.hypertable_name = '" + relation + "'", connection) { CommandTimeout = Po
     /* #8549: the oldest-run rollup under the Job History note is off-grid too but carries NO retention policy: DarlingRetention purges it
        with job_history at that table's own (configurable) horizon, so it is not in RetentionPolicies. 25 relations before it, 24 policies. */
     .Where(view => view != TimescaleSupport.JobHistoryOldestDailyView)
+    /* #10226: the io dailies are off-grid and, like the interval dailies they stand for, kept indefinitely: no retention policy. */
+    .Where(view => view != TimescaleSupport.QueryStatsIoDailyView && view != TimescaleSupport.ProcedureStatsIoDailyView)
+    /* #10226: the interval hourlies' sample-count children are frozen with their parents (FrozenRollupAggregates, not the
+       off-grid list) and keep their parents' retention policy. */
+    .Concat(IntervalHourlySampleCounts.Pairs.Select(p => p.Child))
     .ToArray();
 
     /// <summary>The policy set EnsureRetentionPoliciesAsync attaches, derived so the two cannot drift.</summary>
@@ -2592,13 +2647,16 @@ LIMIT 1", connection))
            tail's minute is the light band's minute, so the window does not move. */
         var tail = HourlyRefreshLineage.HierarchicalPairs().Count;
         Assert.Equal(1, tail);
-        Assert.Equal(13, TimescaleSupport.LightHourlyRefreshCount);
-        Assert.Equal(12, TimescaleSupport.LightBandSpanMinutes);
-        Assert.Equal(16, TimescaleSupport.HeaviestRefreshStartMinute);
+        /* #10226: the freeze takes the query and procedure interval hourlies off this grid (FrozenRollupAggregates),
+           so eleven light members span (11 - 1) * 1 = 10 minutes, the heaviest refresh starts at 10 + the 4-minute
+           guard = :14, and its window is 60 - 14 - 24 - 1 = 21 minutes. */
+        Assert.Equal(11, TimescaleSupport.LightHourlyRefreshCount);
+        Assert.Equal(10, TimescaleSupport.LightBandSpanMinutes);
+        Assert.Equal(14, TimescaleSupport.HeaviestRefreshStartMinute);
         Assert.Equal(
             TimescaleSupport.LightBandSpanMinutes + TimescaleSupport.CompressionPhaseGuardMinutes,
             TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        Assert.Equal(21, TimescaleSupport.HeaviestRefreshWindowMinutes);
         Assert.Equal(
             TimescaleSupport.MinutesInHourlyCadence
             - TimescaleSupport.HeaviestRefreshStartMinute
@@ -2651,7 +2709,9 @@ LIMIT 1", connection))
            hour's tail at :59, after the compression band. The band keeps its 24 minutes and moves back by the
            light band's lost minute, :35-:58, so :59 is clear of it; the tail member's guard wraps onto :00-:02,
            which the light band's own guard already excludes. */
-        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 59 }, refreshMinutes);
+        /* #10226: eleven light minutes :00-:10, the heaviest at :14 and the corrected Query Store hourly at :59. The
+           band keeps :35-:58, because 14 + 21 = :35. */
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 59 }, refreshMinutes);
         Assert.Equal(TimescaleSupport.HourlyRefreshPhaseOrder.Count, refreshMinutes.Length);
 
         var heaviestMinute = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HeaviestHourlyRefreshView);
@@ -2705,8 +2765,10 @@ LIMIT 1", connection))
            :18-:35, during Q12). */
         /* #5329: fourteen light starts at :00-:13 exclude :00-:16, seventeen minutes, and the heaviest window is
            the 19 minutes :17-:35. */
-        Assert.Equal(17, excludedByGuard.Length);
-        Assert.Equal(19, excludedByHeaviestWindow.Length);
+        /* #10226: eleven light starts at :00-:10 exclude :00-:13 and the tail at :59 excludes :59, fifteen minutes,
+           and the heaviest window is the 21 minutes :14-:34. */
+        Assert.Equal(15, excludedByGuard.Length);
+        Assert.Equal(21, excludedByHeaviestWindow.Length);
         Assert.Contains(heaviestMinute + 1, excludedByHeaviestWindow);
         Assert.Empty(excludedByGuard.Intersect(TimescaleSupport.CompressionPhaseMinutes));
         Assert.Empty(excludedByHeaviestWindow.Intersect(TimescaleSupport.CompressionPhaseMinutes));
@@ -2787,8 +2849,10 @@ LIMIT 1", connection))
            950 s, and the ceiling sits 54 s under it, 6% of itself (was 154 s, 17%). Still ordered, so the
            pin holds; the headroom is what the io views spent. The next light member turns the ordering
            red at the same ceiling, which is the ruling the grid asks for then. */
-        Assert.Equal(6, (TimescaleSupport.RefreshSlotWarningSeconds - ceiling) * 100 / ceiling);
-        Assert.Equal(54, TimescaleSupport.RefreshSlotWarningSeconds - ceiling);
+        /* #10226: the freeze takes the two interval hourlies off the grid, the window is 21 minutes again, the line is
+           1,260 * 5 / 6 = 1,050 s and the ceiling sits 154 s under it, 17% of itself. */
+        Assert.Equal(17, (TimescaleSupport.RefreshSlotWarningSeconds - ceiling) * 100 / ceiling);
+        Assert.Equal(154, TimescaleSupport.RefreshSlotWarningSeconds - ceiling);
     }
 
     /* ─────────────────── #3044: the watch on the LIVE figure, not the constant ─────────────────── */
@@ -2816,10 +2880,12 @@ LIMIT 1", connection))
            1,260 * 5 / 6 = 1,050 s (was 900). The identities beside the literals are what moved them. */
         /* #5329: the two io hourlies take the window to 19 minutes, so the slot is 19 * 60 = 1,140 s and the
            five-sixths line 1,140 * 5 / 6 = 950 s (was 1,260 and 1,050). */
-        Assert.Equal(1140, TimescaleSupport.RefreshPhaseSlotSeconds);
+        /* #10226: the freeze takes the two interval hourlies off the grid, the window is 21 minutes, the slot
+           21 * 60 = 1,260 s and the five-sixths line 1,260 * 5 / 6 = 1,050 s. */
+        Assert.Equal(1260, TimescaleSupport.RefreshPhaseSlotSeconds);
         Assert.Equal(TimescaleSupport.HeaviestRefreshWindowMinutes * 60, TimescaleSupport.RefreshPhaseSlotSeconds);
 
-        Assert.Equal(950, TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(1050, TimescaleSupport.RefreshSlotWarningSeconds);
         Assert.Equal(
             TimescaleSupport.RefreshPhaseSlotSeconds * 5 / 6,
             TimescaleSupport.RefreshSlotWarningSeconds);
@@ -2839,7 +2905,7 @@ LIMIT 1", connection))
             TimescaleSupport.RefreshSlotWarningSeconds < TimescaleSupport.RefreshPhaseSlotSeconds,
             "the watch line is at or past the slot it is meant to give warning of");
         /* The remaining sixth: 1,140 / 6 = 190 s of lead (was 1,260 / 6 = 210 before #5329). */
-        Assert.Equal(190, TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(210, TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>
@@ -2962,7 +3028,8 @@ LIMIT 1", connection))
            agrees with any derivation, including one frozen at 480 or at Q12's 840. */
         var alternative =
             TimescaleSupport.RefreshPhaseSlotSeconds - (TimescaleSupport.CompressionPhaseGuardMinutes * 60);
-        Assert.Equal(900, alternative);
+        /* #10226: the 1,260 s window gives 1,260 - 240 = 1,020 s. */
+        Assert.Equal(1020, alternative);
         Assert.True(
             alternative < TimescaleSupport.RefreshSlotWarningSeconds,
             "the alternative is no longer the LOWER of the two lines, so the paragraph rejecting it as the "
@@ -2982,7 +3049,8 @@ LIMIT 1", connection))
         /* #5329: 900 - 896 = 4 s (was 124 s at the 1,260 s window): the alternative is still the higher of the
            two numbers, by almost nothing, so the ordering argument is nearly gone and the coupling is the
            load-bearing one. The next light member would reverse it, and this assertion is where that shows. */
-        Assert.Equal(4, alternative - ceiling);
+        /* #10226: 1,020 - 896 = 124 s at the 1,260 s window. */
+        Assert.Equal(124, alternative - ceiling);
 
         /* The chosen line still clears the ceiling; the alternative would too. Stated as the verdicts the
            classifier produces where it can be (the ceiling against the shipped line) and as the inequality
@@ -2996,7 +3064,8 @@ LIMIT 1", connection))
             ceiling < TimescaleSupport.RefreshSlotWarningSeconds,
             $"the chosen {TimescaleSupport.RefreshSlotWarningSeconds} s line no longer sits above the "
             + $"{ceiling} s recorded ceiling");
-        Assert.Equal(50, TimescaleSupport.RefreshSlotWarningSeconds - alternative);
+        /* #10226: 1,050 - 1,020 = 30 s at the 1,260 s window. */
+        Assert.Equal(30, TimescaleSupport.RefreshSlotWarningSeconds - alternative);
 
         /* THE COUPLING, as the derivations rather than as prose. The alternative is the slot less one guard
            band, so it moves with the light class's declared width; the chosen line tracks only the window.
@@ -3029,7 +3098,7 @@ LIMIT 1", connection))
            leaves the larger margin, so lead time argues FOR it and cannot be part of its rejection; at LC's
            restored window the guard band (240 s) is unchanged and the sixth is 210 s (was 180 during Q12). */
         Assert.Equal(240, TimescaleSupport.RefreshPhaseSlotSeconds - alternative);
-        Assert.Equal(190, TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(210, TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>
@@ -3060,8 +3129,9 @@ LIMIT 1", connection))
            restored; the freeze re-derived the geometry back to that same shape, and the band held. */
         Assert.Equal(TimescaleSupport.RefreshSlotHeadroom.InsideSlot, atTheCeiling.Headroom);
         /* #5329: the 1,140 s window leaves 1,140 - 896 = 244 s clear, 78.6% of the window. */
-        Assert.Equal(244, atTheCeiling.ClearOfSlotSeconds);
-        Assert.Equal(78.6, atTheCeiling.PercentOfSlot, 1);
+        /* #10226: the 1,260 s window leaves 1,260 - 896 = 364 s clear, 71.1% of the window. */
+        Assert.Equal(364, atTheCeiling.ClearOfSlotSeconds);
+        Assert.Equal(71.1, atTheCeiling.PercentOfSlot, 1);
 
         /* The watch line, which is where APPROACHING starts: 83.3% of the window, 1,260 / 6 = 210 s clear
            (was 180 s of Q12's 1,080 s window; the percentage is the same five-sixths fraction at any window
@@ -3070,7 +3140,8 @@ LIMIT 1", connection))
             TimescaleSupport.HeaviestHourlyRefreshView, TimescaleSupport.RefreshSlotWarningSeconds);
         Assert.Equal(TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot, atTheWatchLine.Headroom);
         /* #5329: the window is 1,140 s, so the sixth is 190 s clear. */
-        Assert.Equal(190, atTheWatchLine.ClearOfSlotSeconds);
+        /* #10226: the window is 1,260 s, so the sixth is 210 s clear. */
+        Assert.Equal(210, atTheWatchLine.ClearOfSlotSeconds);
         Assert.Equal(83.3, atTheWatchLine.PercentOfSlot, 1);
 
         /* OVERRUN, derived: a run one sixth of the window past the wall. The sixth is the same fraction the
@@ -3261,7 +3332,8 @@ LIMIT 1", connection))
         /* #3653's LC freeze restores the 1,260 s window, leaving the knob 360 s inside the wall (was 180
            inside Q12's 1,080 s window, before the freeze moved the legacy trio off this grid). */
         /* #5329: the two io hourlies take the window to 1,140 s, so the knob sits 240 s inside the wall. */
-        Assert.Equal(240, TimescaleSupport.RefreshPhaseSlotSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
+        /* #10226: the freeze takes the window back to 1,260 s, so the knob sits 360 s inside the wall. */
+        Assert.Equal(360, TimescaleSupport.RefreshPhaseSlotSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
 
         /* And where the knob's own clamp lets an operator move it to — well past the wall, with the
            grid's precondition broken and nothing said. */
@@ -3288,7 +3360,8 @@ LIMIT 1", connection))
             + $"before the {TimescaleSupport.RefreshSlotWarningSeconds} s watch line, so the two signals have "
             + "collapsed to a coincidence again — re-read #3174 and Q12 rather than editing this assertion");
         /* #5329: 950 - 900 = 50 s (was 150 s at the 1,260 s window). */
-        Assert.Equal(50, TimescaleSupport.RefreshSlotWarningSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
+        /* #10226: the freeze takes the window back to 1,260 s, so 1,050 - 900 = 150 s. */
+        Assert.Equal(150, TimescaleSupport.RefreshSlotWarningSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
         Assert.True(
             hourlyCadenceSeconds * ShippedWarnPercent / 100 <= TimescaleSupport.RefreshSlotWarningSeconds
             && TimescaleSupport.RefreshSlotWarningSeconds < TimescaleSupport.RefreshPhaseSlotSeconds,
@@ -3712,21 +3785,23 @@ LIMIT 1", connection))
                3 and take every fourth from there: query_store_stats_hourly 3, query_stats_interval_hourly 7,
                query_stats_io_hourly 11. The deployment-bounded members fill 0, 1, 2, 4, 5, 6, 8, 9, 10, 12 in
                registry order. */
+            /* #10226: the query and procedure interval hourlies are frozen, off the grid. The light band holds
+               positions 0-10, the unbounded members take 3 and 7 (query_store_stats_hourly, query_stats_io_hourly),
+               the deployment-bounded members fill 0, 1, 2, 4, 5, 6, 8, 9, 10 in registry order, and the heaviest
+               starts at :14. */
             (TimescaleSupport.QueryStoreStatsHourlyView, 3),
-            (TimescaleSupport.QueryStoreStatsIntervalHourlyView, 16),
+            (TimescaleSupport.QueryStoreStatsIntervalHourlyView, 14),
             (TimescaleSupport.QueryStoreStatsCorrectedHourlyView, 59),
-            (TimescaleSupport.QueryStatsIntervalHourlyView, 7),
-            (TimescaleSupport.ProcedureStatsIntervalHourlyView, 0),
-            (TimescaleSupport.QueryStatsDbIntervalHourlyView, 1),
-            (TimescaleSupport.QueryStatsIoHourlyView, 11),
-            (TimescaleSupport.ProcedureStatsIoHourlyView, 2),
-            (TimescaleSupport.PerfmonIntervalBaselineView, 4),
-            (TimescaleSupport.WaitStatsCadenceBaselineView, 5),
-            (TimescaleSupport.SessionStatsBaselineView, 6),
-            (TimescaleSupport.QueryStatsBaselineView, 8),
-            (TimescaleSupport.BlockedProcessBaselineView, 9),
-            (TimescaleSupport.DeadlockBaselineView, 10),
-            (TimescaleSupport.MemoryBaselineView, 12),
+            (TimescaleSupport.QueryStatsDbIntervalHourlyView, 0),
+            (TimescaleSupport.QueryStatsIoHourlyView, 7),
+            (TimescaleSupport.ProcedureStatsIoHourlyView, 1),
+            (TimescaleSupport.PerfmonIntervalBaselineView, 2),
+            (TimescaleSupport.WaitStatsCadenceBaselineView, 4),
+            (TimescaleSupport.SessionStatsBaselineView, 5),
+            (TimescaleSupport.QueryStatsBaselineView, 6),
+            (TimescaleSupport.BlockedProcessBaselineView, 8),
+            (TimescaleSupport.DeadlockBaselineView, 9),
+            (TimescaleSupport.MemoryBaselineView, 10),
         };
 
         Assert.Equal(expected.Length, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
@@ -3759,8 +3834,9 @@ LIMIT 1", connection))
         /* And the refresh STATEMENTS are untouched: still the refresh phase, still no compression in them.
            ProcedureStatsHourlyView is frozen off this grid since LC (FrozenRollupAggregates); its successor
            holds the position it used to and is what a live policy is built for now. */
-        var refreshSql = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.ProcedureStatsIntervalHourlyView);
-        Assert.Contains($"INTERVAL '{TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.ProcedureStatsIntervalHourlyView).ToString(CultureInfo.InvariantCulture)} minutes'", refreshSql, StringComparison.Ordinal);
+        /* #10226: the procedure interval hourly is frozen too, and the procedure io hourly is the live policy. */
+        var refreshSql = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.ProcedureStatsIoHourlyView);
+        Assert.Contains($"INTERVAL '{TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.ProcedureStatsIoHourlyView).ToString(CultureInfo.InvariantCulture)} minutes'", refreshSql, StringComparison.Ordinal);
         Assert.Contains("add_continuous_aggregate_policy", refreshSql, StringComparison.Ordinal);
         Assert.DoesNotContain("compression", refreshSql, StringComparison.Ordinal);
         Assert.DoesNotContain("columnstore", refreshSql, StringComparison.Ordinal);

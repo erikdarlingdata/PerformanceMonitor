@@ -60,6 +60,13 @@ public class ArchivableTableBareReadSweepTests
            archive; no such row sends the read to v_server_properties. The probe itself must be on the hot table. */
         [("LocalDataService.FinOps.Utilization.cs", "server_properties")] = 1,
 
+        /* #10353: hot-first short-circuit for the retention-truncation probe in find_hotspots / analyze_window.
+           If the hot table already has a row at or before windowStartUtc, retention covers the window without
+           opening Parquet archives; otherwise GetHotspotEarliestTimeAsync falls back to v_tempdb_stats /
+           v_query_snapshots so archived history still counts. */
+        [("LocalDataService.Hotspots.cs", "tempdb_stats")] = 1,
+        [("LocalDataService.Hotspots.cs", "query_snapshots")] = 1,
+
         /* The newest AG snapshot. The alert path skips a snapshot that is not fresh, so an empty hot table right
            after a reset reads as "no data yet", not as healthy. */
         [("LocalDataService.AgTopology.cs", "ag_replica_states")] = 2,
@@ -92,6 +99,17 @@ public class ArchivableTableBareReadSweepTests
            just wrote to and compares each row with an earlier hot row of the same key and measurements. Rows already archived are not
            compared: the guard only cleans what the slice just wrote, and the read-side dedup covers an archived twin. */
         [("RemoteCollectorService.QueryStoreBackfill.cs", "query_store_stats")] = 3,
+
+        /* #9994 part 2: the newest-row tables are a hot-store structure, so their reads are of the hot table on purpose. The backfill copy removal
+           deletes the pending rows whose hot row it just deleted (one existence check against the hot table), and the two table statements
+           copy query_store_stats's column types from an empty read of it. */
+        [("QueryStoreIntervalNewest.cs", "query_store_stats")] = 1,
+        [("Schema.cs", "query_store_stats")] = 2,
+
+        /* #9994 part 2: the reduced cost source reads the hot table in its hot parts (the raw rows of a store whose newest table is not
+           ready, and the raw rows of the intervals a window cuts through) and takes an empty read of it for the column types of the raw
+           archive files. The archive's rows come from its own derived and raw file reads, in the same source. */
+        [("QueryStoreReducedSource.cs", "query_store_stats")] = 3,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 

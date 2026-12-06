@@ -10,7 +10,7 @@ namespace PerformanceMonitorLite.Mcp;
 [McpServerToolType]
 public sealed class McpTempDbTools
 {
-    [McpServerTool(Name = "get_tempdb_trend"), Description("Gets TempDB space usage over time in time buckets: user objects, internal objects, version store, total reserved and unallocated space, and the top consumer session, plus the tempdb log. Each point has the fullest the log was in the bucket (peak_log_used_percent and peak_log_used_mb). The rest is stated once for the whole window, as of the newest collection in it: log_total_mb (its size), log_reuse_wait_desc, log_truncation_holdup_reason, and when the log is 50 percent used or more the session and login holding it (log_holder_session_id and log_holder_login_name) and log_holder_note, one sentence naming the oldest open log transaction (session, login, program, age, log used). High version store can indicate long-running transactions under RCSI/SNAPSHOT isolation." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_tempdb_trend"), Description("Gets TempDB space usage over time in time buckets: user objects, internal objects, version store, total reserved and unallocated space, and the top consumer session, plus the tempdb log. Each point has peak_log_used_percent and peak_log_used_mb. Stated once for the window: log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason (always as of the newest collection), plus log_holder_session_id, log_holder_login_name, log_holder_note, log_holder_source (latest_sample, or peak_in_window when the newest collection captured no holder, which is either because pressure cleared or because the log is still under pressure with none captured, and then the holder is the worst-ranked sample in the window that has one), log_holder_captured_at, and companion peak_log_holder, the highest log_used_percent sample that passes the holder gate (a captured holder, or >= 50% used with a log reuse wait other than NOTHING, so a NOTHING row with no holder is left out), ranked by percent so a spike with no holder columns is not hidden by a lower row that has one, when it is worse than the reported holder, and worst_log_holder, the worst sample that has a holder, emitted only when the newest collection has a holder and a worse older sample with a holder sits behind a fuller peak that has none. High version store can indicate long-running transactions under RCSI/SNAPSHOT isolation." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetTempDbTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -43,10 +43,13 @@ public sealed class McpTempDbTools
                     dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "tempdb_stats");
             }
 
-            /* #8881: the holder as of the window's newest collection, the one line the web page draws under the chart. */
+            /* #8881, #10350: the holder as of the window's newest collection, plus the worst historical log-pressure holder in the window so a cleared spike does not vanish. */
             var newestHolder = await dataService.GetNewestTempDbLogHolderAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
+            var peakHolder = await dataService.GetPeakTempDbLogHolderAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
+            /* #10369: the peak ranks by percent first, so it may be a spike with no holder columns. The worst row that has a holder is read only then, since a peak that has one already is it. */
+            var worstHolder = TempDbLogHolderLine.HasHolder(peakHolder) ? peakHolder : await dataService.GetWorstTempDbLogHolderAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
             return await McpQueryTools.WithDataWindowNoticeAsync(
-                TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder),
+                TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder, peakHolder, worstHolder),
                 dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "tempdb_stats");
         }
         catch (Exception ex)

@@ -158,6 +158,16 @@ SET LOCK_TIMEOUT 1000;
 
 DECLARE @cdc_capture_jobs TABLE (job_id uniqueidentifier PRIMARY KEY);
 DECLARE @cdc_readable bit = 0;
+
+/* #10383: tempdb's file-level user-object reserved pages, read once for the whole statement. It caps the user-object
+   part of each request's tempdb_current_mb below (see SessionUserDeallocWithDeferred). */
+DECLARE @tempdb_user_object_pages bigint = NULL;
+
+SELECT
+    @tempdb_user_object_pages = SUM(CONVERT(bigint, dsu.user_object_reserved_page_count))
+FROM tempdb.sys.dm_db_file_space_usage AS dsu
+OPTION(RECOMPILE);
+
 BEGIN TRY
     /* Existence pre-guard, not just the TRY/CATCH: msdb.dbo.cdc_jobs is created lazily on first CDC
        configuration, so on a never-CDC server the probe raised error 208 every cycle. The CATCH absorbed
@@ -409,28 +419,44 @@ OUTER APPLY
         tempdb_current_mb =
             CONVERT(decimal(38, 2),
                 CASE
-                    WHEN SUM(x.alloc) - SUM(x.dealloc) < 0
+                    WHEN y.held_pages < 0
                     THEN 0.
-                    ELSE (SUM(x.alloc) - SUM(x.dealloc)) * 8. / 1024.
+                    ELSE y.held_pages * 8. / 1024.
                 END),
-        tempdb_allocations_mb = CONVERT(decimal(38, 2), SUM(x.alloc) * 8. / 1024.)
+        tempdb_allocations_mb = CONVERT(decimal(38, 2), y.alloc_pages * 8. / 1024.)
     FROM
     (
         SELECT
-            alloc = dssu.user_objects_alloc_page_count + dssu.internal_objects_alloc_page_count,
-            dealloc = dssu.user_objects_dealloc_page_count + dssu.internal_objects_dealloc_page_count
-        FROM sys.dm_db_session_space_usage AS dssu
-        WHERE dssu.session_id = der.session_id
+            held_pages =
+                CASE
+                    WHEN SUM(x.user_alloc) - SUM(x.user_dealloc) > @tempdb_user_object_pages
+                    THEN @tempdb_user_object_pages
+                    ELSE SUM(x.user_alloc) - SUM(x.user_dealloc)
+                END
+                + (SUM(x.internal_alloc) - SUM(x.internal_dealloc)),
+            alloc_pages = SUM(x.user_alloc + x.internal_alloc)
+        FROM
+        (
+            SELECT
+                user_alloc = dssu.user_objects_alloc_page_count,
+                user_dealloc = {8},
+                internal_alloc = dssu.internal_objects_alloc_page_count,
+                internal_dealloc = {9}
+            FROM sys.dm_db_session_space_usage AS dssu
+            WHERE dssu.session_id = der.session_id
 
-        UNION ALL
+            UNION ALL
 
-        SELECT
-            dtsu.user_objects_alloc_page_count + dtsu.internal_objects_alloc_page_count,
-            dtsu.user_objects_dealloc_page_count + dtsu.internal_objects_dealloc_page_count
-        FROM sys.dm_db_task_space_usage AS dtsu
-        WHERE dtsu.session_id = der.session_id
-        AND   dtsu.request_id = der.request_id
-    ) AS x
+            SELECT
+                dtsu.user_objects_alloc_page_count,
+                dtsu.user_objects_dealloc_page_count,
+                dtsu.internal_objects_alloc_page_count,
+                dtsu.internal_objects_dealloc_page_count
+            FROM sys.dm_db_task_space_usage AS dtsu
+            WHERE dtsu.session_id = der.session_id
+            AND   dtsu.request_id = der.request_id
+        ) AS x
+    ) AS y
 ) AS tsu
 OUTER APPLY
 (
@@ -465,6 +491,22 @@ OPTION({7});
 
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 SET LOCK_TIMEOUT 1000;
+
+/* #10383: tempdb's file-level user-object reserved pages, read once for the whole statement. It caps the user-object
+   part of each request's tempdb_current_mb below (see SessionUserDeallocWithDeferred). A login that cannot read
+   tempdb's views is refused with error 262 (#2150), and the CATCH leaves the cap unset (NULL) so the figure falls
+   back to the uncapped net rather than the whole read failing. */
+DECLARE @tempdb_user_object_pages bigint = NULL;
+
+BEGIN TRY
+    SELECT
+        @tempdb_user_object_pages = SUM(CONVERT(bigint, dsu.user_object_reserved_page_count))
+    FROM tempdb.sys.dm_db_file_space_usage AS dsu
+    OPTION(RECOMPILE);
+END TRY
+BEGIN CATCH
+    SET @tempdb_user_object_pages = NULL;
+END CATCH;
 
 IF OBJECT_ID(N'tempdb..#req') IS NOT NULL DROP TABLE #req;
 
@@ -682,28 +724,44 @@ OUTER APPLY
         tempdb_current_mb =
             CONVERT(decimal(38, 2),
                 CASE
-                    WHEN SUM(x.alloc) - SUM(x.dealloc) < 0
+                    WHEN y.held_pages < 0
                     THEN 0.
-                    ELSE (SUM(x.alloc) - SUM(x.dealloc)) * 8. / 1024.
+                    ELSE y.held_pages * 8. / 1024.
                 END),
-        tempdb_allocations_mb = CONVERT(decimal(38, 2), SUM(x.alloc) * 8. / 1024.)
+        tempdb_allocations_mb = CONVERT(decimal(38, 2), y.alloc_pages * 8. / 1024.)
     FROM
     (
         SELECT
-            alloc = dssu.user_objects_alloc_page_count + dssu.internal_objects_alloc_page_count,
-            dealloc = dssu.user_objects_dealloc_page_count + dssu.internal_objects_dealloc_page_count
-        FROM sys.dm_db_session_space_usage AS dssu
-        WHERE dssu.session_id = der.session_id
+            held_pages =
+                CASE
+                    WHEN SUM(x.user_alloc) - SUM(x.user_dealloc) > @tempdb_user_object_pages
+                    THEN @tempdb_user_object_pages
+                    ELSE SUM(x.user_alloc) - SUM(x.user_dealloc)
+                END
+                + (SUM(x.internal_alloc) - SUM(x.internal_dealloc)),
+            alloc_pages = SUM(x.user_alloc + x.internal_alloc)
+        FROM
+        (
+            SELECT
+                user_alloc = dssu.user_objects_alloc_page_count,
+                user_dealloc = {8},
+                internal_alloc = dssu.internal_objects_alloc_page_count,
+                internal_dealloc = {9}
+            FROM sys.dm_db_session_space_usage AS dssu
+            WHERE dssu.session_id = der.session_id
 
-        UNION ALL
+            UNION ALL
 
-        SELECT
-            dtsu.user_objects_alloc_page_count + dtsu.internal_objects_alloc_page_count,
-            dtsu.user_objects_dealloc_page_count + dtsu.internal_objects_dealloc_page_count
-        FROM sys.dm_db_task_space_usage AS dtsu
-        WHERE dtsu.session_id = der.session_id
-        AND   dtsu.request_id = der.request_id
-    ) AS x
+            SELECT
+                dtsu.user_objects_alloc_page_count,
+                dtsu.user_objects_dealloc_page_count,
+                dtsu.internal_objects_alloc_page_count,
+                dtsu.internal_objects_dealloc_page_count
+            FROM sys.dm_db_task_space_usage AS dtsu
+            WHERE dtsu.session_id = der.session_id
+            AND   dtsu.request_id = der.request_id
+        ) AS x
+    ) AS y
 ) AS tsu
 OUTER APPLY
 (
@@ -747,6 +805,41 @@ OUTER APPLY
        renders nothing, and the read gives it the plan that request fetched. */
     private const string SharedPlanState = "CASE WHEN rk.key_state = 0 AND rk.key_ordinal > 1 THEN 4 ELSE rk.key_state END";
 
+    /* #10370, #10383: the user-object and internal-object parts of a request's tempdb hold, in pages.
+       Measured on SQL Server 2022 with 16 MB temp tables (2048 data pages each) dropped by one session:
+       - Windows (2019, 2022, 2025): user_objects_dealloc_page_count never credits deferred pages, and the deferred
+         count carries one IAM page per tempdb data file the table spans (the net reads up to that many pages low per
+         big drop).
+       - Linux (2019, 2022, 2025): the dealloc count is credited a timing-dependent share of the deferred pages too (97%
+         of them in a fast loop of 50 drops in one batch, 3% when each drop has its own batch), the deferred count has
+         them as well, and the net goes below zero (about -538 MB after 50 drops of 16 MB). No formula over the three
+         counters is exact there. The bounds that hold are max(0, alloc - dealloc - deferred) <= pages kept <=
+         alloc - dealloc, so the session row's user-object net is clamped at zero (SessionUserDeallocWithDeferred), a
+         lower bound that is never above the pages the session keeps.
+       - Measured on SQL Server 2022 on Linux, the session's internal-object dealloc also runs past its alloc after
+         deferred drops (about 2 pages per 16 MB drop), so that net is clamped at zero too (InternalDeallocCapped).
+       - A running request keeps a dropped table's pages in its task row until the request ends, because
+         sys.dm_db_task_space_usage has no deferred column: +2048 pages per 16 MB table dropped, for the whole
+         request, after tempdb has freed them. The session clamp cannot reach that row, and a loop of SELECT INTO and
+         DROP TABLE would read as holding every table it dropped.
+       So the user-object part (session net plus task net) is capped at tempdb's file-level user_object_reserved_page_count
+       (@tempdb_user_object_pages, read once per statement). That view counts every session's user-object pages plus the
+       pages still waiting for deferred deallocation, so the cap cuts only what is allocated between the two reads in
+       one batch, while the stale task row can overstate by hundreds of MB. The internal-object part and its clamp are
+       unchanged. The variant without the deferred column does not clamp the session row's user-object net, and caps
+       the same way. */
+    private const string InternalDeallocCapped =
+        "CASE WHEN dssu.internal_objects_dealloc_page_count > dssu.internal_objects_alloc_page_count "
+        + "THEN dssu.internal_objects_alloc_page_count "
+        + "ELSE dssu.internal_objects_dealloc_page_count END";
+
+    private const string SessionUserDeallocWithDeferred =
+        "CASE WHEN dssu.user_objects_dealloc_page_count + dssu.user_objects_deferred_dealloc_page_count > dssu.user_objects_alloc_page_count "
+        + "THEN dssu.user_objects_alloc_page_count "
+        + "ELSE dssu.user_objects_dealloc_page_count + dssu.user_objects_deferred_dealloc_page_count END";
+
+    private const string SessionUserDeallocWithoutDeferred = "dssu.user_objects_dealloc_page_count";
+
     /// <summary>
     /// Builds the query snapshots SQL with or without live query plan support, the single source for both the
     /// scheduled collector and Lite's live snapshot button (#857 for the Azure #req staging).
@@ -758,11 +851,26 @@ OUTER APPLY
     /// the requests that share a plan key, and the plan_state, live_plan_over_cap and plan_key columns that
     /// <see cref="ReadAsync"/> reads to give those requests the plan the target did not send.</para>
     /// </summary>
-    public static string BuildSnapshotQuery(bool supportsLiveQueryPlan, bool isAzureSqlDatabase, bool boundPlans = false)
-        => BuildSnapshotQuery(supportsLiveQueryPlan, isAzureSqlDatabase, boundPlans, NoHeldPlansPredicate, exclusionClause: "");
+    public static string BuildSnapshotQuery(
+        bool supportsLiveQueryPlan,
+        bool isAzureSqlDatabase,
+        bool boundPlans = false,
+        bool supportsDeferredDealloc = true)
+        => BuildSnapshotQuery(
+            supportsLiveQueryPlan,
+            isAzureSqlDatabase,
+            boundPlans,
+            NoHeldPlansPredicate,
+            exclusionClause: "",
+            supportsDeferredDealloc: supportsDeferredDealloc);
 
     private static string BuildSnapshotQuery(
-        bool supportsLiveQueryPlan, bool isAzureSqlDatabase, bool boundPlans, string heldPlansPredicate, string exclusionClause)
+        bool supportsLiveQueryPlan,
+        bool isAzureSqlDatabase,
+        bool boundPlans,
+        string heldPlansPredicate,
+        string exclusionClause,
+        bool supportsDeferredDealloc)
     {
         var cap = (boundPlans ? MaxPlansPerRun : int.MaxValue).ToString(CultureInfo.InvariantCulture);
         var liveQueryPlanColumn = supportsLiveQueryPlan
@@ -777,10 +885,11 @@ OUTER APPLY
             ? "CONVERT(bit, CASE WHEN der.plan_handle IS NOT NULL AND der.live_plan_rank > " + cap + " THEN 1 ELSE 0 END)"
             : "CONVERT(bit, 0)";
         var planState = boundPlans ? SharedPlanState : "rk.key_state";
+        var sessionUserDealloc = supportsDeferredDealloc ? SessionUserDeallocWithDeferred : SessionUserDeallocWithoutDeferred;
         var template = isAzureSqlDatabase ? s_snapshotsAzureBaseFormat : s_snapshotsBaseFormat;
         return string.Format(
             null, template, liveQueryPlanColumn, liveQueryPlanApply, heldPlansPredicate, cap, exclusionClause, livePlanOverCap, planState,
-            exclusionClause.Length == 0 ? OnPremCachedOptions : OnPremRecompileOptions);
+            exclusionClause.Length == 0 ? OnPremCachedOptions : OnPremRecompileOptions, sessionUserDealloc, InternalDeallocCapped);
     }
 
     /* #9683: the on-prem statement carries no OPTION(RECOMPILE) when no database is excluded, the one parameterized
@@ -806,6 +915,18 @@ OUTER APPLY
     public static bool SupportsLiveQueryPlan(CollectorTargetInfo target)
         => !target.IsAzureSqlDb
            && (target.SqlMajorVersion >= 13 || target.SqlMajorVersion == 0 || target.IsAzureManagedInstance);
+
+    /// <summary>
+    /// Whether <c>sys.dm_db_session_space_usage</c> carries <c>user_objects_deferred_dealloc_page_count</c> (#10349):
+    /// added in SQL Server 2012 SP2 / 2014 SP1, so gated at SQL Server 2016 (major version 13, matching the
+    /// collector's supported floor) to avoid assuming the column on unpatched 2012/2014 RTM builds; always present
+    /// on Azure SQL DB, Managed Instance, and when version is unknown.
+    /// </summary>
+    public static bool SupportsDeferredDealloc(CollectorTargetInfo target)
+        => target.SqlMajorVersion >= 13
+           || target.SqlMajorVersion == 0
+           || target.IsAzureSqlDb
+           || target.IsAzureManagedInstance;
 
     /// <summary>
     /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
@@ -863,7 +984,12 @@ OUTER APPLY
         }
 
         var query = BuildSnapshotQuery(
-            SupportsLiveQueryPlan(context.Target), context.Target.IsAzureSqlDb, boundPlans: true, heldPlansPredicate, exclusionClause);
+            SupportsLiveQueryPlan(context.Target),
+            context.Target.IsAzureSqlDb,
+            boundPlans: true,
+            heldPlansPredicate,
+            exclusionClause,
+            SupportsDeferredDealloc(context.Target));
 
         return new CollectorQuery(query, parameters);
     }

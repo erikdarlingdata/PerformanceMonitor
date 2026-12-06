@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using ModelContextProtocol.Server;
+using PerformanceMonitor.Darling.Service.FrontDoor;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
@@ -63,8 +64,8 @@ internal static class DarlingMcpInstructions
     /// <paramref name="agentMuteRules"/> is the served <c>mcp.allowAgentMuteRules</c>.
     /// </summary>
     internal static string Build(
-        DarlingPeerDirectory.Snapshot peers, IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served, bool agentMuteRules = true)
-        => Compose(peers, ToolCensus(catalog, served, null, agentMuteRules), served.Contains(MuteTool), null, agentMuteRules, InvestigationsArmServed(served));
+        DarlingPeerDirectory.Snapshot peers, IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served, bool agentMuteRules = true, bool frontDoor = false)
+        => Compose(peers, ToolCensus(catalog, served, null, agentMuteRules), served.Contains(MuteTool), null, agentMuteRules, InvestigationsArmServed(served), frontDoor);
 
     /// <summary>
     /// #6542: the instructions for a request that presented a NAMED token, rendered over the tools that token's role is served
@@ -74,8 +75,8 @@ internal static class DarlingMcpInstructions
     /// </summary>
     internal static string BuildForNamedToken(
         DarlingPeerDirectory.Snapshot peers, IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served,
-        DarlingMcpWritePolicy.Effective policy, bool agentMuteRules = true)
-        => Compose(peers, ToolCensus(catalog, served, policy, agentMuteRules), served.Contains(MuteTool), policy, agentMuteRules);
+        DarlingMcpWritePolicy.Effective policy, bool agentMuteRules = true, bool frontDoor = false)
+        => Compose(peers, ToolCensus(catalog, served, policy, agentMuteRules), served.Contains(MuteTool), policy, agentMuteRules, frontDoor: frontDoor);
 
     /// <summary>What a claim-free mute may do, from the limits the path enforces (<see cref="DarlingMcpAgentMuteDirect"/>), so a change to one moves the text (#8610).</summary>
     internal static readonly string DirectMuteLimits =
@@ -84,13 +85,13 @@ internal static class DarlingMcpInstructions
 
     private static string Compose(
         DarlingPeerDirectory.Snapshot peers, string census, bool muteServed = true, DarlingMcpWritePolicy.Effective? named = null,
-        bool agentMuteRules = true, bool investigationsArm = false)
+        bool agentMuteRules = true, bool investigationsArm = false, bool frontDoor = false)
     {
         var section = DarlingPeerDirectory.InstructionsSection(peers);
         // The fast path returns the fixed text when the served census equals the catalog census, the mute tool is
         // served, mcp.allowAgentMuteRules is on (the value Text is rendered with), and there are no peers. The census is
         // compared by value: ToolCensus builds a new string on each call.
-        if (named is null && section.Length == 0 && census == CatalogCensus && muteServed && agentMuteRules)
+        if (named is null && section.Length == 0 && census == CatalogCensus && muteServed && agentMuteRules && !frontDoor)
             return Text;
 
         /* #5789 correction: the Workflow line names the mute write as its last step. With the writes off that tool
@@ -106,6 +107,10 @@ internal static class DarlingMcpInstructions
                 : DarlingMcpWritePolicy.InstructionsLine(agentMuteRules));
         if (named is { Writes: false })
             basePreamble = basePreamble.Replace(PurgeSentence, "", StringComparison.Ordinal);
+
+        /* A front door adds the sentence that says what a read naming no store answers (#9989), after the settings paragraph. */
+        if (frontDoor)
+            basePreamble += "\n\n" + DarlingFrontDoorFanOut.InstructionsLine;
 
         var preamble = section.Length == 0 ? basePreamble : basePreamble + "\n\n" + section;
         return preamble + "\n\n" + BodyHead + "\n\n" + census + "\n\n" + tail;
@@ -283,6 +288,8 @@ internal static class DarlingMcpInstructions
         "get_top_queries_by_cpu", "get_trace_flag_changes", "get_trace_flags", "get_wait_stats", "get_wait_trend",
         "get_wait_types", "get_waiting_tasks", "list_investigation_requests", "list_servers",
         "mute_analysis_finding", "set_notification_route_enabled", "submit_investigation_report", "unmute_analysis_finding",
+        /* #10245: Lite serves the report correction tool too, the same name as Darling's. */
+        "correct_investigation_report",
         /* #6114: Lite's twins of the #6072 reads, the same names as Darling's. */
         "get_cpu_by_database", "get_load_by_caller", "get_query_pileups",
         /* #5991: Lite's query-tag tools, the same names as Darling's. */
@@ -290,6 +297,8 @@ internal static class DarlingMcpInstructions
         "list_query_tag_rules", "list_query_tags", "test_query_tag_rule", "unassign_query_tag", "update_query_tag", "update_query_tag_rule",
         /* #9640: Lite's server admin tools, the collector schedule tools and the excluded databases write, the same names as Darling's. */
         "add_servers", "edit_server", "remove_server", "set_server_excluded_databases", "get_collector_schedules", "reset_collector_schedules",
+        /* #10353: shared hotspot finder and window analyzer tool pair, the same names as Darling's. */
+        "find_hotspots", "analyze_window",
     };
 
     /* A property, not a field: the settings paragraph it carries is built from DarlingMcpWritePolicy's tool sets at run time. */

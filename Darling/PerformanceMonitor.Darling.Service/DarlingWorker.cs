@@ -200,6 +200,14 @@ public sealed partial class DarlingWorker : BackgroundService
        picking the seam back up next hour repeats nothing that already closed. */
     private static readonly TimeSpan s_seamRepairBudget = TimeSpan.FromMinutes(2);
 
+    /* #10320: the rebuilt-rollup refill's own child budget, linked to the same pass budget. With the seam repair's two minutes it
+       leaves the coverage sweep, the purge trigger and the epoch relaunch at least two of the pass's five minutes. The refill also
+       stops at TimescaleSupport.RebuiltRollupRefillSlicesPerPass slices, whichever comes first. */
+    private static readonly TimeSpan s_rebuiltRollupRefillBudget = TimeSpan.FromMinutes(1);
+
+    /* #10320: each kind of refill WARNING (no room, a refused plan, a pass with no progress) once per UTC day per rollup. */
+    private readonly RebuiltRollupRefillWarnings _rebuiltRollupRefillWarnings = new();
+
     /* The whole-pass budget for the hourly TimescaleDB availability re-probe (#3815), the #2327 shape and a
        far tighter number than its neighbour above, from a different enclosing constraint. The probe is two
        statements — CREATE EXTENSION IF NOT EXISTS and a one-row pg_extension read — and both carry
@@ -321,7 +329,8 @@ public sealed partial class DarlingWorker : BackgroundService
         StoreObjectConvergenceStage Stage,
         StoreObjectChangeSignal Signal,
         Func<NpgsqlConnection, ILogger, CancellationToken, Task<int>> EnsureAsync,
-        Func<NpgsqlConnection, ILogger, CancellationToken, Task<int>>? HourlyEnsureAsync = null);
+        Func<NpgsqlConnection, ILogger, CancellationToken, Task<int>>? HourlyEnsureAsync = null,
+        bool StartPassDoesHourlyWork = true);
 
     /// <summary>
     /// THE list: every idempotent store-object ensure, in the one order both the start path and the hourly
@@ -352,7 +361,7 @@ public sealed partial class DarlingWorker : BackgroundService
     /// <item><description><see cref="DarlingModuleMap"/>'s table ensure — a cheap DDL that the start path runs
     /// for readers. The map's refresh is a DATA upsert rather than a store object, and since #5578 it no longer
     /// runs on the start path at all: it has periodic homes that fire in the sweep loop's first pass, after the
-    /// collectors start (the daily purge tick, and the hourly tick's own incremental tenant). A module_map table
+    /// collectors start (the daily purge tick, and the recent refresh's own 15-minute timer). A module_map table
     /// that failed to create is also the one item on this list whose absence is not silent: the table ensure
     /// warns when it fails, and the refreshes warn about it every run.</description></item>
     /// </list>
@@ -491,6 +500,17 @@ public sealed partial class DarlingWorker : BackgroundService
                 logger,
                 ct) ? 1 : 0),
 
+        /* collect.export_straggler_count, the SECURITY DEFINER count the export's straggler guard reads before a window: the export's login sees
+           NULL state, backend_xid and xact_start for the collectors' sessions, so its own pg_stat_activity count is always 0. Runs as the store
+           owner, the role the collectors write as. EXECUTE is revoked from PUBLIC and granted to no Darling role; the export's deployment grants
+           it to its login. Healed hourly like the reader above. Ungated: plain SQL over pg_stat_activity. */
+        new("export straggler count", StoreObjectConvergenceStage.Ungated, StoreObjectChangeSignal.InPlace,
+            async (connection, logger, ct) => await ExportStragglerCountFunction.CreateAsync(
+                connection,
+                PgSchemaGenerator.CollectSchema,
+                logger,
+                ct) ? 1 : 0),
+
         /* #3573 and the composer's covering indexes: CREATE INDEX IF NOT EXISTS (a catalog check) and the
            per-table autovacuum overrides, plus the catalog-FILTERED hypertable insert-tuning sweep, which
            finds nothing once every hypertable carries the reloption. Wrapped whole rather than per-statement
@@ -499,6 +519,16 @@ public sealed partial class DarlingWorker : BackgroundService
         new("composer performance tuning", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.InPlace,
             (connection, logger, ct) => PgTableTuning.ApplyAsync(connection, logger, ct),
             (connection, logger, ct) => PgTableTuning.ApplyAsync(connection, logger, hourly: true, ct)),
+
+        /* #10442: the procedure plan locator's hourly mark. The start's catch-up is not a step: it runs after the collectors start, as a tracked
+           background task (ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync, launched from the sweep loop), so no collector waits on its walk
+           of procedure_stats, and the start pass does nothing here. Until its first full walk sets the mark, the plan read walks procedure_stats.
+           The hourly pass only moves the mark to an hour ago, and not at all before this process's catch-up has walked every slice or once a
+           locator write has failed in this process, so the first hourly pass, seconds after the start pass and with the catch-up still walking,
+           has nothing to do and skips it like every step the start pass completed. Counted as a delta: 1 when the mark moved. */
+        new("procedure plan locator mark", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
+            (connection, logger, ct) => Task.FromResult(0),
+            (connection, logger, ct) => ProcedurePlanLocator.AdvanceMarkAsync(connection, clock: null, ct)),
 
         /* #5571: the day partitions of the two Query Store interval tables. A table that is not promoted yet is
            converged first: arm the legacy CHECK when there is none, try ONE promote when it is valid, and re-arm it with
@@ -531,7 +561,8 @@ public sealed partial class DarlingWorker : BackgroundService
            large one takes the rest next hour. Stage TimescaleAfterRepairLaunch only so a store without TimescaleDB skips it. */
         new("rollup chunk visibility", StoreObjectConvergenceStage.TimescaleAfterRepairLaunch, StoreObjectChangeSignal.Delta,
             (connection, logger, ct) => Task.FromResult(0),
-            (connection, logger, ct) => TimescaleSupport.EnsureRollupChunkVisibilityAsync(connection, logger, cancellationToken: ct)),
+            (connection, logger, ct) => TimescaleSupport.EnsureRollupChunkVisibilityAsync(connection, logger, cancellationToken: ct),
+            StartPassDoesHourlyWork: false),
     };
 
     /// <summary>What one convergence pass did, accumulated across its segments so the start path's three
@@ -543,6 +574,53 @@ public sealed partial class DarlingWorker : BackgroundService
         public List<string> Changed { get; } = new();
 
         public List<string> Failed { get; } = new();
+
+        /// <summary>The steps that returned without throwing (#9858). The start-path pass hands these to the first hourly pass,
+        /// which skips them: they ran moments earlier in the same start.</summary>
+        public List<string> Completed { get; } = new();
+    }
+
+    /// <summary>
+    /// The steps the start-path convergence pass ran to completion in this start, held for the FIRST hourly pass only (#9858).
+    /// That pass fires within seconds of the start (the tick's stamp seeds at MinValue) and used to run every step again,
+    /// 21 steps and the same tuning lines twice in one start. A step that threw at start is not in the set, so the hourly
+    /// pass still retries it, and so does a step the start never reached (the TimescaleDB steps on a store that was plain
+    /// PostgreSQL at start). Taken (and cleared) by <see cref="ConvergeStoreObjectsAsync"/>, so every later pass runs the
+    /// whole list on its own schedule.
+    /// </summary>
+    private HashSet<string>? _convergedAtStartup;
+
+    /// <summary>
+    /// The steps one hourly pass runs (#3913's TimescaleDB filter, and #9858's skip of what this start's own pass already ran).
+    /// <paramref name="ranAtStartup"/> is null on every pass but the first after a start. A step that completed at start is skipped
+    /// when <see cref="StoreObjectConvergenceStep.StartPassDoesHourlyWork"/> is true, whatever its hourly delegate is: an hourly delegate that is a
+    /// conservative variant of the start work (fewer statements beside live collection, as the tuning and compression steps have) is a strict
+    /// subset of the pass the start just ran in full, and running it again repeats the work and its log lines (#9858). A step whose start pass does
+    /// not do its hourly work ("rollup chunk visibility", a no-op at start) runs on the first hourly pass.
+    /// </summary>
+    internal static List<StoreObjectConvergenceStep> SelectHourlyConvergenceSteps(
+        IEnumerable<StoreObjectConvergenceStep> steps, bool timescaleAvailable, ISet<string>? ranAtStartup, out int skippedAsRanAtStartup)
+    {
+        var selected = new List<StoreObjectConvergenceStep>();
+        skippedAsRanAtStartup = 0;
+        foreach (var step in steps)
+        {
+            /* #3913: on a store without TimescaleDB, a step that needs it is skipped rather than run to fail. */
+            if (!timescaleAvailable && NeedsTimescale(step.Stage))
+            {
+                continue;
+            }
+
+            if (ranAtStartup is not null && ranAtStartup.Contains(step.Name) && step.StartPassDoesHourlyWork)
+            {
+                skippedAsRanAtStartup++;
+                continue;
+            }
+
+            selected.Add(step);
+        }
+
+        return selected;
     }
 
     /* The whole-pass budget for the hourly store-object convergence (#3817), the #2327 shape and the same
@@ -575,6 +653,11 @@ public sealed partial class DarlingWorker : BackgroundService
        readable at the service's start minute and the fleet panel's tail depended on when the service started. At 15 minutes an hour that comes
        of age (QueryStoreComposeStamp.BuildLag) waits at most 15 minutes for its build, and a tick with nothing to build is a plan read. */
     private static readonly TimeSpan s_composeStampInterval = QueryStoreComposeStamp.ComposeTickInterval;
+
+    /* #9960: the recent module-map refresh's own timer. It was a tenant of the hourly maintenance tick, so the map's watermark moved once an hour and a
+       composed panel that joins module names read an overlay of procedure_stats rows 10 to 70 minutes wide (the overlay starts a slack behind the
+       watermark). Every 15 minutes it is 10 to 25. Each refresh re-reads its 10-minute slack, so the store reads about 1.4 times the rows an hour. */
+    private static readonly TimeSpan s_moduleMapRecentInterval = TimeSpan.FromMinutes(15);
 
     /* #4823: the checkpointer's cumulative sync time is read once a minute, so the hourly Store Checkpointer Pressure
        evaluation knows which minutes a sync ran in (#9549: it fires when a store read or write suffered inside one) and
@@ -868,39 +951,26 @@ public sealed partial class DarlingWorker : BackgroundService
     /// passes (darling-network-endpoints) — NEVER inside Validate(), which is all-fatal, so an optional,
     /// default-off endpoint note can never abort collection (D-BYO / D-validate):
     /// <list type="bullet">
-    /// <item>BYO mode (<c>managed=false</c>) with any <c>postgres.network.*</c> or <c>mcp.network.*</c>
-    /// set — the fields are IGNORED; the operator's own PostgreSQL governs exposure.</item>
+    /// <item>BYO mode (<c>managed=false</c>) with any <c>postgres.network.*</c> set — the fields are IGNORED; the operator's own
+    /// PostgreSQL governs exposure. (The mcp and web network blocks are not in this list: since #9894 they are honored with a dedicated
+    /// login, and the host start says what is missing.)</item>
     /// <item>Managed mode with an EXPOSED store whose <c>network.role</c> admits <c>admin</c> — names the
     /// <c>config_command</c> / <c>config_monitored_servers</c> / <c>config_notification</c>
     /// service-credential pivot a remote admin connection can reach (D7 — the operator's informed opt-in).</item>
     /// </list>
     /// Pure so a unit test asserts the returned strings without driving the loop or a live logger.
     /// </summary>
-    internal static IReadOnlyList<string> GetNetworkStartupWarnings(DarlingConfig config, bool? inContainer = null)
+    internal static IReadOnlyList<string> GetNetworkStartupWarnings(DarlingConfig config)
     {
         var warnings = new List<string>();
 
         if (!config.Postgres.Managed)
         {
-            /* BYO: network.* is managed-mode only. Warn per section that is set (D-BYO). */
+            /* BYO: postgres.network.* is managed-mode only (D-BYO). */
             if (config.Postgres.Network?.IsConfigured == true)
             {
                 warnings.Add(
                     "postgres.network.* is set but postgres.managed is false. It is IGNORED in bring-your-own mode; your own PostgreSQL governs its network exposure (pg_hba / listen_addresses / TLS).");
-            }
-
-            /* #1804: in a container the mcp/web network blocks ARE honored (the bind ladder's container
-               gate), so this notice would be a lie there — the smoke test caught it warning IGNORED in
-               the same breath as 'Starting MCP server on 0.0.0.0'. The postgres.network notice above
-               stays: the bundled store never runs in BYO mode, container or not. */
-            /* #9571: only the fields this mode ignores count. A token alone is honored (loopback MCP and the
-               write tools use it), so it must not trip a warning that says the setup does not work. */
-            var ignoredMcpFields = config.Mcp.Network?.ByoIgnoredFields ?? [];
-            if (ignoredMcpFields.Count > 0 && !(inContainer ?? Hosting.DarlingHostBinding.IsRunningInContainer))
-            {
-                var named = string.Join(", ", ignoredMcpFields.Select(f => "mcp.network." + f));
-                warnings.Add(
-                    $"{named} {(ignoredMcpFields.Count == 1 ? "is" : "are")} set but postgres.managed is false. The MCP network endpoint is available only with the bundled store (postgres.managed = true) or the container distribution, so {(ignoredMcpFields.Count == 1 ? "it is" : "they are")} ignored and the MCP server stays on loopback.");
             }
 
             return warnings;
@@ -963,6 +1033,20 @@ public sealed partial class DarlingWorker : BackgroundService
     {
         set => _postgres = value;
     }
+
+    /// <summary>#9858: a test sets this to read the step names each hourly convergence pass selected, in order, before the pass opens its connection.</summary>
+    internal Action<IReadOnlyList<string>>? ConvergenceSelectionObserverForTests { get; set; }
+
+    /// <summary>#9858: lets a test run the first hourly convergence pass as a start leaves it, with the set of steps the start's own pass completed.</summary>
+    internal async Task RunFirstHourlyConvergenceForTestsAsync(IEnumerable<string> ranAtStartup, bool timescaleAvailable, CancellationToken cancellationToken)
+    {
+        _convergedAtStartup = new HashSet<string>(ranAtStartup, StringComparer.Ordinal);
+        await ConvergeStoreObjectsAsync(cancellationToken, timescaleAvailable);
+    }
+
+    /// <summary>#9858: lets a test run a convergence pass as it runs once the first hourly pass has taken the start's set, so the whole list is selected.</summary>
+    internal Task RunHourlyConvergenceForTestsAsync(bool timescaleAvailable, CancellationToken cancellationToken) =>
+        ConvergeStoreObjectsAsync(cancellationToken, timescaleAvailable);
 
     /// <summary>
     /// #4961: this install's id, the eight characters that tell its Extended Events sessions from another install's on
@@ -1201,18 +1285,23 @@ public sealed partial class DarlingWorker : BackgroundService
        beat. A pass still running at the next tick makes that tick skip the engine pass. */
     private Task? _alertEnginePass;
 
-    /* The engine pass's own overrun Warning latch and start time, like the self-alert pass's two fields below. Written and
+    /* #10164: the overrun Warning of each pass kind, at most one an hour with the count and the longest overrun. Written and
        read on the sweep loop's thread only. */
-    private bool _alertEnginePassOverranWarned;
+    private readonly PassOverrunThrottle _alertEngineOverruns = new();
 
-    private DateTime _alertEnginePassStartedUtc;
+    private readonly PassOverrunThrottle _selfAlertOverruns = new();
 
-    /* Set when the running pass has outrun the 30 s server cadence and a tick has said so, cleared when the next pass
-       starts: one Warning per pass, not one per 15-second tick. */
-    private bool _selfAlertPassOverranWarned;
+    /* #10164: when the engine pass's own work started, as UTC ticks of SelfAlertPassClock, or 0 while it is still waiting on
+       the tick's self-alert step. The wait is the step's time, which the step's own overrun line reports, so the engine
+       pass's overrun clock starts here. Written by the pass's task, read by the sweep loop, so through Volatile. */
+    private long _alertEnginePassWorkStartedTicks;
 
-    /* When the in-flight pass started, read by the skipping tick to tell a pass that is merely past one tick from one
-       that has outrun the cadence. Written and read on the sweep loop's thread only. */
+    /* #10164: the store pool's size, remembered by ApplyDailyRunCap, which sizes the alert passes (SelfAlertPassWidthFor)
+       beside the daily-run cap. Null before the loop starts or when pooling is off. */
+    private int? _storePoolMaxSize;
+
+    /* When the in-flight self-alert pass started, read by the skipping tick to tell a pass that is merely past one tick from
+       one that has outrun the cadence. Written and read on the sweep loop's thread only. */
     private DateTime _selfAlertPassStartedUtc;
 
     /* #4130: the in-flight daily retention purge, fire-and-tracked like the per-server sweeps and the
@@ -1265,11 +1354,42 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #7762: the in-flight Query Store compose rollup tick and its next due time. MinValue = the first tick runs on the first pass after the start. Only
        the launch loop writes them. */
     private Task? _composeStampTick;
+
+    /* #9960: the in-flight recent module-map refresh tick and its next due time, same contract as the compose rollup's two above. */
+    private Task? _moduleMapRecentTick;
+
+    /* #10442: the procedure plan locator's catch-up and the signal it waits on. The sweep loop's first pass, which runs after the collectors
+       start, raises the signal and launches the first run; the hourly pass launches it again while this process is not caught up and no run
+       is in flight. The task and the drained flag change only under the gate, so a launch either lands before the shutdown drain takes the
+       task or is refused. */
+    private readonly TaskCompletionSource _collectorsStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _procedurePlanLocatorGate = new();
+    private Task? _procedurePlanLocatorCatchUp;
+    private bool _procedurePlanLocatorDrained;
+
+    /* #9993: the gate and the behind state of the query_stats hourly builders (the host rollup and the heatmap cells), and their catch-up run
+       in flight. Only the launch loop writes the task. */
+    private readonly HourlyBuilderCatchUp _queryStatsCatchUp = new();
+    private Task? _queryStatsCatchUpTick;
+
+    /// <summary>
+    /// #9993: how long before the hourly store-maintenance tick's next due time the catch-up run of the query_stats hourly builders starts its
+    /// last tick. Three times a tick's own time cap: a tick that starts just inside the budget ends within its cap plus the hour it has in
+    /// flight and any wait its WAL pacer asks for, and the rest of the reserve stands between that and the hourly tick's own tick of the builder.
+    /// </summary>
+    internal static readonly TimeSpan QueryStatsCatchUpReserve = QueryStatsHostHourly.MaxTickDuration * 3;
+
+    /// <summary>Test-only: the catch-up run in flight, null before the first, and the gate it shares with the hourly tick.</summary>
+    internal Task? QueryStatsCatchUpTickForTests => _queryStatsCatchUpTick;
+    internal HourlyBuilderCatchUp QueryStatsCatchUpForTests => _queryStatsCatchUp;
     /// <summary>Test-only: the tracked tick tasks, null before each tick's first launch. A tracked task completes once the tick's
     /// body has finished and any failure is logged, which is when the launcher accepts the next tick; a test awaits it instead of waiting out a delay.</summary>
     internal Task? StoreMaintenanceTickForTests => _storeMaintenanceTick;
     internal Task? StoreMetricsTickForTests => _storeMetricsTick;
     internal Task? ComposeStampTickForTests => _composeStampTick;
+    internal Task? ModuleMapRecentTickForTests => _moduleMapRecentTick;
+    internal Task? ProcedurePlanLocatorCatchUpForTests => _procedurePlanLocatorCatchUp;
+    private DateTime _nextModuleMapRecentUtc = DateTime.MinValue;
     private DateTime _nextComposeStampUtc = DateTime.MinValue;
 
     /* MinValue = the first loop pass after startup runs the fleet sweep (#3466 lane 2), then on the

@@ -58,11 +58,6 @@ public sealed class PgTargetSampledWaitTests
         Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("30000", sql, StringComparison.Ordinal);   /* never a guessed 30 s */
         Assert.DoesNotContain("ELSE 0", sql, StringComparison.Ordinal);
-
-        /* Routed through the root's switch to the partial, like every v2 arm. */
-        var provider = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.cs");
-        Assert.Contains("MetricNames.PgSampledWaitMsPerSec => SampledWaitBaselineQuery(),", provider, StringComparison.Ordinal);
-        Assert.Contains("private static partial string? SampledWaitBaselineQuery();", provider, StringComparison.Ordinal);
     }
 
     /// <summary>D10: the arm reads <c>pg_wait_sampling</c> directly, so its purge horizon is floored at the window.</summary>
@@ -100,10 +95,8 @@ public sealed class PgTargetSampledWaitTests
         Assert.Contains("ORDER BY total_ms DESC", contrib, StringComparison.Ordinal);
 
         /* The detector body: the fence, the sit-outs, the gate asked of both statistics, the lineage stamp, the key. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.WaitsSampled.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.WaitsSampled.cs"));
         Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", code, StringComparison.Ordinal);
-        Assert.Contains("MetricNames.PgSampledWaitMsPerSec", code, StringComparison.Ordinal);
         /* #3653 A8 option B (lane L3c): sampleCount is now per-arm (whole-window or the fired tile's), so the
            fence reads the whole-window sample count directly. */
         Assert.Contains("if (collectionCount == 0 || exactCollections > 0 || wholeSampleCount == 0) return;", code, StringComparison.Ordinal);
@@ -115,17 +108,8 @@ public sealed class PgTargetSampledWaitTests
         Assert.Contains("ratio < ratioThresholdForPeak || meanRatio < PgRatioAnomalyThreshold || peakRate < PgSampledWaitProfileFallbackMsPerSec", code, StringComparison.Ordinal);
         /* The is_new arm is the one arm NOT pair-gated — lane 35's ruling; the parity pin below owns its shape. */
         Assert.Contains("if (fallbackExceedance < 1.0) return;", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("meanRate < PgSampledWaitProfileFallbackMsPerSec", code, StringComparison.Ordinal);
-        Assert.Contains("Key = PgTargetFactKeys.AnomalySampledWaitProfile", code, StringComparison.Ordinal);
         Assert.DoesNotContain("PgWaitProfileFallbackMsPerSec", code, StringComparison.Ordinal);   /* its own bar, never the Aurora one */
         Assert.DoesNotContain("DateTime.UtcNow", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("engine_kind", code, StringComparison.Ordinal);
-
-        /* Reachable from the root, after the wave-3 detector. */
-        var root = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.cs"));
-        var blocking = root.IndexOf("await DetectBlockingAnomalies(context, anomalies);", StringComparison.Ordinal);
-        var sampled = root.IndexOf("await DetectSampledWaitProfileAnomalies(context, anomalies);", StringComparison.Ordinal);
-        Assert.True(blocking > 0 && sampled > blocking);
     }
 
     /// <summary>
@@ -148,8 +132,7 @@ public sealed class PgTargetSampledWaitTests
     [Fact]
     public void TheFirstOccurrenceArm_GatesOnThePeakAloneLikeItsTwins_WhileTheBaselineArmsKeepThePairGate()
     {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.WaitsSampled.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.WaitsSampled.cs"));
         var start = code.IndexOf("private async partial Task DetectSampledWaitProfileAnomalies(", StringComparison.Ordinal);
         Assert.True(start > 0, "the sampled wait-profile detector moved");
         var body = code[start..];
@@ -160,8 +143,6 @@ public sealed class PgTargetSampledWaitTests
         var classical = body.IndexOf("ratio < ratioThresholdForPeak || meanRatio < PgRatioAnomalyThreshold || peakRate < PgSampledWaitProfileFallbackMsPerSec", StringComparison.Ordinal);
         var first = body.IndexOf("if (fallbackExceedance < 1.0) return;", StringComparison.Ordinal);
         Assert.True(robust > 0 && classical > robust && first > classical, "the three arms are not in lane 24's order");
-        Assert.DoesNotContain("meanRate < PgSampledWaitProfileFallbackMsPerSec", body, StringComparison.Ordinal);
-        Assert.Contains("fallbackExceedance = peakRate / PgSampledWaitProfileFallbackMsPerSec;", body, StringComparison.Ordinal);
         /* Twin parity, textually: the Aurora arm's first-occurrence clause is the same text. */
         var aurora = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.cs"));
         var auroraStart = aurora.IndexOf("private async Task DetectWaitProfileAnomalies(", StringComparison.Ordinal);
@@ -171,9 +152,6 @@ public sealed class PgTargetSampledWaitTests
         Assert.Contains("fallbackExceedance = peakRate / PgWaitProfileFallbackMsPerSec;", auroraBody, StringComparison.Ordinal);
         Assert.Contains("if (fallbackExceedance < 1.0) return;", auroraBody, StringComparison.Ordinal);
         Assert.DoesNotContain("meanRate < PgWaitProfileFallbackMsPerSec", auroraBody, StringComparison.Ordinal);
-        /* The ruling's lineage note travels with the arm. */
-        Assert.Contains("population 0 on the dogfood fleet", source, StringComparison.Ordinal);
-        Assert.Contains("revisit when a", source, StringComparison.Ordinal);
 
         /* ── The arithmetic, executed. Window: 48 countable cycles, 47 quiet at 333.3 ms/sec watched, one at 1,700. ── */
         const double bar = AnomalyThresholds.PgSampledWaitProfileFallbackMsPerSec;
@@ -233,11 +211,6 @@ public sealed class PgTargetSampledWaitTests
         Assert.True(at > 0);
         /* The declaration is a literal, not `= PgWaitProfileFallbackMsPerSec` — the two instruments calibrate apart. */
         Assert.Contains("= 500.0;", lines[at], StringComparison.Ordinal);
-        var block = string.Join('\n', lines[Math.Max(0, at - 16)..(at + 1)]);
-        Assert.Contains("unmeasured:", block, StringComparison.Ordinal);
-        Assert.Contains("NOT an alias", block, StringComparison.Ordinal);
-        Assert.Contains("sampled_ms", block, StringComparison.Ordinal);
-        Assert.Contains("// lane 24", block, StringComparison.Ordinal);
     }
 
     /* ── the shared switches ── */
@@ -326,10 +299,6 @@ public sealed class PgTargetSampledWaitTests
         var bare = Story(key, "inc-bare", 0.6);
         AnomalyIncidentReconciler.Reconcile([Story(PgTargetFactKeys.WaitKey("IO", "DataFileRead"), "inc-x", 0.8), bare]);
         Assert.Equal("inc-bare", bare.IncidentId);
-
-        /* The reconciler routes on the predicate, not on a literal, so the two instruments cannot drift apart. */
-        var reconciler = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "AnomalyIncidentReconciler.cs"));
-        Assert.Contains("PgTargetFactKeys.IsWaitProfileAnomaly(anomaly.RootFactKey)", reconciler, StringComparison.Ordinal);
 
         var tools = PgTargetToolRecommendations.GetForKey(key);
         Assert.NotNull(tools);

@@ -589,6 +589,37 @@ ANALYZE;";
             Assert.Equal(persisted.MeasuredAtUtc, last.MeasuredAtUtc);
             var table = Assert.Single(last.Tables.Rows, r => r.SchemaName == "zz9374" && r.TableName == "t1");
             Assert.True(table.HeapBytes > 0);
+
+            // #10112: with a fresh measurement the rows sized from it equal the rows a live read sizes, for the tables and for the indexes.
+            // The two tables the write itself grew are left out: their live size is not the size the pass took.
+            var liveTables = await GetAsync(store, asOf, ct);
+            static IEnumerable<(string, string, string, long, long, long, long)> TableSizes(IEnumerable<StoreTableHealthRow> rows) =>
+                rows.Where(t => !OwnTable(t.SchemaName, t.TableName))
+                    .OrderBy(t => t.SchemaName, StringComparer.Ordinal).ThenBy(t => t.TableName, StringComparer.Ordinal)
+                    .Select(t => (t.SchemaName, t.TableName, t.Kind, t.HeapBytes, t.IndexBytes, t.ToastBytes, t.TotalBytes));
+            static IEnumerable<StoreIndexHealthRow> IndexRows(IEnumerable<StoreIndexHealthRow> rows) =>
+                rows.Where(i => !OwnTable(i.SchemaName, i.TableName))
+                    .OrderBy(i => i.SchemaName, StringComparer.Ordinal).ThenBy(i => i.TableName, StringComparer.Ordinal).ThenBy(i => i.IndexName, StringComparer.Ordinal);
+
+            Assert.Equal(TableSizes(liveTables), TableSizes(last.Tables.Rows));
+            var savedIndexes = Assert.IsType<PerformanceMonitor.Darling.Viewer.StoreIndexHealth>(last.Indexes);
+            var liveIndexes = await GetIndexesAsync(store, ct);
+            Assert.Contains(liveIndexes, i => i.SchemaName == "zz9374");
+            // #10112: the saved rows are the live rows without the estimate, which the live read fills after the first open.
+            static StoreIndexHealthRow WithoutEstimate(StoreIndexHealthRow r) => r with
+            {
+                EstimatedReclaimableBytes = null,
+                EstimatedBloatShare = null,
+                EstimateIndexesUsable = 0,
+                EstimateSkippedReason = EstimatePendingReason,
+                EstimatedBasisBytes = null,
+            };
+            Assert.Equal(IndexRows(liveIndexes).Select(WithoutEstimate), IndexRows(savedIndexes.Indexes));
+            var liveCoverage = await GetIndexCoverageAsync(store, ct);
+            Assert.Equal(
+                liveCoverage.Select(c => (c.SchemaName, c.TableName, c.IndexName)),
+                savedIndexes.Coverage.Select(c => (c.SchemaName, c.TableName, c.IndexName)));
+            Assert.Null(savedIndexes.CoverageLeftOutNote);
             bodySucceeded = true;
         }
         finally

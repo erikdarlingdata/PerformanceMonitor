@@ -58,7 +58,12 @@ public sealed class DailySummaryRangeBudget8682LiveTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-            var today = DateTime.UtcNow.Date;
+            /* #10403: seeded and read at one instant, the day before the clock's UTC day (the day anchor of an as_of read), so a run across 00:00 UTC does not move the newest day. */
+            var today = LiveClock.AnchoredEndNotAfterNow().Date;
+            var asOf = Day(today);
+            /* #10422: every read here passes as_of. The read with no as_of (the window ends now and the current day is partial) is
+               exercised by DarlingDailySummaryRangeTests.TheCalendar_BandsEachDaySeparately_ShowsCollectionGaps_AndAnchors, which seeds
+               today's run, reads three days with no as_of and asserts to_date is today. */
             for (var back = 0; back < SeededDays; back++)
             {
                 /* One collector run on every day: any run puts the day on the spine, so every day is one row of the reply. */
@@ -72,7 +77,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             }
 
             /* The default span fits: whole, no cut, the keys present and quiet. */
-            var thirty = await DarlingMcpHealthTools.GetDailySummaryRange(dataSource, ServerName, 30);
+            var thirty = await DarlingMcpHealthTools.GetDailySummaryRange(dataSource, ServerName, 30, asOf);
             var thirtyRoot = JsonDocument.Parse(thirty).RootElement;
             Assert.True(Encoding.UTF8.GetByteCount(thirty) <= McpResponseBudget.DefaultBytes);
             Assert.Equal(30, thirtyRoot.GetProperty("day_count").GetInt32());
@@ -82,7 +87,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             Assert.Equal(Day(today.AddDays(-29)), thirtyRoot.GetProperty("from_date").GetString());
 
             /* The widest span is far over the budget on the old code. It now fits, says so, and keeps the newest days. */
-            var wide = await DarlingMcpHealthTools.GetDailySummaryRange(dataSource, ServerName, 366);
+            var wide = await DarlingMcpHealthTools.GetDailySummaryRange(dataSource, ServerName, 366, asOf);
             var wideRoot = JsonDocument.Parse(wide).RootElement;
             Assert.True(Encoding.UTF8.GetByteCount(wide) <= McpResponseBudget.DefaultBytes,
                 $"get_daily_summary_range 366 was {Encoding.UTF8.GetByteCount(wide):N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
@@ -124,7 +129,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
 
             /* The web mirror passes no budget and keeps the whole span the Performance Calendar asked for. */
             var web = JsonDocument.Parse(await DarlingMcpHealthTools.GetDailySummaryRange(
-                dataSource, ServerName, 366, null, null, null, responseByteBudget: null, ct)).RootElement;
+                dataSource, ServerName, 366, asOf, null, null, responseByteBudget: null, ct)).RootElement;
             Assert.Equal(SeededDays, web.GetProperty("days").GetArrayLength());
             Assert.False(web.GetProperty("budget_truncated").GetBoolean());
 

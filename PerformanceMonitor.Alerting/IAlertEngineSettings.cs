@@ -122,6 +122,13 @@ public interface IAlertEngineSettings
     /// </summary>
     bool MemoryDumpsEnabled => true;
 
+    /// <summary>
+    /// The Severe Error alert (#8890). Default OFF, like the other alerts that can fire on upgrade: it pages on each new <c>error_reported</c> event of
+    /// severity 20 or higher, or error 823 / 824, that the system_health collector stored. A default interface member, so a host that predates the alert
+    /// keeps compiling and gets it off.
+    /// </summary>
+    bool SevereErrorEnabled => false;
+
     /* Thresholds. */
 
     /// <summary>Fire when the selected CPU metric (see <see cref="CpuAlertMode"/>) is at/above this %.</summary>
@@ -230,7 +237,7 @@ public interface IAlertEngineSettings
     /// <summary>Exclude WAITFOR / BROKER_RECEIVE_WAITFOR sessions (default true).</summary>
     bool LongRunningQueryExcludeWaitFor { get; }
 
-    /// <summary>Exclude BACKUPTHREAD / BACKUPIO sessions (default true).</summary>
+    /// <summary>Exclude backups (default true): BACKUP and RESTORE statements, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     bool LongRunningQueryExcludeBackups { get; }
 
     /// <summary>Exclude XE_LIVE_TARGET_TVF sessions (default true).</summary>

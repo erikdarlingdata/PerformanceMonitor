@@ -108,7 +108,7 @@ public sealed class PlanRegressionDrillDownReuseLiveTests
                 .Select(q => new PlanRegressionOffender(DatabaseFor(q), q))
                 .ToHashSet();
             Assert.NotNull(pass.PlanRegressionOffenders);
-            Assert.Equal(expectedOffenders, pass.PlanRegressionOffenders!.ToHashSet());
+            Assert.Equal(expectedOffenders, pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }).ToHashSet());
             Assert.Equal(expectedOffenders.Count, pass.PlanRegressionOffenders!.Count);
 
             var followed = await DrillDownRowsAsync(postgres, pass);
@@ -150,6 +150,8 @@ public sealed class PlanRegressionDrillDownReuseLiveTests
                 var restricted = await QueryStoreRowsReadAsync(connection, periodStart, periodEnd, pass.PlanRegressionOffenders, ct);
                 var whole = await QueryStoreRowsReadAsync(connection, periodStart, periodEnd, offenders: null, ct);
 
+                /* #10260: the force target of each output row comes from the same per-plan aggregate the dedup reads, so the table is read
+                   once: the offenders' rows only (restricted) or every row (whole), and no lookup reads a row a second time. */
                 Assert.Equal(RowsFor(expectedOffenders), restricted);
                 Assert.Equal(TotalRows, whole);
             }

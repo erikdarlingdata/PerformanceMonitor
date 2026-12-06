@@ -331,9 +331,14 @@ public sealed class SelfAlertFleetPassTests
     /// <see cref="GatePatience"/>, and a pass that exceeds it shows in the peak.
     /// </summary>
     private static async Task<(int Peak, Dictionary<string, int> PerServer, string? GateFailure)> RunTwentyServersAsync(
-        int sweepWidth, int expectedPeak)
+        int sweepWidth, int expectedPeak, int? poolMaxSize = null)
     {
         var worker = MakeWorker();
+        if (poolMaxSize is { } pool)
+        {
+            worker.ApplyDailyRunCap(pool, sweepWidth);
+        }
+
         var concurrent = 0;
         var maxConcurrent = 0;
         var perServer = new Dictionary<string, int>();
@@ -384,31 +389,111 @@ public sealed class SelfAlertFleetPassTests
     [Fact]
     public async Task TheFleetPass_EvaluatesAtTheSweepWidth_NotOneServerAtATime()
     {
-        var (peak, perServer, gateFailure) = await RunTwentyServersAsync(sweepWidth: 4, expectedPeak: DarlingWorker.SelfAlertStepWidthFor(4));
+        var (peak, perServer, gateFailure) = await RunTwentyServersAsync(sweepWidth: 4, expectedPeak: DarlingWorker.SelfAlertStepWidthFor(null, 4));
 
         Assert.Null(gateFailure);
         Assert.Equal(20, perServer.Count);
         Assert.All(perServer.Values, n => Assert.Equal(1, n));
-        Assert.Equal(DarlingWorker.SelfAlertStepWidthFor(4), peak);
+        Assert.Equal(DarlingWorker.SelfAlertStepWidthFor(null, 4), peak);
     }
 
     /// <summary>
-    /// M1 (#5481 round 2): the pass's width comes from <see cref="DarlingWorker.SelfAlertPassWidthFor"/>, the smaller of
-    /// the sweep width and half of <see cref="DarlingWorker.DailyRunPoolReserve"/>, so its store reads spend at most half
-    /// of the reserve the web viewer's and the MCP tools' reads share.
+    /// M1 (#5481 round 2), #10164: the alert passes' width budget. With no pool bound it is the sweep width capped at half
+    /// of <see cref="DarlingWorker.DailyRunPoolReserve"/>, as before. With a pool it is the headroom the sweep bodies and
+    /// the daily-run cap leave beyond half the reserve, never below 4 (or the sweep width, when that is smaller), never
+    /// above 16, and never above the sweep width. Either way the passes' reads never take the web viewer's and the MCP
+    /// tools' half of the reserve (see the pool-bound invariant in <c>DailyRunCapAndWatchdogTests</c>).
     /// </summary>
     [Theory]
-    [InlineData(1, 1)]
-    [InlineData(2, 2)]
-    [InlineData(4, 4)]
-    [InlineData(9, 4)]
-    [InlineData(16, 4)]
-    [InlineData(0, 1)]
-    [InlineData(int.MaxValue, 4)]
-    public void TheSelfAlertPassWidth_IsTheSweepWidthCappedAtHalfTheReserve(int sweepWidth, int expected)
+    [InlineData(null, 1, 1)]
+    [InlineData(null, 2, 2)]
+    [InlineData(null, 4, 4)]
+    [InlineData(null, 9, 4)]
+    [InlineData(null, 16, 4)]
+    [InlineData(null, 0, 1)]
+    [InlineData(null, int.MaxValue, 4)]
+    [InlineData(24, 9, 4)]
+    [InlineData(24, 16, 4)]
+    [InlineData(100, 16, 16)]
+    [InlineData(100, 9, 9)]
+    [InlineData(100, 1, 1)]
+    [InlineData(60, 16, 16)]
+    [InlineData(40, 9, 9)]
+    [InlineData(40, 16, 4)]
+    [InlineData(6, 9, 4)]
+    [InlineData(2, 1, 1)]
+    public void TheAlertPassBudget_IsThePoolHeadroomBeyondHalfTheReserve(int? pool, int sweepWidth, int expected)
     {
-        Assert.Equal(expected, DarlingWorker.SelfAlertPassWidthFor(sweepWidth));
-        Assert.True(DarlingWorker.SelfAlertPassWidthFor(sweepWidth) <= DarlingWorker.DailyRunPoolReserve / 2);
+        var budget = DarlingWorker.SelfAlertPassWidthFor(pool, sweepWidth);
+        Assert.Equal(expected, budget);
+        Assert.True(budget <= DarlingWorker.MaxAlertPassBudget);
+    }
+
+    /// <summary>
+    /// #10164: a fleet with a roomy store pool evaluates more than 2 servers at once. A pool of 100 at sweep width 16 gives
+    /// a budget of 16, so the self-alert step runs 8 at a time. RED before, when the step ran 2 at a time whatever the pool.
+    /// </summary>
+    [Fact]
+    public async Task TheFleetPass_OnARoomyPool_EvaluatesAtItsShareOfTheBudget()
+    {
+        var wide = DarlingWorker.SelfAlertStepWidthFor(100, 16);
+        Assert.Equal(8, wide);
+
+        var (peak, perServer, gateFailure) = await RunTwentyServersAsync(sweepWidth: 16, expectedPeak: wide, poolMaxSize: 100);
+
+        Assert.Null(gateFailure);
+        Assert.Equal(20, perServer.Count);
+        Assert.Equal(wide, peak);
+    }
+
+    /// <summary>
+    /// #10164: overruns in one hour give one Warning, which carries how many passes overran since the previous line and the
+    /// longest overrun. The first pass warns at once. Two later passes that also overrun log nothing at Warning. An hour
+    /// after the first line, the next overrun warns with all three counted since then.
+    /// </summary>
+    [Fact]
+    public async Task OverrunsWithinAnHour_GiveOneWarning_WithTheCountAndTheLongest()
+    {
+        var logger = new CapturingTestLogger();
+        var worker = MakeWorker(logger);
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        worker.SelfAlertPassClock = () => now;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        worker.SelfAlertServerOverride = async (_, _) =>
+        {
+            started.TrySetResult();
+            await release.Task;
+        };
+        var server = MakeServer("example-sql-01");
+
+        async Task OverrunningPassAsync(int seconds)
+        {
+            started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.NextSelfAlertSweep = DateTime.MinValue;
+            Assert.True(worker.TryStartSelfAlertPass([server], TestContext.Current.CancellationToken));
+            await started.Task.WaitAsync(Patience, TestContext.Current.CancellationToken);
+            now += TimeSpan.FromSeconds(seconds);
+            Assert.False(worker.TryStartSelfAlertPass([server], TestContext.Current.CancellationToken));
+            now += TimeSpan.FromSeconds(1);
+            Assert.False(worker.TryStartSelfAlertPass([server], TestContext.Current.CancellationToken));
+            release.SetResult();
+            await worker.SelfAlertPassForTests!.WaitAsync(Patience, TestContext.Current.CancellationToken);
+        }
+
+        await OverrunningPassAsync(70);
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Contains("1 pass(es) overran since the last line", logger.Joined);
+
+        await OverrunningPassAsync(100);
+        await OverrunningPassAsync(40);
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
+
+        now += TimeSpan.FromHours(1);
+        await OverrunningPassAsync(50);
+        Assert.Equal(2, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Contains("3 pass(es) overran since the last line of this kind, the longest for 101s", logger.Joined);
     }
 
     /// <summary>
@@ -418,7 +503,7 @@ public sealed class SelfAlertFleetPassTests
     [Fact]
     public async Task TheFleetPass_AtSweepWidthSixteen_NeverEvaluatesMoreThanTheCappedWidthAtOnce()
     {
-        var capped = DarlingWorker.SelfAlertStepWidthFor(16);
+        var capped = DarlingWorker.SelfAlertStepWidthFor(null, 16);
         Assert.Equal(DarlingWorker.DailyRunPoolReserve / 4, capped);
 
         var (peak, perServer, gateFailure) = await RunTwentyServersAsync(sweepWidth: 16, expectedPeak: capped);

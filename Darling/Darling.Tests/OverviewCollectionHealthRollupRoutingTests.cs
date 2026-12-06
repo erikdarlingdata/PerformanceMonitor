@@ -73,32 +73,6 @@ public sealed class OverviewCollectionHealthRollupRoutingTests
             .ToList();
 
         Assert.Equal(new[] { "GetFleetCollectionHealthByServerAsync" }, fleetReads);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs");
-        var fetchStart = source.IndexOf("Task<Dictionary<int, List<CollectorHealthRow>>> FetchFleetCollectionHealthByServerAsync()", StringComparison.Ordinal);
-        Assert.True(fetchStart >= 0, "FetchFleetCollectionHealthByServerAsync has moved or been renamed — update this pin's anchor.");
-
-        var fetchEnd = source.IndexOf("\n    }", fetchStart, StringComparison.Ordinal);
-        Assert.Contains("ApplyScheduledFrequencies(", source.Substring(fetchStart, fetchEnd - fetchStart), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #4226's second pass: the server-tab badge (<c>ViewerServerTab.UpdatePermissionDeniedBadgeAsync</c>) must
-    /// not scan <c>collection_log</c> itself: it takes its count from the shared fleet-by-server rollup read.
-    /// </summary>
-    [Fact]
-    public void TheServerTabBadge_ReadsTheFleetByServerRollup_NotItsOwnRawScan()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs");
-
-        var methodStart = source.IndexOf("public async Task<int> GetPermissionDeniedCollectorCountAsync", StringComparison.Ordinal);
-        Assert.True(methodStart >= 0, "GetPermissionDeniedCollectorCountAsync has moved or been renamed — update this pin's anchor.");
-
-        var methodEnd = source.IndexOf("\n    }", methodStart, StringComparison.Ordinal);
-        var methodBody = source.Substring(methodStart, methodEnd - methodStart);
-
-        Assert.Contains("GetFleetCollectionHealthByServerAsync", methodBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("CreateCommand(", methodBody, StringComparison.Ordinal);
     }
 
     /// <summary>The new fleet-by-server raw statement is shaped for

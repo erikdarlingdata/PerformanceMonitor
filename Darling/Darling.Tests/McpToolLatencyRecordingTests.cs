@@ -55,6 +55,13 @@ public sealed class McpToolLatencyRecordingTests
         [McpServerTool(Name = "latency_probe_ok"), Description("Test-only: always answers Ok.")]
         public static string ProbeOk() => "probe-ok";
 
+        [McpServerTool(Name = "latency_probe_left_out_for_time"), Description("Test-only: answers Ok after noting that it left something out for time.")]
+        public static string ProbeLeftOutForTime()
+        {
+            ReadScope.NoteLeftOutForTime();
+            return "probe-ok";
+        }
+
         [McpServerTool(Name = "latency_probe_identity"), Description("Test-only: answers who the write log would name for this call.")]
         public static string ProbeIdentity() => ReadCaller.WriteIdentity();
 
@@ -253,12 +260,12 @@ public sealed class McpToolLatencyRecordingTests
         var before = LatencyProbeTools.JsonRuns;
 
         var first = ToolsCallAsync(server, "/", "latency_probe_json", "{\"hours_back\":168}");
-        await WaitUntil(() => LatencyProbeTools.JsonRuns == before + 1);
+        await TestWait.UntilAsync(() => LatencyProbeTools.JsonRuns == before + 1, "the json tool to run", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         var second = ToolsCallAsync(server, "/", "latency_probe_json", "{\"hours_back\":168}");
         try
         {
             /* Round 2, L9: the second call has joined when the flight counts two waiters (no fixed delay). */
-            await WaitUntil(() => admission.Cache.WaitingCallers == 2);
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 2, "two callers to wait on the shared read", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -289,14 +296,14 @@ public sealed class McpToolLatencyRecordingTests
         try
         {
             var first = ToolsCallAsync(server, "/", "latency_probe_held_timeout", "{}");
-            await WaitUntil(() => LatencyProbeTools.HeldTimeoutRuns == before + 1);
+            await TestWait.UntilAsync(() => LatencyProbeTools.HeldTimeoutRuns == before + 1, "the held tool to run", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             calls =
             [
                 first,
                 ToolsCallAsync(server, "/", "latency_probe_held_timeout", "{}"),
                 ToolsCallAsync(server, "/", "latency_probe_held_timeout", "{}"),
             ];
-            await WaitUntil(() => admission.Cache.WaitingCallers == 3);
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 3, "three callers to wait on the shared read", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -386,6 +393,31 @@ public sealed class McpToolLatencyRecordingTests
         Assert.True(slowReads.TryRead(out var record));
         Assert.Equal("latency_probe_wide", record!.Route);
         Assert.Equal(bytes, record.ReplyBytes);
+    }
+
+    /// <summary>#9879: a quick call that noted it left something out for time (an on-demand analysis pass the family budget cut) is kept by the
+    /// real threshold, as an ok read with the time_budget reason, and is counted as ok in the latency histogram, not as a limit or a timeout.
+    /// The same quick call that noted nothing writes no row.</summary>
+    [Fact]
+    public async Task AQuickToolCall_ThatNotedItLeftSomethingOutForTime_IsKeptAsOk_AndOneThatNotedNothingIsNot()
+    {
+        var readLatency = new ReadLatencyAccumulator();
+        var slowReads = new SlowReadLog();
+        using var server = await BuildServer(readLatency, slowReads);
+
+        await ToolsCallAsync(server, "/", "latency_probe_ok", "{}");
+        Assert.False(slowReads.TryRead(out _));
+
+        await ToolsCallAsync(server, "/", "latency_probe_left_out_for_time", "{}");
+
+        Assert.True(slowReads.TryRead(out var record));
+        Assert.Equal("latency_probe_left_out_for_time", record!.Route);
+        Assert.Equal("ok", record.Outcome);
+        Assert.True(record.TotalMs < slowReads.ThresholdMs);
+        Assert.Equal(PerformanceMonitor.Analysis.FamilyTimeBudget.Reason, record.SourceReason);
+        Assert.False(slowReads.TryRead(out _));
+        var sample = Assert.Single(readLatency.Drain(), d => d.Route == "latency_probe_left_out_for_time");
+        Assert.Equal(ReadOutcome.Ok, sample.Outcome);
     }
 
     [Fact]
@@ -621,16 +653,6 @@ public sealed class McpToolLatencyRecordingTests
         return admission;
     }
 
-    private static async Task WaitUntil(Func<bool> condition)
-    {
-        for (var i = 0; i < 500 && !condition(); i++)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-
-        Assert.True(condition(), "Admission did not reach the expected state in 5 seconds.");
-    }
-
     /// <summary>#5506 part 3: fills both slots and the whole queue from flows of their own; the returned tickets free them.</summary>
     private static async Task<System.Collections.Generic.List<Task<ReadAdmissionTicket>>> FillAsync(ReadAdmission admission, ReadSurface surface, string route, string band)
     {
@@ -639,7 +661,7 @@ public sealed class McpToolLatencyRecordingTests
         {
             tickets.Add(Task.Run(() => admission.AdmitAsync(surface, route, band, System.Threading.CancellationToken.None)));
             var queued = Math.Max(0, i - 1);
-            await WaitUntil(() => admission.Stats().Queued == queued && admission.Stats().Running == Math.Min(2, i + 1));
+            await TestWait.UntilAsync(() => admission.Stats().Queued == queued && admission.Stats().Running == Math.Min(2, i + 1), $"{queued} queued and {Math.Min(2, i + 1)} running", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         }
 
         return tickets;
@@ -667,7 +689,7 @@ public sealed class McpToolLatencyRecordingTests
             ToolsCallAsync(server, "/", "latency_probe_hold"),
             ToolsCallAsync(server, "/", "latency_probe_hold"),
         };
-        await WaitUntil(() => admission.Stats().Running == 2 && admission.Stats().Queued == 1);
+        await TestWait.UntilAsync(() => admission.Stats().Running == 2 && admission.Stats().Queued == 1, "two running and one queued", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         LatencyProbeTools.Hold.SetResult();
         var answers = await Task.WhenAll(calls);

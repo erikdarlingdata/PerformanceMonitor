@@ -40,6 +40,9 @@ public static class StorePassSteps
     /// <summary>The 15-minute Query Store compose rollup.</summary>
     public const string QueryStoreComposePass = "query_store_compose";
 
+    /// <summary>The 15-minute recent module-map refresh (#9960).</summary>
+    public const string ModuleMapRecentPass = "module_map";
+
     /// <summary>The hourly store self-metrics tick.</summary>
     public const string StoreSelfMetricsPass = "store_self_metrics";
 

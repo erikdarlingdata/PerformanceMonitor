@@ -85,7 +85,7 @@ public sealed partial class DarlingWorker
         }
 
         DarlingSelfAlertEvaluator.CollectionGapReport? collectionGapReport = null;
-        await using var postgres = NpgsqlDataSource.Create(
+        await using var postgres = PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(
                     DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), DarlingManagedPostgres.ServiceApplicationName)));
@@ -610,8 +610,8 @@ public sealed partial class DarlingWorker
                (55.6 s at start on a large store, and a flat two days when there is no watermark) and used to be
                awaited here, which held every collector back by that much on every restart. No collector reads the
                map, and the map keeps every name it has, so a map a little behind costs nothing. The refresh runs
-               AFTER the collectors start, from the sweep loop's first pass: the hourly store-maintenance tick
-               (RefreshModuleMapRecentAsync) and the daily purge (RefreshAsync) both fire in that first pass and both
+               AFTER the collectors start, from the sweep loop's first pass: the recent refresh's own 15-minute
+               timer (RefreshModuleMapRecentAsync, #9960) and the daily purge (RefreshAsync) both fire in that first pass and both
                are launched fire-and-track, so neither can delay a collector. */
             /* NOT a convergence-list step (#3817): the table ensure is a cheap idempotent DDL, and the map's data
                refresh is not a store object at all. */
@@ -631,6 +631,11 @@ public sealed partial class DarlingWorker
            rather than inside the try blocks so it reports every segment including the ones that threw —
            a segment's catch above is what makes its steps' absence visible in this count. */
         LogStoreObjectConvergence(startupConvergence, startupConvergenceClock.ElapsedMilliseconds, startup: true);
+
+        /* #9858: hand the steps that ran to the first hourly pass, which skips them (ConvergeStoreObjectsAsync takes this). That pass fires within
+           seconds of this line, and until now it ran all 21 steps again and wrote the tuning and group-index lines a second time in the same start. A
+           step that threw is not in the set, so the hourly pass still retries it. */
+        _convergedAtStartup = new HashSet<string>(startupConvergence.Completed, StringComparer.Ordinal);
 
         /* #9698: what a non-superuser store login lacks, said once per start after the convergence pass has built what it can: the aggregates it could not
            build, the pg_wal size and the store's own log, each with the grant that fixes it for this login. Reads the catalog on its own connection and never
@@ -865,7 +870,7 @@ public sealed partial class DarlingWorker
            deliverer and the finding sender below call it), and the sweep loop expires lapsed leases and old requests. Both
            use a data source of their own whose connections carry a 5-second lock_timeout, so a held lock on the
            investigation tables costs an alert pass at most that long and touches no other connection's settings. */
-        await using var investigationPostgres = NpgsqlDataSource.Create(
+        await using var investigationPostgres = PostgresTlsChainPolicy.CreateDataSource(
             InvestigationDispatcher.WithLockTimeout(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(
@@ -964,7 +969,7 @@ public sealed partial class DarlingWorker
 
         await using var customAlertViewerSource =
             customAlertViewerConnString is not null
-                ? NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc(customAlertViewerConnString))
+                ? PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc(customAlertViewerConnString))
                 : null;
         if (customAlertViewerSource is not null)
         {
@@ -988,7 +993,7 @@ public sealed partial class DarlingWorker
         else
         {
             _logger.LogInformation(
-                "Custom alert evaluator not started: this deployment has no web-role login to evaluate custom alerts with — a managed Windows store or the Linux compose store's own provisioned role supply one, and a bring-your-own store supplies it with postgres.webConnectionString once tools/provision-roles.sql has run (#3285, #3970, #9700).");
+                "Custom alert evaluator not started: this deployment has no web-role login to evaluate custom alerts with — a managed Windows store or the Linux compose store's own provisioned role supply one, and a bring-your-own store supplies it with postgres.webConnectionString once provision-roles.sql (in the install folder, see docs/darling/linux.md) has run (#3285, #3970, #9700).");
         }
 
         /* Stage 4: the service self-alerts, over the SAME deliverer + history + mute check the engine uses.
@@ -1778,6 +1783,12 @@ public sealed partial class DarlingWorker
                 TryStartStoreMaintenanceTick(token => RunStoreMaintenanceTickAsync(token), stoppingToken);
             }
 
+            /* #9993: the catch-up of the query_stats hourly builders. An hourly tick whose host rollup or heatmap tick left work behind is
+               followed by further ticks of that builder on a tracked task of its own, started on the first pass after the hourly tick has ended
+               and never while it runs. The run starts no tick later than QueryStatsCatchUpReserve before the hourly tick's next due time, which
+               is the stamp the block above has just advanced. */
+            TryStartQueryStatsCatchUp(_nextCompressionCheckUtc, RunQueryStatsCatchUpAsync, stoppingToken);
+
             /* #7762: the Query Store compose rollup's own timer, every 15 minutes, on a fixed grid from the first pass. A tracked tick, one at a
                time; the due stamp advances at the launch, so a tick that outlasts its slot skips the next one and never doubles up.
                #4732: NextGridStamp writes at most one interval ahead, and s_composeStampInterval is the one it uses. */
@@ -1786,6 +1797,21 @@ public sealed partial class DarlingWorker
                 _nextComposeStampUtc = NextGridStamp(_nextComposeStampUtc, DateTime.UtcNow, s_composeStampInterval);
                 TryStartComposeStampTick(token => BuildQueryStoreComposeStampAsync(token), stoppingToken);
             }
+
+            /* #9960: the recent module-map refresh's own timer, every 15 minutes on a fixed grid from the first pass, same contract as the compose
+               rollup's above: a tracked tick, one at a time, the due stamp advances at the launch, so a refresh that outlasts its slot skips the next
+               and never doubles up. It is its own task, so the daily repair, the hourly tick and a refresh that runs long never wait on one another.
+               #4732: NextGridStamp writes at most one interval ahead, and s_moduleMapRecentInterval is the one it uses. */
+            if (StampIsDue(_nextModuleMapRecentUtc, s_moduleMapRecentInterval, DateTime.UtcNow))
+            {
+                _nextModuleMapRecentUtc = NextGridStamp(_nextModuleMapRecentUtc, DateTime.UtcNow, s_moduleMapRecentInterval);
+                TryStartModuleMapRecentTick(token => RefreshModuleMapRecentAsync(token), stoppingToken);
+            }
+
+            /* #10442: the procedure plan locator's catch-up, once per start, launched on this loop's first pass, which runs after the collectors
+               start, the #5578 shape. A tracked background run, so no collector and no later pass of this loop waits on its walk of
+               procedure_stats; until it has walked every slice, the plan read walks procedure_stats. */
+            TryStartProcedurePlanLocatorCatchUp(stoppingToken);
 
             /* #2068: the store self-metrics sweep. Capacity forecasting previously required ad-hoc
                archaeology over the TimescaleDB chunk catalog, whose raw window is 4 days — a measured 3x
@@ -1926,6 +1952,21 @@ public sealed partial class DarlingWorker
         if (_composeStampTick is { IsCompleted: false })
         {
             inFlightSweeps.Add(_composeStampTick);
+        }
+
+        if (_moduleMapRecentTick is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_moduleMapRecentTick);
+        }
+
+        /* #10442: and the procedure plan locator's catch-up, which ends on the same cancellation; a slice it cuts commits nothing. Taken under
+           its gate, which also closes it, so an hourly pass still draining cannot launch a run this list does not hold. */
+        CloseProcedurePlanLocatorCatchUpInto(inFlightSweeps);
+
+        /* #9993: and so is the catch-up run of the query_stats hourly builders. */
+        if (_queryStatsCatchUpTick is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_queryStatsCatchUpTick);
         }
 
         /* #5479: the self-alert pass is tracked like the ticks above, and ends on the same cancellation. */
@@ -2750,6 +2791,49 @@ public sealed partial class DarlingWorker
         }
 
         server.ForgetLongQueryTraceLatch();
+        return true;
+    }
+
+    /// <summary>The on-load collectors whose rows describe the instance's build and settings, and so go stale across a restart (#10166).</summary>
+    private static readonly string[] s_instanceSnapshotCollectors = { "server_properties", "server_config", "trace_flags" };
+
+    /// <summary>
+    /// #10166: a patch restart that no collector run fails on never drops the connection, so the on-load snapshots of the instance
+    /// (build, CU, cores, memory, settings, trace flags) kept the old values until their daily slot. When a collector run saw the
+    /// instance's identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, which is never set on the first sight of a
+    /// server: connect already runs these), the three are due now, so the next pass reads them again. A collector whose effective
+    /// frequency is above 0 is on an operator's fixed schedule (<c>set_collector_frequency</c>) and keeps it, and so does one with a
+    /// run time of day, or one that is not scheduled. Returns true when the identity moved.
+    /// </summary>
+    internal bool RearmInstanceSnapshotsOnRestart(ServerLoopState server, IReadOnlyList<CollectorMeasurement> measurements)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(measurements);
+
+        if (server.Runtime is null
+            || !measurements.Any(m => string.Equals(m.Label, ServerEpoch.IdentityChangesMeasurement, StringComparison.Ordinal) && m.Value > 0))
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var name in s_instanceSnapshotCollectors)
+        {
+            var effective = StoreConfigProvider.ResolveSchedule(name, server.Runtime.ServerId, _scheduleOverrides);
+            if (!effective.Enabled || effective.FrequencyMinutes != 0)
+            {
+                continue;
+            }
+
+            lock (server.ScheduleLock)
+            {
+                if (!server.RunTimeSlots.ContainsKey(name) && server.NextDue.ContainsKey(name))
+                {
+                    server.NextDue[name] = now;
+                }
+            }
+        }
+
         return true;
     }
 

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Exporter;
 
@@ -71,6 +72,10 @@ public static class StoreConnectionFactory
         var statementTimeoutMs = options.StatementTimeoutSeconds * 1000;
         builder.ApplicationName = options.ApplicationName;
         builder.Options = $"-c default_transaction_read_only=on -c statement_timeout={statementTimeoutMs} -c lock_timeout=5000";
+        // Every store session reads in UTC. Several reads compare a timestamptz (pg_stat_activity.xact_start, a chunk's
+        // range_start) with a zone-less value from .NET, and Postgres reads the zone-less side in the session's TimeZone:
+        // on a store or role set to another zone the comparison shifts by the offset. A connection string's own Timezone is overwritten.
+        builder.Timezone = "UTC";
         builder.Timeout = 30;
         builder.CommandTimeout = options.StatementTimeoutSeconds;
         // The exporter never uses GSS encryption. With the default (prefer) Npgsql loads libgssapi_krb5 on every connect,
@@ -102,7 +107,7 @@ public static class StoreConnectionFactory
         Func<NpgsqlConnection, CancellationToken, Task> open,
         CancellationToken ct)
     {
-        var connection = new NpgsqlConnection(builder.ConnectionString);
+        var connection = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
         try
         {
             await open(connection, ct).ConfigureAwait(false);
@@ -119,7 +124,7 @@ public static class StoreConnectionFactory
             throw;
         }
 
-        var retry = new NpgsqlConnection(builder.ConnectionString);
+        var retry = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
         try
         {
             await open(retry, ct).ConfigureAwait(false);

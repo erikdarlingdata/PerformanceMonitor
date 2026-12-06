@@ -57,9 +57,11 @@ public enum ExportGrain
 /// afresh on every collection. <c>config_id</c> is one: a plain <c>bigint NOT NULL</c> with no identity or
 /// <c>nextval</c> default, so column discovery keeps it. If it were compared, each config re-collection (every Darling
 /// restart) would come out as "changed" with identical values. <paramref name="EmitOnce"/> true means a key is emitted
-/// the first time it is seen and never again (the tracked set is effectively empty).
+/// the first time it is seen and never again (the tracked set is effectively empty). <paramref name="KeyOnly"/> names key
+/// columns that identify a row but are not exported: they are read from the store and hashed into the key, then left out of
+/// the Parquet file even when a column policy would otherwise drop them from the read.
 /// </summary>
-public sealed record ChangeSpec(IReadOnlyList<string> Key, IReadOnlyList<string> Ignore, bool EmitOnce = false);
+public sealed record ChangeSpec(IReadOnlyList<string> Key, IReadOnlyList<string> Ignore, bool EmitOnce = false, IReadOnlyList<string>? KeyOnly = null);
 
 /// <summary>
 /// One entry in the optional-tables registry. Immutable: a change of <see cref="Status"/> means building a new record,
@@ -158,6 +160,14 @@ public static class OptionalTables
     /// </summary>
     public const int PgLogEventsMinSchema = 239;
 
+    /// <summary>
+    /// The oldest store schema whose <c>pg_server_config</c> rows went through <c>PgSettingRedactor</c> (#4348). The redactor,
+    /// the collector wiring and the one-time background scrub of older rows shipped together in a build whose schema was 145
+    /// and added no rung of its own (#4351); 146 (V146, the first rung after it) is the first schema version only a build that has them can stamp. A store below it
+    /// can hold plaintext passwords in setting, boot_val and reset_val, so the export skips it.
+    /// </summary>
+    public const int PgServerConfigMinSchema = 146;
+
     public static readonly IReadOnlyList<OptionalTable> All =
     [
         new("plan_correction", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
@@ -168,7 +178,7 @@ public static class OptionalTables
                 ["last_refresh", "score", "estimated_gain_seconds"]),
         },
         new("default_trace_events", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
-            "Text-heavy: every column is exported, including text_data, in clear (owner approval 2026-11-26). " +
+            "Text-heavy: every column is exported, including text_data, in clear (owner approval 2026-11-26), except login_name, session_login_name, host_name and the store's surrogate id, which the column policy drops (2026-11-29). " +
             "Index idx_default_trace_events_time (server_id, collection_time) serves the window read.")
         {
             MinDarlingSchemaVersion = 21,
@@ -229,7 +239,9 @@ public static class OptionalTables
             "Numeric/state only, small.")
         {
             Grain = ExportGrain.Change,
-            Change = new ChangeSpec(["server_name", "database_name"], []),
+            /* #10375: log_reuse_wait_desc is the engine's live reason the log cannot truncate, so it flips between LOG_BACKUP, NOTHING and
+               ACTIVE_TRANSACTION while the state stays put. It is carried in each emitted row, but only a state change is a change. */
+            Change = new ChangeSpec(["server_name", "database_name"], ["log_reuse_wait_desc"]),
         },
         new("ag_database_replica_states", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
             "Numeric/state only, small. Change + Hourly from one store read (an exception to the usual one-grain rule).")
@@ -296,15 +308,16 @@ public static class OptionalTables
         },
         new("config_alert_log", Config, "alert_time", OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
             "config schema, not collect; small, so a Seq Scan is accepted."),
-        new("incident_occurrences", Config, "occurred_at", OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Blocked,
-            "DDL not yet fetched.")
+        new("incident_occurrences", Config, null, OptionalTableKind.Snapshot, [], Group7a, OptionalTableStatus.Blocked,
+            "Blocked(OUT): a state table, not history. Each alert delivery replaces the set of live fingerprints for a (server, metric), and a row is deleted when its incident ends, so there is nothing to window. " +
+            "It has no occurred_at column; its only time columns are incident_started_at and last_observed_at, and no index leads with either.")
         {
             StampSchemaVersion = true,
         },
         new("servers", Collect, null, OptionalTableKind.Snapshot, [], Group7a, OptionalTableStatus.Candidate,
             "Daily snapshot: the exporter stamps snapshot_time and exports it only in the 00:00Z fresh window."),
         new("attention_events", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
-            "Client-timeout events. All columns are exported, including statement_text and client_hostname, in clear: the owner ruled on 2026-11-19 to keep them, the same as the deadlock and blocked-process reports. " +
+            "Client-timeout events. All columns are exported, including statement_text and client_hostname, in clear: the owner ruled on 2026-11-19 to keep them, the same as the deadlock and blocked-process reports. Only the store's surrogate id is dropped by column policy. " +
             "Index (server_id, collection_time) serves the window read. #8967 makes it a hypertable on a store with the extension, outside the compression grid (CompressionOffGrid), with a compression policy of its own (#9216), so a window read of an older day decompresses only the batches whose collection_time range overlaps the window, not the whole chunk. " +
             "The swapped-out attention_events_legacy and attention_events_legacy_copy tables are never read.")
         {
@@ -403,6 +416,57 @@ public static class OptionalTables
             MinDarlingSchemaVersion = 192,
             ResolveServerName = true,
         },
+        new("long_query_completions", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
+            "Long-running query completions from the opt-in XE session, appended and never updated. Text-heavy: statement_text and client_app_name are exported, in clear. " +
+            "Column policy drops nt_username and server_principal_name (people columns, owner decision 2026-11-29) and the store's surrogate long_query_completion_id. The table has no host column. " +
+            "Index idx_long_query_completions_time (server_id, collection_time) serves the window read.")
+        {
+            MinDarlingSchemaVersion = 29,
+        },
+        new("agent_alerts", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
+            "SQL Server Agent alert definitions and counters, one row per alert per pass, plain table, tens of rows per pass. A server with no alerts writes one marker row with alert_id NULL. " +
+            "No people columns (performance_condition and event_description_keyword are alert settings). Index idx_agent_alerts_time (server_id, collection_time) serves the window read.")
+        {
+            MinDarlingSchemaVersion = 222,
+        },
+        new("schema_capture_passes", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
+            "Schema tracking pass log, one row per capture pass, appended and never updated; counts and a note only. Index idx_schema_capture_passes_time (server_id, collection_time) serves the window read.")
+        {
+            MinDarlingSchemaVersion = 256,
+        },
+        new("schema_objects", Collect, "valid_from", OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Blocked,
+            "Blocked(LATER): updated in place, valid_to is set when a newer version replaces the row, so a window on valid_from misses the close. " +
+            "version_id is an identity column (a store-local number the children point at), and the history key is (server_id, ag_group_id) with one of them NULL, so no index leads with (server_id, valid_from). " +
+            "Column policy drops change_login and change_host (people and machine names); change_app stays.")
+        {
+            MinDarlingSchemaVersion = 256,
+        },
+        new("schema_columns", Collect, null, OptionalTableKind.Snapshot, [], Group7a, OptionalTableStatus.Blocked,
+            "Blocked(LATER): child of schema_objects. No time column and no server column; rows are keyed by version_id, an identity column local to the store, and is_current is flipped in place.")
+        {
+            MinDarlingSchemaVersion = 256,
+        },
+        new("schema_indexes", Collect, null, OptionalTableKind.Snapshot, [], Group7a, OptionalTableStatus.Blocked,
+            "Blocked(LATER): child of schema_objects. No time column and no server column; rows are keyed by version_id, an identity column local to the store.")
+        {
+            MinDarlingSchemaVersion = 256,
+        },
+        new("schema_constraints", Collect, null, OptionalTableKind.Snapshot, [], Group7a, OptionalTableStatus.Blocked,
+            "Blocked(LATER): child of schema_objects. No time column and no server column; rows are keyed by version_id, an identity column local to the store.")
+        {
+            MinDarlingSchemaVersion = 256,
+        },
+        new("schema_triggers", Collect, null, OptionalTableKind.Snapshot, [], Group7a, OptionalTableStatus.Blocked,
+            "Blocked(LATER): child of schema_objects. No time column and no server column; rows are keyed by version_id, an identity column local to the store.")
+        {
+            MinDarlingSchemaVersion = 256,
+        },
+        new("object_usage_runs", Collect, "first_time", OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Blocked,
+            "Blocked(LATER): updated in place, last_time is set after the row is written, so a window on first_time would export a run before it ends. " +
+            "It has no collection_time and carries server_id with no server_name (ResolveServerName is not set while it is blocked), and its only index is the primary key (server_id, database_name, object_id, index_id, first_time), which does not lead with the time column.")
+        {
+            MinDarlingSchemaVersion = 299,
+        },
         new("query_snapshots", Collect, CollectionTime, OptionalTableKind.Window, [], Group7b, OptionalTableStatus.Candidate,
             "Column policy drops query_plan and live_query_plan from the fact row, on purpose: plan XML reaches the export through plan_shape, plan_features, plan_warnings and plan_missing_indexes, not inline. " +
             "live_query_plan is never selected. query_plan is read once per row only to build those plan tables. Every other column is exported. " +
@@ -498,10 +562,12 @@ public static class OptionalTables
             RollupName = "pg_replication_stats_hourly",
         },
         new("pg_server_config", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
-            "Captured GUC state; mildly text-heavy (short_desc); sizeable.")
+            "Captured GUC state; mildly text-heavy (short_desc); sizeable. role_name is dropped from the export by column policy but stays in the change key (key-only), so two roles with one setting stay two keys. " +
+            "Gated on the schema version that first shipped PgSettingRedactor and its one-time scrub (#4348): a store below it can hold plaintext secrets in setting, boot_val and reset_val.")
         {
+            MinDarlingSchemaVersion = PgServerConfigMinSchema,
             Grain = ExportGrain.Change,
-            Change = new ChangeSpec(["server_name", "name", "database_name", "role_name"], ["short_desc"]),
+            Change = new ChangeSpec(["server_name", "name", "database_name", "role_name"], ["short_desc"], KeyOnly: ["role_name"]),
         },
         new("pg_session_states", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
             "Session snapshot rows; every column is exported, including username and client_addr (owner approval 2026-11-26). No query text is carried, only ids and state. " +
@@ -544,6 +610,29 @@ public static class OptionalTables
         {
             Grain = ExportGrain.Hourly,
             RollupName = "pg_xmin_horizon_hourly",
+        },
+        new("pg_wait_sampling", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
+            "Wait events attributed to a query id (pg_wait_sampling profile deltas); numbers and event names, no query text and no people columns. " +
+            "Index idx_pg_wait_sampling_time (server_id, collection_time) serves the window read.")
+        {
+            MinDarlingSchemaVersion = 96,
+        },
+        new("pg_kernel_stats", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
+            "Operating-system CPU and disk per query id (pg_stat_kcache); numeric only, no people columns. " +
+            "Index idx_pg_kernel_stats_time (server_id, collection_time) serves the window read.")
+        {
+            MinDarlingSchemaVersion = 97,
+        },
+        new("pg_predicate_stats", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
+            "Filtered columns and selectivity per query id (pg_qualstats); catalog names and numbers only, no people columns. " +
+            "Index idx_pg_predicate_stats_time (server_id, collection_time) serves the window read.")
+        {
+            MinDarlingSchemaVersion = 98,
+        },
+        new("pg_plan_capture", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Blocked,
+            "Blocked(LATER): needs a plan policy like query_snapshots. plan_json is a full execution plan as text, read inline per row; the plan would have to reach the export through a plan table, not this fact row.")
+        {
+            MinDarlingSchemaVersion = 99,
         },
         // Not a hypertable and carries no per-row time column (PK is (server_id, queryid)); its rows are keyed by the
         // queryids seen in a pg_statement_stats read, not by a window. Kind Dimension routes it to

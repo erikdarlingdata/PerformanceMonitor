@@ -875,6 +875,7 @@ public sealed partial class DarlingMcpInvestigationTools
         "server_name or request_id), and journal_truncated says their journal held more than 200 rows. " +
         "THE REPLY IS ALSO BOUNDED BY THE RESPONSE BYTE BUDGET: it keeps the newest requests that fit, each whole with its journal rows, report and feedback, " +
         "and sets truncated, budget_truncated and a budget_note that says how many requests were left out and the narrower call that gets them. " +
+        "Each report also carries its corrections (corrections: each {corrected_at, text}, oldest first, empty when none): what the agent that submitted it added after the request closed. " +
         "Each report also carries the feedback people gave it (verdict right, partly or wrong, corrected_verdict, " +
         "missed_step, comment, author), and a window read returns family_counts: per alert family, reported, " +
         "with_feedback, marked_wrong, agent_false_positives (reports that say false_positive) and false_positives " +

@@ -44,6 +44,7 @@ public sealed class PlanRegressionInputsLiveTests
     private const int CapServerId = -563002;
     private const int ReplicaServerId = -563003;
     private const int FailServerId = -563004;
+    private const int HashServerId = -563005;
     private const string Db = "inputsdb";
     private const int LiveTimeoutSeconds = 60;
 
@@ -165,7 +166,7 @@ public sealed class PlanRegressionInputsLiveTests
             Assert.NotNull(pass.PlanRegressionOffenders);
             Assert.Equal(
                 expected.Select(q => new PlanRegressionOffender(Db, q)),
-                pass.PlanRegressionOffenders!);
+                pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
             Assert.Equal(5, fact.Metadata["offender_count"]);
             Assert.Equal(Withheld, fact.Metadata["worst_query_id"]);
             Assert.Equal(4, fact.Metadata["cross_input_excluded_count"]);
@@ -210,6 +211,14 @@ public sealed class PlanRegressionInputsLiveTests
 
         var ct = TestContext.Current.CancellationToken;
         var bodySucceeded = false;
+
+        /* The class's tests run in no fixed order, so any of them can be the first to meet a store no migration has reached: each one migrates before it deletes or reads. */
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
         await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
         {
             await DeleteTestRowsAsync(connection, ct);
@@ -381,6 +390,112 @@ public sealed class PlanRegressionInputsLiveTests
         }
     }
 
+    /// <summary>
+    /// #10262: query 399 was renumbered, so it holds two statements. Statement 0xQHOLD's two plans were compiled for different values
+    /// over unchanged statistics (a change of input, left out), and statement 0xQHNEW's two plans for the same value (a real
+    /// regression). The verdict on the older statement leaves the newer one reported, and the drill-down lists only the newer one, on the
+    /// raw, the interval table and the daily route (the statement filter is bound into each route's own statement).
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AChangeOfInputOnOneStatement_UnderARenumberedQueryId_LeavesTheOtherStatementsRealRegression_AgainstDevPostgres(bool intervalTable, bool daily)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10262 statement test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var periodEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var periodStart = periodEnd.AddHours(-4);
+            const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
+            const long Renumbered = 399;
+            const long Control = 300;
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                /* A control query that stays, so the fact is raised whatever query 399's verdict is. */
+                await InsertPlanAsync(connection, 5001, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5002, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5001, "0xC1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5002, "0xC2", 600_000, periodEnd, periodStart, periodEnd, intervalTable, ct);
+                await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
+
+                /* The older statement ranks first (it lost more CPU) and is a change of input; the newer one is a real regression. */
+                await InsertPlanAsync(connection, 5013, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5014, PlanFor(Text, "(1)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5011, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5012, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5013, "0xS1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHOLD");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5014, "0xS2", 9_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHOLD");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5011, "0xP1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHNEW");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5012, "0xP2", 5_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHNEW");
+                await InsertTextAsync(connection, ReplicaServerId, Renumbered, Text, periodEnd, ct);
+                if (intervalTable)
+                {
+                    /* The table is read only when its oldest row reaches below the window's start; one old, steady query does it. */
+                    await InsertStatsAsync(connection, ReplicaServerId, 99, 991, "0xOLD", 2_000, periodStart.AddDays(-16), periodStart, periodEnd, intervalTable, ct);
+                    await CoverAsync(connection, ReplicaServerId, periodEnd, ct);
+                }
+
+                if (daily)
+                {
+                    /* The closed days come from the per-day totals, the best plans' days among them. */
+                    for (var d = -PgFactCollector.PlanRegressionWindowDays; d <= -3; d++)
+                    {
+                        await PlanRegressionDaily.BuildDayAsync(connection, ReplicaServerId, DateOnly.FromDateTime(periodStart.Date.AddDays(d)), periodEnd, ct);
+                    }
+                }
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var pass = NewContext(ReplicaServerId, periodStart, periodEnd);
+            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
+                .Single(f => f.Key == "PLAN_REGRESSION");
+
+            /* The route the read took is the one the case names. */
+            Assert.Equal(intervalTable, pass.PlanRegressionReadsIntervalTable);
+            Assert.Equal(daily, pass.PlanRegressionWindowStart is not null);
+
+            Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(
+                [$"{Renumbered}|0xQHNEW", $"{Control}|0xQH{Control}"],
+                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderByDescending(k => k, StringComparer.Ordinal));
+
+            /* The drill-down over the fact's offenders: query 399 is listed once, by the newer statement's two plans. */
+            var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+            await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+            Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var listed), "the drill-down returned no regressed_queries");
+            var renumberedRows = JsonSerializer.SerializeToElement(listed).EnumerateArray()
+                .Where(r => r.GetProperty("query_id").GetInt64() == Renumbered)
+                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                .ToList();
+            Assert.Equal(["0xP1|0xP2"], renumberedRows);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
     [Fact]
     public async Task PlansThatCannotBeRead_AreOneEventForThePass_AndDoNotMarkTheFamilyNotRead_AgainstDevPostgres()
     {
@@ -442,6 +557,369 @@ public sealed class PlanRegressionInputsLiveTests
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
         }
     }
+
+    [Theory]
+    [InlineData("hashed")]
+    [InlineData("null")]
+    [InlineData("neither")]
+    public async Task AChangeOfInputOnEitherStatement_OfAQueryWithANullHashStatement_LeavesTheWholeQueryOut_AgainstDevPostgres(
+        string changeOfInput)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10262 NULL-hash statement test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var periodEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var periodStart = periodEnd.AddHours(-4);
+            const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
+            const long Mixed = 398;
+            const long Control = 300;
+            /* #10262: query 398 holds a statement the read cannot tell apart (a NULL hash, as a day built before the store held the
+               hash) and a hashed one, each with its own plan pair. The dearer pair (0xX1/0xX2) is a change of input unless the case is
+               "neither", and the other (0xR1/0xR2) a real regression. */
+            var changedHash = changeOfInput == "null" ? NoQueryHash : "0xQHMIX";
+            var realHash = changeOfInput == "null" ? "0xQHMIX" : NoQueryHash;
+            var changedInputs = changeOfInput == "neither" ? "(7)" : "(1)";
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                /* A control query that stays, so the fact is raised and the drill-down reads the fact's offenders. */
+                await InsertPlanAsync(connection, 5001, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5002, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5001, "0xC1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5002, "0xC2", 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
+
+                await InsertPlanAsync(connection, 5023, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5024, PlanFor(Text, changedInputs, StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5021, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5022, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5023, "0xX1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: changedHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5024, "0xX2", 9_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: changedHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5021, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: realHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5022, "0xR2", 5_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: realHash);
+                await InsertTextAsync(connection, ReplicaServerId, Mixed, Text, periodEnd, ct);
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var pass = NewContext(ReplicaServerId, periodStart, periodEnd);
+            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
+                .Single(f => f.Key == "PLAN_REGRESSION");
+
+            var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+            if (changeOfInput == "neither")
+            {
+                /* Both statements stay. The NULL-hash offender names every statement of the query, so the drill-down lists both. */
+                Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
+                Assert.Equal(
+                    [$"{Mixed}|0xQHMIX", $"{Mixed}|", $"{Control}|0xQH{Control}"],
+                    pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderByDescending(k => k, StringComparer.Ordinal));
+                await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+                Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var both), "the drill-down returned no regressed_queries");
+                Assert.Equal(
+                    ["0xR1|0xR2", "0xX1|0xX2"],
+                    JsonSerializer.SerializeToElement(both).EnumerateArray()
+                        .Where(r => r.GetProperty("query_id").GetInt64() == Mixed)
+                        .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                        .Order(StringComparer.Ordinal));
+                bodySucceeded = true;
+                return;
+            }
+
+            /* The verdict on either statement covers the whole query, as the (database, query_id) key did: no row of it is kept. */
+            Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal([$"{Control}|0xQH{Control}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+
+            await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+            Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var listed), "the drill-down returned no regressed_queries");
+            var mixedRows = JsonSerializer.SerializeToElement(listed).EnumerateArray()
+                .Where(r => r.GetProperty("query_id").GetInt64() == Mixed)
+                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                .ToList();
+            Assert.DoesNotContain("0xX1|0xX2", mixedRows);
+            Assert.Empty(mixedRows);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
+    /// <summary>
+    /// #10262: 99 recompiling queries outrank everything, so query 397's hashed statement (0xQHMIX, a real regression) is the 100th
+    /// candidate and its NULL-hash statement, whose two plans were compiled for different values, is the 101st and falls to the fact's cut.
+    /// The input check never judges the NULL-hash pair, so the fact names 397 by its hashed statement only, and the drill-down lists
+    /// that statement's plans and not the unjudged NULL-hash pair, on the raw, the interval table and the daily route.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown_AgainstDevPostgres(bool intervalTable, bool daily) =>
+        TheCutCaseAsync(intervalTable, daily, nullPairAtTheCut: false);
+
+    /// <summary>
+    /// #10262: the same query 397 with 97 recompiling queries and one real regression above it, so its hashed statement is the 99th
+    /// candidate and its NULL-hash pair the 100th, inside the fact's cut. The input check judges the NULL-hash pair, finds a change of input,
+    /// and leaves 397 out whole, on the raw, the interval table and the daily route. A route that loses the NULL-hash rows never forms the
+    /// pair and reports 397 by its hashed statement, which the case below the cut cannot tell from a cut.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task ANullHashStatementInsideTheCut_OfAQueryWhoseHashedStatementIsARealRegression_LeavesTheWholeQueryOut_AgainstDevPostgres(bool intervalTable, bool daily) =>
+        TheCutCaseAsync(intervalTable, daily, nullPairAtTheCut: true);
+
+    private static async Task TheCutCaseAsync(bool intervalTable, bool daily, bool nullPairAtTheCut)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10262 cut test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var periodEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var periodStart = periodEnd.AddHours(-4);
+            const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
+            const long Cut = 397;
+            const long Control = 300;
+            var fillers = nullPairAtTheCut ? 97 : 99;
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                for (long q = 600; q < 600 + fillers; q++)
+                {
+                    await InsertStatsAsync(connection, ReplicaServerId, q, 1000 + q * 10, "0xBEST" + q, 1_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
+                    await InsertStatsAsync(connection, ReplicaServerId, q, 1001 + q * 10, "0xLATE" + q, 20_000_000 + q, periodEnd, periodStart, periodEnd, intervalTable, ct);
+                    await InsertTextAsync(connection, ReplicaServerId, q, "SELECT 1 OPTION (RECOMPILE)", periodEnd, ct);
+                }
+
+                if (nullPairAtTheCut)
+                {
+                    /* A real regression that outranks the fillers, so the fact still has an offender once 397 is left out. */
+                    await InsertPlanAsync(connection, 5035, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                    await InsertPlanAsync(connection, 5036, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                    await InsertStatsAsync(connection, ReplicaServerId, Control, 5035, "0xC1", 1_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
+                    await InsertStatsAsync(connection, ReplicaServerId, Control, 5036, "0xC2", 30_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct);
+                    await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
+                }
+
+                await InsertPlanAsync(connection, 5031, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5032, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5033, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5034, PlanFor(Text, "(1)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5031, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHMIX");
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5032, "0xR2", 9_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHMIX");
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5033, "0xX1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: NoQueryHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5034, "0xX2", 5_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: NoQueryHash);
+                await InsertTextAsync(connection, ReplicaServerId, Cut, Text, periodEnd, ct);
+                if (intervalTable)
+                {
+                    /* The table is read only when its oldest row reaches below the window's start; one old, steady query does it. */
+                    await InsertStatsAsync(connection, ReplicaServerId, 99, 991, "0xOLD", 2_000, periodStart.AddDays(-16), periodStart, periodEnd, intervalTable, ct);
+                    await CoverAsync(connection, ReplicaServerId, periodEnd, ct);
+                }
+
+                if (daily)
+                {
+                    /* The closed days come from the per-day totals, the best plans' days among them. */
+                    for (var d = -PgFactCollector.PlanRegressionWindowDays; d <= -3; d++)
+                    {
+                        await PlanRegressionDaily.BuildDayAsync(connection, ReplicaServerId, DateOnly.FromDateTime(periodStart.Date.AddDays(d)), periodEnd, ct);
+                    }
+                }
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var pass = NewContext(ReplicaServerId, periodStart, periodEnd);
+            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
+                .Single(f => f.Key == "PLAN_REGRESSION");
+
+            /* The route the read took is the one the case names. */
+            Assert.Equal(intervalTable, pass.PlanRegressionReadsIntervalTable);
+            Assert.Equal(daily, pass.PlanRegressionWindowStart is not null);
+
+            /* Inside the cut the fillers and the whole of 397 are left out, and the control is the one offender. Below it 397 is named by
+               its hashed statement only. */
+            Assert.Equal(nullPairAtTheCut ? fillers + 1 : fillers, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(
+                nullPairAtTheCut ? new[] { $"{Control}|0xQH{Control}" } : new[] { $"{Cut}|0xQHMIX" },
+                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+
+            var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+            await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+            Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var listed), "the drill-down returned no regressed_queries");
+            var cutRows = JsonSerializer.SerializeToElement(listed).EnumerateArray()
+                .Where(r => r.GetProperty("query_id").GetInt64() == Cut)
+                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                .ToList();
+            Assert.Equal(nullPairAtTheCut ? Array.Empty<string>() : new[] { "0xR1|0xR2" }, cutRows);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
+    /// <summary>A query hash <see cref="InsertStatsAsync"/> writes as NULL on the raw table and the interval table, as a statement the read cannot tell apart.</summary>
+    private const string NoQueryHash = "<null>";
+
+    /// <summary>The map hash a case takes from the stats row of its plan_id, as the collector writes it.</summary>
+    private const string OwnMapHash = "<own>";
+
+    /// <summary>
+    /// #10260: the input check compares the stored plans of the two plan_ids only when each is the plan the compare named. Every query below is
+    /// a regression whose two stored plans were compiled for different values over the same statistics, a compare that drops the query when the
+    /// plans are the compared ones. What decides, per query, is each side's <c>QueryPlanHash</c> attribute in its plan text (<c>text</c>), the
+    /// plan map's <c>plan_hash</c> when the text has none (<c>map</c>), and neither (the check keeps its own verdict).
+    /// <list type="bullet">
+    /// <item>601, 602: each text carries the compared hash, in the stored upper-case form and in lower case: dropped.</item>
+    /// <item>603, 604: the latest or the best text carries another hash: kept, unverified.</item>
+    /// <item>605: no text hash, each map hash is the compared one: dropped. 606: the latest map hash is another one: kept, unverified.</item>
+    /// <item>607: no text hash and no map hash: the check keeps its own verdict: dropped.</item>
+    /// <item>608: each text carries the compared hash and the map hash moved: the text decides: dropped.</item>
+    /// <item>609: both sides are one plan_id (it carries both hashes), and its one stored plan names no hash and the map holds none: the pair is not compared, kept, unverified, though a compare of the plan with itself would say the values are the same.</item>
+    /// <item>610, 611: two queries hold the same two plan_ids under different hashes (the ids were renumbered). The stored plans carry 610's
+    /// hashes: 610 is dropped and 611 is kept, unverified. The pass's outcome cache is keyed by both hashes, so the second query does not take the
+    /// first one's verdict for the same two ids.</item>
+    /// </list>
+    /// </summary>
+    [Fact]
+    public async Task TheInputCheckComparesAPlanOnlyWhenItIsThePlanTheCompareNamed_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10260 plan hash test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var periodEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var periodStart = periodEnd.AddHours(-4);
+            const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
+            var best = periodStart.AddDays(-5);
+
+            /* Query, the hash of the best plan's text and of the latest plan's text (null: none), the map hash of each (OwnMapHash: the id's own
+               stats hash, null: none), and whether the compare drops the query. */
+            var cases = new (long Query, string? BestText, string? LatestText, string? BestMap, string? LatestMap, bool Dropped)[]
+            {
+                (601, "0xBH601", "0xLH601", OwnMapHash, OwnMapHash, true),
+                (602, "0xbh602", "0xlh602", OwnMapHash, OwnMapHash, true),
+                (603, "0xBH603", "0xOTHER603", OwnMapHash, OwnMapHash, false),
+                (604, "0xOTHER604", "0xLH604", OwnMapHash, OwnMapHash, false),
+                (605, null, null, OwnMapHash, OwnMapHash, true),
+                (606, null, null, OwnMapHash, "0xMOVED606", false),
+                (607, null, null, null, null, true),
+                (608, "0xBH608", "0xLH608", "0xMOVED608", "0xMOVED608", true),
+            };
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                foreach (var c in cases)
+                {
+                    var bestPlan = (c.Query * 10) + 1;
+                    var latestPlan = (c.Query * 10) + 2;
+                    await InsertStatsAsync(connection, HashServerId, c.Query, bestPlan, "0xBH" + c.Query, 200_000, best, periodStart, periodEnd, false, ct);
+                    await InsertStatsAsync(connection, HashServerId, c.Query, latestPlan, "0xLH" + c.Query, 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                    await InsertTextAsync(connection, HashServerId, c.Query, Text, periodEnd, ct);
+                    await InsertPlanAsync(connection, bestPlan, WithPlanHash(PlanFor(Text, "(201)", StatsEarly), c.BestText), gz: true, periodEnd, ct,
+                        HashServerId, overrideMapHash: c.BestMap != OwnMapHash, mapHashOverride: c.BestMap);
+                    await InsertPlanAsync(connection, latestPlan, WithPlanHash(PlanFor(Text, "(1)", StatsEarly), c.LatestText), gz: true, periodEnd, ct,
+                        HashServerId, overrideMapHash: c.LatestMap != OwnMapHash, mapHashOverride: c.LatestMap);
+                }
+
+                /* 609: plan 6091 carries both hashes, the cheap one early and the costly one late. Its stored plan and its map row name no hash, so only the one plan_id rule keeps the pair out of the compare. */
+                await InsertStatsAsync(connection, HashServerId, 609, 6091, "0xBH609", 200_000, best, periodStart, periodEnd, false, ct);
+                await InsertStatsAsync(connection, HashServerId, 609, 6091, "0xLH609", 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                await InsertTextAsync(connection, HashServerId, 609, Text, periodEnd, ct);
+                await InsertPlanAsync(connection, 6091, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, HashServerId, overrideMapHash: true);
+
+                /* 610 and 611: Query Store renumbered its ids, so two queries of the database hold the same two plan_ids, each under its own pair of
+                   hashes. The plans stored under the ids carry query 610's hashes: its compare is of the stored plans (dropped) and query 611's is
+                   not (kept, unverified), whichever of the two the check meets first. */
+                foreach (var q in new long[] { 610, 611 })
+                {
+                    await InsertStatsAsync(connection, HashServerId, q, 6101, "0xBH" + q, 200_000, best, periodStart, periodEnd, false, ct);
+                    await InsertStatsAsync(connection, HashServerId, q, 6102, "0xLH" + q, 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                    await InsertTextAsync(connection, HashServerId, q, Text, periodEnd, ct);
+                }
+
+                await InsertPlanAsync(connection, 6101, WithPlanHash(PlanFor(Text, "(201)", StatsEarly), "0xBH610"), gz: true, periodEnd, ct,
+                    HashServerId, overrideMapHash: true);
+                await InsertPlanAsync(connection, 6102, WithPlanHash(PlanFor(Text, "(1)", StatsEarly), "0xLH610"), gz: true, periodEnd, ct,
+                    HashServerId, overrideMapHash: true);
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var pass = NewContext(HashServerId, periodStart, periodEnd);
+            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
+                .Single(f => f.Key == "PLAN_REGRESSION");
+
+            var kept = cases.Where(c => !c.Dropped).Select(c => c.Query).Append(609L).Append(611L).OrderBy(q => q).ToList();
+            var dropped = cases.Count(c => c.Dropped) + 1;
+            Assert.Equal(kept, pass.PlanRegressionOffenders!.Select(o => o.QueryId).OrderBy(q => q));
+            Assert.Equal(dropped, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(kept.Count, fact.Metadata["inputs_unverified_count"]);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
+    /// <summary>The plan with <paramref name="hash"/> as the <c>QueryPlanHash</c> of its statement; the plan itself when the hash is null.</summary>
+    private static string WithPlanHash(string plan, string? hash) =>
+        hash is null ? plan : plan.Replace("StatementId=\"1\"", "StatementId=\"1\" QueryPlanHash=\"" + hash + "\"", StringComparison.Ordinal);
 
     /* ── The seed ──────────────────────────────────────────────────────────────────────────────────────
        Each query has a cheap plan that last ran five days back and a costlier plan running at the window's end. */
@@ -566,19 +1044,27 @@ public sealed class PlanRegressionInputsLiveTests
 
         if (intervalTable)
         {
-            await using var coverage = new NpgsqlCommand(
-                "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES ($1, $2, $2) "
-                + "ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since", connection);
-            coverage.Parameters.AddWithValue(ServerId);
-            coverage.Parameters.AddWithValue(NpgsqlDbType.Timestamp, periodEnd.Date.AddDays(-40));
-            await coverage.ExecuteNonQueryAsync(ct);
+            await CoverAsync(connection, ServerId, periodEnd, ct);
         }
+    }
+
+    /// <summary>The interval table's coverage claim for <paramref name="serverId"/>, from 40 days before <paramref name="periodEnd"/>, so the read takes the table.</summary>
+    private static async Task CoverAsync(NpgsqlConnection connection, int serverId, DateTime periodEnd, CancellationToken ct)
+    {
+        await using var coverage = new NpgsqlCommand(
+            "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES ($1, $2, $2) "
+            + "ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since", connection);
+        coverage.Parameters.AddWithValue(serverId);
+        coverage.Parameters.AddWithValue(NpgsqlDbType.Timestamp, periodEnd.Date.AddDays(-40));
+        await coverage.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task InsertStatsAsync(
         NpgsqlConnection connection, int serverId, long queryId, long planId, string planHash, long cpuUs, DateTime lastExec,
-        DateTime periodStart, DateTime periodEnd, bool intervalTable, CancellationToken ct, string? replicaRole = null, long? avgRowcount = null)
+        DateTime periodStart, DateTime periodEnd, bool intervalTable, CancellationToken ct, string? replicaRole = null, long? avgRowcount = null,
+        string? queryHash = null)
     {
+        var statementHash = queryHash ?? "0xQH" + queryId.ToString(CultureInfo.InvariantCulture);
         var firstExec = lastExec.AddHours(-1);
         if (intervalTable)
         {
@@ -598,7 +1084,11 @@ VALUES ($1, $2, $3, $4, NULL, $4, $5, $6, $7, $8, 50, $9, $10, $11, false, 0, $1
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, firstExec);
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, periodEnd.AddMinutes(-5));
             cmd.Parameters.AddWithValue(planHash);
-            cmd.Parameters.AddWithValue("0xQH" + queryId.ToString(CultureInfo.InvariantCulture));
+            cmd.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Text,
+                Value = statementHash == NoQueryHash ? DBNull.Value : statementHash
+            });
             cmd.Parameters.AddWithValue(cpuUs);
             cmd.Parameters.AddWithValue(cpuUs + 20_000);
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, lastExec);
@@ -627,7 +1117,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         raw.Parameters.AddWithValue(firstExec);
         raw.Parameters.AddWithValue(firstExec);
         raw.Parameters.AddWithValue(lastExec);
-        raw.Parameters.AddWithValue("0xQH" + queryId.ToString(CultureInfo.InvariantCulture));
+        raw.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Text,
+            Value = statementHash == NoQueryHash ? DBNull.Value : statementHash
+        });
         raw.Parameters.AddWithValue(planHash);
         raw.Parameters.AddWithValue(cpuUs);
         raw.Parameters.AddWithValue(cpuUs + 20_000);
@@ -652,7 +1146,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
 
     private static async Task InsertPlanAsync(
         NpgsqlConnection connection, long planId, string plan, bool gz, DateTime lastSeen, CancellationToken ct,
-        int serverId = ServerId, bool corruptGzip = false)
+        int serverId = ServerId, bool corruptGzip = false, bool overrideMapHash = false, string? mapHashOverride = null)
     {
         /* A plan is stored once under its digest. The fixtures differ per plan_id by a comment, so no digest is shared
            between plans of different queries. */
@@ -682,6 +1176,21 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
             await dim.ExecuteNonQueryAsync(ct);
         }
 
+        /* #10260: the map names the hash of the plan it holds for the id, as the collector writes it, and the input check compares that hash with
+           the hash the stats rows of the id carry (the plan the compare named). The fixtures here are the plans of the stats rows seeded under the
+           same id, so the map holds the hash of the id's own stats row; an id with no stats row has none, which the check reads as unknown. */
+        string? mapHash = mapHashOverride;
+        if (!overrideMapHash)
+        {
+            await using var lookup = new NpgsqlCommand(
+                "SELECT COALESCE((SELECT query_plan_hash FROM query_store_stats WHERE server_id = $1 AND plan_id = $2 LIMIT 1), "
+                + "(SELECT query_plan_hash FROM collect.query_store_interval_latest WHERE server_id = $1 AND plan_id = $2 LIMIT 1))",
+                connection) { CommandTimeout = LiveTimeoutSeconds };
+            lookup.Parameters.AddWithValue(serverId);
+            lookup.Parameters.AddWithValue(planId);
+            mapHash = await lookup.ExecuteScalarAsync(ct) as string;
+        }
+
         await using var map = new NpgsqlCommand(
             "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) VALUES ($1, $2, $3, $4, $5, $6)",
             connection) { CommandTimeout = LiveTimeoutSeconds };
@@ -689,7 +1198,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         map.Parameters.AddWithValue(Db);
         map.Parameters.AddWithValue(planId);
         map.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = PayloadDimensions.Digest(stored) });
-        map.Parameters.AddWithValue("0x5630");
+        map.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)mapHash ?? DBNull.Value });
         map.Parameters.AddWithValue(NpgsqlDbType.Timestamp, lastSeen);
         await map.ExecuteNonQueryAsync(ct);
     }
@@ -705,7 +1214,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
 
     private static async Task DeleteTestRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var server in new[] { ServerId, CapServerId, ReplicaServerId, FailServerId })
+        foreach (var server in new[] { ServerId, CapServerId, ReplicaServerId, FailServerId, HashServerId })
         {
             foreach (var table in new[]
             {
@@ -726,10 +1235,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         }
 
         /* The plans this class stored, through its map; a plan's dimension row goes with its last map row. */
-        foreach (var server in new[] { ServerId, ReplicaServerId, FailServerId })
+        foreach (var server in new[] { ServerId, ReplicaServerId, FailServerId, HashServerId })
         {
             await using var dims = new NpgsqlCommand(
-                "DELETE FROM query_plan_dim WHERE digest IN (SELECT digest FROM collect.query_store_plan_map WHERE server_id = $1)", connection)
+                "WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest IN (SELECT digest FROM collect.query_store_plan_map WHERE server_id = $1)) DELETE FROM query_plan_dim WHERE digest IN (SELECT digest FROM collect.query_store_plan_map WHERE server_id = $1)", connection)
             { CommandTimeout = LiveTimeoutSeconds };
             dims.Parameters.AddWithValue(server);
             await dims.ExecuteNonQueryAsync(ct);

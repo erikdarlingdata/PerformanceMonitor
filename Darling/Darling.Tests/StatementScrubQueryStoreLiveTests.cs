@@ -306,7 +306,7 @@ public sealed class StatementScrubQueryStoreLiveTests
     {
         if (digests.Length > 0)
         {
-            using var dimension = new NpgsqlCommand("DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", connection);
+            using var dimension = new NpgsqlCommand("WITH stamps AS (DELETE FROM collect.query_plan_dim_seen WHERE digest = ANY($1)) DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", connection);
             dimension.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, digests);
             await dimension.ExecuteNonQueryAsync(ct);
         }

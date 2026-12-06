@@ -110,6 +110,8 @@ internal static class DarlingTriageEndpoint
         ("Poison Waits Cleared", "Poison Wait"),
         ("Long-Running Queries Cleared", "Long-Running Query"),
         ("tempdb Space Resolved", "tempdb Space"),
+        ("tempdb Log Space Resolved", "tempdb Log Space"),
+        ("tempdb Growth Fit Resolved", "tempdb Growth Fit"),
         ("Volume Free Space Resolved", "Volume Free Space"),
         ("Version Store (PVS) Resolved", "Version Store (PVS)"),
         ("Database File Growth Resolved", "Database File Growth"),
@@ -253,6 +255,20 @@ internal static class DarlingTriageEndpoint
             ["tempdb Space"] = new[]
             {
                 S("tempdb usage trend", "get_tempdb_trend", ("hours", "24")),
+                S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
+            },
+            ["tempdb Log Space"] = new[]
+            {
+                S("tempdb usage trend", "get_tempdb_trend", ("hours", "24")),
+                S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
+                S("Database sizes", "get_database_sizes"),
+                S("Default trace events", "get_default_trace_events", ("hours", "24"), ("limit", "50")),
+            },
+            ["tempdb Growth Fit"] = new[]
+            {
+                S("tempdb usage trend", "get_tempdb_trend", ("hours", "24")),
+                S("Database sizes", "get_database_sizes"),
+                S("Default trace events", "get_default_trace_events", ("hours", "24"), ("limit", "50")),
                 S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
             },
             ["Volume Free Space"] = new[]

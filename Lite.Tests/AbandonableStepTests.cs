@@ -9,6 +9,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -269,14 +270,6 @@ public sealed class AbandonableStepTests
         }
     }
 
-    private static async Task WaitForAsync(Func<bool> condition)
-    {
-        for (var i = 0; i < 200 && !condition(); i++)
-        {
-            await Task.Delay(10);
-        }
-    }
-
     [Fact]
     public async Task Hold_OnCompleted_IsReleased()
     {
@@ -286,7 +279,7 @@ public sealed class AbandonableStepTests
         var result = await step.RunAsync(() => Task.CompletedTask, Generous, holdUntilStepEnds: hold);
 
         Assert.Equal(AbandonableStepOutcome.Completed, result.Outcome);
-        await WaitForAsync(() => hold.Disposals == 1);
+        await TestWait.UntilAsync(() => hold.Disposals == 1, "the hold to be disposed", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.Equal(1, hold.Disposals);
     }
 
@@ -301,7 +294,7 @@ public sealed class AbandonableStepTests
             holdUntilStepEnds: hold);
 
         Assert.Equal(AbandonableStepOutcome.Faulted, result.Outcome);
-        await WaitForAsync(() => hold.Disposals == 1);
+        await TestWait.UntilAsync(() => hold.Disposals == 1, "the hold to be disposed", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.Equal(1, hold.Disposals);
     }
 
@@ -337,7 +330,7 @@ public sealed class AbandonableStepTests
 
         /* And it is not a leak: the moment the wedged task truly ends, the hold goes with the guard. */
         wedge.SetResult();
-        await WaitForAsync(() => hold.Disposals == 1);
+        await TestWait.UntilAsync(() => hold.Disposals == 1, "the hold to be disposed", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.Equal(1, hold.Disposals);
         Assert.False(step.IsInFlight);
     }
@@ -360,7 +353,7 @@ public sealed class AbandonableStepTests
 
         wedge.SetException(new InvalidOperationException("the wedge's own exception"));
 
-        await WaitForAsync(() => hold.Disposals == 1 && lateFault is not null);
+        await TestWait.UntilAsync(() => hold.Disposals == 1 && lateFault is not null, "the hold to be disposed and the late fault to be reported", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.Equal(1, hold.Disposals);
         Assert.IsType<InvalidOperationException>(lateFault);
     }
@@ -386,7 +379,7 @@ public sealed class AbandonableStepTests
         Assert.Equal(0, firstHold.Disposals);
 
         wedge.SetResult();
-        await WaitForAsync(() => firstHold.Disposals == 1);
+        await TestWait.UntilAsync(() => firstHold.Disposals == 1, "the first hold to be disposed", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.Equal(1, firstHold.Disposals);
     }
 
@@ -408,7 +401,7 @@ public sealed class AbandonableStepTests
         Assert.Equal(0, hold.Disposals);
 
         wedge.SetResult();
-        await WaitForAsync(() => hold.Disposals == 1);
+        await TestWait.UntilAsync(() => hold.Disposals == 1, "the hold to be disposed", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.Equal(1, hold.Disposals);
     }
 
@@ -440,7 +433,7 @@ public sealed class AbandonableStepTests
 
         await step.RunAsync(() => Task.CompletedTask, Generous, holdUntilStepEnds: hold);
 
-        await WaitForAsync(() => hold.Disposals == 1);
+        await TestWait.UntilAsync(() => hold.Disposals == 1, "the hold to be disposed", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.False(hold.GuardHeldAtRelease,
             "the in-flight guard must already be clear when the hold is released");
     }
@@ -477,7 +470,7 @@ public sealed class AbandonableStepTests
         var result = await step.RunAsync(() => Task.CompletedTask, Generous, holdUntilStepEnds: hold);
 
         Assert.Equal(AbandonableStepOutcome.Completed, result.Outcome);
-        await WaitForAsync(() => !step.IsInFlight);
+        await TestWait.UntilAsync(() => !step.IsInFlight, "the step to leave flight", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         Assert.False(step.IsInFlight);
         Assert.Equal(1, hold.Disposals);
 
@@ -502,7 +495,7 @@ public sealed class AbandonableStepTests
         Assert.Equal(AbandonableStepOutcome.SkippedStillRunning, skipped.Outcome);
 
         wedge.SetResult();
-        await WaitForAsync(() => !step.IsInFlight);
+        await TestWait.UntilAsync(() => !step.IsInFlight, "the step to leave flight", TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
 
         var threw = await step.RunAsync(
             () => throw new InvalidOperationException("sync boom"), Generous, holdUntilStepEnds: null);

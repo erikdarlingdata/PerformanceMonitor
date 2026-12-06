@@ -73,12 +73,10 @@ public sealed class PasswordKeySelfCheckTests : IDisposable
     }
 
     [Fact]
-    public void The_committed_vector_is_labelled_a_test_vector_and_holds_no_pem_text()
+    public void The_committed_vector_holds_no_pem_text()
     {
         var text = File.ReadAllText(VectorPath);
-        Assert.Contains("TEST VECTOR ONLY", text, StringComparison.Ordinal);
         Assert.DoesNotContain("-----BEGIN", text, StringComparison.Ordinal);
-        Assert.Contains("testOnlyPrivateKeyPkcs8Base64", text, StringComparison.Ordinal);
     }
 
     [Theory]

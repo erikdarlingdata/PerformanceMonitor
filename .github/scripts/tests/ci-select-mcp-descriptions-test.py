@@ -217,15 +217,19 @@ with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as map
           ({s: picked(after, s) for s in ("darling", "lite")}, after["lite_scope"]))
     check("plan: a Lite file that declares no tool adds no description class", picked(after, "lite") & want, set())
 
-    # A draft runs the classes that name a changed file, and the description classes join them.
+    # A draft plans as a ready pull request does (#10387): the description classes join through the same map selection.
     def draft(files):
-        named, _ = cs.classes_naming_files(files, root)
-        named = {s: list(dict.fromkeys(list(named.get(s, [])) + sorted(v)))
-                 for s, v in (cs.with_description_classes(named, files, root) or {}).items()}
-        return cp.plan("pull_request", "dev", "feature/x", [], files, rules, catalog, draft=True, named=named)
+        selection = cp.build_selection(map_path, "", root, "push", files=files)
+        selection["now"] = now
+        return cp.plan("pull_request", "dev", "feature/x", [], files, rules, catalog, draft=True, selection=selection)
 
+    commit_edit(LITE_TOOL, TOOLS.format(ns="Lite.Mcp", name="McpFooTools") + "// edited again\n")
     d = draft([LITE_TOOL])
     check("plan: a draft that edits a Lite tool file runs the Lite description classes", want <= picked(d, "lite"), True)
+    check("plan: a draft that edits a Lite tool file plans as a ready pull request does", d, cp.plan(
+        "pull_request", "dev", "feature/x", [], [LITE_TOOL], rules, catalog, draft=False, selection={**cp.build_selection(
+            map_path, "", root, "push", files=[LITE_TOOL]), "now": now}))
+    commit_edit(LITE_OTHER, NO_TOOLS.format(ns="Lite.Services", name="Bar") + "// edited again\n")
     d = draft([LITE_OTHER])
     check("plan: a draft that edits a Lite file declaring no tool runs no description class", picked(d, "lite") & want, set())
 

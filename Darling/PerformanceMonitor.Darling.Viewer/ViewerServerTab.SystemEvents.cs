@@ -311,7 +311,7 @@ public partial class ViewerServerTab
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: System Events", null, clock.ElapsedMilliseconds, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: System Events", null, clock.ElapsedMilliseconds, ex, hasRange: true));
         }
     }
 }

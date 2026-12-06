@@ -227,7 +227,9 @@ public sealed class AnalysisPassTokenThreadingTests
            31 since #7675: the QUERY_STORE_ERROR read of the newest query_store_health capture is one more; it lets the
            abandonment through and reports any other fault as a collection failure, as the DB_CONFIG read beside it does.
            32 since #8883: the TEMPDB_FILE_SETUP read of the newest tempdb file list is one more; it lets the
-           abandonment through and reports any other fault as a collection failure. */
+           abandonment through and reports any other fault as a collection failure.
+           The family deadline (#9879) adds none: a family under it runs through StageDeadline.RunAsync, whose catch opens
+           with the same filter in a file of its own, so an abandonment of the pass is never taken as a deadline cut. */
         Assert.Equal(32, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("PgFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)

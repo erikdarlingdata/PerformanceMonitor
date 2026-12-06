@@ -117,6 +117,34 @@ public sealed class QueryFleetSummaryCoveringIndexLiveTests
         }
     }
 
+    /// <summary>Puts the rows of the three rollups in random physical order. A refresh writes a rollup in its aggregate's output order, and the order the
+    /// planner picks differs between PostgreSQL versions: PostgreSQL 17 sorts by the hash and writes the statement's rows side by side, about seven to a
+    /// heap page, where 18 spreads them. The statement then reads 192 pages on 17, below the 250 the assertion below needs (#9943). A shuffle puts the
+    /// hash's rows on about a page each on both, the shape the page counts below are asserted on.</summary>
+    private static async Task ScatterRollupsAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        var chunks = new List<string>();
+        await using (var relations = new NpgsqlCommand(@"SELECT format('%I.%I', ch.chunk_schema, ch.chunk_name)
+            FROM timescaledb_information.continuous_aggregates ca
+            JOIN timescaledb_information.chunks ch ON ch.hypertable_schema = ca.materialization_hypertable_schema AND ch.hypertable_name = ca.materialization_hypertable_name
+            WHERE ca.view_name IN ('query_stats_interval_hourly', 'query_stats_hourly', 'query_store_stats_corrected_hourly')", c))
+        await using (var reader = await relations.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                chunks.Add(reader.GetString(0));
+            }
+        }
+
+        foreach (var chunk in chunks)
+        {
+            await Exec(c, $"CREATE TEMP TABLE pm9943_scatter AS SELECT * FROM {chunk} ORDER BY random()", ct);
+            await Exec(c, $"TRUNCATE {chunk}", ct);
+            await Exec(c, $"INSERT INTO {chunk} SELECT * FROM pm9943_scatter", ct);
+            await Exec(c, "DROP TABLE pm9943_scatter", ct);
+        }
+    }
+
     private static async Task VacuumRollupsAsync(NpgsqlConnection c, CancellationToken ct)
     {
         var tables = new List<string>();
@@ -314,6 +342,7 @@ public sealed class QueryFleetSummaryCoveringIndexLiveTests
                 Assert.True(await IsCoveringAsync(c, name, ct), name + " should be covering on a fresh store");
             }
 
+            await ScatterRollupsAsync(c, ct);
             await VacuumRollupsAsync(c, ct);
             await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
 
@@ -337,6 +366,47 @@ public sealed class QueryFleetSummaryCoveringIndexLiveTests
             Assert.True(withoutPages.QueryStore > 100, $"the seed must put the hash on about a page per hourly row: the Query Store statement read {withoutPages.QueryStore} pages");
             Assert.True(withPages.PlanCache * 2 < withoutPages.PlanCache, $"plan cache: {withoutPages.PlanCache} pages without the covering index, {withPages.PlanCache} with it");
             Assert.True(withPages.QueryStore * 2 < withoutPages.QueryStore, $"Query Store: {withoutPages.QueryStore} pages without the covering index, {withPages.QueryStore} with it");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The query io hourly (#10226, V331) carries the covering hash index V284 gives the interval hourly. The ensure sweep's per-view map names it,
+    /// a fresh store has it (the sweep built it), a store without it gets it back from V331 (built once, a second run builds nothing), and the interval
+    /// hourly's index is left alone. The procedure io hourly has no query_hash and no entry.</summary>
+    [Fact]
+    public async Task TheIoHourly_HasTheCoveringHashIndex_OnAFreshStore_FromTheSweepMap_AndFromTheRung()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var c = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            var name = TimescaleSupport.QueryStatsIoHourlyHashCoveringIndexName;
+            Assert.True(TimescaleSupport.QueryStatsHourlyCoveringIndexSql.ContainsKey(TimescaleSupport.QueryStatsIoHourlyView));
+            Assert.False(TimescaleSupport.QueryStatsHourlyCoveringIndexSql.ContainsKey(TimescaleSupport.ProcedureStatsIoHourlyView));
+            Assert.True(await IsCoveringAsync(c, name, ct), "a fresh store has the io hourly's covering hash index");
+            Assert.Equal(1, await IndexCountAsync(c, name, ct));
+
+            await Exec(c, $@"DO $$ DECLARE v regclass; BEGIN FOR v IN SELECT c.oid::regclass FROM pg_class c WHERE c.relkind = 'i' AND c.relname = '{name}'
+                LOOP EXECUTE format('DROP INDEX %s', v); END LOOP; END $$;", ct);
+            Assert.Null(await IsCoveringAsync(c, name, ct));
+            Assert.True(await IsCoveringAsync(c, TimescaleSupport.QueryStatsIntervalHourlyHashCoveringIndexName, ct));
+
+            for (var run = 1; run <= 2; run++)
+            {
+                await using var tx = await c.BeginTransactionAsync(ct);
+                await Exec(c, PgMigrations.Scripts.Single(m => m.Version == IoHourlySampleCounts.Version).Sql, ct);
+                await tx.CommitAsync(ct);
+                Assert.True(await IsCoveringAsync(c, name, ct), $"{name} after run {run}");
+                Assert.Equal(1, await IndexCountAsync(c, name, ct));
+            }
+
             bodySucceeded = true;
         }
         finally

@@ -45,12 +45,25 @@ public sealed class PgCapacityCeilingWorkerLiveTests
     private const string CapacityMetric = AlertEngine.PgCapacityCeilingMetric;
     private const string HighCpuMetric = AlertEngine.CpuPersistenceMetric;
 
-    /// <summary>One sample of the series: minutes before now, instance CPU, capacity percent, and free and cached GiB.</summary>
-    private sealed record Seed(double MinutesAgo, double Cpu, double? CapacityPercent, long FreeGib = 4, long CachedGib = 4);
+    /// <summary>One sample of the series: minutes before now, instance CPU, capacity percent, and free and cached GiB. A null
+    /// GiB figure takes the default of <see cref="FallingGib"/>. NoMemory leaves both memory columns null.</summary>
+    private sealed record Seed(
+        double MinutesAgo, double Cpu, double? CapacityPercent, long? FreeGib = null, long? CachedGib = null, bool NoMemory = false);
+
+    /// <summary>The default memory of a seeded sample, each of free and cached: it falls as the series advances toward now, so
+    /// any five-sample run shows free plus cached memory under half of its start (#10160). A test about the opening rule's
+    /// memory half states its own figures.</summary>
+    private static long FallingGib(double minutesAgo) => (long)Math.Round(1 + minutesAgo * minutesAgo);
 
     /// <summary>A sample at the ceiling (100 percent of the configured capacity, 4 of 8 ACU) with instance CPU as stated.</summary>
-    private static Seed Ceiling(double minutesAgo, double cpu = 2, long freeGib = 4, long cachedGib = 4) =>
+    private static Seed Ceiling(double minutesAgo, double cpu = 2, long? freeGib = null, long? cachedGib = null) =>
         new(minutesAgo, cpu, 100, freeGib, cachedGib);
+
+    /// <summary>A sample at the ceiling with memory that stays at 8 GiB free plus cached.</summary>
+    private static Seed Steady(double minutesAgo) => Ceiling(minutesAgo, freeGib: 4, cachedGib: 4);
+
+    /// <summary>A sample at the ceiling that carries no memory figure at all.</summary>
+    private static Seed NoMemoryFigure(double minutesAgo) => new(minutesAgo, 2, 100, NoMemory: true);
 
     /// <summary>A sample well under the ceiling.</summary>
     private static Seed Below(double minutesAgo) => new(minutesAgo, 3, 40);
@@ -130,6 +143,8 @@ public sealed class PgCapacityCeilingWorkerLiveTests
         {
             foreach (var seed in series)
             {
+                var freeGib = seed.FreeGib ?? FallingGib(seed.MinutesAgo);
+                var cachedGib = seed.CachedGib ?? FallingGib(seed.MinutesAgo);
                 var at = DateTime.SpecifyKind(now.AddMinutes(-seed.MinutesAgo), DateTimeKind.Unspecified);
                 await using var command = Source.CreateCommand(
                     "INSERT INTO pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent, "
@@ -143,8 +158,8 @@ public sealed class PgCapacityCeilingWorkerLiveTests
                 command.Parameters.AddWithValue(seed.CapacityPercent.HasValue ? seed.CapacityPercent.Value : DBNull.Value);
                 command.Parameters.AddWithValue(seed.CapacityPercent.HasValue ? seed.CapacityPercent.Value / 100 * 4 : DBNull.Value);
                 command.Parameters.AddWithValue(16 * Gib);
-                command.Parameters.AddWithValue(seed.FreeGib * Gib);
-                command.Parameters.AddWithValue(seed.CachedGib * Gib);
+                command.Parameters.AddWithValue(seed.NoMemory ? DBNull.Value : freeGib * Gib);
+                command.Parameters.AddWithValue(seed.NoMemory ? DBNull.Value : cachedGib * Gib);
                 await command.ExecuteNonQueryAsync(Ct);
             }
         }
@@ -289,6 +304,136 @@ public sealed class PgCapacityCeilingWorkerLiveTests
     }
 
     [Fact]
+    public async Task FiveHeldSamplesWithSteadyMemory_OpenNothing_ButKeepTheHeldCountAtTheThreshold()
+    {
+        await RunAsync(async h =>
+        {
+            await h.SeedAsync(new[] { Steady(6), Steady(5), Steady(4), Steady(3), Steady(2) }, DateTime.UtcNow);
+            var life = h.StartLife();
+
+            await life.SweepPass();
+
+            Assert.Empty(await h.RowsAsync());
+            Assert.Empty(h.Endpoint.Bodies);
+            Assert.False(CapacityAlertIsOpen(life.Worker));
+            var state = Field<ConcurrentDictionary<string, AlertPersistenceRecord>>(life.Worker, "_pgCapacityPersistence")[Key].State;
+            Assert.Equal(new PersistenceState(AlertEngine.PgCapacityCeilingSamples, 0, false), state);
+        });
+    }
+
+    [Fact]
+    public async Task AHeldCeilingWhoseMemoryFallsByMoreThanHalf_OpensTheAlert()
+    {
+        await RunAsync(async h =>
+        {
+            /* 8 GiB free plus cached at the start of the run, 3 GiB at the end. */
+            await h.SeedAsync(new[]
+            {
+                Ceiling(6, freeGib: 4, cachedGib: 4), Ceiling(5, freeGib: 4, cachedGib: 4), Ceiling(4, freeGib: 3, cachedGib: 4),
+                Ceiling(3, freeGib: 3, cachedGib: 3), Ceiling(2, freeGib: 1, cachedGib: 2),
+            }, DateTime.UtcNow);
+            var life = h.StartLife();
+
+            await life.SweepPass();
+
+            Assert.Equal(CapacityMetric, Assert.Single(await h.RowsAsync()).Metric);
+            Assert.True(CapacityAlertIsOpen(life.Worker));
+        });
+    }
+
+    [Fact]
+    public async Task AHeldCeilingWhoseMemoryFallsToExactlyHalf_OpensNothing()
+    {
+        await RunAsync(async h =>
+        {
+            /* 8 GiB at the start of the run, 4 GiB at the end: half, which is not under half. */
+            await h.SeedAsync(new[]
+            {
+                Steady(6), Steady(5), Steady(4), Steady(3), Ceiling(2, freeGib: 2, cachedGib: 2),
+            }, DateTime.UtcNow);
+            var life = h.StartLife();
+
+            await life.SweepPass();
+
+            Assert.Empty(await h.RowsAsync());
+            Assert.False(CapacityAlertIsOpen(life.Worker));
+        });
+    }
+
+    [Fact]
+    public async Task AHeldCeilingWithNoMemoryFigureOnEitherEnd_OpensOnTheFiveSamplesAlone()
+    {
+        await RunAsync(async h =>
+        {
+            await h.SeedAsync(new[]
+            {
+                NoMemoryFigure(6), NoMemoryFigure(5), NoMemoryFigure(4), NoMemoryFigure(3), NoMemoryFigure(2),
+            }, DateTime.UtcNow);
+            var life = h.StartLife();
+
+            await life.SweepPass();
+
+            var row = Assert.Single(await h.RowsAsync());
+            Assert.Equal(CapacityMetric, row.Metric);
+            Assert.DoesNotContain("Free plus cached", row.Detail, StringComparison.Ordinal);
+            Assert.True(CapacityAlertIsOpen(life.Worker));
+        });
+    }
+
+    [Fact]
+    public async Task AMemoryHalvingAfterTheFifthHeldSample_InTheSameRun_OpensTheAlert_AndASteadyRunNeverDoes()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DateTime.UtcNow;
+            await h.SeedAsync(new[] { Steady(8), Steady(7), Steady(6), Steady(5), Steady(4) }, now);
+            var life = h.StartLife();
+
+            await life.SweepPass();
+            Assert.Empty(await h.RowsAsync());
+            Assert.False(CapacityAlertIsOpen(life.Worker));
+
+            /* A sixth and a seventh held sample, still steady: the run is re-tested each sample and still opens nothing. */
+            await h.SeedAsync(new[] { Steady(3), Steady(2) }, now);
+            await life.SweepPass();
+            Assert.Empty(await h.RowsAsync());
+            Assert.False(CapacityAlertIsOpen(life.Worker));
+
+            /* The eighth halves free plus cached memory against the start of the same run, so the alert opens. */
+            await h.SeedAsync(new[] { Ceiling(1, freeGib: 1, cachedGib: 2) }, now);
+            await life.SweepPass();
+
+            var row = Assert.Single(await h.RowsAsync());
+            Assert.Equal(CapacityMetric, row.Metric);
+            Assert.Contains("8.0 GiB at the start of the run, 3.0 GiB now", row.Detail, StringComparison.Ordinal);
+            Assert.True(CapacityAlertIsOpen(life.Worker));
+        });
+    }
+
+    [Fact]
+    public async Task ASampleThatIsNotHeld_EndsASteadyRun_SoTheNextRunTestsMemoryAgainstItsOwnStart()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DateTime.UtcNow;
+            /* Five steady samples at 8 GiB, one under the ceiling, then a new run that starts at 2 GiB and holds there for five. A
+               fall measured against the first run's 8 GiB would open it, one measured against its own start does not. */
+            await h.SeedAsync(new[]
+            {
+                Steady(12), Steady(11), Steady(10), Steady(9), Steady(8), Below(7),
+                Ceiling(6, freeGib: 1, cachedGib: 1), Ceiling(5, freeGib: 1, cachedGib: 1), Ceiling(4, freeGib: 1, cachedGib: 1),
+                Ceiling(3, freeGib: 1, cachedGib: 1), Ceiling(2, freeGib: 1, cachedGib: 1),
+            }, now);
+            var life = h.StartLife();
+
+            await life.SweepPass();
+
+            Assert.Empty(await h.RowsAsync());
+            Assert.False(CapacityAlertIsOpen(life.Worker));
+        });
+    }
+
+    [Fact]
     public async Task AMuteRuleOnCapacityAtCeiling_IsHonoured_NothingIsDelivered_AndTheMutedRowIsRecorded()
     {
         await RunAsync(async h =>
@@ -364,7 +509,8 @@ public sealed class PgCapacityCeilingWorkerLiveTests
             /* The run starts at 8 GiB free plus cached. The alert opens on the fifth sample. */
             await h.SeedAsync(new[]
             {
-                Ceiling(10, freeGib: 3, cachedGib: 5), Ceiling(9), Ceiling(8), Ceiling(7), Ceiling(6),
+                Ceiling(10, freeGib: 3, cachedGib: 5), Ceiling(9, freeGib: 2, cachedGib: 4), Ceiling(8, freeGib: 2, cachedGib: 3),
+                Ceiling(7, freeGib: 1, cachedGib: 3), Ceiling(6, freeGib: 1, cachedGib: 2),
             }, now);
             var life = h.StartLife();
             await life.CapacityPass();

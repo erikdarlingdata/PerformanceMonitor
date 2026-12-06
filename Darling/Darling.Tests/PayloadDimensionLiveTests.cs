@@ -363,7 +363,8 @@ public sealed class PayloadDimensionLiveTests
     private static async Task DeleteDimRowAsync(
         NpgsqlConnection connection, string dimTable, byte[] digest, CancellationToken cancellationToken)
     {
-        using var cleanup = new NpgsqlCommand($"DELETE FROM {dimTable} WHERE digest = $1", connection);
+        using var cleanup = new NpgsqlCommand(
+            $"WITH stamps AS (DELETE FROM {PayloadDimensionSeen.SeenName(dimTable)} WHERE digest = $1) DELETE FROM {dimTable} WHERE digest = $1", connection);
         cleanup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
         await cleanup.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -1947,8 +1948,8 @@ public sealed class PayloadDimensionLiveTests
             /* THE property, half one: the ancient row survives while coverage lags. */
             Assert.Equal(1L, await AncientRowCountAsync(connection, serverId, ct));
 
-            /* Now let coverage reach back over the ancient row for BOTH successor hourlies (force to recompute). */
-            foreach (var coverView in new[] { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView })
+            /* Now let coverage reach back over the ancient row for every query_stats coverage hourly (force to recompute). */
+            foreach (var coverView in new[] { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView })
             {
                 using var refresh = new NpgsqlCommand(TimescaleSupport.RefreshContinuousAggregateSql(coverView, force: true), connection);
                 refresh.Parameters.AddWithValue(DateTime.SpecifyKind(ancient.AddDays(-1), DateTimeKind.Unspecified));

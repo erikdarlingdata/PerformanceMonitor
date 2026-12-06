@@ -169,6 +169,10 @@ public sealed class DarlingMcpDataTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
                 if (gated != null) return gated;
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before the window notice. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
+                if (precondition != null) return precondition;
+
                 /* #7010: the empty answer carries the window floor under hints; the samples window on collection_time, the probe's column. */
                 var emptyNotice = await TableNoticeAsync(postgres, "cpu_utilization_stats", resolved.ServerName, cpuStart, windowEnd, emptyAnswer: true, cancellationToken);
                 return McpHelpers.Status("unavailable", "No CPU utilization data available.", emptyNotice.AsHints());
@@ -216,6 +220,12 @@ public sealed class DarlingMcpDataTools
             {
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
                 if (gated != null) return gated;
+
+                /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
 
                 /* #7010: the empty answer carries the window floor under hints, as the data answer carries it as keys. */
                 var emptyNotice = await TableNoticeAsync(postgres, "wait_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, cancellationToken);
@@ -306,6 +316,12 @@ public sealed class DarlingMcpDataTools
                     return gated;
                 }
 
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Lite's twin. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
+
                 /* #7010: the empty answers carry the window floor under hints, and a cut window does not claim the window was quiet. */
                 var emptyNotice = await TableNoticeAsync(postgres, "wait_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, cancellationToken);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
@@ -340,7 +356,7 @@ public sealed class DarlingMcpDataTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_wait_trend"), Description("Gets one wait type's wait time per second over time, in time buckets. Use get_wait_stats first to discover the dominant wait types. A wait is counted in sys.dm_os_wait_stats only when it ends, so a wait still in progress (a long blocking incident, for example) reads zero until it finishes. For waits happening now use get_waiting_tasks or get_current_waits_trend." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_wait_trend"), Description("Gets one wait type's wait time per second over time, in time buckets. Use get_wait_types first to discover available wait types, or get_wait_stats for the dominant ones. A wait is counted in sys.dm_os_wait_stats only when it ends, so a wait still in progress (a long blocking incident, for example) reads zero until it finishes. For waits happening now use get_waiting_tasks or get_current_waits_trend." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetWaitTrend(
         NpgsqlDataSource postgres,
         [Description("The exact wait type name, e.g. CXPACKET, PAGEIOLATCH_SH.")] string wait_type,
@@ -387,6 +403,15 @@ public sealed class DarlingMcpDataTools
                 /* Distinguish "unknown wait type here" from "nothing collected at all", handing back the
                    ones that do have data — Lite's get_wait_trend miss vocabulary. */
                 var collected = await DarlingDataReader.GetDistinctWaitTypesAsync(postgres, resolved.ServerId, start, now, cancellationToken);
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked AFTER the engine gate and only for a wait the
+                   skip could be hiding: nothing was collected in the window, or this wait type was. An unknown wait type over a window that holds
+                   other types keeps its own answer below. Lite's twin. */
+                if ((collected.Count == 0 || collected.Contains(wait_type))
+                    && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
+
                 /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
                    store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
                 var miss = TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitDefaults.All, collected);
@@ -431,6 +456,7 @@ public sealed class DarlingMcpDataTools
             var stats = await DarlingDataReader.GetLatestMemoryStatsAsync(postgres, resolved.ServerId, cancellationToken);
             if (stats == null)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", "No memory stats available.");
 
             /* ONE edition for the whole answer: the REGISTRY's (servers.sql_engine_edition), read once through the reader every
@@ -539,6 +565,7 @@ public sealed class DarlingMcpDataTools
                     because on a live SQL Server it cannot be: the DMV always has clerks.
                 */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
                         $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector.");
@@ -606,7 +633,9 @@ public sealed class DarlingMcpDataTools
                 }
 
                 return McpHelpers.WithDatabase(
-                           await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken),
+                           await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken)
+                           /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of "unavailable". */
+                           ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken),
                            databases.Describe())
                     ?? McpHelpers.StatusForDatabase("unavailable", "No file I/O stats available.", databases.Describe());
             }
@@ -657,7 +686,7 @@ public sealed class DarlingMcpDataTools
     };
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_tempdb_trend"), Description("Gets TempDB space usage over time in time buckets: user objects, internal objects, version store, total reserved and unallocated space, and the top consumer session, plus the tempdb log. Each point has the fullest the log was in the bucket (peak_log_used_percent and peak_log_used_mb). The rest is stated once for the whole window, as of the newest collection in it: log_total_mb (its size), log_reuse_wait_desc, log_truncation_holdup_reason, and when the log is 50 percent used or more the session and login holding it (log_holder_session_id and log_holder_login_name) and log_holder_note, one sentence naming the oldest open log transaction (session, login, program, age, log used). High version store can indicate long-running transactions under RCSI/SNAPSHOT isolation." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_tempdb_trend"), Description("Gets TempDB space usage over time in time buckets: user objects, internal objects, version store, total reserved and unallocated space, and the top consumer session, plus the tempdb log. Each point has peak_log_used_percent and peak_log_used_mb. Stated once for the window: log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason (always as of the newest collection), plus log_holder_session_id, log_holder_login_name, log_holder_note, log_holder_source (latest_sample, or peak_in_window when the newest collection captured no holder, which is either because pressure cleared or because the log is still under pressure with none captured, and then the holder is the worst-ranked sample in the window that has one), log_holder_captured_at, and companion peak_log_holder, the highest log_used_percent sample that passes the holder gate (a captured holder, or >= 50% used with a log reuse wait other than NOTHING, so a NOTHING row with no holder is left out), ranked by percent so a spike with no holder columns is not hidden by a lower row that has one, when it is worse than the reported holder, and worst_log_holder, the worst sample that has a holder, emitted only when the newest collection has a holder and a worse older sample with a holder sits behind a fuller peak that has none. High version store can indicate long-running transactions under RCSI/SNAPSHOT isolation." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetTempDbTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -699,9 +728,12 @@ public sealed class DarlingMcpDataTools
             }
 
             var notice = await TableNoticeAsync(postgres, "tempdb_stats", resolved.ServerName, tempDbStart, windowEnd, emptyAnswer: false, cancellationToken);
-            /* #8881: the holder as of the window's newest collection, the one line the web page draws under the chart. */
+            /* #8881, #10350: the holder as of the window's newest collection, plus the worst historical log-pressure holder in the window so a cleared spike does not vanish. */
             var newestHolder = await DarlingDataReader.GetNewestTempDbLogHolderAsync(postgres, resolved.ServerId, tempDbStart, windowEnd, cancellationToken);
-            return WithWindowNotice(TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder), notice);
+            var peakHolder = await DarlingDataReader.GetPeakTempDbLogHolderAsync(postgres, resolved.ServerId, tempDbStart, windowEnd, cancellationToken);
+            /* #10369: the peak ranks by percent first, so it may be a spike with no holder columns. The worst row that has a holder is read only then, since a peak that has one already is it. */
+            var worstHolder = TempDbLogHolderLine.HasHolder(peakHolder) ? peakHolder : await DarlingDataReader.GetWorstTempDbLogHolderAsync(postgres, resolved.ServerId, tempDbStart, windowEnd, cancellationToken);
+            return WithWindowNotice(TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder, peakHolder, worstHolder), notice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -711,7 +743,7 @@ public sealed class DarlingMcpDataTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_perfmon_stats"), Description("Gets the latest SQL Server performance counter values (batch requests/sec, compilations/sec, deadlocks/sec, and more). LATEST IS A TIME: the newest snapshot, not a window; captured_at is when it was collected; use get_perfmon_trend for history. counter_kind: gauge = value IS the reading, delta_value null; rate = value is cumulative, delta_value its per-interval change, per_second that change per second (null when unknowable); other = a non-rate per-interval change; null counter_kind predates the column, classify by name (ends in /sec = rate). <<GUIDE>> Gets the latest SQL Server performance counter values: batch requests/sec, compilations/sec, deadlocks/sec, and more. Provides throughput context to distinguish a busy server from a sick one. Use counter_name or instance_name to filter results: each matches the whole name first, ignoring case, and falls back to a case-insensitive substring match only when no name equals it, so 'Transactions/sec' returns that one counter and not Write Transactions/sec beside it, while a partial name still finds its counters. LATEST IS A TIME: this reads the newest counter snapshot, not a window, and captured_at is the instant it was collected; use get_perfmon_trend for a counter over time. Each row carries counter_kind from the stored cntr_type: 'gauge' means value IS the reading (a level such as Total Server Memory (KB); delta_value is null because a level has no delta), 'rate' means value is a cumulative count (a running total, not a rate), delta_value is its change over the last collection interval, and per_second is that change divided by the interval's seconds: the counter's rate, the figure to report for it, and null when no delta was knowable (a first collection, a counter reset or a restart), 'other' means an average/fraction numerator whose delta_value is a per-interval change and not a rate; null counter_kind is a row written before the type was stored, classify it by name (a counter whose name ends in /sec is a rate, and carries per_second)." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_perfmon_stats"), Description("Gets the latest SQL Server performance counter values (batch requests/sec, compilations/sec, deadlocks/sec, and more). LATEST IS A TIME: the newest snapshot, not a window; captured_at is when it was collected; use get_perfmon_trend for history. counter_kind: gauge = value IS the reading, delta_value null; rate = value is cumulative, delta_value its per-interval change, per_second that change per second (null when unknowable); other = a non-rate per-interval change; null counter_kind predates the column, classify by name (ends in /sec = rate). <<GUIDE>> Gets the latest SQL Server performance counter values: batch requests/sec, compilations/sec, deadlocks/sec, and more. Provides throughput context to distinguish a busy server from a sick one. Use counter_name or instance_name to filter results: each matches the whole name first, ignoring case, and falls back to a case-insensitive substring match only when no name equals it, so 'Transactions/sec' returns that one counter and not Write Transactions/sec beside it, while a partial name still finds its counters. LATEST IS A TIME: this reads the newest counter snapshot, not a window, and captured_at is the instant it was collected; use get_perfmon_trend for a counter over time. Each row carries counter_kind from the stored cntr_type: 'gauge' means value IS the reading (a level such as Total Server Memory (KB); delta_value is null because a level has no delta), 'rate' means value is a cumulative count (a running total, not a rate), delta_value is its change over the last collection interval, and per_second is that change divided by the interval's seconds: the counter's rate, the figure to report for it, and null when no delta was knowable (a first collection, a counter reset or a restart), 'other' means an average/fraction numerator whose delta_value is a per-interval change and not a rate; null counter_kind is a row written before the type was stored, classify it by name (a counter whose name ends in /sec is a rate, and carries per_second). Log Growths is a running count stored as a gauge, so diff two samples for growths in a period. Percent Log Used trends prefer _Total, so filter by instance_name to see one database." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetPerfmonStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -727,6 +759,7 @@ public sealed class DarlingMcpDataTools
             var snapshot = await DarlingDataReader.GetLatestPerfmonStatsAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", "No perfmon stats available.");
 
             /* #7903: the whole name first, ignoring case; a substring match only when no name equals the filter, so one
@@ -1056,6 +1089,8 @@ public sealed class DarlingMcpDataTools
                    probe above: a window the hourly rollup serves has its own rows, and a run count says nothing about a rollup. After
                    not_collected, which names an engine that never runs the collector. */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                     ?? (hourly ? null : EmptyCollectorRan(
                         ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken),
                         "query_stats", hours_back, "executed statements", databases))
@@ -1405,6 +1440,8 @@ public sealed class DarlingMcpDataTools
                     ? routed.HourlyFirstBucket
                     : await DarlingDataReader.GetProcedureStatsWindowFloorAsync(postgres, resolved.ServerId, requestedStart, now, cancellationToken);
                 var emptyPage = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                     ?? (routed.RawForced
                         /* #5226: a reads ranking that read raw (the io rollup, procedure_stats_io_hourly, did not reach back further
                            than raw), so an empty page here means raw holds nothing in the window while the stitched hourly rollups
@@ -4009,6 +4046,13 @@ ORDER BY server_name";
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or healthy-empty message. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", cancellationToken);
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 var everCollected = await DarlingDataReader.HasAnyWaitingTaskSampleAsync(postgres, resolved.ServerId, cancellationToken);
                 /* #7010: the empty answers carry the window floor under hints, and a cut window does not claim an all-clear. waiting_tasks is
                    the probe's table (both series window on collection_time). */
@@ -4126,6 +4170,15 @@ ORDER BY server_name";
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10212: the blocked-process-report collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken)
+                    /* get_blocking_stats also reads the deadlocks collector, so its newest run is asked second. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken);
+                if (precondition != null)
+                {
+                    return precondition;
                 }
 
                 var everRan =

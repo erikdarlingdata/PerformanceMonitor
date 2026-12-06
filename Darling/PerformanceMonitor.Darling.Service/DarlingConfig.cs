@@ -1147,6 +1147,10 @@ public sealed class AlertsConfig
     [JsonPropertyName("memoryDumpsEnabled")]
     public bool MemoryDumpsEnabled { get; set; } = true;
 
+    /// <summary>The Severe Error alert (#8890): off by default. Stored in <c>config_alert_settings.severe_error_enabled</c> (V328).</summary>
+    [JsonPropertyName("severeErrorEnabled")]
+    public bool SevereErrorEnabled { get; set; }
+
     [JsonPropertyName("lowDiskEnabled")]
     public bool LowDiskEnabled { get; set; } = true;
 
@@ -1443,7 +1447,7 @@ public sealed class AlertsConfig
     [JsonPropertyName("longRunningQueryExcludeWaitFor")]
     public bool LongRunningQueryExcludeWaitFor { get; set; } = true;
 
-    /// <summary>Exclude BACKUPTHREAD / BACKUPIO sessions (default true).</summary>
+    /// <summary>Exclude backups (default true): BACKUP and RESTORE statements, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     [JsonPropertyName("longRunningQueryExcludeBackups")]
     public bool LongRunningQueryExcludeBackups { get; set; } = true;
 
@@ -1761,11 +1765,12 @@ public sealed class McpConfig
     public bool AllowServerAdmin { get; set; }
 
     /// <summary>
-    /// Default OFF (#5632 Phase A, ruling R2). Offers <c>claim_investigation_request</c> and
-    /// <c>submit_investigation_report</c>, which write investigation state, and the 13 Level 2 agent action tools. Every
-    /// action call needs an <c>agent_action</c> argument and a live claim, and the actions also need
-    /// <c>agent_actions_enabled</c> (default on). The 9 store actions need a Level 2 route; the 4 server actions (session
-    /// kill, plan force, unforce and evict) need a Level 3 request, the server's own action switch (default off) and a
+    /// Default OFF (#5632 Phase A, ruling R2). Offers <c>claim_investigation_request</c>,
+    /// <c>post_investigation_message</c> and <c>submit_investigation_report</c>, which write investigation state, and the 16 Level 2 agent action tools. Also offers the two change window tools
+    /// (#9485, #10130), <c>declare_change_window</c> and <c>clear_change_window</c>, which write a change window in the monitoring store and take
+    /// no <c>agent_action</c>. Every action call needs an <c>agent_action</c> argument and a live claim, and the actions also need
+    /// <c>agent_actions_enabled</c> (default on). The 9 store actions need a Level 2 route; the 7 server actions (session
+    /// kill, plan force, unforce and evict among them) need a Level 3 request, the server's own action switch (default off) and a
     /// remediation login reference. Served only when a bearer token
     /// resolves AND <see cref="AllowWrites"/> is off: one token cannot tell an agent from a person, so with both on the
     /// investigation tools stay off and the start logs one Critical line. File-only and restart-only, like
@@ -1777,8 +1782,9 @@ public sealed class McpConfig
     /// <summary>
     /// Default ON (#7414). Under <see cref="AllowInvestigations"/> an agent token may create, change, enable, disable and delete a mute or digest
     /// rule with no investigation claim, for one server or all servers and a named metric, each rule expiring within 7 days of its creation, with a
-    /// reason, and journaled. Set false to refuse that path (the refusal names this setting) and write nothing. It does not touch the claim-based
-    /// Level 2 and 3 tools. Has no effect unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only, like it.
+    /// reason, and journaled. Set false to refuse that path (the refusal names this setting) and write nothing. It also gates an agent token's
+    /// calls to the two change window tools (#9485, #10130): with it off they are still served and every call is refused. It does not touch the
+    /// claim-based Level 2 and 3 tools. Has no effect unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only, like it.
     /// </summary>
     [JsonPropertyName("allowAgentMuteRules")]
     public bool AllowAgentMuteRules { get; set; } = true;
@@ -1808,6 +1814,22 @@ public sealed class McpConfig
     /// </summary>
     [JsonPropertyName("allowWindowsAuthOverUnverifiedTls")]
     public bool AllowWindowsAuthOverUnverifiedTls { get; set; }
+
+    /// <summary>
+    /// Default OFF. A diagnostic for a slow first byte (#10446): each MCP HTTP request appends one line to
+    /// <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date) in the service's log folder. A line holds the UTC arrival time in
+    /// milliseconds, the offset in milliseconds to the first response byte and to the end of the request, the HTTP status,
+    /// the MCP method and tool name when the request names them, the endpoint path and the connection id (so a reconnect
+    /// shows). It never holds an argument, a request body or a token. With it off, the pipeline has no timing step at all: no
+    /// file, no writer, no cost per request. A response the pipeline had not started when the request ended goes out as the
+    /// pipeline returns, so its first-byte offset equals its end offset: a dash there means the client had gone. A request refused
+    /// before the MCP step (400, 401, 403, 415, 429) gets no line: a <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> line,
+    /// written at most once a minute, counts them. A day's file is held to 4 MB (request lines past that are dropped, the refused summary lines are still
+    /// written) and files are kept 14 days. File-only and
+    /// restart-only, like <see cref="AllowWrites"/>: darling.json is read when the service starts.
+    /// </summary>
+    [JsonPropertyName("requestTimingLog")]
+    public bool RequestTimingLog { get; set; }
 
     /// <summary>
     /// How much collected data the MCP tools hand out (#5632): <c>full</c> (the default, everything as read),
@@ -2089,8 +2111,7 @@ public sealed class McpNetworkConfig
     public string? HostName { get; set; }
 
     /// <summary>
-    /// True when any field is set, the token included. NOT the same as "exposed", and NOT the BYO "network.* is
-    /// ignored" test: a token is honored in bring-your-own mode, so that warning uses <see cref="ByoIgnoredFields"/>.
+    /// True when any field is set, the token included. NOT the same as "exposed".
     /// </summary>
     [JsonIgnore]
     public bool IsConfigured =>
@@ -2100,25 +2121,6 @@ public sealed class McpNetworkConfig
         || !string.IsNullOrWhiteSpace(Token)
         || !string.IsNullOrWhiteSpace(HostName)
         || (Tls?.IsConfigured ?? false);
-
-    /// <summary>
-    /// #9571: the fields bring-your-own mode (<c>postgres.managed</c> false, outside a container) really ignores,
-    /// for the start-up warning. The token and encrypted token are NOT here: the MCP server on loopback uses
-    /// them, and the write tools need them. Names are the JSON keys, in a fixed order.
-    /// </summary>
-    [JsonIgnore]
-    public IReadOnlyList<string> ByoIgnoredFields
-    {
-        get
-        {
-            var fields = new List<string>();
-            if (!string.IsNullOrWhiteSpace(Listen)) { fields.Add("listen"); }
-            if (!string.IsNullOrWhiteSpace(AllowFrom)) { fields.Add("allowFrom"); }
-            if (!string.IsNullOrWhiteSpace(HostName)) { fields.Add("hostName"); }
-            if (Tls?.IsConfigured ?? false) { fields.Add("tls"); }
-            return fields;
-        }
-    }
 
     /// <summary>
     /// The bare DNS name a raw <see cref="HostName"/> stands for, or null when there is none to use (#5288). PURE:
@@ -2672,8 +2674,7 @@ public sealed class WebNetworkConfig
     public List<WebTokenEntry>? Tokens { get; set; }
 
     /// <summary>
-    /// True when any field is set, the tokens included. NOT the same as "exposed", and NOT the BYO "network.* is
-    /// ignored" test: the tokens are honored in bring-your-own mode, so that warning uses <see cref="ByoIgnoredFields"/>.
+    /// True when any field is set, the tokens included. NOT the same as "exposed".
     /// </summary>
     [JsonIgnore]
     public bool IsConfigured =>
@@ -2685,28 +2686,6 @@ public sealed class WebNetworkConfig
         || (Oidc?.IsConfigured ?? false)
         || (TrustedProxies?.Length ?? 0) > 0
         || HasNamedTokens;
-
-    /// <summary>
-    /// #9571: the fields bring-your-own mode (<c>postgres.managed</c> false, outside a container) really ignores, for
-    /// the start-up warning. The bind ladder never exposes the dashboard there, so the host reads <c>tls</c>, <c>oidc</c>
-    /// and <c>trustedProxies</c> only on an exposed start. The <c>oidc</c> entry is worded "oidc (the sign-in provider)" because
-    /// <c>oidc.tokenSignIn</c> is still read in this mode and <c>off</c> stops the loopback dashboard. The shared token, <c>encryptedToken</c> and <c>tokens</c> are
-    /// NOT here: they gate the loopback dashboard. Names are the JSON keys, in a fixed order.
-    /// </summary>
-    [JsonIgnore]
-    public IReadOnlyList<string> ByoIgnoredFields
-    {
-        get
-        {
-            var fields = new List<string>();
-            if (!string.IsNullOrWhiteSpace(Listen)) { fields.Add("listen"); }
-            if (!string.IsNullOrWhiteSpace(AllowFrom)) { fields.Add("allowFrom"); }
-            if (Tls?.IsConfigured ?? false) { fields.Add("tls"); }
-            if (Oidc?.IsConfigured ?? false) { fields.Add("oidc (the sign-in provider)"); }
-            if ((TrustedProxies?.Length ?? 0) > 0) { fields.Add("trustedProxies"); }
-            return fields;
-        }
-    }
 
     /// <summary>True when <see cref="Tokens"/> has an entry, served or not.</summary>
     [JsonIgnore]

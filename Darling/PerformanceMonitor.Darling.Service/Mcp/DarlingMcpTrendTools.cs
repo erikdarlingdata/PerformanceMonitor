@@ -150,6 +150,13 @@ public sealed class DarlingMcpTrendTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken);
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 var emptyNotice = await TrendNoticeAsync(postgres, "memory_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, cancellationToken);
                 /* #7167: one memory_stats row lands per cycle, so no rows means collection stopped, not quiet. A window the notice says was cut does not claim
                    to be quiet, and a server that is offline answers unavailable, as the get_pg_* reads do. */
@@ -241,7 +248,6 @@ public sealed class DarlingMcpTrendTools
                    doesn't read a bad counter name as "this metric looks fine" — Lite's get_perfmon_trend
                    miss vocabulary. */
                 var collected = await DarlingTrendReader.GetDistinctPerfmonCountersAsync(postgres, resolved.ServerId, start, now, cancellationToken);
-                var emptyNotice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
 
                 /* Page Life Expectancy is the counter people reach for by habit; it is intentionally
                    not collected, so an empty trend would otherwise be misread as "PLE looks fine." */
@@ -252,14 +258,27 @@ public sealed class DarlingMcpTrendTools
                         "Use get_memory_stats for buffer pool / memory pressure instead.",
                         new { collected_counters = collected });
 
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked AFTER the engine gate and the PLE answer above
+                   (a permanent answer is never replaced by a fixable-sounding one) and only for a counter the skip could be hiding: nothing was
+                   collected in the window, or this counter was. An unknown counter over a window that holds other counters keeps its own answer
+                   below. Lite's twin. */
+                if ((collected.Count == 0 || collected.Contains(counter_name))
+                    && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
+
                 /* Nothing collected at all for this server in the window: the collector likely hasn't
                    produced perfmon data yet (delta counters need two cycles). Not retrievable now. */
                 if (collected.Count == 0)
+                {
+                    var emptyNotice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
                     return McpHelpers.Status(
                         "unavailable",
                         $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast($"{hours_back} hours")} yet " +
                         "(the collector may not have run, or delta counters need a second collection cycle).",
                         emptyNotice.AsHints());
+                }
 
                 /* Other counters exist but not this one: the name is almost certainly wrong. Hand back
                    the collected names so the caller can correct it. */
@@ -362,6 +381,13 @@ public sealed class DarlingMcpTrendTools
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = McpHelpers.WithDatabase(await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken), echo);
+                if (precondition != null)
+                {
+                    return precondition;
                 }
 
                 var everCollected = await DarlingTrendReader.HasAnyFileIoStatAsync(postgres, resolved.ServerId, cancellationToken);
@@ -489,6 +515,7 @@ public sealed class DarlingMcpTrendTools
                 bucketMinutes = TrendBuckets.OnHourlyTier(bucket_minutes, bucketMinutes);
             }
 
+            var servedHourly = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc);
             var history = await DarlingTrendReader.GetQueryHistoryAsync(
                 postgres, resolved.ServerId, database_name, query_hash, startUtc, now,
                 nowUtc: tierClock,
@@ -498,11 +525,13 @@ public sealed class DarlingMcpTrendTools
                    the legacy alone with no successor (byte-identical to "collect.<legacy> AS f", the SAME
                    text HourlyRelationFor plus the bare-name alias produced), or a stitch splicing in the
                    successor past its floor. The tier above is still decided over the legacy pair, the deeper
-                   of the two. */
-                hourlyRelation: coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly),
+                   of the two. #10226: where the interval hourly alone serves the window and the io hourly reaches it, the name
+                   is the io hourly (RollupCoverage.IoServedHourlyFor), the relation the sibling trend reads walk, and the
+                   ceiling is that relation's own. */
+                hourlyRelation: coverage.StitchedRelationSql(servedHourly, "f", startUtc, RollupCoverage.StitchTier.Hourly),
                 bucketMinutes: bucketMinutes,
                 /* #8801: the rollup's measured end. The hours from it to the window's end are summed from the raw rows. */
-                hourlyCeilingUtc: coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, startUtc),
+                hourlyCeilingUtc: coverage.HourlyEndCeiling(servedHourly, startUtc),
                 cancellationToken: cancellationToken);
             var rows = history.Points;
             if (rows.Count == 0)
@@ -682,6 +711,13 @@ public sealed class DarlingMcpTrendTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window notice and the healthy-empty
+                   message. Lite's twin does the same. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken) is { } precondition)
+                {
+                    return McpHelpers.WithDatabase(precondition, databases.Describe())!;
+                }
+
                 /* The raw probe reads the BASE query_stats table because the raw trend does — v_query_stats
                    is the payload-resolving view on a V38+ store, and probing a different relation from the
                    one the read walks is how an existence probe ends up reporting the wrong branch. On the
@@ -785,6 +821,13 @@ public sealed class DarlingMcpTrendTools
                 if (gated != null)
                 {
                     return WithProcedureEcho(gated, procedureName);
+                }
+
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window notice and the healthy-empty
+                   message. Lite's twin does the same. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken) is { } precondition)
+                {
+                    return WithProcedureEcho(McpHelpers.WithDatabase(precondition, databases.Describe())!, procedureName);
                 }
 
                 return WithProcedureEcho(await EmptyRoutedTrendAsync(
@@ -896,7 +939,10 @@ public sealed class DarlingMcpTrendTools
             var route = await QueryStoreTrendRouting.ResolveAsync(coverage, postgres, cancellationToken);
             var points = await DarlingTrendReader.GetQueryStoreDurationTrendAsync(
                 postgres, resolved.ServerId, startUtc, now, route, databases, cancellationToken);
-            var disclosure = DescribeQueryStoreRoute(route, points, startUtc, now);
+            /* #10320: a window reaching below the floor of a rollup the service is refilling from raw says so instead of naming the verb. */
+            var rebuilding = QueryStoreTrendRouting.UnservedBefore(route, startUtc) is not null
+                && await TimescaleSupport.RebuiltRollupRefillPendingAsync(postgres, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, cancellationToken);
+            var disclosure = DescribeQueryStoreRoute(route, points, startUtc, now, rebuilding);
 
             if (points.Count == 0)
             {
@@ -918,6 +964,13 @@ public sealed class DarlingMcpTrendTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window messages below.
+                   Lite's twin does the same. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken) is { } precondition)
+                {
+                    return McpHelpers.WithDatabase(precondition, databases.Describe())!;
+                }
+
                 /*
                     A window that ends before the rollup has materialized anything is a coverage gap, not a
                     quiet server: the work may well be in raw rows this read deliberately no longer ranks
@@ -926,9 +979,13 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now < floor)
                 {
+                    /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
+                    var remedy = rebuilding
+                        ? TimescaleSupport.RebuiltRollupRefillNote(floor)
+                        : "To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".";
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
-                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".",
+                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. " + remedy,
                         disclosure, databases), cancellationToken, startUtc);
                 }
 
@@ -943,6 +1000,15 @@ public sealed class DarlingMcpTrendTools
                     if (firstInterval != null)
                     {
                         return EmptyStatus("unavailable", firstInterval, disclosure, databases);
+                    }
+
+                    /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
+                       negative: empty, as get_query_store_top answers it. Lite's twin. */
+                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", cancellationToken);
+                    if (healthyEmpty != null)
+                    {
+                        return EmptyStatus("empty", healthyEmpty, disclosure, databases);
                     }
 
                     return EmptyStatus(
@@ -1290,7 +1356,7 @@ public sealed class DarlingMcpTrendTools
     /// </summary>
     private static TrendDisclosure DescribeQueryStoreRoute(
         QueryStoreTrendRouting.QueryStoreTrendRoute route, List<DarlingTrendReader.QueryDurationTrendPoint> points,
-        DateTime windowStartUtc, DateTime windowEndUtc)
+        DateTime windowStartUtc, DateTime windowEndUtc, bool rebuilding)
     {
         /* Coverage from the first point; for an EMPTY rollup-routed answer whose head sits below the floor,
            from the floor — the instant the tier could first have answered, the same rule DescribeEmptyRoute
@@ -1316,8 +1382,9 @@ public sealed class DarlingMcpTrendTools
         if (QueryStoreTrendRouting.UnservedBefore(route, windowStartUtc) is DateTime floor)
         {
             routing["unserved_before"] = floor.ToString("o");
-            routing["unserved_note"] =
-                "The rollup has not materialized history before unserved_before, and this read no longer " +
+            routing["unserved_note"] = rebuilding
+                ? TimescaleSupport.RebuiltRollupRefillNote(floor)
+                : "The rollup has not materialized history before unserved_before, and this read no longer " +
                 "falls back to ranking the raw slab for it (that rank is what timed out): points " +
                 "before that instant are missing, not zero. Run --backfill-rollups to materialize deeper " +
                 "history.";

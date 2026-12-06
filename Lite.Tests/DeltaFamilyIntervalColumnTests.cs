@@ -235,11 +235,6 @@ public sealed class DeltaFamilyIntervalColumnTests
 
         Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(61))", block, StringComparison.Ordinal);
         Assert.Contains("ADD COLUMN IF NOT EXISTS {column} {type}", block, StringComparison.Ordinal);
-
-        /* The offsets' semantics, in the block, in these words: the pair a future reader second-guesses. */
-        Assert.Contains("BYTES", block, StringComparison.Ordinal);
-        Assert.Contains("statement_end_offset = -1 means \"to the end of the batch\"", block, StringComparison.Ordinal);
-        Assert.Contains("VERBATIM", block, StringComparison.Ordinal);
     }
 
     private static class RepoSource

@@ -135,6 +135,7 @@ internal static class WebReadReach
 
         /* Lists, rankings and unbucketed series. */
         ["get_top_queries_by_cpu"] = List("query_stats"),
+        ["find_hotspots"] = List("tempdb_stats"),
         ["get_cpu_by_database"] = List("query_stats"),
         ["get_query_pileups"] = List("query_snapshots"),
         ["get_top_procedures_by_cpu"] = List("procedure_stats"),

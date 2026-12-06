@@ -342,9 +342,9 @@ public static class PayloadDimensions
     /// keeps a digest this batch is about to reference from being retired under it: a GC batch that reaches the row later
     /// waits for this transaction, re-reads the row's new <c>last_seen</c> and skips it. With <c>DO NOTHING</c>, which takes
     /// no lock, this order loses the content: the wide row is live (nothing happens), the GC locks it, <see cref="TouchSql"/>
-    /// skips it (<c>SKIP LOCKED</c>) and stamps the stamp row, the writer commits its fact rows, and the GC's cascade
-    /// deletes the stamp, leaving the fact rows with no content. The wide row is locked before the stamp row, the same order
-    /// as the GC (wide row in the <c>DELETE</c>, stamp in the cascade), so this adds no deadlock. The #4249 cost of the old
+    /// skips it (<c>SKIP LOCKED</c>) and stamps the stamp row, the writer commits its fact rows, and the GC
+    /// deletes the stamp with the row, leaving the fact rows with no content. The wide row is locked before the stamp row, the same order
+    /// as the GC (wide row in its <c>gone</c>, stamp in its <c>unstamped</c>), so this adds no deadlock. The #4249 cost of the old
     /// arm, a lock on every conflicting row, stays small: the pre-filter keeps a fresh digest from reaching the arm. A new
     /// dimension row's stamp row is written by the insert trigger (<see cref="PayloadDimensionSeen.TriggerSql"/>), at the
     /// same collection timestamp.</para>
@@ -407,12 +407,13 @@ public static class PayloadDimensions
     ///
     /// <para>The rows to refresh are chosen and locked in a subquery (<c>FOR UPDATE SKIP LOCKED</c>), so the refresh never
     /// waits on a row lock, for the reason the old shape gave: there is no single lock order across this statement, the
-    /// insert (<see cref="UpsertSql"/>), the Query Store plan map's <c>dim_touch</c> and the GC's cascade, and a waiting
+    /// insert (<see cref="UpsertSql"/>), the Query Store plan map's <c>dim_touch</c> and the GC's stamp delete, and a waiting
     /// refresh would turn that into a deadlock that rolls back a whole batch. Skipping a locked row is safe because whoever
     /// holds a stale-but-live stamp is refreshing it, or a transaction that rolls back leaves it stale for the next cycle,
-    /// far inside the GC's margin. The stamp insert takes a key share lock on the dimension row through the foreign key, so the
-    /// adopt step tests the row with <c>FOR KEY SHARE SKIP LOCKED</c> and leaves one a GC batch holds, which would otherwise wait on
-    /// it and deadlock (#9304); the GC adopts that row's stamp itself on its next pass. The stamp test sits behind <c>OFFSET 0</c>, so the planner cannot push the locking test below it and lock the wide row of every wanted digest: only a digest with no stamp row is locked (#9304). The GC cannot be the holder of a row a live digest owns: it only reaches stamps older
+    /// far inside the GC's margin. The
+    /// adopt step tests the row with <c>FOR KEY SHARE SKIP LOCKED</c> and leaves one a GC batch holds: a stamp written for a row that
+    /// batch then deletes would outlive it (#10025), and on a store that holds the stamp table's foreign key again the stamp insert
+    /// would wait on that row through the key and deadlock (#9304). The GC adopts the stamp of a row it kept on its next pass. The stamp test sits behind <c>OFFSET 0</c>, so the planner cannot push the locking test below it and lock the wide row of every wanted digest: only a digest with no stamp row is locked (#9304). The GC cannot be the holder of a row a live digest owns: it only reaches stamps older
     /// than the dimension cutoff of <c>DarlingRetention.ComputeDimensionCutoff</c>, at least the guard plus one day behind. A skipped row
     /// correctly counts as present. A stamp row that does not exist yet is inserted with <c>DO NOTHING</c>, which takes no
     /// lock either.</para>
@@ -466,47 +467,158 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The dimension GC's batch (#9304): deletes up to <paramref name="cap"/> dimension rows whose stamp
-    /// (<see cref="PayloadDimensionSeen"/>) is behind the cutoff (<c>$1</c>), oldest first, and returns the stamp values of
-    /// the rows it deleted, so the caller takes their maximum as the next batch's cursor (<paramref name="hasCursor"/> adds
-    /// <c>AND last_seen &gt;= $2</c>, the keyset cursor of <c>DarlingRetention.CursoredRowCappedDeleteSql</c>). The stamp row
-    /// goes with its dimension row through the foreign key's cascade, in the same statement, so a batch that times out
-    /// rolls back both.
+    /// The dimension GC's batch (#9304): deletes up to <paramref name="cap"/> stamps (<see cref="PayloadDimensionSeen"/>)
+    /// behind the cutoff (<c>$1</c>), oldest first, each with its dimension row, and returns the stamp values it deleted, so
+    /// the caller takes their maximum as the next batch's cursor (<paramref name="hasCursor"/> adds
+    /// <c>AND last_seen &gt;= $2</c>, the keyset cursor of <c>DarlingRetention.CursoredRowCappedDeleteSql</c>). The one
+    /// statement deletes the dimension rows and their stamps, so a batch that times out rolls back both.
     ///
-    /// <para>The order and the cap come from the stamp table's own index, so the batch reads the narrow table and probes the
-    /// dimension row of each due stamp by primary key. A dimension row that is not there (never, while the foreign key
-    /// holds) deletes nothing and returns nothing, so it takes no place under the cap.</para>
+    /// <para><b>Which rows.</b> The batch is the first <paramref name="cap"/> stamps behind the cutoff, in stamp order, whose
+    /// dimension row's own <c>last_seen</c> is behind the cutoff too, or that have no dimension row at all. A stamp that is
+    /// stale while its dimension row is fresh (a store back from an older build, which stamped the dimension row only) takes no
+    /// place under the cap: <c>more</c> reads on past the first <paramref name="cap"/> stamps for as many as such stamps left
+    /// out.</para>
+    ///
+    /// <para><b>How it finds the dimension rows (#10025).</b> The stamp index gives the due digests in a few milliseconds. A
+    /// primary key probe of the dimension per digest is one random leaf read of an index that does not stay in memory on a
+    /// large store, and those reads were most of each batch's time. Rows that age out together were mostly written together,
+    /// so they sit on a short run of heap pages. The batch probes every <see cref="GcPageSampleEvery"/>th due digest and the
+    /// last one by key, takes the 5th to 95th percentile of their heap pages as a window, and reads the window's pages in order
+    /// with a TID range scan, keeping the rows whose digest is due. The <c>OFFSET 0</c> keeps the window a page read, so the
+    /// planner cannot turn it back into a key probe per due digest. A due digest outside the window gets the primary key probe. A window wider
+    /// than a quarter of <paramref name="cap"/> pages is not read, and every digest gets the probe. The window decides only how
+    /// a row is found, never whether it is deleted, so the rows a batch deletes are the rows the probe alone finds.</para>
     ///
     /// <para>The dimension row's own <c>last_seen</c> is tested twice, as <c>QueryStoreTextSeen.PruneSql</c> tests the text
-    /// row's. Inside the capped select, so a stamp that is stale while its dimension row is fresh (a store back from an older
-    /// build, which stamped the dimension row only) takes no place under the cap. And on the <c>DELETE</c> itself, which is
-    /// what a concurrent refresh is re-checked against: every stamp behind the cutoff is also behind
+    /// row's: when the row is found, so a fresh row takes no place under the cap, and on the <c>DELETE</c> itself, which is
+    /// what a concurrent refresh is re-checked against. Every stamp behind the cutoff is also behind
     /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/>, so a refresh that references the digest rewrites the dimension
-    /// row first (<see cref="TouchSql"/>), and the delete, which waited for that row, reads the new version and skips it.
-    /// Without the second test the re-check would only compare the digest and delete a row the refresh just kept alive.</para>
+    /// row first (<see cref="TouchSql"/>), and the delete, which waited for that row, reads the new version and skips it.</para>
     ///
-    /// <para>The <c>LATERAL ... OFFSET 0</c> keeps the dimension side a primary-key probe per stale stamp, in stamp order, so
-    /// the <c>LIMIT</c> stops the stamp index scan after <paramref name="cap"/> due rows.</para>
+    /// <para><b>How the stamps go (#10025).</b> No foreign key ties a stamp to its dimension row
+    /// (<see cref="PayloadDimensionSeenForeignKeyDrop"/>): a key runs one lookup of the stamp table's primary key per deleted
+    /// dimension row, a random leaf read each on a large store. <c>stale</c> and <c>more</c> carry each stamp's heap position
+    /// instead, and <c>unstamped</c> deletes, by position, the stamps of exactly the digests <c>gone</c> returns, re-checking
+    /// each stamp's <c>last_seen</c> against the cutoff. Concurrency stays on the dimension row: a refresh that keeps a
+    /// digest rewrites its dimension row, the <c>DELETE</c> of <c>gone</c> skips that row, and a stamp whose row was not
+    /// deleted is never touched. A stamp refreshed meanwhile has a new position and a <c>last_seen</c> past the cutoff, so the
+    /// delete by position skips it. When that stamp's dimension row was deleted all the same (the refresh skipped a row this
+    /// batch held), <c>moved</c> deletes it by key, so no fresh stamp outlives its row and holds back the next insert of that
+    /// content (<see cref="UpsertSql"/>'s pre-filter reads the stamp). <c>moved</c> runs no key lookup when <c>unstamped</c>
+    /// deleted as many stamps as <c>gone</c> deleted rows, which is every batch that met no such refresh. The dimension row is
+    /// locked before its stamp, the order of <see cref="UpsertSql"/>.</para>
+    ///
+    /// <para><b>No join between the deletes' outputs.</b> The planner estimates a few rows for every <c>DELETE</c> of a
+    /// position list, whatever the list holds, so a join of two of them plans as a nested loop that reads one output once per
+    /// row of the other: a batch of 25,000 rows compares the two 625 million times. So no step joins two deletes' outputs.
+    /// <c>moved</c> compares counts and groups the two outputs' digests (a digest <c>gone</c> returned and <c>unstamped</c> did
+    /// not is the only one that appears once, because <c>unstamped</c> deletes only stamps of digests <c>gone</c> returned and
+    /// a digest appears at most once in each), and the result reads <c>lone</c> on its own. The one join that takes a
+    /// delete's output, <c>gone</c>'s to <c>due</c>, has on its other side <c>due</c>, estimated from the stamp index.</para>
+    ///
+    /// <para><b>Stamps with no dimension row.</b> A delete of a dimension row that is not this statement's leaves the stamp
+    /// (an operator's, an older build's after a rollback). <c>orphan</c> is the stamps of <c>stale</c> with no dimension row at
+    /// all, and <c>more</c> takes one it reads past as it takes a due row. <c>lone</c> deletes them by position, re-checking
+    /// each one's <c>last_seen</c> against the cutoff. They have no dimension row, so none is a digest <c>gone</c> returns, and
+    /// the stamps <c>lone</c> deletes are never the ones <c>unstamped</c> deletes. Such a stamp takes a place under the cap and
+    /// is returned like the stamp of a deleted row. So a run of them at the bottom of the
+    /// stamp index costs a batch no more than its cap, the cursor moves past them, and the drain goes on to the due rows behind
+    /// them. A batch that read past them without counting them would look every one of them up again on each pass, and a long
+    /// run would outlast the statement timeout. The caller's row count of a pass includes them. Only a stamp of
+    /// <c>stale</c> that found no due row is looked up a second time.</para>
     /// </summary>
     public static string CursoredDeleteSql(string dimTable, int cap, bool hasCursor)
     {
         var seen = PayloadDimensionSeen.TableName(dimTable);
+        var capText = cap.ToString(CultureInfo.InvariantCulture);
+        var windowPages = Math.Max(1, cap / 4).ToString(CultureInfo.InvariantCulture);
+        var sampleEvery = GcPageSampleEvery.ToString(CultureInfo.InvariantCulture);
         return
-            $"WITH due AS (\n" +
-            $"    SELECT s.{DigestColumn}, s.{LastSeenColumn} FROM {seen} s\n" +
-            $"    CROSS JOIN LATERAL (\n" +
-            $"        SELECT k.{DigestColumn} FROM collect.{dimTable} k\n" +
-            $"        WHERE k.{DigestColumn} = s.{DigestColumn}\n" +
-            $"        AND   k.{LastSeenColumn} < $1\n" +
-            $"        OFFSET 0) AS x\n" +
+            $"WITH stale AS MATERIALIZED (\n" +
+            $"    SELECT s.{DigestColumn}, s.{LastSeenColumn}, s.ctid AS seen_ctid FROM {seen} s\n" +
             $"    WHERE s.{LastSeenColumn} < $1\n" +
             (hasCursor ? $"    AND   s.{LastSeenColumn} >= $2\n" : string.Empty) +
-            $"    ORDER BY s.{LastSeenColumn} LIMIT {cap.ToString(CultureInfo.InvariantCulture)}),\n" +
+            $"    ORDER BY s.{LastSeenColumn} LIMIT {capText}),\n" +
+            $"sample AS MATERIALIZED (\n" +
+            $"    SELECT (k.ctid::text::point)[0]::bigint AS page\n" +
+            $"    FROM (SELECT f.{DigestColumn}, row_number() OVER (ORDER BY f.{LastSeenColumn}) AS rn FROM stale f) AS u\n" +
+            $"    JOIN collect.{dimTable} k ON k.{DigestColumn} = u.{DigestColumn}\n" +
+            $"    WHERE u.rn % {sampleEvery} = 1 OR u.rn = (SELECT count(*) FROM stale)),\n" +
+            $"win AS MATERIALIZED (\n" +
+            $"    SELECT w.lo, w.hi FROM (\n" +
+            $"        SELECT percentile_disc(0.05) WITHIN GROUP (ORDER BY page) AS lo,\n" +
+            $"               percentile_disc(0.95) WITHIN GROUP (ORDER BY page) AS hi\n" +
+            $"        FROM sample) AS w\n" +
+            $"    WHERE w.hi - w.lo < {windowPages}),\n" +
+            $"near AS MATERIALIZED (\n" +
+            $"    SELECT r.{DigestColumn}, r.row_ctid FROM (\n" +
+            $"        SELECT d.{DigestColumn}, d.ctid AS row_ctid, d.{LastSeenColumn} FROM collect.{dimTable} d\n" +
+            $"        WHERE d.ctid >= (SELECT format('(%s,0)', w.lo)::tid FROM win w)\n" +
+            $"        AND   d.ctid <  (SELECT format('(%s,0)', w.hi + 1)::tid FROM win w)\n" +
+            $"        OFFSET 0) AS r\n" +
+            $"    WHERE r.{LastSeenColumn} < $1\n" +
+            $"    AND   r.{DigestColumn} IN (SELECT f.{DigestColumn} FROM stale f)),\n" +
+            $"judged AS MATERIALIZED (\n" +
+            $"    SELECT f.{DigestColumn}, f.{LastSeenColumn}, f.seen_ctid,\n" +
+            $"           COALESCE(n.row_ctid, (SELECT k.ctid FROM collect.{dimTable} k\n" +
+            $"                                 WHERE k.{DigestColumn} = f.{DigestColumn} AND k.{LastSeenColumn} < $1)) AS row_ctid\n" +
+            $"    FROM stale f LEFT JOIN near n ON n.{DigestColumn} = f.{DigestColumn}),\n" +
+            $"orphan AS MATERIALIZED (\n" +
+            $"    SELECT j.seen_ctid FROM judged j\n" +
+            $"    WHERE j.row_ctid IS NULL\n" +
+            $"    AND   (SELECT k.ctid FROM collect.{dimTable} k WHERE k.{DigestColumn} = j.{DigestColumn}) IS NULL),\n" +
+            $"more AS MATERIALIZED (\n" +
+            $"    SELECT s.{DigestColumn}, s.{LastSeenColumn}, s.ctid AS seen_ctid, x.row_ctid FROM {seen} s\n" +
+            $"    LEFT JOIN LATERAL (\n" +
+            $"        SELECT k.ctid AS row_ctid, k.{LastSeenColumn} < $1 AS is_due FROM collect.{dimTable} k\n" +
+            $"        WHERE k.{DigestColumn} = s.{DigestColumn}\n" +
+            $"        OFFSET 0) AS x ON true\n" +
+            $"    WHERE s.{LastSeenColumn} < $1\n" +
+            $"    AND   s.{LastSeenColumn} >= (SELECT max(f.{LastSeenColumn}) FROM stale f)\n" +
+            $"    AND   NOT EXISTS (SELECT 1 FROM stale f WHERE f.{DigestColumn} = s.{DigestColumn})\n" +
+            $"    AND   x.is_due IS NOT FALSE\n" +
+            $"    ORDER BY s.{LastSeenColumn}\n" +
+            $"    LIMIT (SELECT {capText} - count(*) FROM judged j WHERE j.row_ctid IS NOT NULL) - (SELECT count(*) FROM orphan)),\n" +
+            $"due AS MATERIALIZED (\n" +
+            $"    SELECT j.{DigestColumn}, j.{LastSeenColumn}, j.row_ctid, j.seen_ctid FROM judged j WHERE j.row_ctid IS NOT NULL\n" +
+            $"    UNION ALL\n" +
+            $"    SELECT m.{DigestColumn}, m.{LastSeenColumn}, m.row_ctid, m.seen_ctid FROM more m WHERE m.row_ctid IS NOT NULL),\n" +
             $"gone AS (\n" +
-            $"    DELETE FROM collect.{dimTable} d USING due\n" +
-            $"    WHERE d.{DigestColumn} = due.{DigestColumn}\n" +
+            $"    DELETE FROM collect.{dimTable} d\n" +
+            $"    WHERE d.ctid = ANY (ARRAY(SELECT due.row_ctid FROM due))\n" +
             $"    AND   d.{LastSeenColumn} < $1\n" +
-            $"    RETURNING due.{LastSeenColumn})\n" +
-            $"SELECT {LastSeenColumn} FROM gone";
+            $"    RETURNING d.{DigestColumn}),\n" +
+            $"unstamped AS (\n" +
+            $"    DELETE FROM {seen} s\n" +
+            $"    WHERE s.ctid = ANY (ARRAY(SELECT due.seen_ctid FROM gone JOIN due ON due.{DigestColumn} = gone.{DigestColumn}))\n" +
+            $"    AND   s.{LastSeenColumn} < $1\n" +
+            $"    RETURNING s.{DigestColumn}),\n" +
+            $"lone AS (\n" +
+            $"    DELETE FROM {seen} s\n" +
+            $"    WHERE s.ctid = ANY (ARRAY(\n" +
+            $"        SELECT o.seen_ctid FROM orphan o\n" +
+            $"        UNION ALL\n" +
+            $"        SELECT m.seen_ctid FROM more m WHERE m.row_ctid IS NULL))\n" +
+            $"    AND   s.{LastSeenColumn} < $1\n" +
+            $"    RETURNING s.{LastSeenColumn}),\n" +
+            $"moved AS (\n" +
+            $"    DELETE FROM {seen} s\n" +
+            $"    WHERE (SELECT count(*) FROM unstamped) < (SELECT count(*) FROM gone)\n" +
+            $"    AND   s.{DigestColumn} = ANY (ARRAY(\n" +
+            $"        SELECT x.{DigestColumn} FROM (\n" +
+            $"            SELECT g.{DigestColumn} FROM gone g\n" +
+            $"            UNION ALL\n" +
+            $"            SELECT u.{DigestColumn} FROM unstamped u) AS x\n" +
+            $"        GROUP BY x.{DigestColumn} HAVING count(*) = 1))\n" +
+            $"    RETURNING 1)\n" +
+            $"SELECT due.{LastSeenColumn} FROM gone JOIN due ON due.{DigestColumn} = gone.{DigestColumn}\n" +
+            $"UNION ALL\n" +
+            $"SELECT l.{LastSeenColumn} FROM lone l";
     }
+
+    /// <summary>
+    /// How sparsely the dimension GC samples a batch's due digests for its heap window (<see cref="CursoredDeleteSql"/>):
+    /// one primary key probe per this many due digests. A batch at the 50,000-row ceiling probes 250.
+    /// </summary>
+    public const int GcPageSampleEvery = 200;
 }

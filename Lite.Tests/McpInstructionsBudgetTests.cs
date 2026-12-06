@@ -28,7 +28,10 @@ public sealed class McpInstructionsBudgetTests
        headroom, not a number set a few bytes above today's length: the tests below fail only when the text really
        crosses it. A change that needs more room either shortens something else or raises this number on purpose, in
        the same PR, with the reason. Never trim to land a few bytes under, and never raise it just to merge. */
-    private const int InstructionsBudget = 8_000;
+    /* #10245: raised from 8,000 to 8,100 on purpose. The investigation flow had to name the new correct_investigation_report tool (a test
+       holds that the paragraph names every tool the policy can serve) and the setting's count line is now "claim, report and correction
+       tools": about 56 characters, which crossed 8,000. Nothing else in the text was long enough to trade for it. */
+    private const int InstructionsBudget = 8_100;
 
     [Fact]
     public void Instructions_AreWithinTheD2Budget()

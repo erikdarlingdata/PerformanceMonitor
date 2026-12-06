@@ -8,8 +8,8 @@ ARG PG_MAJOR=17
 FROM postgres:${PG_MAJOR}
 ARG PG_MAJOR
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update \
+ && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       postgresql-${PG_MAJOR}-pg-wait-sampling \
       postgresql-${PG_MAJOR}-pg-stat-kcache \
       postgresql-${PG_MAJOR}-pg-qualstats \

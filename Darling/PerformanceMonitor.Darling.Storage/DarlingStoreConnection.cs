@@ -217,7 +217,7 @@ public static class DarlingStoreConnection
                 return MissingHostHint;
             }
 
-            using var dataSource = NpgsqlDataSource.Create(
+            using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, ProofApplicationName)));
             return null;

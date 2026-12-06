@@ -2469,7 +2469,7 @@ END $do$;";
     /// dropped the step rows and the other jobs after fetching them from scattered heap pages: on a 210-server copy of a production
     /// store, 13.2 s of a 16.3 s cold read. This partial index holds only the successful outcomes (about 23% of the rows on one
     /// production store), and its INCLUDE columns cover the aggregate and the <c>collection_time</c> floor, so the read seeks the listed
-    /// jobs and never visits the heap. A compressed chunk keeps no rows in this index (past 7 days for <c>job_history</c>), so the read
+    /// jobs and never visits the heap. A compressed chunk keeps no rows in this index (past 31 hours for <c>job_history</c>, which compresses chunks after 1 day 07:00), so the read
     /// takes those chunks through the compressed batches' <c>server_id</c> segment-by index, once per listed server, as it did before.
     ///
     /// <para><b>Cost, measured on PostgreSQL 17 with TimescaleDB 2.31</b> (42 servers, 9.8M rows in 101 twelve-hour chunks, 98 of them
@@ -3640,7 +3640,9 @@ END $$;";
     ///
     /// <para><b>An older build against this store.</b> It keeps stamping and pruning on the dimension row's own <c>last_seen</c>
     /// and never reads the stamp tables. Its prune has no index to order by, so it scans the dimension. The triggers stay, so the
-    /// rows it inserts get stamp rows, and the cascade removes the stamp rows of the rows it prunes. See
+    /// rows it inserts get stamp rows. The foreign key removes the stamp rows of the rows it prunes while the store holds it. V326
+    /// drops it (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), and from then the stamp of a row an older build prunes stays
+    /// until this build's GC deletes it as a stamp with no dimension row. See
     /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> for what keeps its first prune from retiring live content.</para>
     /// </summary>
     private static readonly string V298Sql = PayloadDimensionSeen.RungSql(MigrationCommandTimeoutSeconds - 20);
@@ -4141,6 +4143,83 @@ END $$;";
            replaced one argument function with the same signature and result, and a replaced hardening function. No table, column or row changes. An older build
            still calls the one argument function, which behaves as it did, so it ignores the new form. */
         new Migration(WebAccessAdvancedActor.Version, "web-access-advanced-actor", WebAccessAdvancedActor.CreateSql),
+        /* V320 (#9705): the slim query-tag sightings table (collect.query_tag_sightings_slim), which keeps a sighting's key and short match fields after the
+           sighting ages out, so the tag map rebuild still tags usage rows kept longer than the sightings. One plain table created empty: no data moves, and the
+           retention purge fills it. An older build ignores it. */
+        new Migration(QueryTagSlimSightings.Version, "query-tag-sightings-slim", QueryTagSlimSightings.CreateSql),
+        /* V321 (#9923): collect.slow_reads gains the nullable connection_opens and connection_open_ms, the physical connection opens a read waited on and their
+           total milliseconds, counted beside statement_count and no longer inside it. Two nullable integer columns, no default, no rewrite: old rows keep NULL.
+           An older build ignores them. */
+        new Migration(SlowReadConnectionOpens.Version, "slow-read-connection-opens", SlowReadConnectionOpens.AddColumnsSql),
+        /* V322 (#9863): drops idx_query_stats_host_hourly_hash on the hourly host rollup. The wide row joins the materialized units, so the only read by query_hash is the
+           query-tag filter, which also carries server_id and the bucket range, so ux_query_stats_host_hourly serves it and it reads a wider range of that index, slower
+           on a long window. The index's upkeep is most of the hourly build's block reads. V287's
+           text is unchanged, so a fresh store makes the empty index at V287 and drops it here. A plain DROP INDEX takes a short exclusive lock on the rollup while the
+           rung runs, and a build in flight makes the rung wait. No rows move. The service drops the index again on each start, after the ladder, when a store at V322 or
+           later holds it again (HostHourlyHashIndexDrop.ReassertAsync). An older build never names the index. */
+        new Migration(HostHourlyHashIndexDrop.Version, "host-hourly-hash-index-drop", HostHourlyHashIndexDrop.DropSql),
+        /* V323 (#9960): the hourly sample-count hierarchical continuous aggregates over query_stats_interval_hourly and procedure_stats_interval_hourly,
+           collect.query_stats_interval_hour_counts and collect.procedure_stats_interval_hour_counts, one row per server and hour, read by the hour ledger
+           guard. Each is created WITH NO DATA, catalog-only, and only where its parent is a continuous aggregate: a store without TimescaleDB, or a fresh
+           store whose parents the service creates after the ladder, gets nothing here, and the ensure sweep creates them after their parents. No rows move.
+           The refresh policy fills them. An older build never reads them, and its ensure sweep leaves them with the policy and retention this build gave them. */
+        new Migration(IntervalHourlySampleCounts.Version, "interval-hourly-sample-counts", IntervalHourlySampleCounts.MigrationSql),
+        /* V324 (#10007): the plan cache daily rollups' compression order becomes query_hash then bucket, as V294 did for the corrected daily Query Store rollup, so one
+           query's days sit together in a compressed batch and the fleet summary's mid arm skips the batches of other hashes. A catalog-only ALTER per daily: compressed
+           chunks keep their order, new ones take the new one. An older build ignores the order and the sentinel index. */
+        new Migration(PlanCacheDailyCompressionOrder.Version, "plan-cache-daily-compress-orderby", PlanCacheDailyCompressionOrder.MigrationSql(MigrationCommandTimeoutSeconds - 20)),
+        /* V325 (#9993): the Query Heatmap's hourly cells, collect.query_heatmap_hourly and collect.query_heatmap_hourly_built, created empty. The service's hourly tick
+           fills them from raw query_stats and prunes them with it. No rows move. An older build ignores both tables and neither builds nor prunes them. */
+        new Migration(QueryHeatmapHourly.Version, "query-heatmap-hourly", QueryHeatmapHourly.CreateSql),
+        /* V326 (#10025): drops the foreign key from each payload dimension's stamp table to its dimension. The key costs one lookup of the stamp table's primary key per
+           deleted dimension row, and the dimension GC deletes the stamps of the rows it deleted by heap position in the same statement. V298's text is unchanged, so a fresh
+           store makes the key at V298 and drops it here. Each DROP CONSTRAINT takes a short exclusive lock on the stamp table and the dimension under a 5 s lock timeout, so
+           a rung that meets a held lock gives way and the start's retry runs it again. No rows move. The service drops the key again on each start, after the ladder, when a
+           store at V326 or later holds it again (PayloadDimensionSeenForeignKeyDrop.ReassertAsync). An older build from V298 on relies on the key: see the rollback list. */
+        new Migration(PayloadDimensionSeenForeignKeyDrop.Version, "payload-dimension-seen-fk-drop", PayloadDimensionSeenForeignKeyDrop.MigrationSql),
+        /* V327 (#10099): the stamp table of the query-tag sightings (collect.query_tag_sighting_stamps), where the last-seen stamp of a key that is seen again moves
+           instead of on its wide sighting row. One plain table created empty and its unique index. No rows move. An older build ignores the table and reads last_seen
+           off the sighting row alone: see the rollback list. */
+        new Migration(QueryTagSightingStamps.Version, "query-tag-sighting-stamps", QueryTagSightingStamps.CreateSql),
+        /* V328 (#8890): the Severe Error alert's switch on the alert settings. One catalog-only column that defaults off, no backfill. */
+        new Migration(SevereErrorAlertSwitch.Version, "severe-error-alert-switch", SevereErrorAlertSwitch.MigrationSql),
+        /* V329 (#10163): the Availability Group database identity on the database protection rows (collect.database_protection.group_database_id), a nullable uuid. No
+           rows move and existing rows keep NULL. An older build ignores the column and reads the same as before, so the rollback list has no line for it. */
+        new Migration(DatabaseProtectionGroupDatabaseId.Version, "database-protection-group-database-id", DatabaseProtectionGroupDatabaseId.AddColumnSql),
+        /* V330 (#10262): the statement hash on the PLAN_REGRESSION per-day totals and their blocks (PlanRegressionDailyQueryHash), two nullable text columns, and the
+           rehash_due flag on the builder's stamps, false by default. No totals move: the rung marks rehash_due on the built days of the window whose source is whole,
+           one row per server and day, and leaves their stamps valid, so readers keep the stored days until the builder builds them again with the hash under its own
+           budget. A day it leaves keeps a NULL query_hash, which the daily read takes as a key of its own. An older build writes the days it builds without the hash:
+           see the rollback list. */
+        new Migration(PlanRegressionDailyQueryHash.Version, "plan-regression-daily-query-hash", PlanRegressionDailyQueryHash.MigrationSql),
+        /* V331 (#10226): the hourly sample-count hierarchical continuous aggregates over query_stats_io_hourly and procedure_stats_io_hourly,
+           collect.query_stats_io_hour_counts and collect.procedure_stats_io_hour_counts, one row per server and hour, read by the hour ledger guard when the
+           compose raw edges route's middle hours read the io hourly (V323's children are the interval hourlies'). Each is created WITH NO DATA, catalog-only,
+           and only where its parent is a continuous aggregate: a store without TimescaleDB, or a fresh store whose parents the service creates after the ladder,
+           gets nothing here, and the ensure sweep creates them after their parents. No rows move. The refresh policy fills them. An older build never reads
+           them, and its ensure sweep leaves them with the policy and retention this build gave them. The rung also builds the covering hash index
+           (query_hash, bucket DESC) INCLUDE (server_id, database_name, execution_count_sum, worker_time_sum, elapsed_time_sum) on query_stats_io_hourly the way V284 builds
+           the interval hourly's, under the same SET LOCAL lock_timeout; an older build ignores the index. */
+        new Migration(IoHourlySampleCounts.Version, "io-hourly-sample-counts", IoHourlySampleCounts.MigrationSql),
+        /* V332 (#10245): config.investigation_report_corrections, the append-only dated corrections the agent that submitted a report adds to it after its request
+           closes. A new table with a cascading key to the report, so no row moves and a correction lives as long as its report. An older build neither reads nor writes
+           it: see the rollback list. */
+        new Migration(InvestigationReportCorrections.Version, "investigation-report-corrections", InvestigationReportCorrections.CreateSql),
+        /* V333 (#10354): collect.database_states gains log_reuse_wait_desc (sys.databases.log_reuse_wait_desc), captured every minute alongside state_desc
+           with zero extra DMV scans. Nullable text with no default (metadata-only ADD COLUMN); rows before this rung read NULL and an older build ignores it. */
+        new Migration(DatabaseStateLogReuseWait.Version, "database-state-log-reuse-wait", DatabaseStateLogReuseWait.AddColumnSql),
+        /* V334 (#10435): collect.overview_baseline_entries, the Overview baseline table. A new plain table keyed (server_id, metric_name, key_day), so no row
+           moves. The service writes the CPU and I/O Overview baselines into it once a day and the Viewer reads today's row before it computes. An older build
+           neither reads nor writes it. */
+        new Migration(OverviewBaselineEntries.Version, "overview-baseline-entries", OverviewBaselineEntries.CreateSql),
+        /* V335 (#10442): collect.procedure_plan_locator, one row per (server, sql_handle) naming the newest procedure_stats row with a plan, and its
+           one-row state table with a NULL mark. Two new plain tables, so no row moves. The plan read by sql_handle walks procedure_stats while the mark
+           is NULL, and the start path's catch-up fills the locator and sets the mark (ProcedurePlanLocator). An older build neither reads nor writes
+           them: see the rollback list. */
+        new Migration(ProcedurePlanLocator.RungVersion, "procedure-plan-locator", ProcedurePlanLocator.CreateSql),
+        /* V336 (#10154): config.identity_capacity_exclusions, the identity columns an operator excludes from Identity Capacity (one server or every
+           server, the database by LIKE). A new empty table, so no row moves. An older build never reads it: see the rollback list. */
+        new Migration(IdentityCapacityExclusionStore.Version, "identity-capacity-exclusions", IdentityCapacityExclusionStore.MigrationSql),
     };
 
     /// <summary>
@@ -11842,6 +11921,11 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     /// BYO login may lack; a failure is warned (via <paramref name="logger"/>) but never fails the
     /// migration, since the moves already committed and the managed connection strings carry Search
     /// Path anyway (see <see cref="TrySetDatabaseSearchPathAsync"/>).
+    ///
+    /// <para>Then, on every call, it drops <c>idx_query_stats_host_hourly_hash</c> if the store holds it again
+    /// (<see cref="HostHourlyHashIndexDrop.ReassertAsync"/>), because V322 runs once and the viewer reads the index's
+    /// absence as V322's mark. Best-effort and failure-isolated like the search path, and no lock while the index is absent. The
+    /// same goes for the stamp tables' foreign keys V326 drops (<see cref="PayloadDimensionSeenForeignKeyDrop.ReassertAsync"/>).</para>
     /// </summary>
     public static async Task<int> MigrateAsync(
         NpgsqlConnection connection, ILogger? logger, IMigrationRungObserver? observer, CancellationToken cancellationToken = default)
@@ -11858,6 +11942,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
                establish that. Nothing is applied, nothing is stamped, and the store-establishing half
                below never needed the lock in the first place. */
             await TrySetDatabaseSearchPathAsync(connection, logger, cancellationToken);
+            await HostHourlyHashIndexDrop.ReassertAsync(connection, logger, cancellationToken);
+            await PayloadDimensionSeenForeignKeyDrop.ReassertAsync(connection, logger, cancellationToken);
             return 0;
         }
 
@@ -11883,6 +11969,14 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         /* Outside the advisory lock and the per-migration transactions: establish the durable
            database-default search_path for all future connections. Idempotent, best-effort. */
         await TrySetDatabaseSearchPathAsync(connection, logger, cancellationToken);
+
+        /* The store is at this build's top rung here, V322 or later, so the hash index V322 drops is gone unless something put it back after the rung ran. The rung does
+           not run twice, and the viewer reads the index's absence as the V322 mark, so the drop is asserted again on every start (#9863). */
+        await HostHourlyHashIndexDrop.ReassertAsync(connection, logger, cancellationToken);
+
+        /* The same for the stamp tables' foreign keys V326 drops: a key put back after the rung ran costs the dimension GC a key lookup per deleted row, and the viewer
+           reads the keys' absence as the V326 mark (#10025). */
+        await PayloadDimensionSeenForeignKeyDrop.ReassertAsync(connection, logger, cancellationToken);
         return applied;
     }
 

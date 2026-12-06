@@ -8,7 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -325,6 +327,36 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         });
     }
 
+    /// <summary>
+    /// #10260: the store keeps one plan behind a plan_id, the newest, so a side whose stored plan names another plan hash than the side's is another plan's. Its compiled
+    /// values are left out and the target says it moved. A side whose stored plan names its own hash keeps its values and carries no flag.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ASideWhoseStoredPlanNamesAnotherHash_HasNoCompiledValues_AndIsMarkedMoved(bool goodMoved, bool badMoved)
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantQueryStoreAsync(setup.Connection, ct, 505, 9, 1, cpuUs: 1_000, lastExec: AlertAt.AddMinutes(-4));
+            await PlantQueryStoreAsync(setup.Connection, ct, 505, 10, 2, cpuUs: 8_000, lastExec: AlertAt.AddMinutes(-1));
+            /* A side's own hash is the one the stats rows carry ("0xQPH" and the plan_id), named here in lower case. */
+            await PlantPlanAsync(setup.Connection, ct, 9, "N'Lisbon'", planHash: goodMoved ? "0xANOTHERPLAN" : "0xqph9");
+            await PlantPlanAsync(setup.Connection, ct, 10, "N'Oslo'", planHash: badMoved ? "0xANOTHERPLAN" : "0xqph10");
+            var requestId = await OpenQueryPerformanceAndCaptureAsync(setup, ct);
+
+            var target = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "regression_targets"));
+            Assert.Equal(9, target["good_plan_id"]!.GetValue<long>());
+            Assert.Equal(10, target["bad_plan_id"]!.GetValue<long>());
+            Assert.Equal(goodMoved, target["good_plan_hash_moved"]?.GetValue<bool>() == true);
+            Assert.Equal(badMoved, target["bad_plan_hash_moved"]?.GetValue<bool>() == true);
+            Assert.Equal(goodMoved ? null : "N'Lisbon'", target["good_compiled"]?.AsArray().Single()?["compiled_value"]?.GetValue<string>());
+            Assert.Equal(badMoved ? null : "N'Oslo'", target["bad_compiled"]?.AsArray().Single()?["compiled_value"]?.GetValue<string>());
+        });
+    }
+
     [Fact]
     public async Task AMetricThatJoinsAfterTheSectionsFroze_GetsItsSectionOnALaterPass_WithNoSecondEvidenceReady()
     {
@@ -557,6 +589,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             var parties = deadlock["parties"]!.AsArray();
             Assert.Equal(InvestigationEvidenceCapture.DeadlockPartiesMax, parties.Count);
             Assert.Equal(25 - InvestigationEvidenceCapture.DeadlockPartiesMax, deadlock["parties_dropped"]!.GetValue<int>());
+            Assert.Null(deadlock["graph_withheld"]);
             Assert.True(parties[0]!["is_victim"]!.GetValue<bool>());
             Assert.Equal("process25", parties[0]!["process_id"]!.GetValue<string>());
             Assert.Equal("tempdb.dbo.#t_____________0001", Assert.Single(deadlock["objects"]!.AsArray())!["object_name"]!.GetValue<string>());
@@ -580,8 +613,122 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             Assert.Equal("ready", section.State);
             Assert.DoesNotContain("dbo.Vault", section.ContentJson!, StringComparison.Ordinal);
             Assert.DoesNotContain("hunter2", section.ContentJson!, StringComparison.Ordinal);
-            Assert.Equal(2, Assert.Single(JsonNode.Parse(section.ContentJson!)!["rows"]!.AsArray())!["parties"]!.AsArray().Count);
+            var row = Assert.Single(JsonNode.Parse(section.ContentJson!)!["rows"]!.AsArray())!;
+            Assert.Equal(2, row["parties"]!.AsArray().Count);
+            /* A statement withheld inside the graph is not the whole graph withheld (#9873). */
+            Assert.Null(row["graph_withheld"]);
         });
+    }
+
+    [Fact]
+    public async Task ADeadlockGraphTheFilterWithholdsWhole_SaysSo_AndKeepsItsTimeDatabaseAndVictim()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            /* #9873: the filter's budget is spent before it reads the graph, so it returns the withheld marker for the whole document. */
+            var statement = "UPDATE dbo.Orders SET qty = qty + 1 WHERE note = '" + new string('n', 1_100) + "'";
+            await PlantDeadlockGraphAsync(setup.Connection, ct, AlertAt.AddMinutes(-1), ManyPartyGraph(25, victim: 25, statement));
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Blocking, InvestigationEvidenceCapture.DeadlockMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "deadlocks", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var deadlock = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "deadlocks"));
+            Assert.Equal(InvestigationEvidenceWithheld.GraphReason, deadlock["graph_withheld"]!.GetValue<string>());
+            Assert.Empty(deadlock["parties"]!.AsArray());
+            Assert.Empty(deadlock["objects"]!.AsArray());
+            Assert.Null(deadlock["parties_dropped"]);
+            Assert.Null(deadlock["is_parallel"]);
+            /* The row's own columns are still read. */
+            Assert.Equal("tempdb", deadlock["database_name"]!.GetValue<string>());
+            Assert.Equal("process1", deadlock["victim_process_id"]!.GetValue<string>());
+            Assert.Equal(AlertAt.AddMinutes(-1), DateTime.Parse(deadlock["deadlock_time"]!.GetValue<string>(), CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal));
+        }, judgeBudget: SpentBudget);
+    }
+
+    [Fact]
+    public async Task AHeadBlockerWhoseReportTheFilterWithholdsWhole_SaysSo_AndKeepsTheChainsOwnColumns()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            var report = BlockedProcessReport(blockingFrame: "<frame line=\"3\" stmtstart=\"10\" stmtend=\"90\" sqlhandle=\"0x0200ab\"/>");
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-1), report);
+            var requestId = await OpenBlockingAndCaptureAsync(setup, ct);
+
+            var head = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "head_blocker"));
+            Assert.Equal(InvestigationEvidenceWithheld.ReportReason, head["report_withheld"]!.GetValue<string>());
+            Assert.Equal(62, head["spid"]!.GetValue<int>());
+            Assert.Equal("inferred", head["statement_source"]!.GetValue<string>());
+            Assert.Null(head["input_buffer"]);
+        }, judgeBudget: SpentBudget);
+    }
+
+    [Fact]
+    public async Task ARegressionPlanTheFilterWithholdsWhole_SaysSo_InsteadOfReadingAsAMissingPlan()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantQueryStoreAsync(setup.Connection, ct, 504, 7, 1, cpuUs: 1_000, lastExec: AlertAt.AddMinutes(-4));
+            await PlantQueryStoreAsync(setup.Connection, ct, 504, 8, 2, cpuUs: 8_000, lastExec: AlertAt.AddMinutes(-1));
+            await PlantPlanAsync(setup.Connection, ct, 7, "N'Lisbon'");
+            await PlantPlanAsync(setup.Connection, ct, 8, "N'Oslo'");
+            var requestId = await OpenQueryPerformanceAndCaptureAsync(setup, ct);
+
+            var target = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "regression_targets"));
+            Assert.Equal(InvestigationEvidenceWithheld.PlanReason, target["good_plan_withheld"]!.GetValue<string>());
+            Assert.Equal(InvestigationEvidenceWithheld.PlanReason, target["bad_plan_withheld"]!.GetValue<string>());
+            Assert.Null(target["good_compiled"]);
+            Assert.Null(target["bad_compiled"]);
+            Assert.Equal(8_000, target["bad_cpu_per_exec_us"]!.GetValue<long>());
+        }, judgeBudget: SpentBudget);
+    }
+
+    [Fact]
+    public void ADeadlockGraphTheFilterWithholdsWhole_GivesARowWithNoPartiesAndTheReason()
+    {
+        var graph = ManyPartyGraph(25, victim: 25, "UPDATE dbo.Orders SET qty = 1");
+        var filtered = SensitiveStatements.Xml(graph, SpentBudget());
+        Assert.Equal(SensitiveStatements.PlaceholderText, filtered);
+
+        var row = InvestigationEvidenceCapture.DeadlockRow(AlertAt, "tempdb", "process25", filtered!);
+
+        Assert.Equal(InvestigationEvidenceWithheld.GraphReason, row["graph_withheld"]!.GetValue<string>());
+        Assert.Empty(row["parties"]!.AsArray());
+        Assert.Empty(row["objects"]!.AsArray());
+        Assert.Null(row["parties_dropped"]);
+        Assert.Equal("tempdb", row["database_name"]!.GetValue<string>());
+        Assert.Equal("process25", row["victim_process_id"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ADeadlockGraphWithOneValueTheFilterCouldNotJudgeInTime_KeepsItsPartiesAndIsNotWithheld()
+    {
+        /* #9873: a value whose match timed out (the 250 ms per-value limit) counts as named, so only that value is withheld. The
+           graph stays a graph, so the row keeps its victim and its parties up to the cap. Here the long statements time out. */
+        var graph = ManyPartyGraph(25, victim: 25, "UPDATE dbo.Orders SET qty = 1 WHERE note = '" + new string('n', 1_100) + "'");
+        var budget = new SensitiveStatements.JudgeBudget(
+            SensitiveStatements.ReadBudget,
+            judge: value => value.Length > 1_000 ? SensitiveStatements.Verdict.TimedOut : SensitiveStatements.Verdict.Clean,
+            clock: static () => TimeSpan.Zero);
+        var filtered = SensitiveStatements.Xml(graph, budget);
+        Assert.NotEqual(SensitiveStatements.PlaceholderText, filtered);
+        Assert.True(budget.TimedOut > 0);
+
+        var row = InvestigationEvidenceCapture.DeadlockRow(AlertAt, "tempdb", "process25", filtered!);
+
+        Assert.Null(row["graph_withheld"]);
+        Assert.Equal(InvestigationEvidenceCapture.DeadlockPartiesMax, row["parties"]!.AsArray().Count);
+        Assert.Equal(25 - InvestigationEvidenceCapture.DeadlockPartiesMax, row["parties_dropped"]!.GetValue<int>());
+        Assert.Equal("process25", row["parties"]!.AsArray()[0]!["process_id"]!.GetValue<string>());
+        Assert.Equal(SensitiveStatements.PlaceholderText, row["parties"]!.AsArray()[0]!["sql_text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ADeadlockWithNoGraphOrOneThatDoesNotParse_IsNotSaidToBeWithheld()
+    {
+        Assert.Null(InvestigationEvidenceCapture.DeadlockRow(AlertAt, "tempdb", null, "")["graph_withheld"]);
+        Assert.Null(InvestigationEvidenceCapture.DeadlockRow(AlertAt, "tempdb", null, "<deadlock><process-list>")["graph_withheld"]);
     }
 
     [Fact]
@@ -858,13 +1005,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(lastExec.AddMinutes(1)), ServerId, ServerName, Db, queryId, planId, intervalId,
             DarlingMcpTestData.Naive(lastExec.AddMinutes(-30)), DarlingMcpTestData.Naive(lastExec), cpuUs);
 
-    /// <summary>A stored Query Store plan whose one parameter, <c>@city</c>, was compiled for <paramref name="compiledValue"/>.</summary>
+    /// <summary>
+    /// A stored Query Store plan whose one parameter, <c>@city</c>, was compiled for <paramref name="compiledValue"/>. With <paramref name="planHash"/> the statement names
+    /// that <c>QueryPlanHash</c>, as a plan from SQL Server does.
+    /// </summary>
     private static async Task PlantPlanAsync(
         NpgsqlConnection connection, CancellationToken ct, long planId, string compiledValue,
-        string statement = "SELECT * FROM dbo.Customers WHERE city = @city")
+        string statement = "SELECT * FROM dbo.Customers WHERE city = @city", string? planHash = null)
     {
         var plan = "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.564\"><BatchSequence><Batch><Statements>"
-            + "<StmtSimple StatementText=\"" + System.Security.SecurityElement.Escape(statement) + "\" StatementId=\"1\" StatementType=\"SELECT\">"
+            + "<StmtSimple StatementText=\"" + System.Security.SecurityElement.Escape(statement) + "\" StatementId=\"1\" StatementType=\"SELECT\""
+            + (planHash is null ? "" : " QueryPlanHash=\"" + System.Security.SecurityElement.Escape(planHash) + "\"") + ">"
             + "<QueryPlan CachedPlanSize=\"16\"><ParameterList><ColumnReference Column=\"@city\" ParameterDataType=\"nvarchar(40)\" ParameterCompiledValue=\""
             + System.Security.SecurityElement.Escape(compiledValue) + "\"/></ParameterList>"
             + "</QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
@@ -875,6 +1026,361 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) VALUES ($1, $2, $3, $4, $5, $6)",
             ServerId, Db, planId, digest, "0xQPH" + planId, DarlingMcpTestData.Naive(AlertAt));
+    }
+
+    private static async Task PlantTempDbStatAsync(
+        NpgsqlConnection connection, CancellationToken ct, DateTime at,
+        double reservedMb, double unallocatedMb, double logTotalMb, double logUsedMb, double logUsedPct,
+        string? logReuseWait, string? holdupReason, int? holderSpid, string? holderLogin, string? holderProgram,
+        DateTime? holderBegin, long? holderLogBytesUsed) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.tempdb_stats
+                  (collection_id, collection_time, server_id, server_name,
+                   user_object_reserved_mb, internal_object_reserved_mb, version_store_reserved_mb,
+                   total_reserved_mb, unallocated_mb, max_size_mb,
+                   log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc, log_truncation_holdup_reason,
+                   holder_session_id, holder_login_name, holder_program_name, holder_begin_time, holder_log_bytes_used)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName,
+            reservedMb * 0.5, reservedMb * 0.3, reservedMb * 0.2, reservedMb, unallocatedMb, 8192.0,
+            logTotalMb, logUsedMb, logUsedPct, logReuseWait, holdupReason,
+            holderSpid, holderLogin, holderProgram, holderBegin is null ? null : DarlingMcpTestData.Naive(holderBegin.Value), holderLogBytesUsed);
+
+    private static async Task PlantTempDbQuerySnapshotAsync(
+        NpgsqlConnection connection, CancellationToken ct, DateTime at, int spid,
+        string login, string host, string program, double tempdbCurrentMb, double tranLogUsedMb, string queryText) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.query_snapshots
+                  (collection_id, collection_time, server_id, server_name, session_id, request_id,
+                   database_name, login_name, host_name, program_name, status, wait_type,
+                   total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
+                   tran_start_time, open_transaction_count, query_text)
+              VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8,$9,'running','WRITELOG',12000,$10,$10,$11,$12,1,$13)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, spid,
+            Db, login, host, program, tempdbCurrentMb, tranLogUsedMb, DarlingMcpTestData.Naive(at.AddMinutes(-8)), queryText);
+
+    [Theory]
+    [InlineData(AlertEngine.TempDbSpacePersistenceMetric)]
+    [InlineData(AlertEngine.TempDbLogSpacePersistenceMetric)]
+    [InlineData(AlertEngine.TempDbGrowthFitPersistenceMetric)]
+    public async Task ATempDbAlertRequest_FreezesTimelineLogHoldersAndActiveQueries_WithinBudget(string metric)
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), 4096, 1024, 1024, 870, 85.0,
+                "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", AlertAt.AddMinutes(-10), 650_000_000);
+            /* #9247 noise row: NOTHING with no holder — stays in timeline, never in log_holders. */
+            await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 512, 4096, 128, 96, 75.0,
+                "NOTHING", "NOTHING", null, null, null, null, null);
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72,
+                "etl_writer", "etl-batch-host", "BulkLoader", 1800.0, 620.0, "INSERT INTO #stage SELECT 'CANARYTEMPDB' FROM dbo.Orders");
+            /* W1: a user-DB writer with large tran_log_used_mb but zero tempdb usage must not qualify for active_queries. */
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 88,
+                "app_writer", "app-worker", "OrderService", 0.0, 5000.0, "UPDATE dbo.Orders SET Status = 1");
+
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, metric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var row = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "tempdb"));
+            Assert.Equal(2, row["timeline"]!.AsArray().Count);
+            var holder = Assert.Single(row["log_holders"]!.AsArray());
+            Assert.Equal(72, holder!["session_id"]!.GetValue<long>());
+            Assert.Equal("etl_writer", holder["login_name"]!.GetValue<string>());
+            var active = Assert.Single(row["active_queries"]!.AsArray());
+            Assert.Equal(72, active!["session_id"]!.GetValue<long>());
+            Assert.Contains("CANARYTEMPDB", active["sql_text"]!.GetValue<string>(), StringComparison.Ordinal);
+            Assert.Null(active["tran_start_time"]);
+            Assert.DoesNotContain("Z", active["tran_start_time_server_local"]!.GetValue<string>(), StringComparison.Ordinal);
+
+            /* metadataOnly masks sql_text, login_name, and host_name. */
+            var sources = await new PgInvestigationBriefSourceReader(setup.DataSource, utcNow: () => setup.Clock.Now).ReadAsync(requestId, ct);
+            var masked = InvestigationBriefComposer.Compose(sources!, DarlingInvestigationBriefTools.Tools, McpDataDetail.MetadataOnly, setup.Clock.Now);
+            Assert.Contains("tempdb", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("CANARYTEMPDB", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("etl_writer", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("etl-batch-host", masked, StringComparison.Ordinal);
+        });
+    }
+
+    private static List<JsonObject> TempDbTimelineRows(int count, int padding) => Enumerable.Range(0, count).Select(i => new JsonObject
+    {
+        ["collection_time"] = AlertAt.AddMinutes(-i).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+        ["total_reserved_mb"] = 1024 + i,
+        ["log_used_percent"] = 85.0,
+        ["log_reuse_wait_desc"] = new string('t', padding),
+    }).ToList();
+
+    private static List<JsonObject> TempDbHolderRows() =>
+        new() { new JsonObject { ["session_id"] = 72, ["login_name"] = "etl_writer", ["samples"] = 4 } };
+
+    private static List<JsonObject> TempDbQueryRows(int count, int textChars) => Enumerable.Range(0, count).Select(i => new JsonObject
+    {
+        ["session_id"] = 100 + i,
+        ["sql_text"] = new string('x', textChars),
+    }).ToList();
+
+    /// <summary>#10367: the section as the store holds it, the row run through the same <c>Fit</c> a capture ends in, parsed. An
+    /// assert on the row <c>FitTempDbRow</c> returns would pass whether the row survived the fit or was dropped whole.</summary>
+    private static (JsonObject Row, string Stored) StoredTempDbSection(JsonObject fitted)
+    {
+        var stored = InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted });
+        Assert.True(InvestigationEvidenceCapture.StoredBytes(stored) <= InvestigationEvidenceCapture.MaxSectionBytes);
+        var content = JsonNode.Parse(stored)!.AsObject();
+        Assert.Null(content["rows_dropped"]);
+        Assert.Null(content["status"]);
+        return (Assert.Single(content["rows"]!.AsArray())!.AsObject(), stored);
+    }
+
+    /// <summary>#10367: only <c>active_queries</c> has to shrink. The queries come off the tail and say how many went, the
+    /// timeline and the log holders stay whole, and the count's own bytes count against the cap: the sweep walks the query size
+    /// through one whole trim step, so the cut lands on both sides of the point where the count field tips the row over.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenOnlyActiveQueriesMustShrink_KeepsTheRowAndCountsTheCut()
+    {
+        var timeline = TempDbTimelineRows(20, 0);
+        var holders = TempDbHolderRows();
+        for (var textChars = 3600; textChars < 4000; textChars++)
+        {
+            var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+                WindowStart, WindowEnd, timeline, holders, TempDbQueryRows(10, textChars));
+            var (row, _) = StoredTempDbSection(fitted);
+
+            var kept = row["active_queries"]!.AsArray().Count;
+            Assert.InRange(kept, 1, 9);
+            Assert.Equal(10 - kept, row["active_queries_dropped"]!.GetValue<int>());
+            Assert.Null(row["timeline_dropped"]);
+            Assert.Equal(20, row["timeline"]!.AsArray().Count);
+            Assert.Equal(holders[0].ToJsonString(), Assert.Single(row["log_holders"]!.AsArray())!.ToJsonString());
+        }
+    }
+
+    /// <summary>#10367: timeline rows so large that dropping every active query still leaves the row over the cap. The timeline
+    /// comes off its tail too, keeps at least one point, and both cuts are counted.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenTheTimelineMustShrinkToo_KeepsTheRowAndCountsBothCuts()
+    {
+        var holders = TempDbHolderRows();
+        var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+            WindowStart, WindowEnd, TempDbTimelineRows(20, 2000), holders, TempDbQueryRows(10, 500));
+        var (row, _) = StoredTempDbSection(fitted);
+
+        Assert.Empty(row["active_queries"]!.AsArray());
+        Assert.Equal(10, row["active_queries_dropped"]!.GetValue<int>());
+        var kept = row["timeline"]!.AsArray().Count;
+        Assert.InRange(kept, 1, 19);
+        Assert.Equal(20 - kept, row["timeline_dropped"]!.GetValue<int>());
+        Assert.Equal(holders[0].ToJsonString(), Assert.Single(row["log_holders"]!.AsArray())!.ToJsonString());
+    }
+
+    /// <summary>#10367: a row that fits and is cut nowhere carries no drop counts.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenItFits_CarriesNoDropCounts()
+    {
+        var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+            WindowStart, WindowEnd, TempDbTimelineRows(20, 0), TempDbHolderRows(), TempDbQueryRows(10, 500));
+        var (row, _) = StoredTempDbSection(fitted);
+
+        Assert.Null(row["active_queries_dropped"]);
+        Assert.Null(row["timeline_dropped"]);
+        Assert.Equal(10, row["active_queries"]!.AsArray().Count);
+        Assert.Equal(20, row["timeline"]!.AsArray().Count);
+    }
+
+    /// <summary>#10367: ten active queries whose host names the statement filter replaces (a long value that names a password)
+    /// are over the cap as read and well under it once scrubbed. The capture scrubs before it fits, so every query stays and
+    /// nothing is cut. Fitting the unscrubbed row first would drop queries the stored section could have held.</summary>
+    [Fact]
+    public async Task ATempDbRequest_WithQueriesThatOnlyFitOnceScrubbed_KeepsAllOfThem()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            var host = "password = 'hunter2' " + new string('h', 4500);
+            for (var i = 0; i < 10; i++)
+            {
+                await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 100 + i,
+                    "etl_writer", host, "BulkLoader", 1800.0 - i, 620.0, "INSERT INTO #stage SELECT 1");
+            }
+
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
+            Assert.Equal("ready", section.State);
+            Assert.True(Encoding.UTF8.GetByteCount(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
+            Assert.Null(content["rows_dropped"]);
+            var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();
+            Assert.Null(row["active_queries_dropped"]);
+            Assert.Null(row["timeline_dropped"]);
+            var active = row["active_queries"]!.AsArray();
+            Assert.Equal(10, active.Count);
+            Assert.All(active, q => Assert.Equal(SensitiveStatements.PlaceholderText, q!["host_name"]!.GetValue<string>()));
+        });
+    }
+
+    /// <summary>#10367: six characters, so the statement filter judges it (it skips values under five), and it names a password
+    /// setting, so the filter replaces it whole with the 34 character placeholder: a growth of 28 bytes a value.</summary>
+    private const string GrowsToPlaceholder = "pwd=xy";
+
+    private static JsonObject MimicTimelineRow(string text) => new()
+    {
+        ["collection_time"] = "2026-12-03T19:00:00Z",
+        ["user_object_reserved_mb"] = 2048.0,
+        ["internal_object_reserved_mb"] = 1228.8,
+        ["version_store_reserved_mb"] = 819.2,
+        ["total_reserved_mb"] = 4096.0,
+        ["unallocated_mb"] = 1024.0,
+        ["max_size_mb"] = 8192.0,
+        ["log_total_mb"] = 1024.0,
+        ["log_used_mb"] = 870.0,
+        ["log_used_percent"] = 85.0,
+        ["log_reuse_wait_desc"] = text,
+        ["log_truncation_holdup_reason"] = text,
+    };
+
+    private static JsonObject MimicHolderRow(string login, string program) => new()
+    {
+        ["session_id"] = 72,
+        ["login_name"] = login,
+        ["program_name"] = program,
+        ["begin_time"] = "2026-12-03T18:50:00Z",
+        ["first_seen"] = "2026-12-03T19:00:00Z",
+        ["last_seen"] = "2026-12-03T19:00:00Z",
+        ["samples"] = 1,
+        ["max_log_bytes_used"] = 650000000,
+        ["max_log_bytes_reserved"] = null,
+        ["peak_log_used_percent"] = 85.0,
+    };
+
+    private static JsonObject MimicQueryRow(int i) => new()
+    {
+        ["collection_time"] = "2026-12-03T19:00:00Z",
+        ["session_id"] = 100 + i,
+        ["database_name"] = Db,
+        ["login_name"] = "etl",
+        ["host_name"] = "h",
+        ["program_name"] = "p",
+        ["status"] = "running",
+        ["wait_type"] = "WRITELOG",
+        ["elapsed_ms"] = 12000,
+        ["tempdb_current_mb"] = 1800.0 - i,
+        ["tempdb_allocations_mb"] = 1800.0 - i,
+        ["tran_log_used_mb"] = 620.0,
+        ["tran_start_time_server_local"] = "2026-12-03T18:52:00",
+        ["open_transaction_count"] = 1,
+        ["sql_text"] = "x",
+    };
+
+    /// <summary>The stored bytes of one <c>tempdb</c> row in its section envelope, the same measure the fit takes.</summary>
+    private static int TempDbRowBytes(List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries)
+    {
+        var row = new JsonObject
+        {
+            ["timeline"] = new JsonArray(timeline.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["log_holders"] = new JsonArray(holders.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+        };
+        return InvestigationEvidenceCapture.StoredBytes(new JsonObject
+        {
+            ["window_start"] = WindowStart.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["window_end"] = WindowEnd.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["rows"] = new JsonArray(row),
+        }.ToJsonString());
+    }
+
+    /// <summary>
+    /// #10367: the scrub-before-fit lines of the <c>tempdb</c> read, one family at a time. The capture scrubs a section's rows
+    /// again before its final fit, so the stored placeholders look the same whether or not the read scrubbed first, and only
+    /// the SIZE the fit measured tells the two apart. Here one family (the timeline, or the log holders) holds short values the
+    /// filter grows to the placeholder, an unscrubbed holder login pads the row, and the padding puts the raw row
+    /// <paramref name="rawOverCap"/> bytes over the section cap (a row over it, and one under it by less than the
+    /// growth: 500 against the timeline's 1120, 100 against the holders' 532). The row is then over the cap once scrubbed, and
+    /// ten small queries sit in front of the cut.
+    /// <para>Scrubbed before the fit, the fit sees the grown row and cuts queries until it fits, so the section is stored with
+    /// its row and says how many queries went. A fit that measured the raw row (the scrub deleted from the read, or moved after
+    /// the fit) cuts to a row at or under the cap, the scrub then grows it over, a query row is smaller than the growth, so the
+    /// final fit drops the row whole: <c>rows_dropped</c> 1 and no row, and this test fails. Deleting the timeline scrub fails
+    /// the timeline cases, and deleting the holders scrub fails the holders cases.</para>
+    /// <para>The row sizes come from measuring a copy of the rows with the product's own measure, so the padding does not rest on
+    /// a hand count.</para>
+    /// </summary>
+    [Theory]
+    [InlineData("timeline", 1500)]
+    [InlineData("timeline", -500)]
+    [InlineData("holders", 2500)]
+    [InlineData("holders", -100)]
+    public async Task ATempDbRequest_WhenTheScrubGrowsTheRow_CutsToTheScrubbedSizeAndKeepsTheSection(string grows, int rawOverCap)
+    {
+        var growsTimeline = grows == "timeline";
+        var timelineCount = growsTimeline ? 20 : 10;
+        var timelineText = growsTimeline ? GrowsToPlaceholder : "NOTHING";
+        var timeline = Enumerable.Range(0, timelineCount).Select(_ => MimicTimelineRow(timelineText)).ToList();
+        var queries = Enumerable.Range(0, 10).Select(MimicQueryRow).ToList();
+        List<JsonObject> HoldersWith(string firstLogin) => growsTimeline
+            ? new List<JsonObject> { MimicHolderRow(firstLogin, "BulkLoader") }
+            : Enumerable.Range(0, 10).Select(i => MimicHolderRow(i == 0 ? firstLogin : GrowsToPlaceholder, GrowsToPlaceholder)).ToList();
+
+        var baseline = TempDbRowBytes(timeline, HoldersWith(""), queries);
+        var paddingChars = InvestigationEvidenceCapture.MaxSectionBytes + rawOverCap - baseline;
+        Assert.True(paddingChars > 0, "the padding must be a positive length");
+        var paddedLogin = new string('a', paddingChars);
+
+        await RunAsync(async (setup, ct) =>
+        {
+            for (var i = 0; i < timelineCount; i++)
+            {
+                var holds = !growsTimeline || i == 0;
+                await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddSeconds(-30 * (i + 1)), 4096, 1024, 1024, 870, 85.0,
+                    timelineText, timelineText,
+                    holds ? 200 + i : null,
+                    holds ? (i == 0 ? paddedLogin : GrowsToPlaceholder) : null,
+                    holds ? (growsTimeline ? "BulkLoader" : GrowsToPlaceholder) : null,
+                    holds ? AlertAt.AddMinutes(-10) : null,
+                    holds ? 650_000_000 - i : null);
+            }
+
+            for (var i = 0; i < 10; i++)
+            {
+                await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 100 + i,
+                    "etl", "h", "p", 1800.0 - i, 620.0, "x");
+            }
+
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
+            Assert.Equal("ready", section.State);
+            /* ContentJson is content::text, already printed with PostgreSQL's spaces, so its own byte count is what
+               ck_investigation_evidence_content holds to the cap. StoredBytes estimates that text from compact JSON, and run on
+               the printed text it would count every space a second time. */
+            Assert.True(Encoding.UTF8.GetByteCount(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
+            Assert.Null(content["rows_dropped"]);
+            var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();
+            /* The scrubbed row was over the cap, so the fit cut queries to make it fit and said so. */
+            Assert.NotNull(row["active_queries_dropped"]);
+            if (growsTimeline)
+            {
+                Assert.All(row["timeline"]!.AsArray(), t =>
+                {
+                    Assert.Equal(SensitiveStatements.PlaceholderText, t!["log_reuse_wait_desc"]!.GetValue<string>());
+                    Assert.Equal(SensitiveStatements.PlaceholderText, t["log_truncation_holdup_reason"]!.GetValue<string>());
+                });
+                Assert.Equal(paddingChars, Assert.Single(row["log_holders"]!.AsArray())!["login_name"]!.GetValue<string>().Length);
+            }
+            else
+            {
+                var holders = row["log_holders"]!.AsArray();
+                Assert.Equal(10, holders.Count);
+                Assert.All(holders, h => Assert.Equal(SensitiveStatements.PlaceholderText, h!["program_name"]!.GetValue<string>()));
+            }
+        });
     }
 
     private static Task PlantRunAsync(NpgsqlConnection connection, CancellationToken ct, string collector, DateTime at) =>
@@ -899,7 +1405,21 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         NpgsqlDataSource DataSource, NpgsqlConnection Connection, InvestigationRequestStore Requests,
         InvestigationEvidenceCapture Capture, TestClock Clock);
 
-    private static async Task RunAsync(Func<Setup, CancellationToken, Task> body, TimeSpan? sectionDeadline = null)
+    /// <summary>A statement-filter budget that is already spent (#9873): the filter withholds every document it is asked to judge
+    /// whole, whatever the runner's speed.</summary>
+    private static SensitiveStatements.JudgeBudget SpentBudget()
+    {
+        var budget = new SensitiveStatements.JudgeBudget(TimeSpan.Zero);
+        budget.AddElapsed(TimeSpan.FromHours(1));
+        Assert.True(budget.Spent);
+        return budget;
+    }
+
+    /* #9873: the capture's statement filter runs on a budget whose clock never moves unless a test hands in another, so a loaded
+       runner cannot spend the 1.5 second read budget and have the filter withhold a graph, report or plan whole under a test
+       that asserts what the row keeps. A test of the withheld path hands in a budget that is already spent. */
+    private static async Task RunAsync(
+        Func<Setup, CancellationToken, Task> body, TimeSpan? sectionDeadline = null, Func<SensitiveStatements.JudgeBudget>? judgeBudget = null)
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -915,7 +1435,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var clock = new TestClock();
         var requests = new InvestigationRequestStore(dataSource, 30, () => clock.Now);
-        var capture = new InvestigationEvidenceCapture(dataSource, requests, NullLogger.Instance, () => clock.Now, (_, _) => 5, sectionDeadline);
+        var capture = new InvestigationEvidenceCapture(dataSource, requests, NullLogger.Instance, () => clock.Now, (_, _) => 5, sectionDeadline, judgeBudget ?? FrozenClockBudget.Create);
         await body(new Setup(dataSource, connection, requests, capture, clock), ct);
     }
 }

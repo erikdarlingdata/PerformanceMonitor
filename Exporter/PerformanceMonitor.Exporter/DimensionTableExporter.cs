@@ -1125,6 +1125,17 @@ public static class PendingKeyRecorder
     public static readonly Dictionary<string, List<(string? ServerName, string? DatabaseName, string? SchemaName, string? ObjectName, string ShapeHash)>> PendingProcedurePlanKeys = new();
     public static readonly Dictionary<string, List<(string PlanDigest, string ShapeHash)>> PendingProcedureDigests = new();
 
+    /// <summary>
+    /// This store's plan keys written but not yet recorded, as a set. The optional phase reads it so
+    /// `query_snapshots` does not write again a plan the core `plan_shape` just wrote in the same run.
+    /// </summary>
+    public static HashSet<(string?, string)> PendingPlanKeySet(string store) =>
+        PendingPlanKeys.TryGetValue(store, out var keys) ? [.. keys] : [];
+
+    /// <summary>This store's feature digests parsed but not yet recorded, as a set. See <see cref="PendingPlanKeySet"/>.</summary>
+    public static HashSet<(string, int)> PendingFeatureDigestSet(string store) =>
+        PendingFeatureDigests.TryGetValue(store, out var digests) ? [.. digests.Select(d => (d.PlanDigest, d.FeatureVersion))] : [];
+
     public static void AddPendingFeatureDigests(string store, IEnumerable<(string PlanDigest, int FeatureVersion)> digests)
     {
         if (!PendingFeatureDigests.TryGetValue(store, out var list))

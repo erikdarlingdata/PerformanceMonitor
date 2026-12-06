@@ -83,6 +83,11 @@ public sealed record CustomAlertRuleDefinition(
     /// #3372) for a Warning/Critical two-tier; absent, it fires Warning-only exactly as #3351/#3378.</summary>
     public bool IsRange => IsRangeOp(Op);
 
+    /// <summary>#10193: whether a window with no rows is a clear sample for this rule, not a gap. True when the rule's source stores
+    /// rows only while something is happening (<see cref="MeasureCatalog.RowsExistOnlyWhileActive"/>, such as <c>running_jobs</c>), so no
+    /// rows means nothing is. False for every always-collected source, where no rows is a collection gap that freezes the streak.</summary>
+    public bool NoRowsIsClear => MeasureCatalog.RowsExistOnlyWhileActive(Plan.Measure.SourceTable);
+
     /// <summary>Pure op-category test, usable by the validator before a definition is constructed.</summary>
     private static bool IsRangeOp(CustomAlertOp op) => op is CustomAlertOp.Between or CustomAlertOp.Outside;
 

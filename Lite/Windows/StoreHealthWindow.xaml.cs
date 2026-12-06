@@ -37,6 +37,9 @@ public partial class StoreHealthWindow : Window
     private readonly StoreHealthReader _reader;
     private int _readSeq;
 
+    /// <summary>#10091: when the store answered the read whose rows are on screen. Null before the first good read.</summary>
+    private DateTime? _lastGoodAtUtc;
+
     internal StoreHealthWindow(StoreHealthReader reader)
     {
         InitializeComponent();
@@ -70,7 +73,9 @@ public partial class StoreHealthWindow : Window
             AppLogger.Warn("StoreHealth", $"The Store Health window could not read the store: {ex.Message}");
             if (seq == _readSeq)
             {
-                StatusText.Text = "The read failed: " + ex.Message;
+                /* #10091: a failed read leaves the rows of the last good one on screen, and the line says so and when that read was. */
+                StatusText.Text = "The read failed: " + ex.Message
+                    + (_lastGoodAtUtc is { } good ? " The rows below are from the last good read. " + StoreHealthText.ReadAt(good) : "");
             }
         }
         finally
@@ -86,6 +91,7 @@ public partial class StoreHealthWindow : Window
     {
         var ci = CultureInfo.InvariantCulture;
         StatusText.Text = StoreHealthText.ReadAt(snapshot.ReadAtUtc);
+        _lastGoodAtUtc = snapshot.ReadAtUtc;
 
         var store = snapshot.Store;
         StoreSentenceText.Text = StoreHealthText.StoreSentence(store);
@@ -100,7 +106,8 @@ public partial class StoreHealthWindow : Window
             $"{a.FileCount:N0} parquet files, {StoreHealthText.Bytes(a.TotalBytes)} on disk.   Oldest month: {StoreHealthText.Month(a.OldestMonth)}.   Newest month: {StoreHealthText.Month(a.NewestMonth)}.") + undated;
         ArchiveSentenceText.Text = StoreHealthText.ArchiveSentence(a);
 
-        HistoryGrid.ItemsSource = snapshot.History.Select(e => new HistoryRow(
+        /* #10091: a refresh keeps the column sort the user chose. */
+        DataGridSort.ReplaceItems(HistoryGrid, snapshot.History.Select(e => new HistoryRow(
             e.TimeUtc.ToString("yyyy-MM-dd HH:mm", ci),
             e.TimeUtc,
             StoreHealthText.KindLabel(e.Kind),
@@ -109,10 +116,10 @@ public partial class StoreHealthWindow : Window
             e.UsedMb is { } mb ? mb.ToString("0", ci) : "",
             e.Count,
             StoreHealthText.MessageText(e),
-            e.Outcome == StoreHousekeepingHistory.OutcomeFailed)).ToList();
+            e.Outcome == StoreHousekeepingHistory.OutcomeFailed)).ToList());
         NoHistoryMessage.Visibility = snapshot.History.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        TablesGrid.ItemsSource = snapshot.Tables?.Select(t => new TableRow(t.Name, t.EstimatedRows.ToString("N0", ci), t.EstimatedRows)).ToList();
+        DataGridSort.ReplaceItems(TablesGrid, snapshot.Tables?.Select(t => new TableRow(t.Name, t.EstimatedRows.ToString("N0", ci), t.EstimatedRows)).ToList());
         NoTablesMessage.Visibility = snapshot.Tables is null ? Visibility.Visible : Visibility.Collapsed;
     }
 }

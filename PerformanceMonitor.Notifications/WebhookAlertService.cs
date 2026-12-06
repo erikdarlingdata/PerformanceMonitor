@@ -351,6 +351,8 @@ public partial class WebhookAlertService
                 context, detailText, decision.DeliverableDedupKeys, budget.Roster);
             var renderContext = render.Context;
             var prose = render.Prose;
+            /* #10433: the headline a card that held incidents back reads over the sessions it kept, on all four channels. */
+            var deliveredCurrentValue = render.CurrentValue ?? currentValue;
 
             /* #3355: the firing's instant, read ONCE for the whole fan-out and threaded to every builder,
                for the reason triageUrl below and the render above give — four channels describing the same
@@ -401,13 +403,13 @@ public partial class WebhookAlertService
             if (route.Teams.Destination is { } teamsUrl)
             {
                 attempted = true;
-                teamsSend = TrySendTeamsAlertAsync(delivery, teamsUrl, metricName, serverName, currentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
+                teamsSend = TrySendTeamsAlertAsync(delivery, teamsUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
             }
 
             if (route.Slack.Destination is { } slackUrl)
             {
                 attempted = true;
-                slackSend = TrySendSlackAlertAsync(delivery, slackUrl, metricName, serverName, currentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
+                slackSend = TrySendSlackAlertAsync(delivery, slackUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, renderContext, triageUrl, prose, nowUtc, displayName, postSpacing: spacing, cancellationToken: cancellationToken);
             }
 
             if (route.Generic.Destination is { } genericUrl)
@@ -420,7 +422,7 @@ public partial class WebhookAlertService
                    this value. The deliverer records the same value, so a resolution closes the key the receiver opened even
                    when the filter dropped the alert's first incident (the key anchors on the first incident it keeps). */
                 genericDedupKey = DeriveGenericDedupKey(serverId, serverName, metricName, renderContext);
-                genericSend = TrySendGenericAlertAsync(delivery, genericUrl, metricName, serverName, currentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, investigationJson, GenericSigningFor(delivery, route.Generic.RouteId, genericUrl), dedupKeyOverride: genericDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
+                genericSend = TrySendGenericAlertAsync(delivery, genericUrl, metricName, serverName, deliveredCurrentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, investigationJson, GenericSigningFor(delivery, route.Generic.RouteId, genericUrl), dedupKeyOverride: genericDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
             }
 
             if (route.PagerDuty.Destination is { } pagerDutyKey)
@@ -431,7 +433,7 @@ public partial class WebhookAlertService
                    value. The deliverer records it, so the resolve closes the incident this trigger opened even when the
                    filter dropped the alert's first incident. */
                 pagerDutyDedupKey = DerivePagerDutyDedupKey(serverId, metricName, renderContext, autoResolveFlag);
-                pagerDutySend = TrySendPagerDutyAlertAsync(delivery, autoResolveFlag, pagerDutyKey, metricName, serverName, currentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, displayName, dedupKeyOverride: pagerDutyDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
+                pagerDutySend = TrySendPagerDutyAlertAsync(delivery, autoResolveFlag, pagerDutyKey, metricName, serverName, deliveredCurrentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, displayName, dedupKeyOverride: pagerDutyDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
             }
 
             var sends = new List<Task>(4);

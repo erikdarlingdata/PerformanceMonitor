@@ -29,6 +29,7 @@ public sealed class McpToolGuideHeadsInvestigationsTests
         "list_investigation_requests",
         "claim_investigation_request",
         "submit_investigation_report",
+        "correct_investigation_report",
         "get_investigation_reports",
     ];
 

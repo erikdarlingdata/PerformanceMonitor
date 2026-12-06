@@ -31,7 +31,7 @@ namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 /// <para><b>Detect, at most once an hour per target.</b> It reads the recorded changes since the target's last detect (the same snapshot readers and diff the
 /// <c>get_server_config_changes</c>, <c>get_database_config_changes</c> and <c>get_trace_flag_changes</c> tools use; the
 /// database-scoped configuration snapshots; plan forcing by an agent, from the plan-force ledger, and by a person, from the forced-plan
-/// snapshots) and records them: each change opens a watch for its server or extends the open one. A configuration change is rare and the
+/// snapshots; an instance restart, with the resize that came with it, from the <c>server_properties</c> snapshots, #10253) and records them: each change opens a watch for its server or extends the open one. A configuration change is rare and the
 /// read is the costliest statement the service sends to the store (the database-scoped configuration diff), so a target is read once per
 /// <see cref="DetectInterval"/> (#6234), not on every sweep tick. The time of a target's last detect is kept in memory only: a new
 /// instance (a restart) detects every target on its first run, and the marks and the change keys in the store, not that time, are what
@@ -76,6 +76,15 @@ public sealed partial class ChangeWatchPass
     /// <summary>How far a watch window's own mark may lag the present: the marks move to this far behind the pass, so a row the store makes visible a little late is still read next tick (a change is recorded once under its key).</summary>
     public static readonly TimeSpan MarkSlack = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// #10253: the most a watch waits for the instance's start time to be read after its window ended, and the most the runs are read back from the window's end: the detect
+    /// look-back (<see cref="DetectLookback"/>) less the mark slack (<see cref="MarkSlack"/>). A change dated after the window is deferred behind the watch while it is open
+    /// and due, and detect reads no further back than the look-back, so a longer wait lets a change made just after the window age out unread. Inside this bound the watch
+    /// closes (not measured, with the unread start time as the reason) while that change is still readable, and detect records it. It is declared beside the look-back
+    /// so that the two move together. A schedule slower than this (a schedule of 0, which reads as a day, or a year-long interval) is held to it too.
+    /// </summary>
+    public static readonly TimeSpan StartTimeMaxWait = DetectLookback - MarkSlack;
+
     /* The baseline is the newest capture at or before the mark ($2): the first capture after the mark is diffed against it.
        #6968: only the databases captured in the window ($2, $3] are read, and each one's baseline is found once, by a seek on the
        index (newest capture of that database at or before the mark), not once per history row. The old form put a correlated
@@ -100,10 +109,10 @@ WITH dbs AS (
         LIMIT 1
     ) AS bb ON true
 )
-SELECT capture_time, database_name, configuration_name, value, prev_value, value_for_secondary, prev_secondary
+SELECT capture_time, database_name, configuration_name, value, prev_value, value_for_secondary, prev_secondary, prev_time
 FROM (
     SELECT c.capture_time, c.database_name, c.configuration_name, c.value, c.value_for_secondary,
-           LAG(c.value) OVER w AS prev_value, LAG(c.value_for_secondary) OVER w AS prev_secondary, row_number() OVER w AS rn
+           LAG(c.value) OVER w AS prev_value, LAG(c.value_for_secondary) OVER w AS prev_secondary, LAG(c.capture_time) OVER w AS prev_time, row_number() OVER w AS rn
     FROM v_database_scoped_config AS c
     JOIN base ON c.database_name IS NOT DISTINCT FROM base.database_name AND c.capture_time >= base.base_time
     WHERE c.server_id = $1 AND c.capture_time <= $3 AND c.capture_time >= (SELECT min(base_time) FROM base)
@@ -181,7 +190,8 @@ WHERE after.hit IS NULL
        rule as the plan diff, from the hints collector's own frequency). A hint id new in this capture is 'set'; the same id with different text is
        'changed'; an id in the previous capture and not in this one is 'cleared'. The captures are a GROUP BY and not a SELECT DISTINCT for the reason the plan
        diff's are (TimescaleDB's SkipScan rewrite of DISTINCT, #6234). Darling sets no hints, so no ledger explains a change away. (database, query_id, query_hint_id) identifies a hint, the key the reader
-       uses, and a row without a query_id is not a hint to compare (it would also fail the GetInt64 read of query_id), as in the plan diff. */
+       uses, and a row without a query_id is not a hint to compare (it would also fail the GetInt64 read of query_id), as in the plan diff.
+       #10246: the last column is the capture's source_desc, so the change says whether CE feedback set the hint (a cleared hint's is the previous capture's row). */
     internal const string HintSnapshotChangesSql = @"
 WITH fresh AS (
     SELECT m.t, m.database_name, p.prev_t
@@ -196,7 +206,7 @@ WITH fresh AS (
     WHERE p.prev_t IS NOT NULL AND m.t - p.prev_t <= $4 * interval '1 minute'
 )
 SELECT CASE WHEN before.query_hint_id IS NULL THEN 'set' ELSE 'changed' END AS change_kind, n.t, n.database_name, h.query_id, h.query_hint_id,
-       h.query_hint_text, before.query_hint_text AS previous_text
+       h.query_hint_text, before.query_hint_text AS previous_text, h.source_desc
 FROM fresh AS n
 JOIN collect.query_store_hints AS h
   ON h.server_id = $1 AND h.collection_time = n.t AND h.database_name = n.database_name AND h.query_hint_id IS NOT NULL AND h.query_id IS NOT NULL
@@ -205,7 +215,7 @@ LEFT JOIN LATERAL (SELECT p.query_hint_id, p.query_hint_text FROM collect.query_
                      AND p.query_id = h.query_id AND p.query_hint_id = h.query_hint_id LIMIT 1) AS before ON true
 WHERE before.query_hint_id IS NULL OR before.query_hint_text IS DISTINCT FROM h.query_hint_text
 UNION ALL
-SELECT 'cleared', n.t, n.database_name, p.query_id, p.query_hint_id, p.query_hint_text, NULL
+SELECT 'cleared', n.t, n.database_name, p.query_id, p.query_hint_id, p.query_hint_text, NULL, p.source_desc
 FROM fresh AS n
 JOIN collect.query_store_hints AS p
   ON p.server_id = $1 AND p.collection_time = n.prev_t AND p.database_name = n.database_name AND p.query_hint_id IS NOT NULL AND p.query_id IS NOT NULL
@@ -235,6 +245,16 @@ WHERE after.hit IS NULL";
 
     /* #6234: when each target's last detect failed (the pass clock at its start), by server id. A failed target waits FailedDetectBackoff before it is tried again. */
     private readonly ConcurrentDictionary<int, DateTime> _lastFailed = new();
+
+    /* #10253: the servers whose due watch waited, on the last evaluation, for the instance's start time to be read or for a held setting. A change deferred behind such a watch is read
+       again once the watch has been evaluated, not on every tick of the wait: the watch cannot be evaluated before then, so the read would defer again. Replaced as a whole. */
+    private HashSet<int> _waitingServers = [];
+
+    /* #10253: the servers whose last detect held a setting captured in the last MarkSlack (HoldForRestartRowAsync), with the earliest capture it held. A held setting can
+       sit inside the window of a due watch, and it must join that watch before the watch is evaluated: such a server is read on every detect while it holds one, and its
+       due watch whose window ends at or after the held capture waits (EvaluateDueAsync). A hold lasts at most MarkSlack, as the setting is recorded once its capture is
+       older than that. Every detect of the server replaces or removes its entry, and a detect that fails removes it, so a wait never outlives the detect that saw the hold. */
+    private readonly ConcurrentDictionary<int, DateTime> _heldServers = new();
 
     /// <param name="readSource">The store's read connection (the collected tables and the registry).</param>
     /// <param name="store">The watch tables.</param>
@@ -277,9 +297,13 @@ WHERE after.hit IS NULL";
     internal const string HintsCollector = "query_store_hints";
 
     /// <summary>The frequency, in minutes, a collector runs at on one server, resolved the way the worker resolves it.</summary>
-    internal async Task<int> CollectorFrequencyMinutesAsync(string collector, int serverId, CancellationToken cancellationToken)
+    internal Task<int> CollectorFrequencyMinutesAsync(string collector, int serverId, CancellationToken cancellationToken) =>
+        CollectorFrequencyMinutesAsync(_readSource, collector, serverId, cancellationToken);
+
+    /// <summary>The frequency, in minutes, a collector runs at on one server, resolved the way the worker resolves it, read through <paramref name="source"/>.</summary>
+    internal static async Task<int> CollectorFrequencyMinutesAsync(NpgsqlDataSource source, string collector, int serverId, CancellationToken cancellationToken)
     {
-        var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(_readSource, serverId, cancellationToken);
+        var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(source, serverId, cancellationToken);
         return CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(collector, serverId, overrides)
                ?? CollectorScheduleDefaults.All[collector].FrequencyMinutes;
     }
@@ -288,7 +312,7 @@ WHERE after.hit IS NULL";
 
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
-    private static string Stamp(DateTime time) => Utc(time).ToString("yyyyMMddTHHmmssfff", CultureInfo.InvariantCulture);
+    internal static string Stamp(DateTime time) => Utc(time).ToString("yyyyMMddTHHmmssfff", CultureInfo.InvariantCulture);
 
     /// <summary>One detect pass and one evaluate pass. A failure on one server is logged and the others go on.</summary>
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
@@ -366,11 +390,25 @@ WHERE after.hit IS NULL";
             _lastFailed.TryRemove(known, out _);
         }
 
+        foreach (var known in _heldServers.Keys.Where(k => !enabled.Contains(k)).ToList())
+        {
+            _heldServers.TryRemove(known, out _);
+        }
+
+        var waitingServers = _waitingServers;
         foreach (var (id, name, postgres) in servers)
         {
             var hasLast = _lastDetected.TryGetValue(id, out var last);
             if (_lastFailed.TryGetValue(id, out var failed) && end - failed < FailedDetectBackoff)
             {
+                continue;
+            }
+
+            if (!hasLast && waitingServers.Contains(id) && !_heldServers.ContainsKey(id))
+            {
+                /* #10253: a target read again because its change was deferred behind a watch that is still waiting for the instance's start time to be read. The
+                   watch cannot be evaluated yet, so the read would defer again on every tick of the wait; it happens once the watch has been evaluated. A target that
+                   holds a setting is still read (_heldServers), so the setting joins the waiting watch before that watch is evaluated. */
                 continue;
             }
 
@@ -415,6 +453,10 @@ WHERE after.hit IS NULL";
                 var changes = postgres
                     ? await ReadPostgresChangesAsync(id, bounds, end, cancellationToken)
                     : await ReadChangesAsync(id, bounds, end, cancellationToken);
+                /* #10253: a setting captured in the last MarkSlack may be the first capture after a restart whose server_properties row has not landed yet. It waits
+                   for the next tick, which reads it again (the marks stay) and dates it at the restart once the row is there; a capture older than that is recorded. */
+                var heldFrom = postgres ? null : await HoldForRestartRowAsync(id, changes, end, cancellationToken);
+                var held = heldFrom is not null;
                 var deferred = false;
                 if (changes.Count > 0)
                 {
@@ -426,10 +468,21 @@ WHERE after.hit IS NULL";
                     }
                 }
 
-                if (deferred)
+                if (heldFrom is { } earliestHeld)
+                {
+                    _heldServers[id] = earliestHeld;
+                }
+                else
+                {
+                    _heldServers.TryRemove(id, out _);
+                }
+
+                if (deferred || held)
                 {
                     /* A change after the open watch's window waits for that watch to be evaluated: the marks stay, and a later pass reads it again. */
-                    _logger.LogDebug("A change on {Server} is after its open watch's window; it is recorded once that watch has been evaluated", name);
+                    _logger.LogDebug(
+                        "A change on {Server} is after its open watch's window or was captured in the last {Minutes} minutes; it is read again on the next tick",
+                        name, (int)MarkSlack.TotalMinutes);
                     /* #6234: a deferred change is after a window end and at or before now, so the watch holding it back is already due and is evaluated
                        on this run or the next. The target is not counted as detected, so the next detect reads the change again at once and opens its watch. */
                     _lastDetected.TryRemove(id, out _);
@@ -448,6 +501,7 @@ WHERE after.hit IS NULL";
             catch (Exception ex)
             {
                 _lastFailed[id] = end;
+                _heldServers.TryRemove(id, out _);
                 _logger.LogWarning("Change detection failed for {Server}; it is tried again in {Minutes} minutes: {Message}", name, (int)FailedDetectBackoff.TotalMinutes, ex.Message);
             }
         }
@@ -470,15 +524,38 @@ WHERE after.hit IS NULL";
         DateTime Mark(string source) => Naive(marks[source]);
 
         var serverMark = Mark("server_config");
+        var databaseMark = Mark("database_config");
+        var scopedMark = Mark("database_scoped_config");
+        var flagMark = Mark("trace_flags");
+
+        /* #10253: the instance's restarts and resizes, from the server_properties snapshots. A restart is its own change, dated at the instance's start time, and a
+           resize with no restart is its own change, dated at the capture that first shows it. The read starts at the oldest mark of the sources that date a change
+           across a restart, so a setting found across a restart that an earlier detect already recorded still finds its restart. */
+        var propertiesMark = Mark("server_properties");
+        var (restarts, resizes) = await ReadRestartsAsync(serverId, new[] { propertiesMark, serverMark, databaseMark, scopedMark, flagMark }.Min(), naiveEnd, cancellationToken);
+        foreach (var restart in restarts.Where(r => r.SeenUtc > propertiesMark))
+        {
+            changes.Add(new ChangeWatchChange(restart.Key, ChangeWatchRestarts.Kind, Utc(restart.DatedUtc), restart.Description));
+        }
+
+        foreach (var resize in resizes.Where(r => r.SeenUtc > propertiesMark))
+        {
+            changes.Add(new ChangeWatchChange(resize.Key, ChangeWatchRestarts.ResizeKind, Utc(resize.SeenUtc), resize.Description));
+        }
+
         foreach (var c in ConfigChangeDiff.DiffServerConfigChanges(
                      await DarlingConfigHistoryReader.GetServerConfigSnapshotsAsync(_readSource, serverId, serverMark, cancellationToken), serverMark, naiveEnd)
                      .Where(c => c.ChangeTime > serverMark))
         {
-            changes.Add(new ChangeWatchChange($"server_config:{c.ConfigurationName}:{Stamp(c.ChangeTime)}", "server_config", Utc(c.ChangeTime),
-                $"server setting {c.ConfigurationName}: {c.ChangeDescription}"));
+            /* #10253: a setting whose two captures straddle a restart may have moved with it (a resize moves max server memory, a restart applies a pending
+               setting), and the capture that first shows it comes after the restart. In Change Watch it is dated at the restart and says it was found across
+               one, so the watch's windows start where the instance did. The key stays the capture's, and ConfigChangeDiff and the config change tools date it
+               at the capture as before. */
+            var across = RestartAcross(restarts, c.PreviousCaptureTime, c.ChangeTime);
+            changes.Add(new ChangeWatchChange($"server_config:{c.ConfigurationName}:{Stamp(c.ChangeTime)}", "server_config", DatedAcross(across, c.ChangeTime),
+                $"server setting {c.ConfigurationName}: {c.ChangeDescription}{FoundAcross(across, c.ChangeTime)}"));
         }
 
-        var databaseMark = Mark("database_config");
         foreach (var c in ConfigChangeDiff.DiffDatabaseConfigChanges(
                      await DarlingConfigHistoryReader.GetDatabaseConfigSnapshotsAsync(_readSource, serverId, DatabaseFilter.All, databaseMark, cancellationToken),
                      databaseMark, naiveEnd).Where(c => c.ChangeTime > databaseMark))
@@ -491,23 +568,30 @@ WHERE after.hit IS NULL";
             }
 
 
-            changes.Add(new ChangeWatchChange($"database_config:{c.DatabaseName}:{c.SettingName}:{Stamp(c.ChangeTime)}", "database_config", Utc(c.ChangeTime),
-                $"database {c.DatabaseName} {c.SettingName}: {c.ChangeDescription}", c.DatabaseName));
+            /* #10253: dated across a restart like a server setting. */
+            var across = RestartAcross(restarts, c.PreviousCaptureTime, c.ChangeTime);
+            changes.Add(new ChangeWatchChange($"database_config:{c.DatabaseName}:{c.SettingName}:{Stamp(c.ChangeTime)}", "database_config", DatedAcross(across, c.ChangeTime),
+                $"database {c.DatabaseName} {c.SettingName}: {c.ChangeDescription}{FoundAcross(across, c.ChangeTime)}", c.DatabaseName));
         }
 
         /* A trace_flags run that finds no flag stores no rows, so the last flag being turned off is in the run record only. */
-        var flagMark = Mark("trace_flags");
         var flagSnapshots = await DarlingConfigHistoryReader.GetTraceFlagSnapshotsAsync(_readSource, serverId, flagMark, cancellationToken);
         /* #6239 round 3, M1: the empty runs are read from the instant the snapshot read starts (its baseline capture), not from the mark, so an empty run
            between the baseline and the mark reaches the diff: a flag turned off and back on is seen, and a flag that was off is not reported off again. */
         var flagFloor = flagSnapshots.Count > 0 && flagSnapshots.Min(x => x.CaptureTime) < flagMark ? flagSnapshots.Min(x => x.CaptureTime) : flagMark;
         var emptyFlagRuns = await DarlingCollectorRunFactsReader.ReadEmptyTraceFlagRunsAsync(_readSource, serverId, flagFloor, naiveEnd, cancellationToken);
+        /* #10253: a flag change is dated across a restart like a server setting. The diff keeps no previous capture, so it is the capture before the change's, from
+           the same captures the diff compares (a run that stored flags and an empty run). A restart drops every flag turned on while the instance ran and applies
+           the startup parameters, and trace_flags is read again on a restart with server_config (#10166), so its first capture after one shows both. */
+        var flagCaptures = flagSnapshots.Select(s => s.CaptureTime).Concat(emptyFlagRuns).Distinct().OrderBy(t => t).ToList();
         foreach (var c in ConfigChangeDiff.DiffTraceFlagChanges(flagSnapshots, emptyFlagRuns, flagMark, naiveEnd).Where(c => c.ChangeTime > flagMark))
         {
-            changes.Add(new ChangeWatchChange($"trace_flag:{c.TraceFlag}:{Stamp(c.ChangeTime)}", "trace_flag", Utc(c.ChangeTime), c.ChangeDescription));
+            var across = RestartAcross(restarts, flagCaptures.Where(t => t < c.ChangeTime).Select(t => (DateTime?)t).LastOrDefault(), c.ChangeTime);
+            changes.Add(new ChangeWatchChange($"trace_flag:{c.TraceFlag}:{Stamp(c.ChangeTime)}", "trace_flag", DatedAcross(across, c.ChangeTime),
+                $"{c.ChangeDescription}{FoundAcross(across, c.ChangeTime)}"));
         }
 
-        await using (var command = Bind(_readSource.CreateCommand(ScopedConfigChangesSql), serverId, Mark("database_scoped_config"), naiveEnd))
+        await using (var command = Bind(_readSource.CreateCommand(ScopedConfigChangesSql), serverId, scopedMark, naiveEnd))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -515,8 +599,9 @@ WHERE after.hit IS NULL";
                 var time = reader.GetDateTime(0);
                 var database = reader.IsDBNull(1) ? "" : reader.GetString(1);
                 var setting = reader.IsDBNull(2) ? "" : reader.GetString(2);
-                changes.Add(new ChangeWatchChange($"database_scoped_config:{database}:{setting}:{Stamp(time)}", "database_scoped_config", Utc(time),
-                    $"database-scoped setting {setting} in {database}: changed from {(reader.IsDBNull(4) ? "(none)" : reader.GetString(4))} to {(reader.IsDBNull(3) ? "(none)" : reader.GetString(3))}",
+                var across = RestartAcross(restarts, reader.IsDBNull(7) ? null : reader.GetDateTime(7), time);
+                changes.Add(new ChangeWatchChange($"database_scoped_config:{database}:{setting}:{Stamp(time)}", "database_scoped_config", DatedAcross(across, time),
+                    $"database-scoped setting {setting} in {database}: changed from {(reader.IsDBNull(4) ? "(none)" : reader.GetString(4))} to {(reader.IsDBNull(3) ? "(none)" : reader.GetString(3))}{FoundAcross(across, time)}",
                     database));
             }
         }
@@ -579,12 +664,13 @@ WHERE after.hit IS NULL";
                 var queryId = reader.GetInt64(3);
                 var hintId = reader.GetInt64(4);
                 var text = reader.IsDBNull(5) ? "(no text)" : reader.GetString(5);
+                var source = ChangeWatchHintSource.Suffix(reader.IsDBNull(7) ? null : reader.GetString(7));
                 var description = what switch
                 {
                     "set" => $"Query Store hint {hintId} set on query {queryId} in {database}: {text}",
                     "changed" => $"Query Store hint {hintId} on query {queryId} in {database} changed from {(reader.IsDBNull(6) ? "(no text)" : reader.GetString(6))} to {text}",
                     _ => $"Query Store hint {hintId} cleared from query {queryId} in {database} (it was: {text})",
-                };
+                } + source;
                 changes.Add(new ChangeWatchChange($"query_store_hint:{what}:{database}:{queryId}:{hintId}:{Stamp(time)}", "query_store_hint", Utc(time),
                     description, database, queryId));
             }
@@ -592,6 +678,70 @@ WHERE after.hit IS NULL";
 
         return changes;
     }
+
+    /// <summary>
+    /// #10253: the restart a change straddles, or null: one whose instance start time lies after the capture before the change's capture and no later than it, so
+    /// the capture that first shows the change is the first one after the restart. It is judged on the start time, not on when the restart's snapshot was taken, so a
+    /// snapshot taken seconds after the setting's capture (the same collector pass) still counts. A change with no previous capture has none.
+    /// </summary>
+    private static ChangeWatchRestart? RestartAcross(IReadOnlyList<ChangeWatchRestart> restarts, DateTime? previousCapture, DateTime capture) =>
+        previousCapture is { } previous ? restarts.FirstOrDefault(r => r.StartUtc > previous && r.StartUtc <= capture) : null;
+
+    /// <summary>#10253: when Change Watch dates a change found across <paramref name="across"/>: at the instance start time, else at its capture.</summary>
+    private static DateTime DatedAcross(ChangeWatchRestart? across, DateTime capture) => Utc(across?.StartUtc ?? capture);
+
+    /// <summary>#10253: the words a change found across a restart carries after its own text, empty for a change with no restart between its two captures.</summary>
+    private static string FoundAcross(ChangeWatchRestart? across, DateTime capture) =>
+        across is null ? "" : $", found across a restart at {ChangeWatchRestart.Minute(across.StartUtc)} UTC (first captured at {ChangeWatchRestart.Minute(capture)} UTC)";
+
+    /// <summary>#10253: the kinds whose change is a snapshot diff the restart of the same pass may explain.</summary>
+    private static bool IsSnapshotConfigKind(string kind) => kind is "server_config" or "database_config" or "database_scoped_config" or "trace_flag";
+
+    /// <summary>
+    /// #10253: takes out of <paramref name="changes"/> the snapshot settings captured within <see cref="MarkSlack"/> of <paramref name="end"/> on a server that has
+    /// <c>server_properties</c> snapshots, and returns the earliest capture it took out (null when it took none). The collectors a restart re-arms (<c>server_properties</c>,
+    /// <c>server_config</c>, <c>trace_flags</c>) run in one pass, so a setting can be read before the restart's snapshot lands, and a setting recorded undated is never dated
+    /// again. It is read again on the next tick and recorded once its capture is older than the slack, with the restart found or not. A server with no snapshots has no
+    /// restart to wait for.
+    /// </summary>
+    private async Task<DateTime?> HoldForRestartRowAsync(int serverId, List<ChangeWatchChange> changes, DateTime end, CancellationToken cancellationToken)
+    {
+        var recent = changes.Where(c => IsSnapshotConfigKind(c.Kind) && c.ChangeTimeUtc > end - MarkSlack).ToList();
+        if (recent.Count == 0 || !await ChangeWatchRestarts.HasSnapshotsAsync(_readSource, serverId, _commandTimeoutSeconds, cancellationToken))
+        {
+            return null;
+        }
+
+        changes.RemoveAll(recent.Contains);
+        return Utc(recent.Min(c => c.ChangeTimeUtc));
+    }
+
+    /// <summary>
+    /// #10253: the restarts and resizes of one server up to <paramref name="upTo"/>. A read that fails is not caught here: the detect of the server fails with it
+    /// and leaves every mark where it was, as a failed read of any other source does, so the next pass reads the same span again, records the restart and dates a
+    /// setting found across it. Recording the other kinds beside a missing restart would store those settings undated for good (a recorded key is never dated again).
+    /// </summary>
+    private Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadRestartsAsync(
+        int serverId, DateTime after, DateTime upTo, CancellationToken cancellationToken) =>
+        RestartReader is { } reader
+            ? reader(serverId, after, upTo, cancellationToken)
+            : ChangeWatchRestarts.ReadBothAsync(_readSource, serverId, after, upTo, _commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>
+    /// A test seam: the read of the restarts and resizes (server id, after, up to), for this pass and for its evaluator. Null reads the <c>server_properties</c>
+    /// snapshots.
+    /// </summary>
+    internal Func<int, DateTime, DateTime, CancellationToken, Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)>>? RestartReader
+    {
+        get => _restartReader;
+        set
+        {
+            _restartReader = value;
+            _evaluator.RestartReader = value;
+        }
+    }
+
+    private Func<int, DateTime, DateTime, CancellationToken, Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)>>? _restartReader;
 
     /// <summary>Adds PlanSnapshotChangesSql's fourth parameter: the longest gap, in whole minutes, between two captures of a database that is still diffed.</summary>
     internal static NpgsqlCommand WithGapLimit(NpgsqlCommand command, TimeSpan gapLimit)
@@ -616,19 +766,59 @@ WHERE after.hit IS NULL";
     /// </summary>
     public async Task EvaluateDueAsync(CancellationToken cancellationToken = default)
     {
+        var waiting = new HashSet<int>();
         foreach (var watch in await _store.DueAsync(cancellationToken))
         {
+            /* The attempt this pass's claim counted (null until it holds one): the attempt that reaches the cap closes the watch as failed (RecordFailureAsync logs
+               that close), so only an attempt below the cap says the watch is tried again. */
+            int? attempt = null;
             try
             {
-                if (await _store.ClaimAsync(watch.WatchId, cancellationToken) is not { } attempt)
+                /* #10253: a setting the last detect of this server held, captured at or before the window's end, belongs in this open watch. The watch waits for it the
+                   way it waits for the start time: not claimed, no attempt counted. The hold ends within MarkSlack of the capture, the detect then records the setting into
+                   the watch, and a detect that fails ends the wait (_heldServers). A watch already claimed takes no new change, so it does not wait. */
+                if (watch.State == "open" && _heldServers.TryGetValue(watch.ServerId, out var heldFrom) && heldFrom <= watch.WindowEndsUtc)
+                {
+                    _logger.LogDebug("Change watch {WatchId} on {Server} waits: a setting captured at {Capture:u}, inside its window, is held for the restart row", watch.WatchId, watch.ServerName, heldFrom);
+                    waiting.Add(watch.ServerId);
+                    continue;
+                }
+
+                /* #10253: the check of the instance's start time runs BEFORE the claim, so a watch that waits is never claimed: a wait counts against no attempt,
+                   the watch stays open and the next pass reads it again. A check that faults is claimed and its attempt counted (CheckFailedAsync). */
+                ChangeWatchEvaluator.StartTimeCheck startTime;
+                try
+                {
+                    startTime = await _evaluator.CheckStartTimeAfterWindowAsync(watch, DateTime.SpecifyKind(_utcNow(), DateTimeKind.Utc), cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await CheckFailedAsync(watch, ex.Message, cancellationToken);
+                    continue;
+                }
+
+                if (startTime.Readiness == ChangeWatchEvaluator.StartTimeReadiness.Waiting)
+                {
+                    _logger.LogDebug("Change watch {WatchId} on {Server} waits: the instance's start time has not been read since its window ended", watch.WatchId, watch.ServerName);
+                    waiting.Add(watch.ServerId);
+                    continue;
+                }
+
+                attempt = await _store.ClaimAsync(watch.WatchId, cancellationToken);
+                if (attempt is null)
                 {
                     continue;
                 }
 
                 if (attempt > ChangeWatchStore.MaxAttempts)
                 {
-                    /* #6239 round 3, M2: claimed over and over without one ending in a failure being recorded (the claimer kept dying): stop. */
-                    await _store.FailAttemptAsync(watch.WatchId, $"the watch was claimed {attempt} times without finishing", cancellationToken);
+                    /* #6239 round 3, M2: claimed over and over without one ending in a failure being recorded (the claimer kept dying): stop. The close is logged
+                       like every other (RecordFailureAsync names the watch, its attempts and the last error). */
+                    await RecordFailureAsync(watch, $"the watch was claimed {attempt} times without finishing", cancellationToken);
                     continue;
                 }
 
@@ -641,7 +831,9 @@ WHERE after.hit IS NULL";
                     continue;
                 }
 
-                var evaluation = await _evaluator.EvaluateAsync(watch, cancellationToken);
+                var evaluation = startTime.Readiness == ChangeWatchEvaluator.StartTimeReadiness.Unchecked
+                    ? ChangeWatchEvaluator.NotCheckedAfterWindow(watch, startTime.Reason!)
+                    : await _evaluator.EvaluateAsync(watch, cancellationToken);
                 if (!evaluation.HadData)
                 {
                     await _store.CloseAsync(watch.WatchId, ChangeWatchStore.ResultNoData, null, evaluation.ResultJson, cancellationToken);
@@ -662,10 +854,20 @@ WHERE after.hit IS NULL";
                     continue;
                 }
 
-                if (watch.Changes.Count > 0 && watch.Changes.All(c => string.Equals(c.PlanForcingType, ChangeWatchPlanForcing.Auto, StringComparison.Ordinal)))
+                if (watch.Changes.Count > 0 && watch.Changes.All(c => ChangeWatchRestarts.IsInstanceEvent(c.Kind)))
+                {
+                    /* #10253: a resize with no restart (memory or cores moved) is recorded and measured, and alone it opens no request: the capacity moved, and a
+                       measure that moved with it is what the resize does. A watch that mixes it with any other change still does. A watch holding a restart never
+                       gets here, as nothing in it is compared. */
+                    await _store.CloseAsync(watch.WatchId, ChangeWatchStore.ResultMovedNoRequest, null, evaluation.ResultJson, cancellationToken);
+                    continue;
+                }
+
+                if (watch.Changes.Count > 0 && watch.Changes.All(c => c.IsAutomatic))
                 {
                     /* #6550: automatic plan correction forcing and reverting plans is SQL Server doing its job, and the regression that set it off has its own
-                       alerts. The watch is recorded and measured, and opens no request; a watch that mixes AUTO with any other change still does. */
+                       alerts. #10246: so are the Query Store hints CE feedback sets and clears. The watch is recorded and measured, and opens no request; a watch
+                       that mixes these with any other change still does. */
                     await _store.CloseAsync(watch.WatchId, ChangeWatchStore.ResultAutoPlanCorrection, null, evaluation.ResultJson, cancellationToken);
                     continue;
                 }
@@ -678,14 +880,21 @@ WHERE after.hit IS NULL";
 
                 var facts = new InvestigationAlertFacts(moved, 1, false, evaluation.DetailText, evaluation.ResultJson);
                 Exception? failure = null;
+                /* #10246: a watch is judged an hour after its last change, so the request opens after a declared change window's tail even when every
+                   change was made inside the window. The window that covered every change holds the request, as the window around its open time would. */
+                var heldWindowId = await _store.WindowHoldingEveryChangeAsync(watch.WatchId, cancellationToken);
                 var opened = await _dispatch.OpenChangeWatchAsync(
                     watch.ServerId.ToString(CultureInfo.InvariantCulture), watch.ServerName, watch.WindowEndsUtc, facts, cancellationToken,
-                    ChangeWatchStore.RequestKey(watch.WatchId), ex => failure = ex);
+                    ChangeWatchStore.RequestKey(watch.WatchId), ex => failure = ex, heldWindowId);
                 if (opened is null && failure is not null)
                 {
                     /* #6239 round 3, L6: a failed open is not "no route". The watch stays claimed; the request key makes the retry safe. */
-                    _logger.LogWarning("Change watch {WatchId} on {Server}: the request could not be opened; it is tried again: {Message}",
-                        watch.WatchId, watch.ServerName, failure.Message);
+                    if (attempt < ChangeWatchStore.MaxAttempts)
+                    {
+                        _logger.LogWarning("Change watch {WatchId} on {Server}: the request could not be opened; it is tried again: {Message}",
+                            watch.WatchId, watch.ServerName, failure.Message);
+                    }
+
                     await RecordFailureAsync(watch, failure.Message, cancellationToken);
                     continue;
                 }
@@ -700,21 +909,56 @@ WHERE after.hit IS NULL";
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("Change watch {WatchId} on {Server} could not be evaluated; it is tried again when its claim goes stale: {Message}",
-                    watch.WatchId, watch.ServerName, ex.Message);
+                if (attempt is null || attempt < ChangeWatchStore.MaxAttempts)
+                {
+                    _logger.LogWarning("Change watch {WatchId} on {Server} could not be evaluated; it is tried again on a later pass (once its claim is stale, when it holds one): {Message}",
+                        watch.WatchId, watch.ServerName, ex.Message);
+                }
+
                 await RecordFailureAsync(watch, ex.Message, cancellationToken);
             }
         }
+
+        _waitingServers = waiting;
     }
 
-    /// <summary>#6239 round 3, M2: counts a failed attempt against the watch; at <see cref="ChangeWatchStore.MaxAttempts"/> it closes as <c>failed</c> with the error.</summary>
+    /// <summary>
+    /// #10253: a check of the instance's start time that faulted (a read of the snapshots, the runs or the schedules). The check runs before the claim, so the watch is
+    /// claimed here and the attempt counted, which puts it on the path of a failed evaluation: it stays claimed and is tried again once the claim is stale, and at
+    /// <see cref="ChangeWatchStore.MaxAttempts"/> attempts it closes as failed. An open watch that is due defers every later change of its server (<see cref="ChangeWatchStore"/>
+    /// records nothing behind it), so a check that always faults would otherwise hold the watch open, and those changes unread, until they age out of the detect look-back.
+    /// The warning is logged once the claim is held, with the attempt it counted: a claim that returns null means another pass holds the watch and has the attempt, so this pass
+    /// logs nothing of the kind, and the attempt that reaches the cap says only that the watch closed as failed (<see cref="RecordFailureAsync"/>). A fault in the claim itself
+    /// (the store is out of reach) reaches the caller's catch, which logs its own warning.
+    /// </summary>
+    private async Task CheckFailedAsync(ChangeWatchRow watch, string message, CancellationToken cancellationToken)
+    {
+        if (await _store.ClaimAsync(watch.WatchId, cancellationToken) is not { } attempt)
+        {
+            return;
+        }
+
+        if (attempt < ChangeWatchStore.MaxAttempts)
+        {
+            _logger.LogWarning(
+                "Change watch {WatchId} on {Server}: the instance's start time could not be checked; the watch is claimed and attempt {Attempt} of {MaxAttempts} is counted, and it is tried again once its claim goes stale: {Message}",
+                watch.WatchId, watch.ServerName, attempt, ChangeWatchStore.MaxAttempts, message);
+        }
+
+        await RecordFailureAsync(watch, message, cancellationToken);
+    }
+
+    /// <summary>
+    /// #6239 round 3, M2: counts a failed attempt against the watch; at <see cref="ChangeWatchStore.MaxAttempts"/> it closes as <c>failed</c> with the error. Every close as
+    /// failed that comes through here logs one warning that names the watch, the server, the cap it closed at and the last error.
+    /// </summary>
     private async Task RecordFailureAsync(ChangeWatchRow watch, string message, CancellationToken cancellationToken)
     {
         try
         {
             if (await _store.FailAttemptAsync(watch.WatchId, message, cancellationToken))
             {
-                _logger.LogWarning("Change watch {WatchId} on {Server} failed {Attempts} times and is closed as failed: {Message}",
+                _logger.LogWarning("Change watch {WatchId} on {Server} is closed as failed at the cap of {MaxAttempts} attempts: {Message}",
                     watch.WatchId, watch.ServerName, ChangeWatchStore.MaxAttempts, message);
             }
         }

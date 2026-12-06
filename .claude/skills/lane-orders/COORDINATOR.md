@@ -36,7 +36,7 @@ The coordinator fills these per wave, in every brief:
 2. Check that the shared checkout is clean.
 3. Read the PR's core product diff against the checklist below. Lane PRs arrive as drafts, which can't be merged from the UI, but a lane can open one ready instead, so read the diff before anything can merge. Check every sentence of the PR body against the diff, and that it has one "Release note:" line.
 4. A security PR, or an irreversible data rewrite, gets a review round before it leaves draft.
-5. Mark it ready (`gh pr ready <n>`). Wait for the run after "ready" to go green. Then merge by hand: `gh pr merge <n> --merge --admin --match-head-commit <full sha>`. Never use `--auto`.
+5. Mark it ready (`gh pr ready <n>`). Marking it ready starts no CI run (#10387): every push already runs the merge-grade checks. Wait for the run on the head commit to go green. Marking it ready does not re-merge against current dev, so a PR whose green run is old merges `origin/dev` first, and that push is the re-test. Then merge by hand: `gh pr merge <n> --merge --admin --match-head-commit <full sha>`. Never use `--auto`.
 6. The release builds its changelog entries from `git log --merges`. Nobody splices `CHANGELOG.md` per PR.
 
 ## Verification checklist
@@ -49,6 +49,8 @@ The invariants agents most often miss:
 - **Per-row versus per-snapshot semantics:** "newest row per key" is not "the newest snapshot".
 - **Lite parity**, claimed as checked. Verify the claim, not just its presence.
 - **Tests that pin spelling:** no assert on how SQL or source text is spelled.
+- **Bar moved:** scan each diff for a raised timeout or threshold, a new skipped test, a looser assert, a new warning suppression, or a source check or pin weakened. Each needs a PR body sentence saying why its rule no longer holds, or the PR goes back. A perf change names its row in `PERF-BARS.md`.
+- **Scale (#10075):** the change holds at 500 monitored servers on one store: no check-then-write race, no list that only grows, no query per item, no quadratic work on large input, no work every process repeats.
 - **Public text:** no attribution lines, no words the PR body must avoid (see "Finish" in `SKILL.md`).
 
 ## At each wave boundary
@@ -61,8 +63,12 @@ Backtrack every issue number the wave filed or touched:
 
 A wave that files follow-ups faster than it closes them hides its own backlog.
 
-After each wave, measure it with `lane-audit.py`, as the guardrails' "Measure every wave" section says. Record the WAVE line, and the defects you fixed in each PR, in the handoff.
+After each wave, measure it with `lane-audit.py`, as the guardrails' "Measure every wave" section says. Record the WAVE line, and the defects you fixed in each PR, in the wave history file the guardrails name. A persistent coordinator keeps no handoff file: compaction keeps its state.
+
+A defect that came back in this wave's PRs becomes a check (a test, a hook, a script), not another written rule. Name the check in the wave report.
 
 ## Census of failures
 
 When a PR's required check fails on a test it doesn't touch, don't just re-run it. Take a census of the last two days' failed first attempts: `gh run list --workflow Build`, each run's attempts through the REST `actions/runs/<id>/attempts/<n>/jobs` endpoint, and a `[FAIL]` grep of each failed job's log. Fix every flake it finds, in one PR. A flake that stalls every lane outranks the rest of the queue.
+
+A rerun that passes is not a fix. Never add a retry, a sleep, a longer timeout without a measured reason, or a skip to make an intermittent failure pass. If the root cause isn't found after about an hour, delete the test, and record in the PR body what it checked, how it failed (with run links) and what was tried. If the behaviour still needs coverage, file an issue for a deterministic test (#10208).

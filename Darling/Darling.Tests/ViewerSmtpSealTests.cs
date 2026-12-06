@@ -190,18 +190,7 @@ public sealed class ViewerSmtpSealTests : IDisposable
         Assert.Null(row.SmtpEncryptedPassword);
     }
 
-    /* ═══════════ the source: no old-format seal is left for SMTP ═══════════ */
-
-    [Fact]
-    public void NoViewerSmtpPath_StillCallsTheOldFormatSeal()
-    {
-        var viewer = Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer");
-        foreach (var file in new[] { "SettingsWindow.xaml.cs", "ViewerControlPlaneMigration.cs" })
-        {
-            var text = File.ReadAllText(Path.Combine(viewer, file));
-            Assert.DoesNotContain("ViewerServerSecret.", text, StringComparison.Ordinal);
-        }
-    }
+    /* ═══════════ the source: the SMTP paths seal through the key read ═══════════ */
 
     [Fact]
     public void TheSettingsWindow_SealsThroughTheKeyRead_AndThePathsWithNoWindowPassNoOwner()

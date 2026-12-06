@@ -52,21 +52,21 @@ public sealed class DarlingMcpChangeWatchTools
         "duration with the hour before and the same hour a week earlier. Each watch carries its changes, its measures and its result " +
         "(flat, request_opened, moved_no_request, moved_agent_change, moved_auto_plan_correction, no_data), or its failed state. One watch: pass watch_id. From a request_id: state=request_opened, then match it. Stored read. <<GUIDE>> " +
         "Reads the change watch windows (config.change_watches) for SQL Server and PostgreSQL targets. A SQL Server change is a server, database or " +
-        "database-scoped setting, a trace flag, a forced or unforced Query Store plan, or a Query Store hint set, changed or cleared (kind query_store_hint, SQL Server 2022 and later); a PostgreSQL change is a server setting, a per-database " +
+        "database-scoped setting, a trace flag, a forced or unforced Query Store plan, a Query Store hint set, changed or cleared (kind query_store_hint, SQL Server 2022 and later), an instance restart (kind restart, dated at the start time and naming the resize when memory or cores moved with it, and a server, database, database-scoped setting or trace flag first captured after a restart is dated at the restart and says so), or an instance resize with no restart (kind resize, dated at the capture that first shows it); a PostgreSQL change is a server setting, a per-database " +
         "or per-role setting, or an extension install, drop or version change. Every change Darling records opens a watch of 60 " +
         "minutes for its server, or extends the open one; when the window ends, the watch is evaluated and closes. Darling looks for " +
         "changes once an hour per server, so a change may be recorded up to an hour after it happened. The window still runs from the " +
         "change's own time, and a later change inside the window is still added before the watch is evaluated. Because of that delay a " +
         "watch is often due as soon as it is recorded, so an open watch is rarely seen. Each watch lists its " +
         "changes (time, kind, database, query id and what changed), and a closed watch lists its measures: total wait time per second, " +
-        "average CPU and each query whose average duration at least doubled with 10 or more executions in both windows, each with the " +
+        "average CPU and each query whose average duration at least doubled with 10 or more executions in both windows and that added at least 60 seconds of total elapsed time in the watch window, each with the " +
         "hour before, the watch window and the same window a week earlier. result says how it closed: flat (nothing moved), " +
         "request_opened (something moved and ONE investigation request opened, request_id names it), moved_no_request (something moved and " +
-        "no investigation could open: investigations are off or no agent route matched), moved_agent_change (something moved, but every " +
+        "no investigation could open: investigations are off or no agent route matched, or every change was an instance resize with no restart, memory or cores moved, so it is recorded and measured and opens no request), moved_agent_change (something moved, but every " +
         "change in the watch was the investigation agent's own plan force or unforce made while it handled a change watch request, so it " +
         "is recorded and measured and opens no further request), moved_auto_plan_correction (something moved, but every change was a plan that SQL Server's own " +
-        "automatic plan correction forced or unforced, so it is recorded and measured and opens no request), or no_data (the before or after hour had no " +
-        "collected rows, so nothing was compared). state says where a watch is: open (still collecting its window), evaluating (its " +
+        "automatic plan correction forced or unforced, or a Query Store hint its CE feedback set or cleared, so it is recorded and measured and opens no request), or no_data (the before or after hour had no " +
+        "collected rows, or an instance restart fell in the compared windows and not_measured names it, so nothing was compared). state says where a watch is: open (still collecting its window), evaluating (its " +
         "window ended and a Darling pass is reading its measures or opening its request; a watch stuck here is retried), closed (done, " +
         "with a result) or failed (its evaluation or request failed repeatedly and Darling gave up; result_detail holds the last error). " +
         "result_detail.notes says when a plan-change watch could not read the query from Query " +
@@ -142,7 +142,7 @@ public sealed class DarlingMcpChangeWatchTools
                 var (_, engineKind) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
                 var kinds = MonitoredEngineKind.IsPostgres(engineKind)
                     ? "a server setting, a per-database or per-role setting, or an extension install, drop or version change"
-                    : "a server, database or database-scoped configuration change, a trace flag change, a Query Store plan force or unforce or a Query Store hint change";
+                    : "a server, database or database-scoped configuration change, a trace flag change, a Query Store plan force or unforce, a Query Store hint change, an instance restart or an instance resize";
                 return McpHelpers.Status(
                     "empty",
                     $"No change watch{(state is null ? "" : $" matching {state}")} is recorded for {resolved.DisplayName}. A watch opens when {kinds} " +
@@ -175,6 +175,7 @@ public sealed class DarlingMcpChangeWatchTools
                             database = c.DatabaseName,
                             query_id = c.QueryId,
                             plan_forcing_type = c.PlanForcingType,
+                            hint_source = c.HintSource,
                             what = c.Description,
                         }),
                         measures = detail?["measures"],

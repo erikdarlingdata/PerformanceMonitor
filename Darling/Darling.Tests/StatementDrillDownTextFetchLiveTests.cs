@@ -471,7 +471,7 @@ VALUES ($1, $2, $3, $4, 'FetchDb', '0xQH_DIM', $5, $6, 500, 20000, 400000, 1024,
             {
                 await DeleteRowsAsync(cleanup, cleanupCt);
                 foreach (var digest in digests)
-                    await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "DELETE FROM query_text_dim WHERE digest = $1", digest);
+                    await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "WITH stamps AS (DELETE FROM query_text_dim_seen WHERE digest = $1) DELETE FROM query_text_dim WHERE digest = $1", digest);
             });
         }
     }

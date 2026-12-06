@@ -8,6 +8,8 @@ using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
 
 namespace UiSmokeWpf;
 
@@ -131,6 +133,27 @@ internal static class LiteSeed
             ["IsEnabled"] = false,
         };
         File.WriteAllText(Path.Combine(config, "servers.json"), JsonSerializer.Serialize(new Dictionary<string, object?> { ["Servers"] = new[] { server, disabled } }));
+
+        /* #10500: Lite opens the Edit Server dialog instead of connecting when a server's host has no confirmed binding. The first
+           run of Lite binds only servers that have rows in the store, and binds nothing at all once a record exists. The disabled
+           server has no rows on purpose (#9085), so without a record it is never bound and double-clicking it opens the dialog,
+           not its tab. Confirming both servers here through Lite's own type keeps the file format Lite's. */
+        var hosts = new ServerHostBindings(Path.Combine(config, ServerHostBindings.FileName));
+        foreach (var seeded in new[] { server, disabled })
+        {
+            hosts.Confirm(new ServerConnection
+            {
+                Id = (string)seeded["Id"]!,
+                ServerName = (string)seeded["ServerName"]!,
+                DisplayName = (string)seeded["DisplayName"]!,
+                AuthenticationType = (string)seeded["AuthenticationType"]!,
+                EncryptMode = (string)seeded["EncryptMode"]!,
+                TrustServerCertificate = (bool)seeded["TrustServerCertificate"]!,
+                IsEnabled = (bool)seeded["IsEnabled"]!,
+            });
+        }
+        if (hosts.SaveProblem != null)
+            throw new InvalidOperationException($"the seed could not write {ServerHostBindings.FileName}: {hosts.SaveProblem}");
         File.WriteAllText(Path.Combine(config, "settings.json"), "{ \"default_time_range\": \"2d\" }");
     }
 

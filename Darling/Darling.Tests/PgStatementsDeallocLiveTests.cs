@@ -158,8 +158,13 @@ public sealed class PgStatementsDeallocLiveTests
 
             /* The finding's read. Its snapshot anchor is the newest snapshot at or before the window end, so the two
                rows sit in ONE snapshot here: the same instant, the override listed second. */
+            /* #10391: the base row moves from now-30 to now-5 by delete and insert, not UPDATE. pg_server_config is a hypertable with daily chunks, and an
+               UPDATE that moves a row into another chunk is refused (23514), which it was when this ran between 00:05 and 00:30 UTC. */
             await DarlingMcpTestData.ExecAsync(connection, ct,
-                "UPDATE collect.pg_server_config SET collection_time = $1 WHERE server_id = $2", DarlingMcpTestData.Naive(now.AddMinutes(-5)), serverId);
+                "DELETE FROM collect.pg_server_config WHERE server_id = $1 AND role_name IS NULL", serverId);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES ($1, $2, $3, $4, 'pg_stat_statements.max', '5000')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-5)), serverId, ServerName);
             await using var cmd = new NpgsqlCommand(PerformanceMonitor.Darling.Analysis.PgTargetFactCollector.StatementsMaxEntriesSql, connection);
             cmd.Parameters.AddWithValue(serverId);
             cmd.Parameters.AddWithValue(DarlingMcpTestData.Naive(now));
@@ -302,7 +307,7 @@ VALUES ($1, $2, $3, $4, 42, 16384, 10, TRUE, 100, 5000, 91.5, 250, 10, 5, 0, 0, 
     /// statements than the extension can hold, a batch at a time, until the counter moves. A statement's identity is
     /// the shape of its parse tree, and neither a constant nor an alias is part of it, so the statements differ in
     /// shape: how many select items, how long an addition each one carries, and which of WHERE, LIMIT and OFFSET
-    /// follow. Does nothing when the counter is already above zero.
+    /// follow (never an OFFSET alone). Does nothing when the counter is already above zero.
     /// </summary>
     private static async Task EnsureEvictionsAsync(NpgsqlConnection connection, int maxEntries, CancellationToken ct)
     {
@@ -311,7 +316,8 @@ VALUES ($1, $2, $3, $4, 42, 16384, 10, TRUE, 100, 5000, 91.5, 250, 10, 5, 0, 0, 
             return;
         }
 
-        const int variants = 8;
+        /* Six variants, no OFFSET without a LIMIT: PostgreSQL 17 and earlier jumble a LIMIT and an OFFSET alike, so LIMIT 1 and OFFSET 0 are one entry there (#9943). */
+        const int variants = 6;
         var side = (int)Math.Ceiling(Math.Sqrt((maxEntries + 1) / (double)variants)) + 1;
         var batch = new System.Text.StringBuilder();
         var inBatch = 0;
@@ -319,8 +325,8 @@ VALUES ($1, $2, $3, $4, 42, 16384, 10, TRUE, 100, 5000, 91.5, 250, 10, 5, 0, 0, 
         for (var variant = 0; variant < variants; variant++)
         {
             var suffix = ((variant & 1) != 0 ? " WHERE true" : string.Empty)
-                + ((variant & 2) != 0 ? " LIMIT 1" : string.Empty)
-                + ((variant & 4) != 0 ? " OFFSET 0" : string.Empty);
+                + (variant >= 2 ? " LIMIT 1" : string.Empty)
+                + (variant >= 4 ? " OFFSET 0" : string.Empty);
 
             for (var items = 1; items <= side; items++)
             {

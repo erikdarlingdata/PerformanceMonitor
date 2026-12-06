@@ -176,14 +176,21 @@ public sealed class DarlingStoreTableHealthCache
     public async Task<bool> RunDueSizePassAsync(NpgsqlDataSource postgres, TimeSpan cadence, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        var held = _tables.HeldRead;
-        if (held is not null && _clock() - held.ReadAtUtc < cadence)
+        if (!IsSizePassDue(cadence))
         {
             return false;
         }
 
         await GetTablesAsync(postgres, fresh: true, cancellationToken: cancellationToken).ConfigureAwait(false);
         return true;
+    }
+
+    /// <summary>#10112: whether <see cref="RunDueSizePassAsync"/> would take a pass now, that is whether this cache holds no tables read newer than
+    /// <paramref name="cadence"/>. Read only and in memory, so the size loop asks it every check before it spends a store round-trip on a busy check.</summary>
+    public bool IsSizePassDue(TimeSpan cadence)
+    {
+        var held = _tables.HeldRead;
+        return held is null || _clock() - held.ReadAtUtc >= cadence;
     }
 
     /// <summary>#9374: whether this cache holds a tables read now (old or not), so a caller that would show the store's last measured sizes

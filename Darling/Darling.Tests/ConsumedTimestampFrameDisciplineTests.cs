@@ -795,6 +795,9 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
             "cached_time", "procedure_stats", 1,
             "get_top_procedures_by_cpu detail=full; converted per row through the server's clock at the read (DarlingDataReader.ReadTopProcedureDetail)"),
+        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSessionTools.cs",
+            "tran_start_time", "query_snapshots", 1,
+            "get_active_queries (#10350); converted per row through the server's clock at the read (DarlingSessionReader)"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
             "blocked_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1, "Lite get_blocking; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
@@ -828,6 +831,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "Lite get_pvs_stats; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpPvsTools.cs", "offrow_version_cleaner_end_time", "pvs_stats", 1,
             "Lite get_pvs_stats; de-skewed at the read by #3206"),
+        (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpSessionTools.cs", "tran_start_time", "query_snapshots", 1,
+            "Lite get_active_queries (#10350); de-skewed at the read through the server's clock"),
 
         /* ── MCP payloads that are CORRECT because the read converts first (#3202, #1262) ── */
         (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDefaultTraceTools.cs",
@@ -1692,6 +1697,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "DateTime? Time(int i) => DarlingServerClockReader.ToUtc(clock, reader, first + i);"),
             ("cached_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs",
                 "DateTime? Time(int i) => DarlingServerClockReader.ToUtc(clock, reader, first + i);"),
+            ("tran_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs",
+                "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
             ("blocking_login_time", "Lite/Mcp/McpBlockingTools.cs",
                 "UtcOrNull(r.BlockingLoginTime)"),
             ("blocking_last_request_end_time", "Lite/Mcp/McpBlockingTools.cs",
@@ -1720,6 +1727,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.OffrowCleanerStartTime)"),
             ("offrow_version_cleaner_end_time", "Lite/Mcp/McpPvsTools.cs",
                 "UtcOrNull(r.OffrowCleanerEndTime)"),
+            ("tran_start_time", "Lite/Mcp/McpSessionTools.cs",
+                "UtcOrNull(r.TranStartTime)"),
         };
 
         Assert.Equal(
@@ -1751,7 +1760,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         /* The Lite blocking and version store tools reach the conversion through a local function, so the
            call site alone (UtcOrNull(r.X)) proves nothing: the function itself must convert with the
            server's clock (#4793). */
-        foreach (var liteFile in new[] { "Lite/Mcp/McpBlockingTools.cs", "Lite/Mcp/McpPvsTools.cs" })
+        foreach (var liteFile in new[] { "Lite/Mcp/McpBlockingTools.cs", "Lite/Mcp/McpPvsTools.cs", "Lite/Mcp/McpSessionTools.cs" })
         {
             Assert.Contains(
                 "UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString(\"o\") : null",

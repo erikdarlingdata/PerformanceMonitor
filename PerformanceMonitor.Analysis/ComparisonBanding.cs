@@ -8,8 +8,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -148,7 +152,7 @@ public static class ComparisonBanding
     public static object BandRulesPayload => new
     {
         baseline = $"delta_sigma is the reading's delta in robust-sigma units (MAD-based) of this server's own hour-of-day x day-of-week baseline for the comparison window's hour; stable within ±{StableWithinRobustSigmas:0.#}σ, worse/better beyond. Used only when that baseline is trustworthy (baseline_confidence > 0); beyond_anomaly_cutoff says whether the move also clears the anomaly detector's own cutoff for the metric. A fact the scorer grades and rates negligible (severity 0) in BOTH windows gets no verdict (status stable), the same negligible-move rule the absolute band applies: delta_sigma and beyond_anomaly_cutoff stay on the row so the move is still visible, and the row is not counted in worse / better or in families_worse / families_better. A context fact the scorer never grades (SESSION_STATS, PG_TPS, PG_WAL_VOLUME_SHIFT) is banded on its baseline alone. A row banded on a reading other than the baseline_value / comparison_value it shows (PG_CONNECTION_SATURATION: peak sessions; PG_WAL_VOLUME_SHIFT: peak bytes per second) carries that reading for both windows in baseline_banded_value / comparison_banded_value, with banded_metric and banded_unit, and its verdict follows those readings, not the shown values.",
-        absolute = $"no per-key dispersion is stored, so a status changes only when BOTH the value moved at least {MinimumRelativeMove:P0} of the larger side (relative_move) AND the larger side sits at least {MinimumLadderPosition:0.##} up the key's own base-severity ladder (ladder_position): a move between two values the scorer grades as negligible is not a verdict.",
+        absolute = $"no per-key dispersion is stored, so a status changes only when BOTH the value moved at least {PercentText.Of(MinimumRelativeMove)} of the larger side (relative_move) AND the larger side sits at least {MinimumLadderPosition:0.##} up the key's own base-severity ladder (ladder_position): a move between two values the scorer grades as negligible is not a verdict.",
         presence = $"a key present in one window only is a new or resolved issue only when its base severity reaches {MinimumLadderPosition:0.##}; a noise-level appearance or disappearance is stable. BAD_ACTOR_* keys never take this path: their appearance is plan-cache identity churn, reported under plan_cache_churn and excluded from new_issues / resolved_issues."
     };
 
@@ -208,22 +212,41 @@ public static class ComparisonBanding
     /// reasons the SQL Server ones do: the wait profile is per-type shares against an all-types baseline, and no
     /// bucket exists for the buffer, checkpoint, vacuum, temp or config readings.</para>
     /// </summary>
-    public static string? BaselinedMetricFor(string key) => key switch
+    public static string? BaselinedMetricFor(string key) =>
+        BaselinedKeyTable.MetricByKey.GetValueOrDefault(key);
+
+    /// <summary>#10454: one fact key that has a baseline, the baseline metric it is banded against, and the engine whose key it is.</summary>
+    public sealed record BaselinedKey(string Key, string Metric, bool PostgresTarget);
+
+    /// <summary>
+    /// #10454: every fact key that has a baseline, the one table <see cref=BaselinedMetricFor/> and
+    /// <see cref=BaselinedMetricsFor/> both read, so a key mapped to a metric is also a key whose metric an on-demand
+    /// comparison looks up.
+    /// </summary>
+    public static IReadOnlyList<BaselinedKey> BaselinedKeys => BaselinedKeyTable.Rows;
+
+    /// <summary>The table behind <see cref=BaselinedKeys/>, in its own type so it is built on first use whatever the order of this class's other static fields.</summary>
+    private static class BaselinedKeyTable
     {
-        "CPU_SQL_PERCENT" => MetricNames.Cpu,
-        "CPU_SPIKE" => MetricNames.Cpu,
-        "IO_READ_LATENCY_MS" => MetricNames.IoLatency,
-        "IO_WRITE_LATENCY_MS" => MetricNames.IoWriteLatency,
-        "SESSION_STATS" => MetricNames.SessionCount,
-        PgTargetFactKeys.Tps => MetricNames.PgTps,
-        PgTargetFactKeys.ConnectionSaturation => MetricNames.PgSessionCount,
-        PgTargetFactKeys.DeadlockRate => MetricNames.PgDeadlockRate,
-        PgTargetFactKeys.CpuPercent => MetricNames.PgCpu,
-        PgTargetFactKeys.IoReadLatencyMs => MetricNames.PgIoReadLatency,
-        PgTargetFactKeys.ReplicationLag => MetricNames.PgReplayLagBytes,
-        PgTargetFactKeys.WalVolumeShift => MetricNames.PgWalBytesPerSec,
-        _ => null
-    };
+        internal static readonly BaselinedKey[] Rows =
+        [
+            new("CPU_SQL_PERCENT", MetricNames.Cpu, PostgresTarget: false),
+            new("CPU_SPIKE", MetricNames.Cpu, PostgresTarget: false),
+            new("IO_READ_LATENCY_MS", MetricNames.IoLatency, PostgresTarget: false),
+            new("IO_WRITE_LATENCY_MS", MetricNames.IoWriteLatency, PostgresTarget: false),
+            new("SESSION_STATS", MetricNames.SessionCount, PostgresTarget: false),
+            new(PgTargetFactKeys.Tps, MetricNames.PgTps, PostgresTarget: true),
+            new(PgTargetFactKeys.ConnectionSaturation, MetricNames.PgSessionCount, PostgresTarget: true),
+            new(PgTargetFactKeys.DeadlockRate, MetricNames.PgDeadlockRate, PostgresTarget: true),
+            new(PgTargetFactKeys.CpuPercent, MetricNames.PgCpu, PostgresTarget: true),
+            new(PgTargetFactKeys.IoReadLatencyMs, MetricNames.PgIoReadLatency, PostgresTarget: true),
+            new(PgTargetFactKeys.ReplicationLag, MetricNames.PgReplayLagBytes, PostgresTarget: true),
+            new(PgTargetFactKeys.WalVolumeShift, MetricNames.PgWalBytesPerSec, PostgresTarget: true)
+        ];
+
+        internal static readonly Dictionary<string, string> MetricByKey =
+            Rows.ToDictionary(r => r.Key, r => r.Metric, StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// The metadata key the PostgreSQL sessions collector (<c>PgTargetFactCollector.Sessions.cs</c>) and its
@@ -299,6 +322,43 @@ public static class ComparisonBanding
             .Distinct(StringComparer.Ordinal)
             .OrderBy(m => m, StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>
+    /// #10454: every baseline metric <see cref="BaselinedKeys"/> names for one engine, distinct and in ordinal order. An
+    /// on-demand comparison starts these lookups before its facts exist, so it reads the metrics a key of the engine can be
+    /// measured in, and <see cref="DispersionMetricsFor"/> later picks the ones the facts need.
+    /// </summary>
+    public static IReadOnlyList<string> BaselinedMetricsFor(bool postgresTarget) =>
+        BaselinedKeyTable.Rows
+            .Where(r => r.PostgresTarget == postgresTarget)
+            .Select(r => r.Metric)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(m => m, StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
+    /// #10454: <see cref="BandRulesPayload"/> itself when every baseline the comparison needed was read in time, so such a
+    /// reply keeps its bytes. Otherwise the same rules with <c>baselines_left_out</c> appended: one entry per metric whose
+    /// baseline read had not finished when the call's time budget ended, with the reason and what the reader can do. Every
+    /// key measured in such a metric is banded by the absolute rule, and its row still names the metric in
+    /// <c>baseline_metric</c>.
+    /// </summary>
+    public static object BandRulesPayloadFor(IReadOnlyList<string> baselinesLeftOut, TimeSpan? budget, JsonSerializerOptions options)
+    {
+        if (baselinesLeftOut is null || baselinesLeftOut.Count == 0)
+            return BandRulesPayload;
+
+        var rules = JsonSerializer.SerializeToNode(BandRulesPayload, options)!.AsObject();
+        var seconds = Math.Round((budget ?? FamilyTimeBudget.OnDemand).TotalSeconds, 1);
+        rules["baselines_left_out"] = new JsonArray(baselinesLeftOut.Select(metric => (JsonNode)new JsonObject
+        {
+            ["metric"] = metric,
+            ["reason"] = FamilyTimeBudget.Reason,
+            ["budget_seconds"] = seconds,
+            ["note"] = $"this metric's baseline read had not finished {seconds.ToString("0.#", CultureInfo.InvariantCulture)} s after the call started, so every key measured in it is banded by the absolute rule (band_source absolute). The read goes on after this answer, and a call made once it has finished bands those keys by sigma."
+        }).ToArray());
+        return rules;
+    }
 
     /// <summary>
     /// <c>BAD_ACTOR_&lt;query_hash&gt;</c>: the key IS a plan-cache identity. Its appearance in one window and

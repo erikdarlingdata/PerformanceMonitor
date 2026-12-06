@@ -149,6 +149,8 @@ public sealed class McpQueryTools
                    watermark, so a window in which it ran successfully and stored no row is a measurement (empty), not a gap
                    (unavailable). After not_collected, which names an engine that never runs the collector. */
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_stats")
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats")
                     ?? EmptyCollectorRan(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "query_stats", hours_back, asOfUtc: windowEnd),
                         "query_stats", hours_back, "executed statements", database_name)
@@ -368,6 +370,8 @@ public sealed class McpQueryTools
                 /* #7724: the collector's no-run answers are unavailable, which WithEmptyWindowNoticeAsync leaves alone. For a server that is offline
                    by the SUCCESS-run rule the offline lead goes in front of them (Darling's twin does the same). */
                 var emptyPage = await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "procedure_stats")
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats")
                     ?? EmptyProcedureStatsStatus(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "procedure_stats", hours_back, asOfUtc: windowEnd),
                         hours_back, leftOut?.Count ?? 0);
@@ -962,6 +966,13 @@ public sealed class McpQueryTools
         LocalDataService dataService, int serverId, string serverName, int hours_back, DateTime windowEnd, McpWindowNotice notice,
         string[]? databases, DateTime? floor, DateTime baselineStart, bool replay, bool readHasBaseline, bool readHasRecent)
     {
+        /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run comes later, only where the window holds no
+           measured answer: an all-clear or a missing side read from the window's rows is not replaced by today's run. Darling's twin does the same. */
+        if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, "query_store", awsRdsKind: AwsRdsKind.None) is { } engineGap)
+        {
+            return engineGap;
+        }
+
         /* The anchor is threaded in rather than resolved again: the coverage probe answers "does a BEFORE
            exist for this window", and a window it computed for itself would be a different one.
            #9362: with no database named, the read's own facts are the server-wide answer (the read folds them from the rows the
@@ -973,6 +984,14 @@ public sealed class McpQueryTools
 
         if (!hasBaseline && !hasRecent)
         {
+            /* #10212: the window holds no measured answer, so the collector's newest run speaks first: a named skip (Query Store off, a refused
+               grant) is asked before the window notice or the healthy-empty message. A replay skips it, as it skips the healthy-empty answer
+               below, because the newest run describes the server now and not the window. Darling's twin. */
+            if (!replay && await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_store") is { } precondition)
+            {
+                return precondition;
+            }
+
             /* #6877: a window that ENDS before the kept data starts (an as_of replay) is not a server that has stored nothing yet: when
                Query Store rows were being stored before the window, the window's data may have aged out. Say that, with the window-floor hints,
                and leave out the first-interval answer, which describes the server now and not the window. Twin of Darling's. */
@@ -991,10 +1010,13 @@ public sealed class McpQueryTools
             }
 
             /* #6181: Query Store on, collector healthy, first interval not closed yet: say so instead of "may be OFF". */
-            return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, "query_store", awsRdsKind: AwsRdsKind.None)
-                ?? (await McpRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(
+            return (await McpRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(
                         dataService, serverId, serverName, databases is { Length: 1 } ? databases[0] : null)
                     is { } firstInterval ? McpHelpers.Status("unavailable", firstInterval + (replay ? $" That is this server's state now, not as of {windowEnd:yyyy-MM-dd HH:mm}Z, the end of the requested window, which holds no Query Store sample." : "") + " There is nothing to compare yet, so this is not a report of zero regressions.") : null)
+                /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and a window with no rows is a true
+                   negative: empty, as get_query_store_top answers it. Darling's twin. */
+                ?? (!replay && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, "query_store", "Query Store intervals")
+                    is { } healthyEmpty ? McpHelpers.Status("empty", healthyEmpty) : null)
                 ?? McpHelpers.Status(
                     "unavailable",
                     $"No Query Store data has EVER been collected for {serverName}, so this is NOT a report of zero regressions: there is nothing to compare. Query Store may be OFF on this server's databases, which get_query_store_health will say; otherwise check that collection is running for this server.");
@@ -1251,18 +1273,26 @@ public sealed class McpQueryTools
         LocalDataService dataService, int serverId, string serverName, int hours_back, DateTime windowEnd, McpWindowNotice notice,
         bool filtered)
     {
+        /* #10212: the engine gate first (permanent outranks fixable). Darling's twin does the same. */
+        if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, "query_stats", awsRdsKind: AwsRdsKind.None) is { } engineGap)
+        {
+            return engineGap;
+        }
+
         /* The anchor is threaded in rather than resolved again: the probe answers "was anything collected
            in THIS window", and a window it computed for itself would be a different one. */
         var (hasAny, hasInWindow) = await dataService.GetQueryHeatmapCoverageAsync(serverId, hours_back, asOfUtc: windowEnd);
 
+        /* #10212: the collector's newest run speaks only where the window holds no measured answer. A window with captures, all of them idle,
+           is measured (the answer at the end), so today's run does not replace it. The rest says nothing was measured: a named skip is
+           asked before the window notice, the healthy-empty message and the unavailable text. Darling's twin. */
+        if (!(hasAny && hasInWindow) && await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_stats") is { } precondition)
+        {
+            return precondition;
+        }
+
         if (!hasAny)
         {
-            var gated = await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, "query_stats", awsRdsKind: AwsRdsKind.None);
-            if (gated != null)
-            {
-                return gated;
-            }
-
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable".
                Darling's twin does the same. */
@@ -1347,6 +1377,13 @@ public sealed class McpQueryTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the healthy-empty and window
+                   messages. Darling's twin. */
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats") is { } precondition)
+                {
+                    return McpHelpers.WithDatabase(precondition, database)!;
+                }
+
                 var everSampled = await dataService.HasAnyQueryStatAsync(resolved.ServerId);
 
                 /* #6453: no row EVER stored is a true negative, not "unavailable", when the collector's newest run completed
@@ -1427,6 +1464,13 @@ public sealed class McpQueryTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the healthy-empty and window
+                   messages. Darling's twin. */
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats") is { } precondition)
+                {
+                    return McpHelpers.WithDatabase(precondition, database)!;
+                }
+
                 return await WithEmptyWindowNoticeAsync(await EmptyTrendAsync(
                     dataService.HasAnyProcedureStatAsync(resolved.ServerId), resolved.DisplayName, database, hours_back,
                     startUtc, windowEnd, grain,
@@ -1483,13 +1527,24 @@ public sealed class McpQueryTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the healthy-empty and window
+                   messages. Darling's twin. */
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_store") is { } precondition)
+                {
+                    return McpHelpers.WithDatabase(precondition, database)!;
+                }
+
                 return await WithEmptyWindowNoticeAsync(await EmptyTrendAsync(
                     dataService.HasAnyQueryStoreStatAsync(resolved.ServerId), resolved.DisplayName, database, hours_back,
                     startUtc, windowEnd, PerInterval,
                     "Query Store",
                     "Query Store may be OFF on this server's databases, that, not an absence of slow queries, is the usual cause. Check QUERY_STORE = ON per database, then that collection is running for this server.",
                     dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, "query_store_stats",
-                    () => McpRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(dataService, resolved.ServerId, resolved.DisplayName, database)),
+                    () => McpRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(dataService, resolved.ServerId, resolved.DisplayName, database),
+                    /* #10212: query_store can finish a run with nothing to store, so a succeeded newest run and no row ever stored is a true
+                       negative: empty, as get_query_store_top answers it. Darling's twin. */
+                    healthyEmptyProbe: () => McpRuntimePrecondition.HealthyEmptyMessageAsync(
+                        dataService, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals")),
                     dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, startUtc, windowEnd, "query_store_stats");
             }
 
@@ -2334,18 +2389,19 @@ public sealed class McpQueryTools
     {
         var everSampled = await probe;
 
+        /* #6181: a caller that can tell "no sample yet, but the source is healthy" supplies the whole answer for the
+           never-sampled state; null keeps the standard text. #10212: asked before the healthy-empty answer below, so the first-interval
+           sentence (Query Store on, interval not closed yet) still wins for the caller that supplies both. */
+        if (!everSampled && neverSampledOverride != null && await neverSampledOverride() is { } overrideText)
+        {
+            return EmptyStatus("unavailable", overrideText, startUtc, windowEndUtc, grain, database);
+        }
+
         /* #6453: no row EVER stored is a true negative, not "unavailable", when the collector's newest run completed clean:
            it looked and the server had nothing to report, which collection health calls HEALTHY. Darling's twin. */
         if (!everSampled && healthyEmptyProbe != null && await healthyEmptyProbe() is { } healthyEmpty)
         {
             return EmptyStatus("empty", healthyEmpty, startUtc, windowEndUtc, grain, database);
-        }
-
-        /* #6181: a caller that can tell "no sample yet, but the source is healthy" supplies the whole answer for the
-           never-sampled state; null keeps the standard text. */
-        if (!everSampled && neverSampledOverride != null && await neverSampledOverride() is { } overrideText)
-        {
-            return EmptyStatus("unavailable", overrideText, startUtc, windowEndUtc, grain, database);
         }
 
         /* #7167: a window the store does not reach back to says nothing was read instead of claiming to be quiet. */

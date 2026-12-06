@@ -724,7 +724,7 @@ public sealed class DarlingMcpCustomAlertTools
         "do the arithmetic from step_seconds and breach_samples in the answer. " +
         "ANSWER: {status, rule_id, name, span_hours, start_utc, end_utc, effective_start, window_truncated, truncation_note, breach_samples, clear_samples, queries_run, elapsed_ms, servers:[{server, status, reason, " +
         "step_seconds, steps, steps_run, samples_evaluated, no_data_steps, breaching_samples, fire_count, clear_count, fires:[{at_utc, " +
-        "value, severity}], clears:[{at_utc, value}], firing_at_end, covered_from_utc, covered_to_utc}]}. status is ok when every " +
+        "value, severity}], clears:[{at_utc, value}] (value is null on a clear whose window had no rows), firing_at_end, covered_from_utc, covered_to_utc}]}. status is ok when every " +
         "step of every server ran. partial when a cap stopped it: stopped_at {cap: servers|queries|time|error, at_utc, reason} names " +
         "the cap and the first step not run (at_utc is null for the servers cap, which replays the first 10 servers by name and " +
         "lists the rest in servers_not_covered), and each server's covered_from_utc / covered_to_utc say what it did cover. A " +
@@ -743,6 +743,7 @@ public sealed class DarlingMcpCustomAlertTools
         [Description("Comma-separated server names (at most 10 are replayed). Omitted: the servers the rule is in scope for.")] string? servers = null,
         [Description("The span to replay, in hours ending at as_of. Default 24; more than 168 (7 days) is refused.")] double? hours = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -862,20 +863,38 @@ public sealed class DarlingMcpCustomAlertTools
 
             var replays = new List<CustomAlertBacktest.ServerReplay>(covered.Count);
             var unregisteredByServer = new Dictionary<int, IReadOnlyList<string>>();
+            var serverIdsByServer = new Dictionary<int, IReadOnlyList<int>?>();
             foreach (var target in covered)
             {
                 var step = CustomAlertBacktest.StepFor(span, CustomAlertBacktest.CadenceFor(def.Plan.Measure.SourceTable, target.ServerId, overrides));
-                replays.Add(new CustomAlertBacktest.ServerReplay(def, target, step, CustomAlertBacktest.StepTimes(windowEnd, span, step)));
+                var stepTimes = CustomAlertBacktest.StepTimes(windowEnd, span, step);
+                Func<DateTime, bool>? collectorRanAt = null;
+                if (def.NoRowsIsClear)
+                {
+                    // #10193: an empty step is a clear only where the collector logged a successful run in the rule's window, as in the
+                    // live engine. One read of the log per server for the whole replay, not one per step.
+                    var runs = await CustomAlertEvaluator.ReadSuccessfulRunTimesAsync(
+                        postgres, target.ServerId, def.Plan.Measure.SourceTable,
+                        stepTimes[0].AddHours(-def.WindowHours), windowEnd, composedSeconds, cancellationToken);
+                    collectorRanAt = CustomAlertBacktest.CollectorRanIn(runs, TimeSpan.FromHours(def.WindowHours));
+                }
+
+                replays.Add(new CustomAlertBacktest.ServerReplay(def, target, step, stepTimes) { CollectorRanAt = collectorRanAt });
                 unregisteredByServer[target.ServerId] =
                     await ComposeServerScope.FindUnregisteredAsync(postgres, new[] { target.StorageName }, cancellationToken)
                     ?? Array.Empty<string>();
+                /* #10279: the storage name's registry ids, once per server for every step of its replay. A faulted lookup is logged and
+                   answers null, and each step then resolves its own ids in its own transaction. */
+                serverIdsByServer[target.ServerId] =
+                    await ComposeServerScope.ResolveServerIdsAsync(postgres, new[] { target.StorageName }, cancellationToken, logger);
             }
 
             // Every step is the evaluator's own scalar seam as of that step, on this least-privilege mcp pool, never the owner's.
             var run = await CustomAlertBacktest.ReplayAsync(
                 replays,
                 (target, at, ct) => CustomAlertEvaluator.EvaluateScalarNowAsync(
-                    postgres, def, target.StorageName, at, rollups, coverage, composedSeconds, logger: null, ct, unregisteredByServer[target.ServerId]),
+                    postgres, def, target.StorageName, at, rollups, coverage, composedSeconds, logger: null, ct, unregisteredByServer[target.ServerId],
+                    serverIdsByServer[target.ServerId]),
                 CustomAlertBacktest.MaxQueries,
                 CustomAlertBacktest.MaxElapsed,
                 cancellationToken);

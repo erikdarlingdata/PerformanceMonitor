@@ -78,7 +78,7 @@ internal static class DiagnosticsBundle
     {
         "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
         "DarlingConfig.Mcp", "DarlingConfig.Web", "DarlingConfig.Reads", "ReadsConfig.MaxHeavyReads", "DarlingConfig.QueryStatsDeferredPlanFetch", "DarlingConfig.QueryTextTrigramIndexEnabled", "DarlingConfig.QueryStoreTextTrigramIndexEnabled", "DarlingConfig.ProcedureStatsDeferredPlanFetch", "PostgresConfig.Managed", "PostgresConfig.ConnectionString",
-        "PostgresConfig.Network", "McpConfig.Enabled", "McpConfig.Network", "McpConfig.AllowWrites", "McpConfig.AllowServerAdmin", "McpConfig.AllowInvestigations", "McpConfig.AllowAgentMuteRules", "McpConfig.AllowWindowsAuthOverUnverifiedTls", "McpConfig.DataDetail", "McpConfig.AllowTokenlessLoopback", "McpConfig.PersonalTokens", "WebConfig.Enabled", "WebConfig.Network", "WebConfig.AllowTokenlessLoopback", "WebConfig.AllowAdminWrites", "WebConfig.AllowWindowsAuthOverUnverifiedTls",
+        "PostgresConfig.Network", "McpConfig.Enabled", "McpConfig.Network", "McpConfig.AllowWrites", "McpConfig.AllowServerAdmin", "McpConfig.AllowInvestigations", "McpConfig.AllowAgentMuteRules", "McpConfig.AllowWindowsAuthOverUnverifiedTls", "McpConfig.DataDetail", "McpConfig.AllowTokenlessLoopback", "McpConfig.RequestTimingLog", "McpConfig.PersonalTokens", "WebConfig.Enabled", "WebConfig.Network", "WebConfig.AllowTokenlessLoopback", "WebConfig.AllowAdminWrites", "WebConfig.AllowWindowsAuthOverUnverifiedTls",
         /* #8184: the health port is projected as its on/off flag, like mcp_enabled; its port and address stay out, like McpConfig.Port. */
         "DarlingConfig.Health", "HealthConfig.Enabled",
         /* #9013: the metrics port is projected as its on/off flag only; its port, address, token and allowFrom stay out. */
@@ -163,14 +163,16 @@ internal static class DiagnosticsBundle
     };
 
     /* A loopback-only install keeps its token in the network block too, so the block being present does not mean the
-       listener is reachable from the network. Exposed is the bind the host actually resolves: network and loopback. */
+       listener is reachable from the network. Exposed is the bind the host resolves from the file: network and loopback. On a store the
+       service does not manage (#9894) that is the name-level answer, which the host's start only narrows: it also refuses a login its
+       probe finds privileged or cannot check, so a bundle never calls a listener loopback that the host serves on the network. */
     private static bool McpNetworkExposed(DarlingConfig config)
         => config.Mcp is not null
-            && DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres?.Managed ?? false).Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
+            && DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres ?? new PostgresConfig(), frontDoor: config.IsFrontDoor).Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
 
     private static bool WebNetworkExposed(DarlingConfig config)
         => config.Web is not null
-            && DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres?.Managed ?? false).Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
+            && DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres ?? new PostgresConfig(), frontDoor: config.IsFrontDoor).Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
 
     internal static JsonObject BuildConfigShape(DarlingConfig config)
     {
@@ -203,6 +205,7 @@ internal static class DiagnosticsBundle
             ["mcp_allow_agent_mute_rules"] = config.Mcp?.AllowAgentMuteRules ?? true,
             ["mcp_allow_windows_auth_over_unverified_tls"] = config.Mcp?.AllowWindowsAuthOverUnverifiedTls ?? false,
             ["mcp_allow_tokenless_loopback"] = config.Mcp?.AllowTokenlessLoopback ?? false,
+            ["mcp_request_timing_log"] = config.Mcp?.RequestTimingLog ?? false,
             // The PARSED level word, never the raw text; an unknown value runs as metadataOnly, so it reports that.
             /* #8737: the personal-token block holds no name or secret; the shape carries its on/off flag. */
             ["mcp_personal_tokens_enabled"] = config.Mcp?.PersonalTokens?.Enabled ?? false,

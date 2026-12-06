@@ -340,6 +340,21 @@ internal static class StoreHealthRows
         };
     }
 
+    /// <summary>#10112: what the Empty space cell says on a first open that read nothing live, in place of the reader's "read after the first open".</summary>
+    internal const string PressRefreshToEstimateText = "Press Refresh to estimate";
+
+    /// <summary>#10112: the index rows of the store's last measurement with the reader's pending note (<see cref="EstimatePendingReason"/>) replaced by
+    /// <see cref="PressRefreshToEstimateText"/>. Used only when no live read follows, so a live read's own notes are never touched.</summary>
+    internal static StoreIndexHealth PressRefreshToEstimate(StoreIndexHealth read) =>
+        read with
+        {
+            Indexes = read.Indexes
+                .Select(r => string.Equals(r.EstimateSkippedReason, EstimatePendingReason, StringComparison.Ordinal)
+                    ? r with { EstimateSkippedReason = PressRefreshToEstimateText }
+                    : r)
+                .ToList(),
+        };
+
     /// <summary>The index rows with the flagged ones first, then by size, largest first.</summary>
     internal static List<StoreIndexRow> Indexes(IEnumerable<StoreIndexHealthRow> rows) =>
         rows.OrderByDescending(r => IndexFlags(r).Length > 0)

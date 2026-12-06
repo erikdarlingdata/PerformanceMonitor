@@ -71,6 +71,17 @@ public sealed class StoreMetricsOversizedBacklogRowLiveTests
         /* A sweep two days back with the backlog table empty, then the table grows by several MB and a sweep now:
            the second sweep's other row must not take the growth, and the table row must carry it. */
         var now = DateTime.UtcNow;
+
+        /* The sweep records the table's size and the live read below takes it again, so nothing may change the relation between
+           the two. A table filled with thousands of rows is an insert-triggered autovacuum candidate, and the vacuum adds
+           free-space and visibility-map forks, which pg_total_relation_size counts. Autovacuum is off for the table and its
+           TOAST table in this test's own scratch store, so both reads see the same relation. */
+        await using (var noAutovacuum = new NpgsqlCommand(
+            $"ALTER TABLE {OversizedPlanBacklog.TableName} SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)", connection))
+        {
+            await noAutovacuum.ExecuteNonQueryAsync(ct);
+        }
+
         await SweepAtAsync(connection, now.AddDays(-2), ct);
 
         await using (var grow = new NpgsqlCommand($@"

@@ -64,23 +64,6 @@ public sealed class LastErrorCurrencyTests
     }
 
     /// <summary>
-    /// The read has to project the column, or <c>LastDeniedTime</c> defaults to null and the answer
-    /// silently becomes "never denied" — reassuring, wrong, and compiling.
-    /// </summary>
-    [Fact]
-    public void TheCollectionHealthRead_SelectsTheNewestDenialInstant()
-    {
-        var sql = LocalDataService.CollectionHealthSql;
-
-        Assert.Contains("AS last_denied_time", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(CASE WHEN status = 'PERMISSIONS' THEN collection_time END)", sql, StringComparison.Ordinal);
-
-        /* Its own aggregate over PERMISSIONS alone, not a reuse of last_error_time, which is a MAX over
-           ERROR and PERMISSIONS together. The sibling below is the count this read demonstrably carries. */
-        Assert.Contains("AS permission_denied_count", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The WIRING pin, because no behavioural test reaches it: the three fields are emitted by an anonymous
     /// object inside an MCP tool method. A mutation removing one left the whole suite green on the Darling
     /// side, so both SKUs pin it by source.

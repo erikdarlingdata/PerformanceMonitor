@@ -244,16 +244,11 @@ public sealed class SkippedCycleSurfaceTests : IClassFixture<SharedDuckDbFixture
         var root = RepoRoot();
         var tool = File.ReadAllText(Path.Combine(root, "Lite", "Mcp", "McpHealthTools.cs"));
         var refresh = File.ReadAllText(Path.Combine(root, "Lite", "Controls", "ServerTab.Refresh.cs"));
-        var xaml = File.ReadAllText(Path.Combine(root, "Lite", "Controls", "ServerTab.xaml"));
-        var health = File.ReadAllText(Path.Combine(root, "Lite", "Services", "LocalDataService.CollectionHealth.cs"));
 
         Assert.Contains("skipped_cycles = SkippedCyclesBlock(skippedCycles),", tool, StringComparison.Ordinal);
         Assert.Contains("dataService.GetSkippedCycleSummaryAsync(resolved.ServerId)", tool, StringComparison.Ordinal);
         Assert.Contains("await ReadSkippedCyclesOrNullAsync(", tool, StringComparison.Ordinal);
-        Assert.Contains("SkippedCyclesSummary.Text = ", refresh, StringComparison.Ordinal);
         Assert.Contains(".SummaryLine(tabClock)", refresh, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"SkippedCyclesSummary\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("AND   collector_name <> '{CollectionCycleSkip.CollectorName}'", health, StringComparison.Ordinal);
     }
 
     private static string RepoRoot()

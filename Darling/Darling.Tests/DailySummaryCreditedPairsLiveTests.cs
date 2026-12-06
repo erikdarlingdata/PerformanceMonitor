@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,6 +37,10 @@ public sealed class DailySummaryCreditedPairsLiveTests
     private const int ServerId = 86510;
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #8651 plan tests.";
 
+    /// <summary>#10440: the start path's own statement for the server-led restart-row index, the one index the restart read takes.</summary>
+    private static readonly string ServerRestartRowIndexStatement = PgTableTuning.Statements.Single(s =>
+        s.StartsWith("CREATE INDEX IF NOT EXISTS " + PgTableTuning.QueryStatsServerRestartRowIndexName + " ", StringComparison.Ordinal));
+
     private static readonly RollupCoverage NoCoverage = new(
         new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.None);
 
@@ -55,8 +60,7 @@ public sealed class DailySummaryCreditedPairsLiveTests
         await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         await ExecuteAsync(connection, "CREATE INDEX IF NOT EXISTS idx_query_stats_server_hash_time ON collect.query_stats (server_id, query_hash, collection_time DESC)", ct);
-        await ExecuteAsync(connection, "CREATE INDEX IF NOT EXISTS " + PgTableTuning.QueryStatsRestartRowIndexName
-            + " ON collect.query_stats (collection_time) WHERE sample_interval_seconds = 0", ct);
+        await ExecuteAsync(connection, ServerRestartRowIndexStatement, ct);
 
         var now = LiveClock.Now();
         var today = DateTime.SpecifyKind(now.Date, DateTimeKind.Unspecified);
@@ -89,9 +93,23 @@ public sealed class DailySummaryCreditedPairsLiveTests
         var plan = await PlanAsync(connection, sql, start, end, ct);
         var nodes = new List<(string Type, string Index, double Loops, double Rows)>();
         Collect(plan.RootElement[0].GetProperty("Plan"), nodes);
-        Assert.Contains(nodes, n => n.Type == "Index Only Scan" && n.Index.EndsWith("idx_query_stats_server_hash_time", StringComparison.Ordinal)
-            && n.Loops > 0 && n.Rows >= 30000);
-        Assert.Contains(nodes, n => n.Index.EndsWith(PgTableTuning.QueryStatsRestartRowIndexName, StringComparison.Ordinal) && n.Loops > 0);
+        /* #9943: the index-only pair read needs PostgreSQL 18's btree skip scan. The index is (server_id, query_hash, collection_time), and
+           the read has no query_hash bound, so before 18 an index-only scan has to walk the server's whole index range with the time test
+           inside it. The 17 planner costs that above the (server_id, collection_time) index scan and heap fetches for the same rows (the
+           plan on 17.12: Index Scan on idx_query_stats_time, 60,005 rows, with every heap path but that one switched off), so on 17 the
+           pair read is that scan and the shape the plan can show is the restart read's. */
+        if (connection.PostgreSqlVersion.Major >= 18)
+        {
+            Assert.Contains(nodes, n => n.Type == "Index Only Scan" && n.Index.EndsWith("idx_query_stats_server_hash_time", StringComparison.Ordinal)
+                && n.Loops > 0 && n.Rows >= 30000);
+        }
+        else
+        {
+            Assert.Contains(nodes, n => n.Type == "Index Scan" && n.Index.EndsWith("idx_query_stats_time", StringComparison.Ordinal)
+                && n.Loops > 0 && n.Rows >= 30000);
+        }
+
+        Assert.Contains(nodes, n => n.Index.EndsWith(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal) && n.Loops > 0);
         await ExecuteAsync(connection, "RESET enable_seqscan; RESET enable_bitmapscan", ct);
     }
 
@@ -107,8 +125,7 @@ public sealed class DailySummaryCreditedPairsLiveTests
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await ExecuteAsync(connection, "CREATE INDEX IF NOT EXISTS idx_query_stats_server_hash_time ON collect.query_stats (server_id, query_hash, collection_time DESC)", ct);
-        await ExecuteAsync(connection, "CREATE INDEX IF NOT EXISTS " + PgTableTuning.QueryStatsRestartRowIndexName
-            + " ON collect.query_stats (collection_time) WHERE sample_interval_seconds = 0", ct);
+        await ExecuteAsync(connection, ServerRestartRowIndexStatement, ct);
 
         var now = LiveClock.Now();
         var today = DateTime.SpecifyKind(now.Date, DateTimeKind.Unspecified);
@@ -146,7 +163,7 @@ public sealed class DailySummaryCreditedPairsLiveTests
         var nodes = new List<(string Type, string Index, double Loops, double Rows)>();
         Collect(plan.RootElement[0].GetProperty("Plan"), nodes);
         Assert.Contains(nodes, n => n.Type == "Index Only Scan" && n.Index == "idx_query_stats_server_hash_time" && n.Loops > 0);
-        Assert.Contains(nodes, n => n.Index == PgTableTuning.QueryStatsRestartRowIndexName && n.Loops > 0);
+        Assert.Contains(nodes, n => n.Index == PgTableTuning.QueryStatsServerRestartRowIndexName && n.Loops > 0);
     }
 
     private static void Collect(JsonElement node, List<(string Type, string Index, double Loops, double Rows)> into)

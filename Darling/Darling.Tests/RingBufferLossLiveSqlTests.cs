@@ -28,6 +28,7 @@ namespace Darling.Tests;
 /// auth), so it skips where the runner has no SQL Server; <c>DARLING_TEST_SQL_READONLY=1</c> skips it too, because it creates a
 /// session. Each test creates and drops its own session.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class RingBufferLossLiveSqlTests
 {
     private const string SessionName = "pm_test_8146";

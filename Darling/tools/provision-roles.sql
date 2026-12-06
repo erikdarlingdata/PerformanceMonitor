@@ -3084,6 +3084,21 @@ GRANT EXECUTE ON FUNCTION config.record_custom_alert_resolution(integer, text, t
 --      STORES: an existing store must RE-RUN this script to add the grant; until then the tool answers a permission error.
 GRANT INSERT, UPDATE, DELETE ON config.database_state_expected TO mcp;
 
+-- 3e3. Identity Capacity exclusions (#10154): the MCP set_identity_capacity_exclusion tool upserts (INSERT, UPDATE) one
+--      config.identity_capacity_exclusions row and remove_identity_capacity_exclusion deletes one (DELETE). Their read,
+--      get_identity_capacity_exclusions, and every read that applies them run on SELECT on all of config (step 2). The table
+--      is created by V336: on a store below it the block warns and skips, so the rest of the script still runs; re-run the script
+--      once the service has migrated the store. Until then the two writes answer a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.identity_capacity_exclusions') IS NULL THEN
+      RAISE WARNING 'The Identity Capacity exclusions table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT, UPDATE, DELETE ON config.identity_capacity_exclusions TO mcp;
+END $do$;
+
 -- 3f. The rest of the MCP tools' writes, mirroring managed provisioning's grants exactly:
 --     analyze_server persists its findings and mute_analysis_finding records a mute (INSERT, and DELETE for
 --     unmute_analysis_finding, #6383); update_alert_settings writes the singleton alert-settings row and the ONE non-secret
@@ -3966,6 +3981,22 @@ BEGIN
    REVOKE ALL ON config.investigation_change_windows FROM PUBLIC, admin, viewer, web, mcp CASCADE;
    GRANT SELECT ON config.investigation_change_windows TO admin, viewer, web;
    GRANT SELECT ON config.investigation_change_windows TO mcp;
+END $do$;
+
+-- 3j9. The dated corrections an agent adds to its own report (V332, #10245), mirroring managed provisioning's section 10e9: REVOKE ALL ... CASCADE, then SELECT back
+--     to every role and INSERT to mcp, so no role may change or remove a correction. It is created by V332: on a store below it the block warns and skips, so the
+--     rest of the script still runs.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.investigation_report_corrections') IS NULL THEN
+      RAISE WARNING 'The report corrections table was not found, so its grants were skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   REVOKE ALL ON config.investigation_report_corrections FROM PUBLIC, admin, viewer, web, mcp CASCADE;
+   GRANT SELECT ON config.investigation_report_corrections TO admin, viewer, web;
+   GRANT SELECT ON config.investigation_report_corrections TO mcp;
+   GRANT INSERT ON config.investigation_report_corrections TO mcp;
 END $do$;
 
 -- 3k. Query-tag tables (V192, #5977), mirroring managed provisioning's grants for them. mcp writes the three tables a person

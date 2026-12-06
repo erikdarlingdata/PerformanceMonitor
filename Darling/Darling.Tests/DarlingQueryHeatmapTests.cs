@@ -162,20 +162,20 @@ public sealed class DarlingQueryHeatmapSurfaceAndSqlTests
         Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("v_query_stats", sql, StringComparison.Ordinal);
 
-        /* The text is resolved for the rn = 1 row of each cell only - inline text when the row predates #1767, the
-           dimension row when it does not - and comes back WHOLE (#5320): the statement filter judges the whole
-           text and the preview is cut after it in C#, so no SQL cut can end inside a value whose naming text lies
-           past it. */
+        /* The text is resolved for the top row of each KEPT cell only - inline text when the row predates #1767, the
+           dimension row when it does not - as the viewer's 120-character preview (#10243). The whole statement of a cell whose preview
+           is full is read apart (BuildWholeTextSql), so the statement filter judges the whole text and the preview is cut after it in C#
+           (#5320). */
         Assert.Contains(
-            "COALESCE(query_text, (SELECT d.query_text FROM query_text_dim d WHERE d.digest = ranked.query_text_digest)) AS top_query_text",
+            "LEFT(COALESCE(convert_from(top_row[3], 'UTF8'), (SELECT d.query_text FROM query_text_dim d WHERE d.digest = kept.top_row[4])), 120) AS top_query_text",
             sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LEFT(", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LEFT(query_text, 120)", sql, StringComparison.Ordinal);
 
-        /* DuckDB's ARG_MAX has no Postgres equivalent; the viewer's replacement is a top-1 window over the
-           cell. */
-        Assert.Contains("ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY delta_execution_count DESC)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE rn = 1", sql, StringComparison.Ordinal);
+        /* DuckDB's ARG_MAX has no Postgres equivalent; the viewer's replacement is its one-aggregate shape: each hash's most-executed row
+           of a cell is the largest array of (count bytes, hash, preview, digest), so a tie on the count is decided by the hash and then the
+           text, and the cell keeps the largest of its hashes' arrays. */
+        Assert.Contains("MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest])", sql, StringComparison.Ordinal);
+        Assert.Contains("GROUP BY time_bin, bucket_index, query_hash COLLATE \"C\"", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -650,6 +650,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTime), ServerId, ServerName,
             Db, queryHash, 60, deltaExec, 0L, deltaElapsed, 0L, 0L, "SELECT * FROM dbo.Widgets");
 
+    /// <summary>One <c>query_stats</c> collector run, for the read that asks the collector's newest outcome (#10212).</summary>
+    private static async Task SeedRunAsync(NpgsqlConnection connection, CancellationToken ct, string status, DateTime collectionTime, string? error) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FROM collection_log",
+            ServerId, ServerName, DarlingMcpTestData.Naive(collectionTime), status, error);
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_stats WHERE server_id = $1", ServerId);
@@ -873,6 +880,27 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             Assert.True(filtered.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Contains("a database_name filter matching nothing collected", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
             Assert.DoesNotContain("Nothing in the part of the window", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// #10212: an idle grid (collected, every capture at zero executions) is a measured answer, so a newest <c>query_stats</c> run that was
+    /// refused does not replace it with <c>precondition</c>.
+    /// </summary>
+    [Fact]
+    public async Task AnIdleGrid_IsNotReplacedByAPreconditionFromTheNewestRun_AgainstDevPostgres()
+    {
+        await WithServerAsync(async (connection, postgres, baseNow, ct) =>
+        {
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-40), "0xIDLE1", deltaExec: 0, deltaElapsed: 999_000);
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE2", deltaExec: 0, deltaElapsed: 999_000);
+            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
+            await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW SERVER STATE permission was denied.");
+
+            var idle = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
+
+            Assert.Equal("empty", idle.GetProperty("status").GetString());
+            Assert.StartsWith($"Query stats WERE collected for {ServerName} in the last 24 hours, but no capture recorded an execution", idle.GetProperty("message").GetString()!, StringComparison.Ordinal);
         });
     }
 
@@ -1101,6 +1129,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_stats WHERE server_id = $1", ParityServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ParityServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ParityServerId);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_text_dim WHERE digest = $1", dimDigest);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "WITH stamps AS (DELETE FROM query_text_dim_seen WHERE digest = $1) DELETE FROM query_text_dim WHERE digest = $1", dimDigest);
     }
 }

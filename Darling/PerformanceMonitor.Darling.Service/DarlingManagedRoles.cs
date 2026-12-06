@@ -1585,6 +1585,10 @@ GRANT INSERT, UPDATE, DELETE ON {config}.custom_alert_rules TO {mcp};
 -- read, get_database_state_expectations, already runs on mcp's SELECT on all of config. Nothing wider, and no sibling table.
 GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {web};
 GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {mcp};
+-- The MCP Identity Capacity exclusion tools (#10154): set_identity_capacity_exclusion upserts (INSERT, UPDATE) one row of
+-- config.identity_capacity_exclusions and remove_identity_capacity_exclusion deletes one (DELETE). The reads that apply them run on
+-- SELECT on all of config. Created by V336, so provisioning runs after migration. Nothing wider, and no grant to web (no web editor).
+GRANT INSERT, UPDATE, DELETE ON {config}.identity_capacity_exclusions TO {mcp};
 
 -- 8. Alert tuning (the MCP alert-tuning write tools): the mcp role's alert-config writes, mirroring section 7's
 --    custom_views grant model (EXPLICIT single-table statements, NO ALTER DEFAULT PRIVILEGES). update_alert_settings
@@ -2166,6 +2170,14 @@ GRANT SELECT ON {config}.investigation_person_messages TO {admin};
 REVOKE ALL ON {config}.investigation_change_windows FROM PUBLIC, {admin}, {viewer}, {web}, {mcp} CASCADE;
 GRANT SELECT ON {config}.investigation_change_windows TO {admin}, {viewer}, {web};
 GRANT SELECT ON {config}.investigation_change_windows TO {mcp};
+
+-- 10e9. The dated corrections an agent adds to its own report (V332, #10245), append-only. Every role reads them, mcp alone inserts (the correct tool runs as that
+--       login), and no role may change or remove a row: REVOKE ALL ... CASCADE takes every privilege the default privileges gave, then SELECT goes back to all four
+--       and INSERT to mcp. provision-roles.sql step 3j9 does the same.
+REVOKE ALL ON {config}.investigation_report_corrections FROM PUBLIC, {admin}, {viewer}, {web}, {mcp} CASCADE;
+GRANT SELECT ON {config}.investigation_report_corrections TO {admin}, {viewer}, {web};
+GRANT SELECT ON {config}.investigation_report_corrections TO {mcp};
+GRANT INSERT ON {config}.investigation_report_corrections TO {mcp};
 
 -- 10f. Phase C tables (V193, #5997): the evidence of a request, the daily deadlock signature counts and the signature
 --     merges. Only the store owner (the service) writes them. The default privileges would give admin INSERT/UPDATE/DELETE
@@ -5093,7 +5105,7 @@ WHERE u.rolname = current_user";
 
     private static string DescribeForeignRoleMarker(string? marker) => marker switch
     {
-        RoleMarker => "created by tools/provision-roles.sql",
+        RoleMarker => "created by provision-roles.sql",
         null => "not created by Darling",
         _ => $"comment '{marker}'",
     };

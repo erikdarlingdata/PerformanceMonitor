@@ -23,9 +23,9 @@ These readers use the same code:
   classes that name a changed symbol, which CI selects too. A note on stderr says which. A suite with more than 40
   classes gets one filter line per 40. Run it as
   `python .github/scripts/ci-select.py local-filter [--base origin/dev] [--map test-map.json.gz]`.
-* `quarantine` (#5942) decides, once per pull request run in the test-map-select job, which entries of
-  .github/ci-quarantine.txt the run honors, and `quarantine-args` turns the decision into `-method- <test>` runner
-  arguments for the Guard job and the two shard runners. See quarantine_decide() for the rule.
+* `quarantine` (#5942, #10400) decides, once per run in the plan job (ci-plan.py calls quarantine_decide()), which entries of
+  .github/ci-quarantine.txt the run honors. `quarantine-args` turns a pull request's decision into `-method- <test>` runner
+  arguments, and `quarantine-verdict` tells a dev run's failing shard whether only honored tests failed. See quarantine_decide().
 * `--replay` reads .github/ci-history/failures.jsonl (a trimmed record of every run with a real test failure)
   and checks that each failing class would have been selected for that run's changed files. A cut to the rules
   lands only while the replay finds 0 misses. A Guard-tagged test runs it on every pull request.
@@ -346,13 +346,17 @@ def _holders_of(lines: list[str]) -> set[str]:
 # mapped classes, 12 to 44 coverage files each against 100 and more for a fully covered class). The map cannot tell
 # us, so the SOURCE does: every class in a file that names such a variable in a quoted literal carries the Gate=Env
 # trait and map_select always selects it. It is found from the source at selection time, so a new gated class needs
-# no list edit.
+# no list edit. The live SQL Server classes are the other family: they read DARLING_TEST_SQL (and its _USER, _PASSWORD,
+# _ADMIN_USER, _ADMIN_PASSWORD and _READONLY companions), which only the darling-live-sql job of nightly.yml sets, so they
+# skip at map build too and a change to one selects it (and, through it, the live SQL leg's class) the same way.
 #
 # What the scan cannot see (a miss here is silent, so a new gate must be written to be seen): it reads each test file
-# on its own, for a quoted "DARLING_TEST_PG_..." or "DARLING_TEST_PGRUNTIME_..." literal. A gate variable that a class
-# reads through a constant or a helper declared in ANOTHER file, or one that is not named DARLING_TEST_PG_* /
-# DARLING_TEST_PGRUNTIME_*, is invisible to it, and the class stays unmarked and unmapped. A new gate of either kind
-# must also name its variable as a quoted literal in the class's own file (or take the Gate=Env trait by hand).
+# on its own, for a quoted "DARLING_TEST_PG_...", "DARLING_TEST_PGRUNTIME_..." or "DARLING_TEST_SQL..." literal. A gate
+# variable that a class reads through a constant or a helper declared in ANOTHER file, or one that is not named
+# DARLING_TEST_PG_* / DARLING_TEST_PGRUNTIME_* / DARLING_TEST_SQL*, is invisible to it, and the class stays unmarked and
+# unmapped. A new gate of either kind must also name its variable as a quoted literal in the class's own file (or take
+# the Gate=Env trait by hand). CiSelectMapSelectGuardTests applies GATE_ENV_LITERAL itself to every DARLING_TEST_* variable
+# the workflows set, so a variable the rule does not find fails there.
 #
 # What it costs: the mark is per CLASS, not per test, so a class where only some tests are gated runs whole on every
 # narrowed Darling pull request, and the darling-pg job sets these variables, so the gated tests really run. Measured
@@ -381,7 +385,7 @@ GATE_ENV_DEPS = {
     "PgServerLogTailCsvJsonRotationLiveTests": (
         "PerformanceMonitor.Collectors/**", "PerformanceMonitor.Common/**", ".github/scripts/start-test-pg.ps1"),
 }
-GATE_ENV_LITERAL = re.compile(r'"DARLING_TEST_PG(?:RUNTIME)?_[A-Z0-9_]+"')
+GATE_ENV_LITERAL = re.compile(r'"DARLING_TEST_(?:PG(?:RUNTIME)?_[A-Z0-9_]+|SQL(?:_[A-Z0-9_]+)?)"')
 
 SUITE_DIRS = {
     "darling": os.path.join("Darling", "Darling.Tests"),
@@ -959,8 +963,8 @@ def reads_classes(root: str = ROOT, suites: "tuple[str, ...]" = ("darling", "lit
     return out
 
 
-# #7734: a draft runs the test classes whose source names a changed product file, by path or by file name, so a pin that reads
-# the file as text (a path or file-name pin) fails on the draft's own run, not one round late when it is marked ready. A
+# #7734: the test classes whose source names a changed file, by path or by file name, so a pin that reads the file as text (a path
+# or file-name pin) is found. A draft ran them until #10387; ci-plan.py's quiet-file readers use them now. A
 # file name that more than NAME_COMMON_CLASSES test classes name (Program.cs and the like) is matched by path only: the
 # directory the file sits in and its name, both among the string literals of the class's file.
 NAME_COMMON_CLASSES = 100
@@ -1057,9 +1061,9 @@ SLOW_TRAIT = "Cost=Slow"
 # the three names no suffix matches by what restore_input answers, and the three Directory.* names, which a suffix matches
 # too, by reading the set.
 #
-# CI runs those rows only on a "CI scripts only" plan (ci-plan.py's script_tests, #7743): documentation plus files under
-# .github/scripts/ that no area knows. A change to these constants that also touches any other file plans every area, and
-# that plan runs no Python check, so run `python -I .github/scripts/tests/ci-plan-test.py` by hand on such a change.
+# CI runs those rows on every plan with a changed file under .github/scripts/ or .github/workflows/ (ci-plan.py's script_tests,
+# #7743, #10424), with or without other files, and on a dev push or the hourly run that plans every area. A pull request that
+# plans every area for a product file does not run them: they take about 150 s on leg 1 and no script changed.
 _BUILD_INPUT_NAMES = {"directory.build.props", "directory.build.targets", "directory.packages.props", "global.json",
                       "nuget.config", "packages.lock.json"}
 _BUILD_INPUT_PATHS = {".github/workflows/build.yml", ".github/scripts/ci-select.py", ".github/darling-paths-filter.yml",
@@ -1280,6 +1284,8 @@ MAP_MAX_DRIFT = 300
 # selection_args() adds the root and shared-library areas read from build.yml, so the lists cannot disagree.
 KEEP_FULL = (
     ".github/workflows/build.yml",
+    # The composite actions (#10384): setup-pinned-dotnet pins the SDK every build job runs, so an edit to one can break every build.
+    ".github/actions/**",
     "Directory.Build.props",
     "Directory.Build.targets",
     "Directory.Packages.props",
@@ -1338,6 +1344,157 @@ REGISTRATION_FILES = {
 _CONST_DECL = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|static|new|unsafe)\s+)*const\s+\S+\s+\w+\s*=")
 _ENUM_DECL = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|new)\s+)*enum\s+\w+")
 _ENUM_HEADER = re.compile(r"\benum\b")
+# A `const` declaration line split into its modifiers and its first name (#10402).
+_CONST_MODS = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*((?:(?:public|private|protected|internal|static|new|unsafe)\s+)*)const\s+\S+\s+(\w+)\s*=")
+# The source of a shared-project file whose diff changes a const rides at the end of symbol_diff_text(), every line behind
+# this marker, so changed_symbols() and the section reader skip it (a line that starts with neither `+`, `-` nor `@@`).
+# The block is `<marker>SOURCE <line count> <path>` then that many lines, each ending in a newline.
+_SRC_MARK = "\x01"
+_PARTIAL_TYPE = re.compile(r"\bpartial\s+(?:class|struct|interface|record)\b")
+_INTERFACE_DECL = re.compile(r"\binterface\s+\w+")
+# A `const` statement: the modifiers written after the keyword (`const public int Z = ...`), then the type and the
+# declarators.
+_CONST_STMT = re.compile(r"\bconst\s+((?:(?:public|private|protected|internal|static|new|unsafe)\s+)*)[\w.:<>\[\]?]+\s+([^;]*);")
+_NON_PRIVATE_WORD = re.compile(r"\b(?:public|internal|protected)\b")
+
+
+def _split_top_level(text: str) -> "list[str]":
+    parts, depth, frm = [], 0, 0
+    for i, c in enumerate(text):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(text[frm:i])
+            frm = i + 1
+    parts.append(text[frm:])
+    return parts
+
+
+def _in_attribute(code: str, name: str) -> bool:
+    """Whether `name` is a word inside an attribute argument list of `code` (comments and literals blanked): a `[` that
+    does not follow an identifier or `)` is an attribute, a collection expression or a parameter attribute, and its
+    matching `]` closes it. A `[` after `]` counts (`[Required][Range(0, Limit)]`), so a second index (`a[0][Limit]`)
+    matches too, which only keeps FULL, as does a collection expression."""
+    word = re.compile(r"\b%s\b" % re.escape(name))
+    for m in re.finditer(r"\[", code):
+        i = m.start()
+        if i > 0 and (code[i - 1].isalnum() or code[i - 1] in "_)"):
+            continue
+        depth = 0
+        for j in range(i, len(code)):
+            if code[j] == "[":
+                depth += 1
+            elif code[j] == "]":
+                depth -= 1
+                if depth == 0:
+                    if word.search(code, i, j):
+                        return True
+                    break
+    return False
+
+
+def _default_reads(code: str, name: str) -> bool:
+    """Whether `name` is a word in what may be a default parameter value of `code` (#10402). The parameter's head is not
+    parsed (a type with `::`, a name with `@`, an attribute with a nested `]`, a preprocessor line before it all defeated
+    a head pattern), so any single `=` at parenthesis or bracket depth 1 or more starts a value: not `==`, `=>`, `<=`,
+    `>=`, `!=` and not a compound assignment (`+=`, `??=`, `<<=`). The value runs to the next `,` `;` `)` `]` or `}`
+    outside what it opens itself, so a cast or a grouped sum is read whole. An assignment inside a call, an object
+    initializer in a call and a lambda body in a call match too, which only keeps FULL. A `for` loop's bound stays
+    narrow because its `=` is the initializer, whose value ends at the first `;`, and the condition `i < Limit` after
+    it holds no `=` that starts a value."""
+    word = re.compile(r"\b%s\b" % re.escape(name))
+    depth = 0
+    for i, c in enumerate(code):
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth = max(depth - 1, 0)
+        elif c == "=" and depth > 0:
+            if (i > 0 and code[i - 1] in "=!<>+-*/%&|^?") or code[i + 1:i + 2] in ("=", ">"):
+                continue
+            nest = 0
+            end = len(code)
+            for j in range(i + 1, len(code)):
+                d = code[j]
+                if nest == 0 and d in ",;)]}":
+                    end = j
+                    break
+                if d in "([{":
+                    nest += 1
+                elif d in ")]}":
+                    nest -= 1
+            if word.search(code, i + 1, end):
+                return True
+    return False
+
+
+def private_const_reason(f: str, const_lines: "list[str]", source: "str | None") -> "str | None":
+    """Why a diff that changes the const declarations `const_lines` of `f` still runs everything (#10402), or None when
+    every one is a private const whose value no code outside its own type can read. A const value is compiled into its
+    readers, and a reader in another type can only exist when the type is partial (another file of it) or the value
+    reaches it through metadata or a caller: an attribute argument, a default parameter value, or the initializer of a
+    const that is not private (the closure below follows the name through private consts). The type's own methods are in
+    the file the map covers. A modifier-less const is private in a class or a struct but public in an interface, so a
+    file that declares an interface keeps FULL for it. `source` is the file's text after the change (None keeps FULL)."""
+    names: set[str] = set()
+    explicit_private = True
+    for ln in const_lines:
+        m = _CONST_MODS.match(ln)
+        if m is None:
+            return f"{f} changes a const that is not read as private (keep-full): {ln.strip()[:80]}"
+        mods = m.group(1).split()
+        if any(w in ("public", "internal", "protected") for w in mods):
+            return f"{f} changes a const that is not private (a compiled value the map's edges cannot see): {ln.strip()[:80]}"
+        explicit_private = explicit_private and "private" in mods
+        names.add(m.group(2))
+        names.update(re.findall(r",\s*(\w+)\s*=", ln[m.end():]))
+    if source is None:
+        return f"{f} changes a const and its source could not be read (keep-full)"
+    code, _lits = cs_code_and_literals(source)
+    if _PARTIAL_TYPE.search(code):
+        return f"{f} changes a const in a file with a partial type (another file of the type may read it)"
+    has_interface = bool(_INTERFACE_DECL.search(code))
+    if not explicit_private and has_interface:
+        return f"{f} changes a const with no modifier in a file that declares an interface (it may be public)"
+    decls: list[tuple[str, str, bool]] = []
+    for m in _CONST_STMT.finditer(code):
+        # The modifiers may sit on an earlier line (`public` alone above `const`): read back to the last `;`, `{` or `}`.
+        prefix = code[max(code.rfind(c, 0, m.start()) for c in ";{}") + 1:m.start()] + m.group(1)
+        non_private = bool(_NON_PRIVATE_WORD.search(prefix)) or (has_interface and "private" not in prefix)
+        for seg in _split_top_level(m.group(2)):
+            if "=" in seg:
+                nm, expr = seg.split("=", 1)
+                decls.append((nm.strip(), expr, non_private))
+    for nm, _expr, non_private in decls:
+        if nm in names and non_private:
+            return f"{f} changes a const ({nm}) that its declaration in the file shows is not private"
+    grew = True
+    while grew:
+        grew = False
+        for nm, expr, non_private in decls:
+            if nm in names or not any(re.search(r"\b%s\b" % re.escape(n), expr) for n in names):
+                continue
+            if non_private:
+                return f"{f} changes a private const that the initializer of the non-private const {nm} reads"
+            names.add(nm)
+            grew = True
+    enum_bodies = []
+    for em in re.finditer(r"\benum\s+\w+[^{;]*\{", code):
+        depth, j = 1, em.end()
+        while j < len(code) and depth:
+            depth += (code[j] == "{") - (code[j] == "}")
+            j += 1
+        enum_bodies.append(code[em.end():j])
+    for n in sorted(names):
+        if any(re.search(r"\b%s\b" % re.escape(n), body) for body in enum_bodies):
+            return f"{f} changes a private const ({n}) that an enum member reads (a public compiled value)"
+        if _in_attribute(code, n):
+            return f"{f} changes a private const ({n}) that an attribute argument reads"
+        if _default_reads(code, n):
+            return f"{f} changes a private const ({n}) that a default parameter value reads"
+    return None
 
 
 def shared_change_reason(shared: list[str], diff_text: "str | None",
@@ -1358,9 +1515,23 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
     if diff_text is None:
         return f"{cs_files[0]} is in a shared project and its diff could not be read (keep-full)"
     sections: dict[str, list[str]] = {}
+    sources: dict[str, list[str]] = {}
     current: "list[str] | None" = None
     in_header = False
-    for line in diff_text.split("\n"):
+    all_lines = diff_text.split("\n")
+    pos = 0
+    while pos < len(all_lines):
+        line = all_lines[pos]
+        pos += 1
+        if line.startswith(_SRC_MARK):
+            # `SOURCE <line count> <path>`, then that many lines, each behind the marker: a source line of any text
+            # (a column-0 `END` in a verbatim string) cannot end the block early (#10402).
+            hm = re.match(r"(\d+) (.+)$", line[len(_SRC_MARK) + 7:]) if line.startswith(_SRC_MARK + "SOURCE ") else None
+            if hm:
+                count = int(hm.group(1))
+                sources[hm.group(2)] = [ln[len(_SRC_MARK):] for ln in all_lines[pos:pos + count]]
+                pos += count
+            continue
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
             current = sections.setdefault(m.group(2), []) if m else None
@@ -1376,15 +1547,21 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
         lines = sections.get(f)
         if lines is None:
             return f"{f} is in a shared project and the diff does not hold it (keep-full)"
+        const_lines: list[str] = []
         for ln in lines:
             if ln.startswith("@@"):
                 header = ln.split("@@", 2)[2] if ln.count("@@") >= 2 else ""
                 if _ENUM_HEADER.search(header):
                     return f"{f} changes an enum member (a compiled value the map's edges cannot see)"
             elif _CONST_DECL.match(ln[1:]):
-                return f"{f} changes a const (a compiled value the map's edges cannot see): {ln[1:].strip()[:80]}"
+                const_lines.append(ln[1:])
             elif _ENUM_DECL.match(ln[1:]):
                 return f"{f} adds or removes an enum (a compiled value the map's edges cannot see)"
+        if const_lines:
+            # #10402: a private const that no code outside its type can read selects by the map's edges like any edit.
+            why = private_const_reason(f, const_lines, "\n".join(sources[f]) if f in sources else None)
+            if why:
+                return why
     return None
 
 
@@ -1547,10 +1724,12 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
     "seconds": {suite: float}, "total": {suite: int}}`. FULL (never "nothing") whenever the map cannot be trusted:
     missing, unreadable, wrong schema, too old, drift over `max_drift` files, a keep-full file, a file the map knows
-    nothing about, or any event but a pull request. That includes a new product .cs file: types found by reflection,
-    DI or attribute scanning change what a census class sees without any file it covers changing. The one exception
-    is a new .cs file under a test project (a `*Tests/` or `*.Tests/` directory) while `discovered` holds a class the
-    map has never seen; that class runs as a "new class"."""
+    nothing about, or any event but a pull request. That includes a new product .cs file that no text pattern of
+    the map matches (types found by reflection, DI or attribute scanning change what a census class sees without any
+    file it covers changing). Three kinds of unknown file do not answer FULL: one that a class's text pattern matches
+    (that class is selected, so a new .cs file under a path a pattern globs, like a `Darling/<child>/**` pattern, is
+    "not unknown"), one in `quiet`, and a new .cs file under a test project (a `*Tests/` or `*.Tests/` directory)
+    while `discovered` holds a class the map has never seen, which runs as a "new class"."""
     if event != "pull_request":
         return _full(f"event {event or '(none)'} always runs everything")
     if not narrows(event, base_ref):
@@ -2145,7 +2324,38 @@ def symbol_diff_text(root: str, *revs: str) -> "str | None":
     if members is None or types is None:
         return None
     headers = [ln for ln in types.split("\n") if ln.startswith(("diff --git ", "--- ", "+++ ", "@@ "))]
-    return members + "\n" + "\n".join(headers)
+    return members + "\n" + "\n".join(headers) + _const_sources(root, members, revs)
+
+
+def _const_sources(root: str, members: str, revs: "tuple[str, ...]") -> str:
+    """The text, after the change, of each shared-project .cs file the diff gives a `const` line (#10402), behind
+    _SRC_MARK so every reader of the diff skips it: shared_change_reason() reads it to tell a private const no outside
+    code can read from one that may be read. The second rev of a range is the after side, the working tree for one
+    rev. A file that cannot be read adds no block, and its const keeps the full suite."""
+    paths: list[str] = []
+    path = ""
+    for ln in members.split("\n"):
+        m = re.match(r"diff --git a/(.+?) b/(.+)$", ln)
+        if m:
+            path = m.group(2)
+        elif (path.startswith(SHARED_PROJECT_DIRS) and path.endswith(".cs") and path not in paths
+              and ln[:1] in ("+", "-") and _CONST_DECL.match(ln[1:])):
+            paths.append(path)
+    out = ""
+    for p in paths:
+        if len(revs) >= 2:
+            text = _git(root, "show", f"{revs[1]}:{p}")
+        else:
+            try:
+                with open(os.path.join(root, p), encoding="utf-8", errors="replace", newline="") as fh:
+                    text = fh.read()
+            except OSError:
+                text = None
+        if text is None:
+            continue
+        body = text.replace("\r\n", "\n").split("\n")
+        out += f"\n{_SRC_MARK}SOURCE {len(body)} {p}\n" + "".join(f"{_SRC_MARK}{ln}\n" for ln in body)
+    return out
 
 
 def symbol_diff(root: str, base: str, untracked: bool = True) -> "tuple[str, str, list[str]] | None":
@@ -2581,7 +2791,8 @@ def local_filter(root: str, base: str, map_path: "str | None" = None, cap: "int 
 
 
 # ---------------------------------------------------------------------------------------------------------
-# The CI quarantine (#5942): a test that dev's own latest push broke is left out of an unrelated pull request.
+# The CI quarantine (#5942, #10400): a test with a live line in .github/ci-quarantine.txt (an open issue, under 72 hours) is left
+# out of an unrelated pull request, and a failure of it alone does not fail a dev run.
 # ---------------------------------------------------------------------------------------------------------
 
 QUARANTINE_FILE = os.path.join(ROOT, ".github", "ci-quarantine.txt")
@@ -2593,15 +2804,34 @@ QUARANTINE_REACH = ("own file changed", "covers a changed file", "text pattern",
                     "shares a collection with a changed class")
 # A test runner's name prefix says which suite a test belongs to.
 QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("Lite.Tests.", "lite"))
-_FAIL_LINE = re.compile(r"^\S+Z\s+(?P<name>\S.*?)\s+\[FAIL\]\s*$")
+# One line of the runner's own log (the xUnit.net v3 in-process runner, as run-ci-leg.ps1 and run-darling-pg-shard.ps1 Tee it
+# into TestResults/*-runner-*.log, CRLF ended and with no time stamp): a test result is indented 4 spaces, its output and stack
+# trace 6, so a `[FAIL]` printed by a test's own output is not a result line. The runner prints its banner once per host start
+# and `=== TEST EXECUTION SUMMARY ===` plus one `<assembly>  Total: .., Errors: .., Failed: .., ..` line at the end of a run.
+_FAIL_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[FAIL\]\s*$")
+_PASS_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[PASS\]\s*$")
+_RUNNER_BANNER = re.compile(r"^xUnit\.net v3 In-Process Runner\b")
+_SUMMARY_HEADER = re.compile(r"^=== TEST EXECUTION SUMMARY ===\s*$")
+_SUMMARY_LINE = re.compile(r"^\s+\S+\s+Total:\s*\d+,\s*Errors:\s*(?P<errors>\d+),\s*Failed:\s*(?P<failed>\d+),")
+# A quarantine entry names one test exactly: dotted identifiers (a nested class joins with `+`) and at least four of them,
+# `Namespace.Namespace.Class.Method`. A wildcard, a space or a runner switch is never a name, because the name becomes
+# `-method- <name>` on a pull request's runner command line, and a class-only name (`Lite.Tests.OwnTests`) would be reported as
+# honored while that filter matches no method (#10406).
+_TEST_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*(?:\+[A-Za-z_]\w*)*){3,}", re.ASCII)
+# The exit code of the xUnit.net v3 in-process runner (the test executables CI runs) when tests failed and nothing else went
+# wrong. Real failed CI legs print `Total: 4257, Errors: 0, Failed: 3` and then `failed with exit code 1` (so it is not a count
+# of failed tests), and a native crash exits with a negative Windows status instead (crash-dumps.ps1). Any other code is not a
+# plain test failure (#10406).
+RUNNER_TEST_FAILURE_EXIT = 1
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def parse_quarantine(text: str) -> "tuple[list[dict], list[str]]":
     """(entries, malformed lines) of the quarantine file's text. A line is `<test> | <dev run id> | <UTC time> | #<issue>`:
-    the test is `Namespace.Class.Method` as the runner prints it (arguments of a theory case left off), the run is the
-    dev push run that failed it, the time is ISO 8601 UTC and the issue is the bug filed for the test. Blank lines and
-    lines starting with `#` are comments. A malformed line is reported and never honored."""
+    the test is `Namespace.Class.Method` as the runner prints it (at least four dotted names, arguments of a theory case left
+    off, no wildcard),
+    the run is a CI run that failed it (informational), the time is ISO 8601 UTC and the issue is the bug filed for the
+    test. Blank lines and lines starting with `#` are comments. A malformed line is reported and never honored."""
     entries: list[dict] = []
     bad: list[str] = []
     for raw in text.splitlines():
@@ -2610,83 +2840,74 @@ def parse_quarantine(text: str) -> "tuple[list[dict], list[str]]":
             continue
         parts = [p.strip() for p in line.split("|")]
         at = _parse_time(parts[2]) if len(parts) == 4 else None
-        if len(parts) != 4 or not parts[0] or not parts[1].isdigit() or at is None or not re.fullmatch(r"#\d+", parts[3]):
+        if len(parts) != 4 or not _TEST_NAME.fullmatch(parts[0]) or not parts[1].isdigit() or at is None or not re.fullmatch(r"#\d+", parts[3]):
             bad.append(line)
             continue
         entries.append({"name": parts[0], "run": parts[1], "at": at, "issue": parts[3]})
     return entries, bad
 
 
-def failed_tests_of_log(text: str) -> set[str]:
-    """The tests a job log reports as failed: the runner prints `<time>Z     Namespace.Class.Method [FAIL]`, with the
-    arguments of a theory case in parentheses before the marker, which are left off."""
-    out: set[str] = set()
-    for line in text.splitlines():
-        m = _FAIL_LINE.match(_ANSI.sub("", line).lstrip("﻿"))
+def _log_lines(text: str) -> "list[str]":
+    return [_ANSI.sub("", ln).lstrip("\ufeff") for ln in text.splitlines()]
+
+
+def _test_name(raw: str) -> str:
+    """A result line's test, with the arguments of a theory case in parentheses left off."""
+    return raw.split("(")[0].strip()
+
+
+def failed_tests_of_log(text: str) -> "set[str]":
+    """The tests a runner log reports as failed: `    Namespace.Class.Method [FAIL]` (see _FAIL_LINE)."""
+    out: "set[str]" = set()
+    for line in _log_lines(text):
+        m = _FAIL_LINE.match(line)
         if m:
-            out.add(m.group("name").split("(")[0].strip())
+            out.add(_test_name(m.group("name")))
     return out
 
 
-def _gh_text(args: list[str], timeout: int = 120) -> "str | None":
-    try:
-        r = subprocess.run(["gh", "api", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout)
-    except (OSError, subprocess.SubprocessError) as e:
-        print(f"quarantine: gh api {args[0]} failed ({e})", file=sys.stderr)
+def runner_segments(text: str) -> "list[list[str]]":
+    """A runner log cut into one list of lines per test host start: the shard scripts Tee every chunk's host into one log, so
+    segment n is chunk n's. A host that dies before it prints anything leaves no segment, so the segments no longer line up
+    with the chunks and quarantine_verdict() tolerates nothing."""
+    out: "list[list[str]]" = []
+    for line in _log_lines(text):
+        if _RUNNER_BANNER.match(line):
+            out.append([])
+        elif out:
+            out[-1].append(line)
+    return out
+
+
+def judge_segment(lines: "list[str]") -> "dict | None":
+    """One host's result from its log lines: {"errors", "failed" (the count its summary gives), "names" (one per [FAIL]
+    line), "passed"}, or None when it printed no summary (the host died before it finished)."""
+    at = max((i for i, ln in enumerate(lines) if _SUMMARY_HEADER.match(ln)), default=-1)
+    if at < 0 or at + 1 >= len(lines):
         return None
-    if r.returncode != 0:
-        print(f"quarantine: gh api {args[0]} exited {r.returncode}", file=sys.stderr)
+    m = _SUMMARY_LINE.match(lines[at + 1])
+    if not m:
         return None
-    return r.stdout
+    names = [_test_name(f.group("name")) for f in map(_FAIL_LINE.match, lines[:at]) if f]
+    passed = {_test_name(f.group("name")) for f in map(_PASS_LINE.match, lines[:at]) if f}
+    return {"errors": int(m.group("errors")), "failed": int(m.group("failed")), "names": names, "passed": passed}
 
 
-def dev_failures(repo: str, max_jobs: int = 30) -> "tuple[str, set[str] | None]":
-    """(run id, failed tests) of the latest COMPLETED push run of build.yml on dev that ended success or failure (a
-    cancelled or skipped run says nothing). The tests come from the `[FAIL]` lines of that run's failed jobs. None for
-    the tests when anything could not be read: the caller then honors nothing and every test runs (fail open)."""
-    listing = _gh_text([f"repos/{repo}/actions/workflows/build.yml/runs?branch=dev&event=push&status=completed&per_page=10"])
-    try:
-        runs = json.loads(listing or "")["workflow_runs"]
-    except (ValueError, KeyError, TypeError):
-        return "", None
-    latest = next((r for r in runs if isinstance(r, dict) and r.get("conclusion") in ("success", "failure")), None)
-    if latest is None:
-        return "", None
-    run_id = str(latest.get("id"))
-    if latest.get("conclusion") == "success":
-        return run_id, set()
-    jobs_text = _gh_text([f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"])
-    try:
-        jobs = json.loads(jobs_text or "")["jobs"]
-    except (ValueError, KeyError, TypeError):
-        return run_id, None
-    failed = [j for j in jobs if isinstance(j, dict) and j.get("conclusion") == "failure"]
-    if len(failed) > max_jobs:
-        return run_id, None
-    found: set[str] = set()
-    for j in failed:
-        log = _gh_text([f"repos/{repo}/actions/jobs/{j.get('id')}/logs"], timeout=300)
-        if log is None:
-            return run_id, None
-        found |= failed_tests_of_log(log)
-    return run_id, found
-
-
-def quarantine_decide(entries: list[dict], now: "datetime.datetime", dev_failed: "set[str] | None",
-                      selection: object, hours: float = QUARANTINE_HOURS) -> dict:
-    """Which quarantine entries a pull request honors. Pure. An entry is HONORED only when all of these hold; any
-    other state is IGNORED (the test runs), so every doubt fails open:
+def quarantine_decide(entries: list[dict], now: "datetime.datetime", selection: object, mode: str = "pull_request",
+                      hours: float = QUARANTINE_HOURS) -> dict:
+    """Which quarantine entries a run honors (#10400). Pure. `mode` is "pull_request" (the test is left out of the run) or
+    "dev" (a push to dev, or the hourly full run on dev: the test still runs and its failure alone does not fail the run).
+    An entry is HONORED only when all of these hold; any other state is IGNORED (the test runs and counts as usual), so
+    every doubt fails open:
 
     * it is younger than `hours` from its timestamp, whatever else is true (it never renews itself);
-    * `dev_failed`, the tests the latest completed dev push run failed, holds this exact test (None: the Actions API
-      could not be read);
-    * `selection`, map_select()'s answer for this pull request, is usable (not FULL) and no class named in the test's
-      name is selected for a reason in QUARANTINE_REACH: the pull request touches the test's own file or a file the
-      map says reaches it, so it runs the test;
-    * the name says which suite it belongs to.
+    * the name says which suite it belongs to;
+    * in "pull_request" mode only: `selection`, map_select's answer for this pull request, is usable (not FULL) and no
+      class named in the test's name is selected for a reason in QUARANTINE_REACH, so the pull request touches the test's
+      own file or a file the map says reaches it, and runs the test. Whether dev's latest push failed the test no longer
+      matters (#10400: an intermittent test is dev-green most of the time).
 
-    Returns {"honored": [{name, suite, issue, run}], "ignored": [{name, reason}]}."""
+    Returns {"mode", "honored": [{name, suite, issue, run}], "ignored": [{name, reason}]}."""
     honored: list[dict] = []
     ignored: list[dict] = []
     why = selection.get("why") if isinstance(selection, dict) and not selection.get("full") else None
@@ -2708,43 +2929,93 @@ def quarantine_decide(entries: list[dict], now: "datetime.datetime", dev_failed:
         if age < datetime.timedelta(minutes=-5):
             no("its timestamp is in the future")
             continue
-        if dev_failed is None:
-            no("the latest dev run's failures could not be read, so the test runs")
-            continue
-        if name not in dev_failed:
-            no("the latest completed dev push run did not fail this test")
-            continue
         suite = next((s for prefix, s in QUARANTINE_SUITES if name.startswith(prefix)), "")
         if not suite:
             no("the name does not start with Darling.Tests. or Lite.Tests.")
             continue
-        if not isinstance(why, dict):
-            no("no usable test map selection, so the pull request's reach is unknown and the test runs")
-            continue
-        segments = set(re.split(r"[.+/]", name))
-        hit = next(((cls, reason) for per in why.values() if isinstance(per, dict) for cls, reason in per.items()
-                    if cls in segments and reason in QUARANTINE_REACH), None)
-        if hit:
-            no(f"this pull request reaches it ({hit[0]}: {hit[1]}), so it runs the test")
-            continue
+        if mode == "pull_request":
+            if not isinstance(why, dict):
+                no("no usable test map selection, so the pull request's reach is unknown and the test runs")
+                continue
+            segments = set(re.split(r"[.+/]", name))
+            hit = next(((cls, reason) for per in why.values() if isinstance(per, dict) for cls, reason in per.items()
+                        if cls in segments and reason in QUARANTINE_REACH), None)
+            if hit:
+                no(f"this pull request reaches it ({hit[0]}: {hit[1]}), so it runs the test")
+                continue
         honored.append({"name": name, "suite": suite, "issue": e["issue"], "run": e["run"]})
-    return {"honored": honored, "ignored": ignored}
+    return {"mode": mode, "honored": honored, "ignored": ignored}
+
+
+def _decided(path: str) -> "dict | None":
+    try:
+        with open(path, encoding="utf-8") as fh:
+            decided = json.load(fh)
+        return decided if isinstance(decided["honored"], list) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _honored_names(decided: "dict | None", suite: str) -> "set[str]":
+    if not decided:
+        return set()
+    return {h["name"] for h in decided["honored"] if isinstance(h, dict) and h.get("suite") == suite
+            and isinstance(h.get("name"), str)}
 
 
 def quarantine_args(path: str, suite: str) -> list[str]:
     """The runner arguments that leave a suite's honored tests out: `-method- <name>` for each. [] when the decision
-    file is missing or unreadable (nothing is left out)."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            decided = json.load(fh)
-        honored = [h for h in decided["honored"] if isinstance(h, dict) and h.get("suite") == suite
-                   and isinstance(h.get("name"), str)]
-    except (OSError, ValueError, KeyError, TypeError):
+    file is missing or unreadable, or the run is a dev run (mode "dev": the test runs, #10400)."""
+    decided = _decided(path)
+    if not decided or decided.get("mode") != "pull_request":
         return []
     out: list[str] = []
-    for h in honored:
-        out += ["-method-", h["name"]]
+    for name in sorted(_honored_names(decided, suite)):
+        out += ["-method-", name]
     return out
+
+
+def quarantine_verdict(decided: "dict | None", suite: str, log_text: str, chunks: int,
+                       failed_chunks: "dict[int, int]") -> "tuple[bool, list[str]]":
+    """(tolerated, summary lines) for a dev run's shard whose runner exited non-zero in the chunks of `failed_chunks` (chunk
+    number, 1 based, to the runner's exit code; #10400). tolerated is True only when the run is a dev run and EVERY chunk is
+    clean or failed on honored quarantined tests of this suite alone, which are then reported and do not fail the run. Every
+    chunk is judged by itself, from its own host's log segment:
+
+    * a chunk the caller did not name must hold a summary with `Failed: 0` and `Errors: 0` (#10406: a chunk left out of the
+      list that failed on a test no entry covers must not give a green verdict);
+    * a named chunk must have exited with RUNNER_TEST_FAILURE_EXIT, so a host that printed a clean quarantined-failure summary
+      and then crashed natively is not tolerated (#10406), and its summary must hold no errors, a Failed count that equals its
+      `[FAIL]` lines (a count the lines do not explain is a failure the log does not name), and honored tests only.
+
+    Every doubt fails closed: no decision, a pull request run, no failed chunk, a chunk number outside the shard, or a log that
+    does not hold one host segment per chunk (a chunk whose host died before it printed anything, so the segments no longer
+    line up)."""
+    names = _honored_names(decided, suite)
+    if not decided or decided.get("mode") != "dev" or not names or not failed_chunks:
+        return False, []
+    segments = runner_segments(log_text)
+    if len(segments) != chunks or any(not 1 <= n <= chunks for n in failed_chunks):
+        return False, []
+    failed: "set[str]" = set()
+    for n in range(1, chunks + 1):
+        j = judge_segment(segments[n - 1])
+        if j is None or j["errors"]:
+            return False, []
+        if n not in failed_chunks:
+            if j["failed"]:
+                return False, []
+            continue
+        if failed_chunks[n] != RUNNER_TEST_FAILURE_EXIT or j["failed"] < 1 or len(j["names"]) != j["failed"] or not set(j["names"]) <= names:
+            return False, []
+        failed |= set(j["names"])
+    issues = {h["name"]: h.get("issue", "") for h in decided["honored"] if isinstance(h, dict)}
+    lines = [f"quarantined and tolerated on this dev run: {n} failed ({issues.get(n, '')})" for n in sorted(failed)]
+    # A quarantined test that passed says so too: a line that never changes is how a fixed test stays quarantined (the runner
+    # prints [PASS] only for a test that wrote output, so a quiet pass is not listed).
+    passed = {n for seg in segments for j in [judge_segment(seg)] if j for n in j["passed"]} & names
+    lines += [f"quarantined test passed on this dev run: {n} ({issues.get(n, '')}), the line can go once its fix merges" for n in sorted(passed)]
+    return True, lines
 
 
 # #8753: the pinned-hour pass of a pull request. A live test that seeds against the real clock can pass at one hour of the UTC
@@ -2872,11 +3143,11 @@ def main(argv: list[str]) -> int:
     mk.add_argument("--selection", required=True, help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
     mk.add_argument("--suite", required=True, choices=("darling", "lite"))
 
-    qr = sub.add_parser("quarantine", help="which entries of the CI quarantine file this pull request honors (test-map-select job, #5942)")
+    qr = sub.add_parser("quarantine", help="which entries of the CI quarantine file a run honors (plan job, #5942, #10400)")
     qr.add_argument("--file", default=QUARANTINE_FILE, help="the quarantine file (default: .github/ci-quarantine.txt)")
-    qr.add_argument("--repo", default="", help="owner/name: the repository whose latest completed dev push run is read")
-    qr.add_argument("--selection", help="the JSON map-select --out wrote; missing, unreadable or FULL honors nothing")
-    qr.add_argument("--dev-failures-file", help="instead of the Actions API: one failed test per line (a missing file counts as unreadable)")
+    qr.add_argument("--mode", default="pull_request", choices=("pull_request", "dev"),
+                    help="pull_request leaves a test out unless the selection reaches it; dev runs it and tolerates its failure")
+    qr.add_argument("--selection", help="the JSON map-select --out wrote; missing, unreadable or FULL honors nothing (pull_request mode)")
     qr.add_argument("--now", help="the clock as ISO 8601 UTC (default: now)")
     qr.add_argument("--out", help="also write the decision JSON to this file")
 
@@ -2889,6 +3160,13 @@ def main(argv: list[str]) -> int:
     qa = sub.add_parser("quarantine-args", help="the runner arguments that leave a suite's honored quarantined tests out (workflow step)")
     qa.add_argument("--quarantine", required=True, help="the JSON `quarantine --out` wrote; missing or unreadable leaves nothing out")
     qa.add_argument("--suite", required=True, choices=("darling", "lite"))
+
+    qv = sub.add_parser("quarantine-verdict", help="whether a dev run's failing shard failed only on honored quarantined tests (#10400)")
+    qv.add_argument("--quarantine", required=True, help="the decision JSON; missing or unreadable tolerates nothing")
+    qv.add_argument("--suite", required=True, choices=("darling", "lite"))
+    qv.add_argument("--log", required=True, help="the shard's runner log")
+    qv.add_argument("--chunks", required=True, type=int, help="how many runner invocations the shard made")
+    qv.add_argument("--failed-chunks", required=True, help="`chunk:exit code` pairs (chunk numbers 1 based) for the chunks whose runner exited non-zero, comma separated, as in 1:1,3:1; a bare number is no pair and tolerates nothing")
 
     sc = sub.add_parser("shadow-check", help="classes that failed but a map selection would not have run (workflow step)")
     sc.add_argument("--selection", help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
@@ -3005,18 +3283,8 @@ def main(argv: list[str]) -> int:
         except OSError:
             entries, bad = [], []
         clock = _parse_time(args.now) if args.now else datetime.datetime.now(datetime.timezone.utc)
-        decided: dict = {"honored": [], "ignored": []}
+        decided: dict = {"mode": args.mode, "honored": [], "ignored": []}
         if entries and clock is not None:
-            dev_run = ""
-            dev_failed: "set[str] | None" = None
-            if args.dev_failures_file:
-                try:
-                    with open(args.dev_failures_file, encoding="utf-8") as fh:
-                        dev_failed = {ln.strip() for ln in fh if ln.strip()}
-                except OSError:
-                    dev_failed = None
-            elif args.repo:
-                dev_run, dev_failed = dev_failures(args.repo)
             selection = None
             if args.selection:
                 try:
@@ -3024,15 +3292,15 @@ def main(argv: list[str]) -> int:
                         selection = json.load(fh)
                 except (OSError, ValueError):
                     selection = None
-            decided = quarantine_decide(entries, clock, dev_failed, selection)
-            decided["dev_run"] = dev_run
+            decided = quarantine_decide(entries, clock, selection, args.mode)
         elif entries:
             decided["ignored"] = [{"name": e["name"], "reason": "the clock could not be read"} for e in entries]
         for b in bad:
-            decided["ignored"].append({"name": b, "reason": "malformed line (expected: test | dev run id | UTC time | #issue)"})
+            decided["ignored"].append({"name": b, "reason": "malformed line (expected: test | run id | UTC time | #issue)"})
         for h in decided["honored"]:
-            print(f"::notice title=CI quarantine honored::{h['name']} is left out of the {h['suite']} run on this pull request "
-                  f"(dev run {h['run']} failed it; {h['issue']})")
+            what = ("is left out of the {suite} run on this pull request" if args.mode == "pull_request"
+                    else "runs on this dev run and a failure of it alone does not fail the run").format(suite=h["suite"])
+            print(f"::notice title=CI quarantine honored::{h['name']} {what} ({h['issue']})")
         for i in decided["ignored"]:
             print(f"::notice title=CI quarantine ignored::{i['name']}: {i['reason']}")
         print(f"quarantine: {len(decided['honored'])} honored, {len(decided['ignored'])} ignored, {len(entries)} entries")
@@ -3040,6 +3308,19 @@ def main(argv: list[str]) -> int:
             with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(decided, fh)
         return 0
+    if args.cmd == "quarantine-verdict":
+        try:
+            with open(args.log, encoding="utf-8", errors="replace") as fh:
+                log_text = fh.read()
+        except OSError:
+            log_text = ""
+        try:
+            failed_chunks = dict(tuple(int(y) for y in x.split(":")) for x in args.failed_chunks.split(",") if x.strip())
+        except ValueError:
+            failed_chunks = {}
+        tolerated, lines = quarantine_verdict(_decided(args.quarantine), args.suite, log_text, args.chunks, failed_chunks)
+        print("\n".join(lines))
+        return 0 if tolerated else 1
     if args.cmd == "reads-classes":
         names = sorted(reads_classes(args.root, (args.suite,))[args.suite])
         lines = [t for n in names for t in (("-class", n) if args.args else (n,))]

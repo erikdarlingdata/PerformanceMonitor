@@ -118,6 +118,10 @@ public partial class ViewerServerTab : UserControl
     /// and the token a pick of another sub-tab cancels. Holds a load without a store.</summary>
     internal Func<int, CancellationToken, Task>? LoadStartHook { get; set; }
 
+    /// <summary>Test hook (#10103): awaited at the start of each refresh, before its first read and inside the refresh's guard, so a failure it
+    /// raises escapes the refresh the way a client fault does.</summary>
+    internal Func<Task>? RefreshStartHook { get; set; }
+
     /* #8549: when the refresh now queued (_refreshRequested) was first asked for, as a Stopwatch timestamp. The queued load's clock starts there. */
     private long _refreshQueuedAt;
 
@@ -458,6 +462,11 @@ public partial class ViewerServerTab : UserControl
                chrome ran first. Booked as a wait, not a read or a UI step. */
             open?.BookPhaseEndingNow("waited for the shell to start this refresh", _constructMs);
 
+            if (RefreshStartHook is { } startHook)
+            {
+                await startHook();
+            }
+
             /* Point the process-wide time helper at THIS server's UTC offset before rendering — only the
                visible tab renders (the viewer's visible-only rule), so its offset wins. Loaded once, cached. */
             await Timed(timer, "server clock read", RefreshServerClockAsync());
@@ -504,7 +513,7 @@ public partial class ViewerServerTab : UserControl
                     {
                         _loadPass = pass;
                         _loadPassSurface = SubTabSurface();
-                        _loadPassName = InnerTabLoadName(loadedTab, (InnerTabs.Items[loadedTab] as TabItem)?.Header);
+                        _loadPassName = InnerTabLoadName(loadedTab, InnerTabHeaderAt(loadedTab));
                         try
                         {
                             await LoadInnerTabAsync(loadedTab, timer, pass.Token);
@@ -537,9 +546,27 @@ public partial class ViewerServerTab : UserControl
             }
             while (_refreshRequested);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* A failure that escapes the refresh is reported by the shell under this server's name. The sub-tab it was loading is
+               still on its loading look: "Loading..." does not outlive the refresh, and the Overview's lanes say they did not load. */
+            FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+            ShowOverviewNotLoaded(InnerTabs.SelectedIndex);
+            throw;
+        }
         finally
         {
             _refreshInFlight = false;
+        }
+    }
+
+    /// <summary>The Overview's lanes say they did not load when a refresh of the Overview failed before they read. A lane that drew keeps
+    /// its data. A PostgreSQL server has no lanes: its Overview is a panel set that the first-paint look covers.</summary>
+    private void ShowOverviewNotLoaded(int tabIndex)
+    {
+        if (tabIndex == OverviewInnerTabIndex && !_server.IsPostgres)
+        {
+            OverviewLanes.ShowUnloadedLanesFailed();
         }
     }
 
@@ -547,9 +574,9 @@ public partial class ViewerServerTab : UserControl
     /// #1591, #7241: badges the Collection Health tab header with the number of collectors refused on their latest
     /// attempt after their last success (<c>denied_since_last_success</c> in <c>get_collection_health</c>). Mirrors Lite's <c>RefreshPermissionDeniedBadgeAsync</c>. Best-effort chrome like the freshness readout
     /// above — a read failure leaves the plain header rather than disturbing the tab load.
-    /// <see cref="ViewerDataService.GetPermissionDeniedCollectorCountAsync"/> reads the shared fleet-by-server
-    /// rollup read (#4226), not a raw <c>collection_log</c> scan of its own — this refresh (auto default 1 min,
-    /// plus tab activation) issues no such read per open tab any more.
+    /// <see cref="ViewerDataService.GetPermissionDeniedCollectorCountAsync"/> reads this one server's rows of the collection-health
+    /// rollup (#4226, #10111), uncached: each open tab runs that read on every refresh (auto default 1 min, plus tab activation).
+    /// When the rollup is unusable it is a raw 7-day scan of this server's <c>collection_log</c> rows instead.
     /// </summary>
     private async Task UpdatePermissionDeniedBadgeAsync()
     {
@@ -766,6 +793,11 @@ public partial class ViewerServerTab : UserControl
                    stamp the rest was read at, instead of a bare "refreshed" that reads as if nothing had gone wrong. */
                 StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             }
+
+            /* #10111: after the stamp, so it waits no longer for this: the work the binds queued behind the render pass above (a grid's
+               deferred container work, a chart's late draw) runs before the dispatcher is idle, and the line names how long it kept the
+               UI thread. Every inner tab goes through here, so Top Queries, Top Procedures and Query Store read the same step. */
+            await timer.SettleIdleAsync(Dispatcher);
         }
         catch (Exception) when (cancel.IsCancellationRequested)
         {
@@ -776,13 +808,14 @@ public partial class ViewerServerTab : UserControl
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             var failed = timer.FailedRead(ex);
-            var surface = string.IsNullOrEmpty(timer.Surface) ? InnerTabLoadName(tabIndex, (tabIndex >= 0 && tabIndex < InnerTabs.Items.Count ? InnerTabs.Items[tabIndex] as TabItem : null)?.Header) : timer.Surface;
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: {surface}", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex));
+            var surface = string.IsNullOrEmpty(timer.Surface) ? InnerTabLoadName(tabIndex, InnerTabHeaderAt(tabIndex)) : timer.Surface;
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: {surface}", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex, hasRange: true));
+            ShowOverviewNotLoaded(tabIndex);
         }
         finally
         {
             /* Walk finding D15: a slow load (over ViewerLoadTimer.SlowLoadThresholdMs) names its tab and where the time went. */
-            var surfaceName = InnerTabLoadName(tabIndex, (tabIndex >= 0 && tabIndex < InnerTabs.Items.Count ? InnerTabs.Items[tabIndex] as TabItem : null)?.Header);
+            var surfaceName = InnerTabLoadName(tabIndex, InnerTabHeaderAt(tabIndex));
             /* #5555: this load's clock is a local handed down to the loaders this method calls (Walk finding D15: a loader wraps each
                store read in Timed(timer, ...)), not a field. A read that starts outside this load (a Daily Summary drill into
                Top Queries, a slicer drag) passes null, so it cannot append its phases to this load's line, finished or live, or
@@ -819,6 +852,11 @@ public partial class ViewerServerTab : UserControl
     internal static string InnerTabLoadName(int tabIndex, object? header) =>
         header is string text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : $"inner tab {tabIndex}";
 
+    /// <summary>The header of the inner tab at <paramref name="tabIndex"/>, or null when the strip has no tab there: its selection is -1 until
+    /// its template is applied, and an index read from it is not always a position in the list.</summary>
+    private object? InnerTabHeaderAt(int tabIndex) =>
+        tabIndex >= 0 && tabIndex < InnerTabs.Items.Count ? (InnerTabs.Items[tabIndex] as TabItem)?.Header : null;
+
     private async Task LoadOverviewChartsAsync(ViewerLoadTimer? timer = null)
     {
         /* The lanes control reads its own six feeds + four baselines concurrently over the toolbar's
@@ -828,7 +866,7 @@ public partial class ViewerServerTab : UserControl
         var failedReads = await OverviewLanes.RefreshAsync(GetWindowHoursBack(), fromDate, toDate, timer);
         /* A lane that did not read is drawn as failed, and the tab is not refreshed: the status line names the reads instead. */
         if (failedReads is not null)
-            throw new InvalidOperationException(failedReads);
+            throw new ViewerReadsFailedException(failedReads);
     }
 
     /* LoadHealthAsync now lives in ViewerServerTab.CollectionHealth.cs (W1i moved it there with the

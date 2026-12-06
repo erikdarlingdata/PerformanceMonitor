@@ -761,6 +761,54 @@ public class ScheduleManager
         }
     }
 
+    /// <summary>The on-load collectors whose rows describe the instance's build and settings, and so go stale across a restart (#10166).</summary>
+    private static readonly string[] s_instanceSnapshotCollectors = ["server_properties", "server_config", "trace_flags"];
+
+    /// <summary>
+    /// #10166: a restart that no collector run fails on leaves the on-load snapshots of the instance (build, CU, cores, memory, settings,
+    /// trace flags) as the last capture until their daily recapture. Called when a run saw the instance's identity move
+    /// (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, never set on the first sight of a server, where the connect capture has just
+    /// run them), it makes the three due on the next sweep (each one's last run is recorded as a full interval ago). A collector whose
+    /// frequency is above 0 is on an operator's fixed schedule and keeps it, and so does one with a run time or one that is switched off
+    /// or not listed. Returns how many it made due.
+    /// </summary>
+    public int ScheduleInstanceSnapshotsAfterRestartForServer(string serverId, DateTime nowUtc)
+    {
+        lock (_lock)
+        {
+            var schedules = _serverOverrides.TryGetValue(serverId, out var over)
+                ? over.Collectors
+                : _defaultSchedule;
+
+            if (!_serverRunState.TryGetValue(serverId, out var runState))
+            {
+                runState = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+                _serverRunState[serverId] = runState;
+            }
+
+            var made = 0;
+            foreach (var name in s_instanceSnapshotCollectors)
+            {
+                var schedule = schedules.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (schedule is null || !schedule.Enabled || schedule.FrequencyMinutes != 0)
+                {
+                    continue;
+                }
+
+                var intervalMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
+                if (ResolveRunAtMinute(serverId, schedule, intervalMinutes) is not null)
+                {
+                    continue;
+                }
+
+                runState[name] = nowUtc.AddMinutes(-intervalMinutes);
+                made++;
+            }
+
+            return made;
+        }
+    }
+
     /// <summary>
     /// #4938: records an attempt that did not succeed (an error, a denied permission, a declined sign-in, a lock yield)
     /// as the run of a daily-or-longer collector (an effective interval of a day or more, whole days or not, by
@@ -1368,7 +1416,7 @@ public class ScheduleManager
             new() { Name = "waiting_tasks", Enabled = true, FrequencyMinutes = 1, RetentionDays = 7, Description = "Point-in-time waiting tasks from sys.dm_os_waiting_tasks" },
             new() { Name = "dmv_blocking_snapshot", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Always-on point-in-time blocking snapshot from DMVs (BPR-independent fallback; works when blocked process threshold is unset, e.g. AWS RDS)" },
             new() { Name = "blocked_process_report", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Blocked process reports from XE ring buffer session (opt-out)" },
-            new() { Name = "attention", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Client attentions (queries a client cancelled or timed out) from the PerformanceMonitor_Attention XE session; feeds the Client Timeouts alert (#5640)" },
+            new() { Name = "attention", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Client attentions (queries a client cancelled or timed out) from this install's own XE session, PerformanceMonitor_Lite_<id>_Attention; feeds the Client Timeouts alert (#5640)" },
             new() { Name = "long_query_completions", Enabled = false, FrequencyMinutes = 1, RetentionDays = 30, Description = "Long-running query completions (rpc_completed/sql_batch_completed >= threshold, plus attention/cancels) from this install's own XE ring buffer session. OPT-IN, default OFF: enabling creates the session on monitored servers, disabling drops it unless another registration of this install keeps it (#1496). On Azure SQL Database the session is created in each monitored database." },
             new() { Name = "database_scoped_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Database-scoped configurations (on-load only)" },
             new() { Name = "trace_flags", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Active trace flags via DBCC TRACESTATUS (on-load only)" },

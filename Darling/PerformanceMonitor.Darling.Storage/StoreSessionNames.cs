@@ -55,6 +55,7 @@ public static class StoreSessionNames
     public const string StoreConverge = Slash + "store-converge";
     public const string RoleProvisioning = Slash + "role-provisioning";
     public const string PgIoHourly = Slash + "pg-io-hourly";
+    public const string OverviewBaselines = Slash + "overview-baselines";
     public const string ModuleMap = Slash + "module-map";
     public const string PlanRegression = Slash + "plan-regression";
     public const string QueryStoreTopDaily = Slash + "qs-top-daily";
@@ -75,6 +76,7 @@ public static class StoreSessionNames
     public const string ComposeStuckCheck = Slash + "compose-stuck-check";
     public const string QueryStoreClosedDay = Slash + "qs-closed-day";
     public const string QueryStatsHostHourly = Slash + "qstats-host-hourly";
+    public const string QueryHeatmapHourly = Slash + "qheatmap-hourly";
     public const string StoreMetrics = Slash + "store-metrics";
     public const string StoreSettings = Slash + "store-settings";
     public const string StoreSize = Slash + "store-size";
@@ -84,6 +86,9 @@ public static class StoreSessionNames
     public const string Investigation = Slash + "investigation";
     public const string AlertEngine = Slash + "alert-engine";
     public const string PerfmonRegroup = Slash + "perfmon-regroup";
+
+    // Once per start, after the collectors start.
+    public const string ProcedurePlanLocator = Slash + "procplan-locator";
 
     // Analysis passes: the fact and drill-down collectors, the anomaly detectors and the findings store (#9416).
     public const string AnalysisFacts = Slash + "analysis-facts";

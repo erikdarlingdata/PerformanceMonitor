@@ -120,9 +120,7 @@ VALUES (1, now() - INTERVAL 30 HOUR, 1, 'S1', 'SOS_SCHEDULER_YIELD')";
     {
         var source = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Services", "ArchiveService.cs")));
 
-        var del = Between(source, "private async Task<int> DeleteArchivedRowsCoreAsync", "private string PendingArchivePath");
-        Assert.Contains("BumpArchiveViewGeneration()", del);
-
+        /* The delete half is behaviour-tested by PeriodicDelete_BumpsGeneration_OnlyWhenRowsAreDeleted. */
         var reset = Between(source, "await _duckDb.ResetDatabaseCoreAsync();", "AfterDatabaseResetForTests?.Invoke();");
         Assert.Contains("BumpArchiveViewGeneration()", reset);
     }

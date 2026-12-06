@@ -870,9 +870,15 @@ public class RunSchedulerTests
         {
             while (!Volatile.Read(ref stop))
             {
-                try { JsonNode.Parse(File.ReadAllText(r.StatePath)); reads++; }
+                try
+                {
+                    // Share delete, as a polite reader does: on Windows a reader that does not share delete blocks every replace of the file.
+                    using var stream = new FileStream(r.StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    JsonNode.Parse(new StreamReader(stream).ReadToEnd()); reads++;
+                }
                 catch (System.Text.Json.JsonException) { torn++; }
                 catch (IOException) { }   // a move in flight can briefly deny the open on Windows; that is not a torn file
+                catch (UnauthorizedAccessException) { }   // the same swap, reported as access denied
             }
         });
         for (var i = 0; i < 60; i++)
@@ -954,6 +960,31 @@ public class RunSchedulerTests
         Assert.Equal(0, exit);
         Assert.Contains("skipped: Darling restarted", output);
         Assert.DoesNotContain("another run holds the lock", output);
+    }
+
+    /// <summary>A restart detector that runs a callback when read, standing in for another run that finishes between this run's first read of the state and the lock.</summary>
+    private sealed class RestartThatRuns(Action onRead) : IRestartDetector
+    {
+        public DateTime? RestartUtc() { onRead(); return null; }
+    }
+
+    [Fact]
+    public async Task R26_the_state_a_run_works_on_is_read_after_the_lock_so_a_change_made_meanwhile_survives()
+    {
+        using var r = new RunRoot(); r.SeedState();
+        var s = r.Settings(tweak: x => x with { Restart = x.Restart with { DelayMinutes = 30 } });
+        // Between the first read of the state and the lock, "another run" adds a key to the state file.
+        var detector = new RestartThatRuns(() =>
+        {
+            var state = r.ReadState();
+            state["written_by_the_other_run"] = "kept";
+            File.WriteAllText(r.StatePath, state.ToJsonString());
+        });
+
+        var (exit, _) = await Runs.Go(s, new FakeChild(), Pin, restart: detector);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("kept", (string?)r.ReadState()["written_by_the_other_run"]);
     }
 
     [Fact]

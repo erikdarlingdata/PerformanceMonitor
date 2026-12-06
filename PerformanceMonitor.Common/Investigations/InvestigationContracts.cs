@@ -50,6 +50,12 @@ public sealed record InvestigationAlert(
     /// <see cref="InvestigationTriggerKinds.ChangeWatch"/>, a watch window that saw something move after a recorded change. A
     /// change-watch request is never joined by an alert and never joins one.</summary>
     public string TriggerKind { get; init; } = InvestigationTriggerKinds.Alert;
+
+    /// <summary>#10246: a change window (#9485) that covered EVERY change a change-watch request is about, set by the watch pass when the
+    /// request opens after the window's tail (a watch is judged an hour after its last change). The store stamps it as the request's
+    /// <c>held_window_id</c> when no window holds the request's own open time. Null for an alert, and for a watch with a change outside every window.
+    /// Lite has no change windows and ignores it.</summary>
+    public long? HeldWindowId { get; init; }
 }
 
 /// <summary>The trigger kinds of an investigation request (#6234), the <c>trigger_kind</c> column's values.</summary>
@@ -213,7 +219,13 @@ public sealed record InvestigationReportRow(
     string EvidenceJson,
     IReadOnlyList<InvestigationReportLink>? Links = null,
     Guid? FamilyOf = null,
-    string? QueriesRunJson = null);
+    string? QueriesRunJson = null,
+    IReadOnlyList<InvestigationReportCorrection>? Corrections = null);
+
+/// <summary>One dated correction the agent that submitted a report added to it after the request closed (#10245), as
+/// <see cref="InvestigationReportRow.Corrections"/> lists them, oldest first. The report row itself never changes: a correction is a row
+/// beside it. Null or empty on a report with none.</summary>
+public sealed record InvestigationReportCorrection(DateTime CorrectedAtUtc, string Text);
 
 /// <summary>One journal row as <see cref="IInvestigationRequestStore.ReadReportsAsync"/> reads it.</summary>
 public sealed record InvestigationJournalRow(

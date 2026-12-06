@@ -110,9 +110,6 @@ public sealed class RetentionHoldRatioKnobRungTests
     {
         Assert.Contains($"column_name = '{WarnColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasRetentionHoldRatioKnobs", viewer, StringComparison.Ordinal);
-
         var method = typeof(ViewerDataService)
             .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
         var arity = method.GetParameters().Length;
@@ -176,7 +173,9 @@ public sealed class RetentionHoldRatioKnobRungTests
     }
 
     /// <summary>
-    /// The MCP's ACCEPTED bound equals the engine's CLAMP, held STRUCTURALLY — both sites name the same two
+    /// The MCP's ACCEPTED bound equals the engine's CLAMP. The tool's side is held by value in
+    /// <c>DarlingMcpAlertToolsTests.RetentionHoldWriteBounds_MatchTheEngineClamps</c>. This method holds the
+    /// engine clamp and the Settings window STRUCTURALLY — both sites name the same two
     /// constants rather than carrying matching literals.
     ///
     /// <para>The parity itself is why this matters and it is already pinned twice in this repo
@@ -193,8 +192,6 @@ public sealed class RetentionHoldRatioKnobRungTests
     [Fact]
     public void TheMcpWriteBoundAndTheEngineClamp_AreTheSameConstants_NotMatchingLiterals()
     {
-        var tools = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
         var settings = RepoFile.ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs");
         var window = RepoFile.ReadRepoFile(
@@ -212,7 +209,7 @@ public sealed class RetentionHoldRatioKnobRungTests
            one that cannot fail, and a count mismatch with no surface named sends the reader to three files. */
         foreach (var (what, text) in new[]
                  {
-                     ("engine clamp", settings), ("mcp write bound", tools), ("settings window", window),
+                     ("engine clamp", settings), ("settings window", window),
                  })
         {
             Assert.True(
@@ -243,30 +240,18 @@ public sealed class RetentionHoldRatioKnobRungTests
     /// viewer row's initializer, the Restore-Defaults button, and the evaluator's unsupplied-seam fallback.
     /// #3060 established what a copy costs here: the cadence knob's default was restated in four places and
     /// a moved derivation left them disagreeing, with the surface an operator actually touches holding the
-    /// stale one. So this asserts each surface REFERENCES the constant, which is the only form in which they
-    /// cannot disagree.</para>
+    /// stale one. The Restore-Defaults button's reference is asserted on the source, since no test presses
+    /// it. The other surfaces are checked by the values they resolve to (the objects below, and
+    /// <c>DarlingSelfAlertTests.RetentionHeld_UnwiredSeams_JudgeOnTheShippedDefaults</c> for the evaluator).</para>
     /// </summary>
     [Fact]
     public void EverySurfaceNeedingTheShippedDefault_NamesTheConstant()
     {
-        var surfaces = new (string What, string Text)[]
-        {
-            ("AlertsConfig seed", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "DarlingConfig.cs")),
-            ("viewer row initializer", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs")),
-            ("Restore Defaults button", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs")),
-            ("evaluator fallback", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs")),
-        };
-
-        foreach (var (what, text) in surfaces)
-        {
-            Assert.False(string.IsNullOrWhiteSpace(text), $"{what}: read nothing, so this pin would assert nothing");
-            Assert.Contains("RetentionHoldWarnRatioDefault", text, StringComparison.Ordinal);
-            Assert.Contains("RetentionHoldCriticalRatioDefault", text, StringComparison.Ordinal);
-        }
+        var buttonSurface = RepoFile.ReadRepoFile(
+            "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
+        Assert.False(string.IsNullOrWhiteSpace(buttonSurface), "Restore Defaults button: read nothing, so this pin would assert nothing");
+        Assert.Contains("RetentionHoldWarnRatioDefault", buttonSurface, StringComparison.Ordinal);
+        Assert.Contains("RetentionHoldCriticalRatioDefault", buttonSurface, StringComparison.Ordinal);
 
         /* And the values the surfaces resolve to. Asserted through the objects rather than through the
            source, so this half is a behaviour check rather than a second text scan. */
@@ -293,10 +278,12 @@ public sealed class RetentionHoldRatioKnobRungTests
     /// keeps firing at 2.0 while <c>get_alert_settings</c> reports 4.0. There is no test over collected data
     /// that would separate those two worlds, because the shipped default and an untuned store agree.</para>
     ///
-    /// <para>So what is pinned is that <c>ApplyRetentionHoldsAsync</c> and <c>ClearRetentionHoldAsync</c>
-    /// contain NO reference to either constant — including in the message strings, which is the half review
-    /// would be least likely to catch. A resolution that reads "back under 2.0x" on a store configured at
-    /// 5.0x is a true sentence about the wrong number.</para>
+    /// <para>What stays here is the read-once count of each seam in <c>ApplyRetentionHoldsAsync</c> and
+    /// <c>ClearRetentionHoldAsync</c>. That the decision and the messages judge on the seams and not on the
+    /// constants is held by behaviour in
+    /// <c>DarlingSelfAlertTests.RetentionHeld_TheTiersComeFromTheStore_NotTheShippedConstants</c> and
+    /// <c>RetentionHeld_StatesTheConfiguredThreshold_InTheFireAndTheResolution</c>. A resolution that reads
+    /// "back under 2.0x" on a store configured at 5.0x is a true sentence about the wrong number.</para>
     /// </summary>
     [Fact]
     public void TheRetentionHoldDecisionAndItsMessages_ReadTheSeams_NotTheConstants()
@@ -307,20 +294,6 @@ public sealed class RetentionHoldRatioKnobRungTests
            policies on the pre-reload pair and the rest on the post-reload pair. */
         Assert.Equal(1, CountOf(body, "_retentionHoldWarnRatio()"));
         Assert.Equal(1, CountOf(body, "_retentionHoldCriticalRatio()"));
-
-        /* And neither constant appears anywhere in the two methods — decision or message. */
-        Assert.DoesNotContain("RetentionHoldWarnRatio:F1", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("RetentionHoldCriticalRatio:F1", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("ratio >= RetentionHold", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimescaleSupport.RetentionHold", body, StringComparison.Ordinal);
-
-        /* The decision compares against the LOCALS the seams were read into. */
-        Assert.Contains("ratio >= warnRatio", body, StringComparison.Ordinal);
-        Assert.Contains("ratio >= criticalRatio", body, StringComparison.Ordinal);
-
-        /* The resolution's threshold is HANDED IN rather than re-read, which is what makes it the same
-           number the fire decision used. */
-        Assert.Contains("double warnRatio, CancellationToken cancellationToken", body, StringComparison.Ordinal);
     }
 
     /// <summary>The worker hands both seams the CLAMPED settings properties, live. A seam wired to
@@ -337,20 +310,17 @@ public sealed class RetentionHoldRatioKnobRungTests
     }
 
     /// <summary>
-    /// The runbook an operator is pointed at no longer says the thresholds cannot be tuned, and states the
-    /// floor it now has.
+    /// The runbook an operator is pointed at names the two columns an operator sets, and states the floor
+    /// it now has.
     ///
-    /// <para>Pinned because that sentence was the documented answer to "why can I not change this", written
-    /// for #3296 and referencing this issue by number — it is the one place a reader would go to find out
-    /// whether the gap is closed, and a doc that still admits a gap the code has closed sends them away.</para>
+    /// <para>Pinned because the runbook is the one place a reader goes to find out how to change the
+    /// thresholds: it names the code's column constants, and its floor sentence is derived from the code's
+    /// floor constant so the doc cannot outlive it.</para>
     /// </summary>
     [Fact]
     public void TheRunbookDocumentsTheKnobsRatherThanTheGap()
     {
         var runbook = RepoFile.ReadRepoFile("docs", "retention-hold-runbook.md");
-
-        Assert.DoesNotContain("thresholds are not tunable", runbook, StringComparison.Ordinal);
-        Assert.DoesNotContain("cannot be adjusted in Settings", runbook, StringComparison.Ordinal);
 
         Assert.Contains(WarnColumn, runbook, StringComparison.Ordinal);
         Assert.Contains(CriticalColumn, runbook, StringComparison.Ordinal);
@@ -361,10 +331,6 @@ public sealed class RetentionHoldRatioKnobRungTests
             "accept " + TimescaleSupport.RetentionHoldRatioFloor.ToString("0.0", CultureInfo.InvariantCulture)
             + " or above",
             runbook, StringComparison.Ordinal);
-
-        /* And the measurement that justifies the floor, which is the part a reader tempted to lower it
-           needs. 1.4x is the reading from a healthy production store. */
-        Assert.Contains("1.4x", runbook, StringComparison.Ordinal);
     }
 
     /// <summary>The MCP read constant, fetched through the reader type rather than the file, so this pin

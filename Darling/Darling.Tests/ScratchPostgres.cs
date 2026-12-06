@@ -157,7 +157,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             {
                 /* CREATE EXTENSION is what tells TimescaleDB's launcher to start a database's scheduler, and a clone never
                    runs it: its scheduler would otherwise not start, so its jobs would never run. */
-                await using var connection = new NpgsqlConnection(Unpooled(clone.ConnectionString));
+                await using var connection = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(Unpooled(clone.ConnectionString));
                 await connection.OpenAsync(cancellationToken);
                 await using var start = new NpgsqlCommand("SELECT _timescaledb_functions.start_background_workers()", connection);
                 /* The call waits on TimescaleDB's launcher, which starts schedulers one at a time. With a parallel suite
@@ -205,9 +205,9 @@ internal sealed class ScratchPostgres : IAsyncDisposable
 
     /// <summary>Runs <c>CREATE DATABASE</c>, from <paramref name="template"/> when one is named, from <c>template0</c> for a
     /// <paramref name="cCollation"/> or <paramref name="plainPostgres"/> database, and returns its handle.</summary>
-    private static async Task<ScratchPostgres> MintAsync(
+    internal static async Task<ScratchPostgres> MintAsync(
         string baseConnectionString, string? template, string creator, CancellationToken cancellationToken, bool cCollation = false,
-        bool plainPostgres = false)
+        bool plainPostgres = false, Action<string>? holderReport = null)
     {
         /* The factory's pattern (prefix, creation stamp, 12 hex): safe to interpolate as a quoted identifier. */
         var databaseName = ScratchDatabaseSweep.NewName(DateTime.UtcNow);
@@ -229,7 +229,51 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                parallel suite on one cluster it ran past Npgsql's default 30 seconds and failed a test whose question was not
                the create (#8699). The scheduler start call in CreateAsync allows 120 seconds for the same reason. */
             create.CommandTimeout = 120;
-            await create.ExecuteNonQueryAsync(cancellationToken);
+            try
+            {
+                await create.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch (PostgresException ex) when (template is not null && ex.SqlState == PostgresErrorCodes.ObjectInUse)
+            {
+                /* 55006 (#10274): a session is connected to the template. PostgreSQL waits about 5 seconds for it to leave
+                   before it refuses, so the holder is no passing backend. Name it, so the failure says who it was, and write
+                   the same text to the test output so a CI log names the holder even when the retry below succeeds. */
+                var first = await DescribeTemplateHoldersAsync(admin.Connection, template);
+                (holderReport ?? Report)($"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" was refused with 55006 (#10274). Sessions in the template: {first}");
+
+                /* A store template is closed with ALLOW_CONNECTIONS false once built. That keeps new sessions out but does not
+                   end one already in, and no test uses a closed template except to clone it, so a session found in a closed
+                   template is a stray, whoever holds it. End it and clone once more. The second try also covers an autovacuum
+                   worker that started again during PostgreSQL's own wait. An open source (datallowconn true) is another test's
+                   live database: its sessions are never ended here. */
+                var retried = false;
+                string? second = null;
+                PostgresException? thrown = ex;
+                if (!await TemplateAllowsConnectionsAsync(admin.Connection, template, cancellationToken))
+                {
+                    retried = true;
+                    await EndTemplateSessionsAsync(admin.Connection, template, cancellationToken);
+                    try
+                    {
+                        await create.ExecuteNonQueryAsync(cancellationToken);
+                        thrown = null;
+                    }
+                    catch (PostgresException again) when (again.SqlState == PostgresErrorCodes.ObjectInUse)
+                    {
+                        second = await DescribeTemplateHoldersAsync(admin.Connection, template);
+                        thrown = again;
+                    }
+                }
+
+                if (thrown is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" failed with 55006. Sessions in the template: {first}"
+                        + (retried ? $" After ending them and creating again it failed with 55006 again. Sessions in the template then: {second}"
+                                   : " The template allows connections, so its sessions were left alone."),
+                        thrown);
+                }
+            }
 
             /* The store's database-default search_path, set before any test connection exists (#8231). MigrateAsync sets the
                same default, idempotently, but a pooled physical connection keeps the session defaults its backend started
@@ -264,6 +308,68 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             databaseName,
             PerformanceMonitor.Darling.Storage.DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString),
             builder.ConnectionString);
+    }
+
+    /// <summary>Whether <paramref name="template"/> accepts connections (<c>pg_database.datallowconn</c>). A store template is closed
+    /// once built (#10274), so false is how a closed template is told from a live database another test holds.</summary>
+    private static async Task<bool> TemplateAllowsConnectionsAsync(NpgsqlConnection admin, string template, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT datallowconn FROM pg_database WHERE datname = $1", admin);
+        command.Parameters.AddWithValue(template);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>Ends every session in <paramref name="template"/> and waits up to 10 seconds for pg_stat_activity to show none
+    /// (#10274). A session that is still listed after that is left for the create to refuse again.</summary>
+    private static async Task EndTemplateSessionsAsync(NpgsqlConnection admin, string template, CancellationToken cancellationToken)
+    {
+        await using (var terminate = new NpgsqlCommand(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", admin))
+        {
+            terminate.Parameters.AddWithValue(template);
+            await using var reader = await terminate.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+            }
+        }
+
+        var started = TimeProvider.System.GetTimestamp();
+        while (TimeProvider.System.GetElapsedTime(started) < TimeSpan.FromSeconds(10))
+        {
+            await using var left = new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", admin);
+            left.Parameters.AddWithValue(template);
+            if (Convert.ToInt64(await left.ExecuteScalarAsync(cancellationToken)) == 0)
+            {
+                return;
+            }
+
+            await Task.Delay(100, cancellationToken);
+        }
+    }
+
+    /// <summary>The <c>pg_stat_activity</c> rows of <paramref name="template"/>, one line each, for a 55006 message. Never throws:
+    /// the diagnostic must not hide the failure it describes.</summary>
+    private static async Task<string> DescribeTemplateHoldersAsync(NpgsqlConnection admin, string template)
+    {
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT pid, usename, application_name, backend_type, state, left(query, 120) FROM pg_stat_activity WHERE datname = $1",
+                admin);
+            command.Parameters.AddWithValue(template);
+            await using var reader = await command.ExecuteReaderAsync();
+            var rows = new List<string>();
+            while (await reader.ReadAsync())
+            {
+                rows.Add(string.Join(" | ", Enumerable.Range(0, reader.FieldCount).Select(i => reader.IsDBNull(i) ? "(null)" : Convert.ToString(reader.GetValue(i)))));
+            }
+
+            return rows.Count == 0 ? "none listed (gone since the refusal)." : string.Join("; ", rows.Select(r => $"[{r}]"));
+        }
+        catch (Exception ex)
+        {
+            return $"could not be read ({ex.GetType().Name}: {ex.Message}).";
+        }
     }
 
     /// <summary>The migrated database a process clones, and whether it has TimescaleDB. See <see cref="GetTemplateAsync"/>.</summary>
@@ -343,7 +449,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         var template = await CreateEmptyAsync(baseConnectionString, plainPostgres: false, TemplateCreator, CancellationToken.None);
         try
         {
-            await using (var connection = new NpgsqlConnection(Unpooled(template.ConnectionString)))
+            await using (var connection = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(Unpooled(template.ConnectionString)))
             {
                 await connection.OpenAsync();
                 await PerformanceMonitor.Darling.Storage.PgMigrations.MigrateAsync(connection);
@@ -482,7 +588,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             };
             var adminBuilder = new NpgsqlConnectionStringBuilder(adminConnectionString) { Pooling = false, Timeout = 5 };
 
-            await using (var scratch = new NpgsqlConnection(scratchBuilder.ConnectionString))
+            await using (var scratch = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(scratchBuilder.ConnectionString))
             {
                 await scratch.OpenAsync(cap.Token);
                 await using var probe = new NpgsqlCommand("SELECT to_regclass('_timescaledb_config.bgw_job') IS NOT NULL", scratch);
@@ -496,7 +602,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                 await unschedule.ExecuteNonQueryAsync(cap.Token);
             }
 
-            await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
+            await using var admin = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(adminBuilder.ConnectionString);
             await admin.OpenAsync(cap.Token);
             /* Two empty polls in a row: a worker the scheduler registered just before the unschedule can still be
                starting up and not yet show in pg_stat_activity on the first look. */
@@ -656,7 +762,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             await reused.DisposeAsync();
         }
 
-        var connection = new NpgsqlConnection(unpooledAdminConnectionString);
+        var connection = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(unpooledAdminConnectionString);
         try
         {
             await connection.OpenAsync(cancellationToken);
@@ -816,7 +922,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         {
             Interlocked.Increment(ref drain.ConnectAttempts);
             var connectionString = ExitDrainConnectionString(db.AdminConnectionString);
-            await using var admin = new NpgsqlConnection(connectionString);
+            await using var admin = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(connectionString);
             try
             {
                 await admin.OpenAsync(stop);

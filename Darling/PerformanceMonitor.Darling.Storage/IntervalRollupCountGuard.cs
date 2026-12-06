@@ -19,10 +19,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// (server, hour), the hour ledger (<see cref="QueryStatsHourLedger"/>, a row count the collector adds in the same
 /// transaction as its COPY) with the rollup's <c>sum(sample_count)</c>, and returns the number of pairs that disagree.
 /// The guard it replaces counted every raw row of the window; on a large store that ran past its 15 s cap and the route
-/// was never taken. The ledger half of this guard reads one row per (server, hour). The rollup half still sums every rollup
-/// row of the window (one per server, database, query_hash, sql_handle and hour): the same rows the panel's middle-hours
-/// read scans next, so the guard costs about one pass over the rollup's window and reads no raw rows. Whether that pass fits
-/// the 15 s cap on a large store is not claimed here: the acceptance read of #4605 measures it after deployment.
+/// was never taken. The ledger half of this guard reads one row per (server, hour). On a store at V323 with the rollup's hourly
+/// sample-count child (<see cref="IntervalHourlySampleCounts"/>), the rollup half reads that child, one row per (server, hour), for the
+/// hours the child holds current, and sums the rollup's rows only for the rest (<see cref="SqlFor(string, bool, bool)"/>). Without the
+/// child it sums every rollup row of the window (one per server, database, query_hash, sql_handle and hour), the same rows the panel's
+/// middle-hours read scans next. Neither form reads a raw row.
 /// <para>A result of 0 means the guard passed. <see cref="UncoveredResult"/> (-1) means the ledger does not cover the
 /// window: the state row's <c>counted_since</c> is after the window start, or the state row is missing, so the hours
 /// before it were never counted and no comparison says anything. Any other result, or a fault, means the read stays on
@@ -49,8 +50,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// collector's append-only COPY writes and its whole-row retention; a live pin in the runner change records that dependency
 /// (#4605).</para>
 /// <para>Every instant is bound: <c>$1</c> is the start, inclusive, and <c>$2</c> the end, exclusive, both naive UTC
-/// <c>timestamp</c>; <c>$3</c> is a <c>text[]</c> of server names, or NULL for every server. Both sides take the scope the
-/// panel read takes (<see cref="ServerScopeSql.Predicate"/>, #5525): the <c>server_id</c> of every registry row that carries one of
+/// <c>timestamp</c>; <c>$3</c> is a <c>text[]</c> of server names, or NULL for every server (in the form that takes resolved ids,
+/// <see cref="SqlFor(string, bool, bool, bool)"/>, an <c>int[]</c> of registry ids, or NULL). Both sides take the scope the
+/// panel read takes (<see cref="ServerScopeSql.Predicate"/>, or <see cref="ServerScopeSql.ResolvedPredicate"/> over the ids the read
+/// resolved, #5525, #10279): the <c>server_id</c> of every registry row that carries one of
 /// the names, so a renamed server's hours under its earlier name are proven too, not only the hours stored under its current name.
 /// When the runner found scoped names that the registry does not hold, <see cref="SqlFor"/> adds <c>$4</c>, a <c>text[]</c> of them,
 /// and each side also matches those on the row's stored <c>server_name</c>. The coverage test compares the store-wide <c>counted_since</c> with <c>$1</c>, so a window that
@@ -71,12 +74,41 @@ public static class IntervalRollupCountGuard
     /// <summary>The store schema version of the rung that creates the source's ledger tables, which the runner checks before it runs the guard. Throws for a source the guard does not serve.</summary>
     public static int RungVersionFor(string source) => Tables(source).RungVersion;
 
-    private readonly record struct GuardTables(string Ledger, string State, string Rollup, int RungVersion);
+    /// <summary>The hourly sample-count child (<see cref="IntervalHourlySampleCounts"/>) of the source's rollup, without its schema, which the runner probes for before it compiles the form that reads it. Throws for a source the guard does not serve.</summary>
+    public static string SampleCountViewFor(string source) => Tables(source).CountView;
+
+    /// <summary>
+    /// The hourly sample-count child of <paramref name="rollupView"/>, the source's interval hourly (<see cref="IntervalHourlySampleCounts"/>, V323) or its
+    /// io hourly (<see cref="IoHourlySampleCounts"/>, V331), without its schema. Throws for a source the guard does not serve and for any other relation.
+    /// </summary>
+    public static string SampleCountViewFor(string source, string rollupView)
+    {
+        var tables = Tables(source);
+        if (string.Equals(rollupView, tables.RollupView, StringComparison.Ordinal))
+        {
+            return tables.CountView;
+        }
+
+        if (string.Equals(rollupView, TimescaleSupport.IoSuccessorOf(tables.RollupView), StringComparison.Ordinal))
+        {
+            return IoHourlySampleCounts.ChildOf(rollupView)!;
+        }
+
+        throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
+    }
+
+    /// <summary>The store schema version of the rung that creates the sample-count child of <paramref name="rollupView"/>: V323 for the interval hourly, V331 for its io hourly. The runner reads the child only on a store at or above it. Throws for a relation the guard does not prove.</summary>
+    public static int SampleCountRungVersionFor(string source, string rollupView) =>
+        string.Equals(SampleCountViewFor(source, rollupView), Tables(source).CountView, StringComparison.Ordinal)
+            ? IntervalHourlySampleCounts.Version
+            : IoHourlySampleCounts.Version;
+
+    private readonly record struct GuardTables(string Ledger, string State, string Rollup, int RungVersion, string RollupView, string CountView);
 
     private static GuardTables Tables(string source) => source switch
     {
-        "query_stats" => new GuardTables(QueryStatsHourLedger.LedgerTable, QueryStatsHourLedger.StateTable, "collect.query_stats_interval_hourly", QueryStatsHourLedger.RungVersion),
-        "procedure_stats" => new GuardTables(ProcedureStatsHourLedger.LedgerTable, ProcedureStatsHourLedger.StateTable, "collect.procedure_stats_interval_hourly", ProcedureStatsHourLedger.RungVersion),
+        "query_stats" => new GuardTables(QueryStatsHourLedger.LedgerTable, QueryStatsHourLedger.StateTable, "collect.query_stats_interval_hourly", QueryStatsHourLedger.RungVersion, TimescaleSupport.QueryStatsIntervalHourlyView, IntervalHourlySampleCounts.QueryStatsView),
+        "procedure_stats" => new GuardTables(ProcedureStatsHourLedger.LedgerTable, ProcedureStatsHourLedger.StateTable, "collect.procedure_stats_interval_hourly", ProcedureStatsHourLedger.RungVersion, TimescaleSupport.ProcedureStatsIntervalHourlyView, IntervalHourlySampleCounts.ProcedureStatsView),
         _ => throw new ArgumentException($"The count guard has no ledger for source '{source}'.", nameof(source)),
     };
 
@@ -84,10 +116,120 @@ public static class IntervalRollupCountGuard
     public static string SqlFor(bool withUnregisteredServers) => SqlFor("query_stats", withUnregisteredServers);
 
     /// <summary><see cref="SqlFor(bool)"/> for the named source (<c>query_stats</c> or <c>procedure_stats</c>): that source's ledger, state table and hourly interval rollup, and the same statement otherwise.</summary>
-    public static string SqlFor(string source, bool withUnregisteredServers)
+    public static string SqlFor(string source, bool withUnregisteredServers) => SqlFor(source, withUnregisteredServers, withSampleCounts: false);
+
+    /// <summary>The interval hourly rollup (<c>query_stats_interval_hourly</c> or <c>procedure_stats_interval_hourly</c>) the source's guard proves when no relation is named, without its schema. Throws for a source the guard does not serve.</summary>
+    public static string IntervalViewFor(string source) => Tables(source).RollupView;
+
+    /// <summary>The io hourly sibling (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>) of <see cref="IntervalViewFor"/>, which the guard also proves when the router names it. Throws for a source the guard does not serve.</summary>
+    public static string IoViewFor(string source) => TimescaleSupport.IoSuccessorOf(Tables(source).RollupView)!;
+
+    /// <summary><see cref="SqlFor(string, bool, bool, string, bool)"/> over the source's interval hourly, scoped by names.</summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts) =>
+        SqlFor(source, withUnregisteredServers, withSampleCounts, Tables(source).RollupView, byResolvedIds: false);
+
+    /// <summary>
+    /// <see cref="SqlFor(string, bool, bool)"/>, and when <paramref name="byResolvedIds"/> is true <c>$3</c> is an <c>int[]</c> of registry
+    /// <c>server_id</c>s (NULL for every server) instead of a <c>text[]</c> of names, and every scope in the statement is
+    /// <see cref="ServerScopeSql.ResolvedPredicate"/>. The run resolves the names once, in the snapshot's transaction
+    /// (<see cref="ServerScopeSql.ResolveIdsSql"/>), and binds the same array to the guard and to the panel statement it vouches for, so the
+    /// guard counts exactly the rows the read takes. An empty array scopes no registered row, and <c>$4</c> (the unregistered names) still
+    /// matches on the stored name. Nothing else in the statement differs.
+    /// </summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, bool byResolvedIds) =>
+        SqlFor(source, withUnregisteredServers, withSampleCounts, Tables(source).RollupView, byResolvedIds);
+
+    /// <summary><see cref="SqlFor(string, bool, bool, string, bool)"/> over <paramref name="rollupView"/>, scoped by names.</summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, string rollupView) =>
+        SqlFor(source, withUnregisteredServers, withSampleCounts, rollupView, byResolvedIds: false);
+
+    /// <summary>
+    /// The guard over <paramref name="rollupView"/>, the relation the panel's middle hours read: the source's interval hourly
+    /// (<see cref="IntervalViewFor"/>) or its io hourly sibling (<see cref="IoViewFor"/>), and no other (#10226). The io hourly holds the interval
+    /// hourly's rows and sample counts, but it is a separate materialization, so a count proven for one says nothing about the other: the
+    /// statement compares the ledger with the named relation's own <c>sum(sample_count)</c>, and its sample-count child is the named relation's own
+    /// (the interval hourly's V323 child, the io hourly's V331 child), so the child form of one never proves the other.
+    /// <see cref="SqlFor(string, bool)"/>, and when <paramref name="withSampleCounts"/> is true the rollup half reads the named relation's hourly
+    /// sample-count child (<see cref="SampleCountViewFor(string, string)"/>) for the hours it has materialized and the rollup itself for the rest.
+    /// The caller passes true only on a store at the child's rung (<see cref="SampleCountRungVersionFor"/>) where the child exists.
+    /// <paramref name="byResolvedIds"/> scopes both sides by registry ids, as <see cref="SqlFor(string, bool, bool, bool)"/> says.
+    /// <para><b>Which hours read the child.</b> An hour reads the child when it lies below the mark and no pending invalidation reaches it. The
+    /// mark is the lower of the child's watermark (<c>cagg_watermark</c>, with the finite-sentinel guard of
+    /// <see cref="RollupMaterializationWatermark.WatermarkSql"/>) and the invalidation threshold TimescaleDB keeps on the parent's
+    /// materialization: a parent write at or above the threshold is not logged, so no hour there can be proven current. A missing or
+    /// non-finite value is minus infinity, so a child that has never refreshed reads no hour and the statement reads the rollup for the whole
+    /// window, the same rows as the plain form. The pending invalidations are the child's own materialization log (creation writes one
+    /// entry over all time, and each refresh cuts its window out of it, so an hour the child never materialized still has an entry) and the
+    /// parent materialization's hypertable log (a parent refresh that rewrites an hour after the child's last refresh logs the hour there
+    /// until the child's next refresh moves it). Each entry is closed at both ends in microseconds since the Unix epoch.</para>
+    /// <para><b>Why the counts are the rollup's.</b> The child groups the parent's rows by (server_id, server_name, hour) and sums
+    /// <c>sample_count</c>, the statement the plain form runs, so for an hour the child holds current it returns the same pairs and counts. The
+    /// three arms read disjoint hours: the child below the mark minus the pending hours, the rollup from the mark on, and the rollup for the
+    /// pending hours below the mark. The FULL JOIN with the ledger is the plain form's. A catalog that cannot be read faults the statement and
+    /// the read stays on raw.</para>
+    /// <para><b>What it does not see.</b> A parent hour that loses rows without a logged write (its chunk dropped, or its materialization
+    /// truncated) keeps the child's count until the child is rebuilt. Only the parent's retention drops its chunks, after
+    /// <see cref="TimescaleSupport.HourlyRetentionInterval"/>, and the guard's window starts inside raw's retention, which is shorter.</para>
+    /// </summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, string rollupView, bool byResolvedIds)
     {
         var tables = Tables(source);
-        var scope = "$3::text[] IS NULL OR " + ServerScopeSql.Predicate(string.Empty, "$3", withUnregisteredServers ? "$4" : null);
+        if (!string.Equals(rollupView, tables.RollupView, StringComparison.Ordinal))
+        {
+            if (!string.Equals(rollupView, TimescaleSupport.IoSuccessorOf(tables.RollupView), StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
+            }
+
+            /* The interval hourly's child says nothing about the io hourly, which is a separate materialization: the io hourly reads its own child (V331). */
+            tables = tables with { Rollup = "collect." + rollupView, RollupView = rollupView, CountView = IoHourlySampleCounts.ChildOf(rollupView)! };
+        }
+
+        var unregistered = withUnregisteredServers ? "$4" : null;
+        var scope = byResolvedIds
+            ? "$3::int[] IS NULL OR " + ServerScopeSql.ResolvedPredicate(string.Empty, "$3", unregistered)
+            : "$3::text[] IS NULL OR " + ServerScopeSql.Predicate(string.Empty, "$3", unregistered);
+        if (withSampleCounts)
+        {
+            return $@"
+WITH l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
+           WHERE bucket >= $1 AND bucket < $2 AND ({scope})),
+     w AS (SELECT least(
+               coalesce((SELECT CASE WHEN isfinite(x) AND x >= '2000-01-01'::timestamp THEN x END
+                         FROM (SELECT _timescaledb_functions.to_timestamp_without_timezone(_timescaledb_functions.cagg_watermark(mat_hypertable_id)) AS x
+                               FROM _timescaledb_catalog.continuous_agg
+                               WHERE user_view_schema = 'collect' AND user_view_name = '{tables.CountView}') AS y), '-infinity'::timestamp),
+               coalesce((SELECT CASE WHEN isfinite(x) AND x >= '2000-01-01'::timestamp THEN x END
+                         FROM (SELECT _timescaledb_functions.to_timestamp_without_timezone(t.watermark) AS x
+                               FROM _timescaledb_catalog.continuous_aggs_invalidation_threshold AS t
+                               JOIN _timescaledb_catalog.continuous_agg AS p ON p.mat_hypertable_id = t.hypertable_id
+                               WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{tables.RollupView}') AS y), '-infinity'::timestamp)) AS mark),
+     i AS (SELECT g.lowest_modified_value AS lo, g.greatest_modified_value AS hi
+           FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g
+           JOIN _timescaledb_catalog.continuous_agg AS k ON g.materialization_id = k.mat_hypertable_id
+           WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{tables.CountView}'
+           UNION ALL
+           SELECT g.lowest_modified_value, g.greatest_modified_value
+           FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g
+           JOIN _timescaledb_catalog.continuous_agg AS p ON g.hypertable_id = p.mat_hypertable_id
+           WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{tables.RollupView}'),
+     b AS (SELECT h FROM generate_series(date_trunc('hour', $1), $2 - interval '1 microsecond', interval '1 hour') AS h
+           WHERE h < (SELECT mark FROM w)
+           AND EXISTS (SELECT 1 FROM i WHERE i.lo < (extract(epoch FROM h + interval '1 hour') * 1000000)::bigint
+                                         AND i.hi >= (extract(epoch FROM h) * 1000000)::bigint)),
+     c AS (SELECT server_id, server_name, bucket, n FROM collect.{tables.CountView}
+           WHERE bucket >= $1 AND bucket < least($2, (SELECT mark FROM w)) AND bucket <> ALL (ARRAY(SELECT h FROM b)) AND ({scope})
+           UNION ALL
+           SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
+           WHERE bucket >= greatest($1, (SELECT mark FROM w)) AND bucket < $2 AND ({scope}) GROUP BY 1, 2, 3
+           UNION ALL
+           SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
+           WHERE bucket >= $1 AND bucket < $2 AND bucket = ANY (ARRAY(SELECT h FROM b)) AND ({scope}) GROUP BY 1, 2, 3),
+     m AS (SELECT count(*) AS n FROM l FULL JOIN c USING (server_id, server_name, bucket) WHERE l.n IS DISTINCT FROM c.n)
+SELECT CASE WHEN (SELECT counted_since FROM {tables.State} WHERE id = 1) <= $1
+            THEN (SELECT n FROM m) ELSE -1 END;";
+        }
+
         return $@"
 WITH l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
            WHERE bucket >= $1 AND bucket < $2 AND ({scope})),

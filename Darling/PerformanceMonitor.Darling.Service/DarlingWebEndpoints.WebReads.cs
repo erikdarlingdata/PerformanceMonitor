@@ -85,7 +85,7 @@ public static partial class DarlingWebEndpoints
                 : DatabaseNamesRefusal(c),
 
             /* ── alerts / mute rules ── */
-            ["get_alert_history"] = (c, pg, an) => DarlingMcpAlertTools.GetAlertHistory(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), include_dismissed: QueryBool(c, "include_dismissed", false), metric_name: Str(c, "metric_name"), family: Str(c, "family"), include_streak: QueryBool(c, "include_streak", false), maskSetting: null, full_text: true, responseByteBudget: null, cancellationToken: c.RequestAborted),
+            ["get_alert_history"] = (c, pg, an) => DarlingMcpAlertTools.GetAlertHistory(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), include_dismissed: QueryBool(c, "include_dismissed", false), metric_name: Str(c, "metric_name"), family: Str(c, "family"), include_streak: QueryBool(c, "include_streak", false), maskSetting: null, full_text: true, responseByteBudget: null, logger: logger, cancellationToken: c.RequestAborted),
             /* #8551: the sidebar badge's per-server summary, grouped in the store; web only, fixed 24-hour window, no parameters. */
             ["get_alert_badge_summary"] = (c, pg, an) => DarlingWebAlertBadgeSummary.GetAlertBadgeSummary(pg, null, c.RequestAborted),
             ["get_alert_details"] = (c, pg, an) => First(c, "server_id") is null ? MissingParam("server_id")
@@ -394,7 +394,7 @@ public static partial class DarlingWebEndpoints
             ["get_fleet_overview"] = (c, pg, an) => DarlingMcpFleetTools.GetFleetOverview(pg, Hours(c, DefaultFleetHours), Str(c, "detail") ?? "summary", QueryBool(c, "worst_only", false), card_offset: 0, responseByteBudget: null, Str(c, "band"), registryState: registryState, logger: logger, cancellationToken: c.RequestAborted),
             ["get_ag_health"] = (c, pg, an) => DarlingMcpAgTools.GetAgHealth(pg, Server(c), Rows(c, "limit", DarlingMcpAgTools.DefaultGroupLimit), c.RequestAborted),
             /* #9446: as_of anchors the table_activity answer only, and the MCP read refuses it otherwise. The triage page adds as_of to every section of a store alert opened after the firing, and its two store sections (size and jobs) are not table_activity, so as_of is forwarded only with table_activity. The size and job answers ignore it, as they did before #9446. */
-            ["get_store_metrics"] = (c, pg, an) => DarlingMcpStoreMetricsTools.GetStoreMetrics(pg, QueryInt(c, "days_back", null, 30), Str(c, "object_kind"), Str(c, "object_name"), Rows(c, "limit", DarlingMcpStoreMetricsTools.DefaultLimit), QueryInt(c, "wal_hours_back", null, DarlingStoreWalReader.DefaultHoursBack), QueryBool(c, "table_activity", false), Hours(c, DarlingStoreTableActivityRead.DefaultHours), Str(c, "rank_by"), QueryBool(c, "table_activity", false) ? AsOf(c) : null, c.RequestAborted),
+            ["get_store_metrics"] = (c, pg, an) => DarlingMcpStoreMetricsTools.GetStoreMetrics(pg, QueryInt(c, "days_back", null, 30), Str(c, "object_kind"), Str(c, "object_name"), Rows(c, "limit", DarlingMcpStoreMetricsTools.DefaultLimit), QueryInt(c, "wal_hours_back", null, DarlingStoreWalReader.DefaultHoursBack), QueryBool(c, "table_activity", false), Hours(c, DarlingStoreTableActivityRead.DefaultHours), Str(c, "rank_by"), QueryBool(c, "table_activity", false) ? AsOf(c) : null, summary_section: null, responseByteBudget: null, c.RequestAborted),
             ["get_store_table_health"] = (c, pg, an) => DarlingMcpStoreTableHealthTools.GetStoreTableHealth(pg, Rows(c, "top", DarlingMcpStoreTableHealthTools.DefaultTop), QueryBool(c, "candidates_only", false), First(c, "section"), offset: 0, responseByteBudget: null, c.RequestAborted),
             ["measure_store_table"] = (c, pg, an) => DarlingMcpStoreTableMeasureTools.MeasureStoreTable(pg, Str(c, "table"), c.RequestAborted),
             ["get_store_log"] = (c, pg, an) => DarlingMcpStoreLogTools.GetStoreLog(pg, Hours(c, 24), Rows(c, "limit", DarlingMcpStoreLogTools.DefaultRetainedLimit), AsOf(c), full_text: true, offset: 0, query_id: Str(c, "query_id"), responseByteBudget: null, c.RequestAborted),
@@ -403,7 +403,7 @@ public static partial class DarlingWebEndpoints
                 : DarlingMcpServiceStartTools.GetServiceStarts(pg, Rows(c, "limit", DarlingMcpServiceStartTools.DefaultLimit), Str(c, "service_host"), startsRung, startsHours, c.RequestAborted),
             ["get_store_checkpoints"] = (c, pg, an) => DarlingMcpStoreCheckpointTools.GetStoreCheckpoints(pg, Hours(c, 24), Rows(c, "limit", DarlingMcpStoreCheckpointTools.DefaultLimit), AsOf(c), offset: 0, responseByteBudget: null, c.RequestAborted),
             ["get_store_pass_steps"] = (c, pg, an) => DarlingMcpStorePassStepsTools.GetStorePassSteps(pg, Hours(c, 24), Str(c, "pass"), Str(c, "step"), Rows(c, "limit", DarlingMcpStorePassStepsTools.DefaultLimit), AsOf(c), responseByteBudget: null, c.RequestAborted),
-            ["get_store_query_history"] = (c, pg, an) => DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistory(pg, Str(c, "query_id"), Str(c, "role"), Hours(c, DarlingMcpStoreQueryHistoryTools.DefaultHours), Rows(c, "top", DarlingMcpStoreQueryHistoryTools.DefaultTop), Str(c, "order_by"), logger: logger, cancellationToken: c.RequestAborted),
+            ["get_store_query_history"] = (c, pg, an) => DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistoryUnbudgeted(pg, Str(c, "query_id"), Str(c, "role"), Hours(c, DarlingMcpStoreQueryHistoryTools.DefaultHours), Rows(c, "top", DarlingMcpStoreQueryHistoryTools.DefaultTop), Str(c, "order_by"), logger, c.RequestAborted),
             ["get_store_query_stats"] = (c, pg, an) => DarlingMcpStoreQueryStatsTools.GetStoreQueryStats(pg, Str(c, "role"), Str(c, "order_by") ?? "total_time", Rows(c, "top", DarlingMcpStoreQueryStatsTools.DefaultTop), QueryBool(c, "full_text", false), c.RequestAborted),
             /* #4214 part 2: postgresConfig rides by closure (this method's own doc comment), the same way
                logger does for get_sweep_reports two screens up. StoreHostProfileCache.Shared as a direct
@@ -1103,7 +1103,8 @@ public static partial class DarlingWebEndpoints
     internal static readonly string[] IntegerQueryKeys =
     [
         "hours", "hours_back", "days_back", "trend_hours_back", "baseline_hours_back", "limit", "top",
-        "bucket_minutes", "min_dop", "worst_count", "statements", "min_sessions", "offset", "wal_hours_back"
+        "bucket_minutes", "min_dop", "worst_count", "statements", "min_sessions", "offset", "wal_hours_back",
+        "session_id", "pad_minutes", "data_pressure_free_pct", "log_pressure_free_pct"
     ];
 
     /// <summary>
@@ -1192,7 +1193,7 @@ public static partial class DarlingWebEndpoints
 
     /// <summary>A knob whose omitted value is derived from another knob (#5633 item 12: compare_analysis's baseline follows
     /// hours_back), so a missing or unparseable value is null, not a fixed default.</summary>
-    private static int? QueryNullableInt(HttpContext context, string key) =>
+    internal static int? QueryNullableInt(HttpContext context, string key) =>
         int.TryParse(First(context, key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;
 
     /// <summary>
@@ -1209,7 +1210,7 @@ public static partial class DarlingWebEndpoints
     /// <summary>PURE row-count clamp to [1, <see cref="MaxRowLimit"/>] — the abuse bound the row-knob binding applies.</summary>
     internal static int ClampRows(int requested) => Math.Clamp(requested, 1, MaxRowLimit);
 
-    private static bool QueryBool(HttpContext context, string key, bool def) => ParseBool(First(context, key), def);
+    internal static bool QueryBool(HttpContext context, string key, bool def) => ParseBool(First(context, key), def);
 
     private static double QueryDouble(HttpContext context, string key, double def) => ParseDouble(First(context, key), def);
 
@@ -1280,8 +1281,15 @@ public static partial class DarlingWebEndpoints
     internal static int ParseInt(string? raw, int def) =>
         int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : def;
 
-    internal static bool ParseBool(string? raw, bool def) =>
-        bool.TryParse(raw, out var value) ? value : def;
+    /// <summary>
+    /// Reads a boolean query value: <c>true</c> and <c>false</c> in any case, plus <c>1</c> and <c>0</c> (#10373: <c>?auto_analyze_single=0</c>
+    /// used to read as the default true). Anything else, or a missing value, is <paramref name="def"/>.
+    /// </summary>
+    internal static bool ParseBool(string? raw, bool def)
+    {
+        if (bool.TryParse(raw, out var value)) return value;
+        return raw switch { "1" => true, "0" => false, _ => def };
+    }
 
     internal static double ParseDouble(string? raw, double def) =>
         double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : def;

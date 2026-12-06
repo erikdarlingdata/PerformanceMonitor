@@ -127,15 +127,6 @@ public sealed class PgTargetV3PlumbingTests
         Assert.NotNull(PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgCpuBurnCores));
         Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgCpuBurnCores));
 
-        /* The composition check is pg_memory-sourced and routed BY NAME ahead of the CONFIG_PG_ prefix arms, so its
-           amplifiers and advice are the memory family's — the prefix arms would have handed it to the config family,
-           which knows nothing of it and would compose null forever. Pinned as source text, the routing census's way. */
-        var scorer = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.cs"));
-        var advice = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetAdvice.cs"));
-        Assert.Contains("PgTargetFactKeys.ConfigMemoryOvercommit or PgTargetFactKeys.HostMemoryPressure => MemoryAmplifiers(key),", scorer, StringComparison.Ordinal);
-        Assert.True(scorer.IndexOf("=> MemoryAmplifiers(key),", StringComparison.Ordinal) < scorer.IndexOf("=> ConfigAmplifiers(key),", StringComparison.Ordinal));
-        Assert.True(advice.IndexOf("=> ComposeMemory(rootFactKey, factsByKey),", StringComparison.Ordinal) < advice.IndexOf("=> ComposeConfig(rootFactKey, factsByKey),", StringComparison.Ordinal));
-
         /* The tool rows name only registered reads (PgTargetMcpSurfaceTests proves registration); the plan read is
            get_pg_plans, and the host-memory columns ride pg_cpu_utilization's row (V136, no pg_host_memory table), so
            the pressure fact's first read is the capacity read. */
@@ -146,48 +137,12 @@ public sealed class PgTargetV3PlumbingTests
     }
 
     /// <summary>
-    /// The stubs: sixteen files, each carrying the exact marker its content brief quotes, none mentioning an
-    /// Aurora-only function; the graph partial for the memory family is <c>HostMemory.cs</c> because <c>Memory.cs</c>
-    /// is lane 2's v1 buffer chain; and both anomaly composers are root-declared with their <c>ComposeAnomaly</c>
-    /// case, so lanes 27 and 28 never edit the anomaly partial (lanes 12 and 15 each had to; lane 17 did not).
+    /// The collector emits the plan, kernel and memory families after the blocking family, so a v3 fact composed at
+    /// collect time can read every earlier family's facts by key.
     /// </summary>
     [Fact]
-    public void TheV3Stubs_CarryTheirLaneMarkers_AndTheAnomalyHooksAreRootDeclared()
+    public void TheCollector_EmitsThePlanKernelAndMemoryFamilies_AfterTheBlockingFamily()
     {
-        foreach (var (dir, file, lane) in new[]
-        {
-            ("PerformanceMonitor.Analysis", "PgTargetScorer.Plans.cs", 27), ("PerformanceMonitor.Analysis", "PgTargetAdvice.Plans.cs", 27), ("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Plans.cs", 27),
-            ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Plans.cs", 27), ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Plans.cs", 27), ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.Plans.cs", 27),
-            ("PerformanceMonitor.Analysis", "PgTargetScorer.Kernel.cs", 28), ("PerformanceMonitor.Analysis", "PgTargetAdvice.Kernel.cs", 28), ("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Kernel.cs", 28),
-            ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Kernel.cs", 28), ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Kernel.cs", 28), ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.Kernel.cs", 28),
-            ("PerformanceMonitor.Analysis", "PgTargetScorer.Memory.cs", 32), ("PerformanceMonitor.Analysis", "PgTargetAdvice.Memory.cs", 32), ("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.HostMemory.cs", 32),
-            ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Memory.cs", 32),
-        })
-        {
-            var text = RepoFile.ReadRepoFile(dir.Split('/').Append(file).ToArray());
-            Assert.Contains($"/* filled by lane {lane}", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("aurora_stat_", text, StringComparison.Ordinal);
-            /* The "no CREATE INDEX literal anywhere in a v3 family file" census that stood here was withdrawn by the
-               maintainer on 2026-09-20 ("I never made that rule" — the engine recommends DDL elsewhere, RCSI being the
-               precedent). The Seq-Scan advisory (lane 30) names an index only where pg_qualstats named the columns and
-               every gate holds; PgTargetSeqScanTests pins THAT shape — evidence first, the cost beside it, no text when
-               the columns are unknown — which is the rule that does exist. */
-        }
-        /* Lane 30 shares the plan family's advice partial; its marker is there too. */
-        Assert.Contains("lane 30", RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetAdvice.Plans.cs"), StringComparison.Ordinal);
-        /* Memory.cs is the v1 buffer chain and must not have been touched into a v3 stub. */
-        Assert.Contains("private partial void BuildMemoryEdges()", RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Memory.cs"), StringComparison.Ordinal);
-        Assert.DoesNotContain("filled by lane 32", RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Memory.cs"), StringComparison.Ordinal);
-
-        var anomalyAdvice = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetAdvice.Anomaly.cs"));
-        Assert.Contains("case PgTargetFactKeys.AnomalyPlanRegression:", anomalyAdvice, StringComparison.Ordinal);
-        Assert.Contains("return ComposePlanRegressionAnomaly(factsByKey);", anomalyAdvice, StringComparison.Ordinal);
-        Assert.Contains("case PgTargetFactKeys.AnomalyCpuBurn:", anomalyAdvice, StringComparison.Ordinal);
-        Assert.Contains("return ComposeCpuBurnAnomaly(factsByKey);", anomalyAdvice, StringComparison.Ordinal);
-        var adviceRoot = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetAdvice.cs"));
-        Assert.Contains("private static partial AdviceBlock? ComposePlanRegressionAnomaly(IReadOnlyDictionary<string, Fact> factsByKey);", adviceRoot, StringComparison.Ordinal);
-        Assert.Contains("private static partial AdviceBlock? ComposeCpuBurnAnomaly(IReadOnlyDictionary<string, Fact> factsByKey);", adviceRoot, StringComparison.Ordinal);
-
         /* The collector emits the three families LAST, after the blocking family, so a v3 fact composed at collect time
            can read every earlier family's facts by key (the memory arithmetic reads the config knobs; the plan facts
            name lane 7's bad actors). */

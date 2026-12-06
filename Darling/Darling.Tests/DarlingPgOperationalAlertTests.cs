@@ -422,8 +422,8 @@ public sealed class DarlingPgOperationalAlertTests
     /// Source pin: each of the four host arms passes its grade at its fire site and none still passes
     /// <c>Severity: null</c>. The arms are private and need a live store to drive, so the pin reads the
     /// fire sites out of the source, sliced per arm so a grade on one cannot vouch for another. The
-    /// deliverer's #2090 fold — what carries an outcome-only tier into the persisted context — is pinned
-    /// beside them, because every arm relies on it.
+    /// deliverer's #2090 fold, which carries an outcome-only tier into the persisted context, runs for real in
+    /// <see cref="APgHostFire_PersistsTheTierItFiredAt_SoTheRowRendersItInsteadOfTheName"/>.
     /// </summary>
     [Fact]
     public void PgHostAlertArms_PassTheirGradeAtTheFireSite_NoneFiresSeverityNull()
@@ -454,10 +454,6 @@ public sealed class DarlingPgOperationalAlertTests
            tree (the SQL engine's two ungraded arms), so its absence above is a real absence. */
         var engine = RepoFile.ReadRepoFileLf("PerformanceMonitor.Alerting", "AlertEngine.cs");
         Assert.Contains("Severity: null,\n", engine, StringComparison.Ordinal);
-
-        var deliverer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertDeliverer.cs");
-        Assert.Contains("context ??= new AlertContext();", deliverer, StringComparison.Ordinal);
-        Assert.Contains("context.SeverityOverride ??= outcome.Severity;", deliverer, StringComparison.Ordinal);
     }
 
     private static string Slice(string source, string startMarker, string endMarker)
@@ -589,7 +585,7 @@ public sealed class DarlingPgOperationalAlertTests
     }
 
     [Fact]
-    public void BuildPgBlockingContext_WithoutStatements_StillReportsTheWait_AndKeepsEveryRootAsAnIncident()
+    public void BuildPgBlockingContext_WithoutStatements_StillReportsTheWait_AndKeepsTheShownRootsAsIncidents()
     {
         var rows = new List<DarlingPgBlockingReader.PgBlockingChainRow>();
         for (var i = 1; i <= 12; i++)
@@ -603,7 +599,8 @@ public sealed class DarlingPgOperationalAlertTests
         Assert.DoesNotContain("Blocked Query", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Blocking Query", text, StringComparison.Ordinal);
         Assert.Contains("Wait Range: 25.0s", text, StringComparison.Ordinal);
-        Assert.Equal(12, context.Incidents!.Count);
+        /* #10448: the incidents are the ten roots the card shows, not all twelve. The headings and the "+N more" line still count all twelve. */
+        Assert.Equal(10, context.Incidents!.Count);
         Assert.Contains("+2 more distinct blocking chains", text, StringComparison.Ordinal);
     }
 }

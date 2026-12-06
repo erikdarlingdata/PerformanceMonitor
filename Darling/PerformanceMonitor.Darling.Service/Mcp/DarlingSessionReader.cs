@@ -76,6 +76,15 @@ internal static class DarlingSessionReader
 
         /// <summary>The snapshot carries a live/actual plan (#5228); see <see cref="HasQueryPlan"/>.</summary>
         public bool HasLiveQueryPlan { get; init; }
+
+        /// <summary>Current tempdb space held by the session in MB (#10350); null when not captured or zero.</summary>
+        public double? TempdbCurrentMb { get; init; }
+
+        /// <summary>Transaction log space used by the session in MB (#10350); null when not captured or zero.</summary>
+        public double? TranLogUsedMb { get; init; }
+
+        /// <summary>Open transaction start time converted to naive UTC via the server clock (#10350); null when no open transaction.</summary>
+        public DateTime? TranStartTimeUtc { get; init; }
     }
 
     /// <summary>One waiting-task snapshot row.</summary>
@@ -100,22 +109,50 @@ internal static class DarlingSessionReader
     /* ─────────────────────────── active queries (query snapshots over the window) ─────────────────────────── */
 
     /// <summary>
-    /// The window's population: <c>window_rows</c> (the server's snapshots in $2..$3), the head blockers, and <c>population</c> (the
-    /// WAITFOR trim and the database, blocking_only and wait_type filters at $5, $6 and $7). Shared by the row read below and the
-    /// snapshot list below (#6302), so a snapshot the picker lists holds exactly the rows the table then shows.
+    /// The row test that makes a snapshot row part of the population, over a row alias and the alias of its left join to the head
+    /// blockers (<see cref="HeadBlockersCte"/>): the WAITFOR trim, then the database, query tag, blocking_only, wait_type and
+    /// include-monitor filters at $5, $6, $7 and $8. The row read, its count, its blocker probe and the snapshot list all take their
+    /// rows through this one text, so a snapshot the picker lists (#6302) holds exactly the rows the table then shows.
+    /// A monitor session that heads a blocking chain stays, as a WAITFOR head does: a monitor query that blocks has to be findable,
+    /// and its victim's blocker is then named instead of reading as filtered. A NULL program name is never hidden (#7573).
     /// </summary>
-    private static readonly string ActiveQueriesPopulationCtes = PopulationCtes("MATERIALIZED");
+    private static string PopulationPredicate(string row, string head) => $$"""
+        ({{row}}.query_text NOT LIKE 'WAITFOR%' OR {{head}}.session_id IS NOT NULL)
+            {{DatabaseFilter.All.Clause(row + ".database_name", 5)}}
+            /*TAG:hash:{{row}}.query_hash*/
+            AND   (NOT $6::boolean OR {{row}}.blocking_session_id > 0 OR {{head}}.session_id IS NOT NULL)
+            AND   ($7::text IS NULL OR upper({{row}}.wait_type) IN (upper($7), upper($7) || ' '))
+            AND   ($8::boolean OR {{head}}.session_id IS NOT NULL OR {{PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramPredicate(row + ".program_name")}})
+        """;
 
     /// <summary>
-    /// The snapshot list's population (#9148): the same CTEs with <c>window_rows</c> left inlined. The list keeps only the capture time
-    /// and a count, but <c>window_rows</c> is read by three CTEs, so the planner materialized every row of the window with all of
-    /// its columns, the query text among them, and a week of that spilled to temp files before a count was taken. Inlined, each read
-    /// takes only the columns it uses, the text is decompressed once for the trim, and nothing spills. The rows are the same.
+    /// The (capture, session) pairs some OTHER session in the SAME capture points at, over the window at $1, $2 and $3: keys only, with
+    /// no query text, so the set stays small beside the window's wide rows. A session naming itself is not its own victim. Materialized
+    /// so the row read, its count and its blocker probe read one copy rather than each deriving the DISTINCT again.
     /// </summary>
-    private static readonly string ActiveQuerySnapshotsPopulationCtes = PopulationCtes("NOT MATERIALIZED");
+    private const string HeadBlockersCte = """
+        heads AS MATERIALIZED (
+            SELECT DISTINCT collection_time, blocking_session_id AS session_id
+            FROM query_snapshots
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   blocking_session_id > 0
+            AND   blocking_session_id <> session_id
+        )
+        """;
 
-    private static string PopulationCtes(string windowRowsMaterialization) => $$"""
-        WITH window_rows AS {{windowRowsMaterialization}} (
+    /// <summary>
+    /// The snapshot list's population (#6302, #9148): <c>window_rows</c> (the server's snapshots in $2..$3), the head blockers, and
+    /// <c>population</c> (the row test above). The list keeps only the capture time and a count, but <c>window_rows</c> is read by
+    /// three CTEs, so left to the planner's default it materializes every row of the window with all of its columns, the query text
+    /// among them, and a week of that spills to temp files before a count is taken. Inlined, each read takes only the columns it uses,
+    /// the text is decompressed once for the trim, and nothing spills.
+    /// </summary>
+    private static readonly string ActiveQuerySnapshotsPopulationCtes = PopulationCtes();
+
+    private static string PopulationCtes() => $$"""
+        WITH window_rows AS NOT MATERIALIZED (
             SELECT
                 collection_time,
                 session_id,
@@ -171,15 +208,7 @@ internal static class DarlingSessionReader
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time
               AND h.session_id = w.session_id
-            WHERE (w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)
-            {{DatabaseFilter.All.Clause("w.database_name", 5)}}
-            /*TAG:hash:w.query_hash*/
-            AND   (NOT $6::boolean OR w.blocking_session_id > 0 OR h.session_id IS NOT NULL)
-            AND   ($7::text IS NULL OR upper(w.wait_type) IN (upper($7), upper($7) || ' '))
-            /* #7573: the monitor's own statements, left out unless $8 asks. The rows stay stored; a NULL program name is never hidden.
-               A monitor session that heads a blocking chain stays, as a WAITFOR head does: a monitor query that blocks has to be findable,
-               and its victim's blocker is then named instead of reading as filtered. */
-            AND   ($8::boolean OR h.session_id IS NOT NULL OR {{PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramPredicate("w.program_name")}})
+            WHERE {{PopulationPredicate("w", "h")}}
         )
         """;
 
@@ -195,13 +224,25 @@ internal static class DarlingSessionReader
     /// This read has ONE tier (the base <c>query_snapshots</c> table), so the clause is in the one place the filter belongs: the
     /// population, which also feeds <c>blocker_in_population</c>, so a head blocker outside the set stays off the page.</para>
     ///
-    /// <para><b>Every filter is part of the query (#3541 A13).</b> This read used to return the whole window
-    /// unfiltered and unbounded; the tool then applied <c>database_name</c> and <c>blocking_only</c> in C#,
-    /// took <c>limit</c>, and published the pre-filter row count as <c>total_snapshots</c> beside the page —
-    /// so the "total" was of a different population from the rows, and a page could be empty while the
-    /// window held matches. Now the filters are predicates on the same statement, the population count is
-    /// <c>COUNT(*) OVER ()</c> on the FILTERED rows above the parameterised <c>LIMIT</c> (the #3613 idiom), and
-    /// the cap is the caller's, fetched at <c>limit + 1</c> so truncation is observed rather than inferred.</para>
+    /// <para><b>Every filter is part of the query (#3541 A13).</b> The filters are predicates on the same statement, so
+    /// <c>population_count</c> is the count of the FILTERED rows and the page is the newest of them, and the cap is the
+    /// caller's, fetched at <c>limit + 1</c> so truncation is observed rather than inferred.</para>
+    ///
+    /// <para><b>Nothing wide is held (#10110).</b> The count is its own aggregate (<c>matched_count</c>) over the population
+    /// predicate, not a <c>COUNT(*) OVER ()</c> beside the rows: a window aggregate keeps every matched row, query text
+    /// among them, in a tuplestore until the count is known, and a wide window passes the store's <c>temp_file_limit</c>
+    /// (53400). The page is a plain top-N sort over the base table with the same predicate, and it holds keys only: its output is <c>collection_time</c>
+    /// and <c>collection_id</c>, the id the collector stamps on every row, and the sort carries the three further sort columns beside them. The head-blocker flag is not in the page:
+    /// <c>is_head_blocker</c> is computed in the outer scan's join to <c>heads</c>. So the sort keeps at most the
+    /// newest <c>$4</c> narrow keys, however the scan feeds it and however wide the query text is. The page's columns are then read
+    /// for those rows in one more scan of the same window: the page's keys are an <c>InitPlan</c> array (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound,
+    /// so the scan keeps the window's chunk exclusion and holds no join to the page. A per-row lookup of the page's keys is the shape this read does not take: over compressed chunks every probe decompresses a
+    /// batch, and the planner prices each at the same cost whatever the chunk is. The population text repeats on the scan, so the array test runs on the page's rows and the boundary capture's, and the
+    /// scan's sort holds exactly the page's rows. The two blocker flags are probes of the base table made for those rows alone, after the cap.
+    /// The head-blocker set is the one materialized CTE and holds keys only. The outer <c>ORDER BY</c> keeps the page in order
+    /// and its <c>LIMIT</c> repeats the cap on the statement's own tail. The rows, their order and the counts are the
+    /// same as a window aggregate over the whole population. Ties on the capture time and CPU break on session and request id,
+    /// so a page is the same page on every read.</para>
     ///
     /// <para><b>Head blockers are never stripped (#3541 A13).</b> The WAITFOR trim exists to drop the idle
     /// shells a monitoring session leaves in dm_exec_requests, but the classic head blocker IS a session
@@ -229,7 +270,33 @@ internal static class DarlingSessionReader
     /// wait leaves the page, and its victims say <c>blocker_not_shown = filtered</c> (the database filter's rule).</para>
     /// </summary>
     public static readonly string ActiveQueriesSql = $$"""
-        {{ActiveQueriesPopulationCtes}}
+        WITH {{HeadBlockersCte}},
+        matched_count AS (
+            SELECT COUNT(*) AS total_count
+            FROM query_snapshots AS w
+            LEFT JOIN heads AS h
+              ON  h.collection_time = w.collection_time
+              AND h.session_id = w.session_id
+            WHERE w.server_id = $1
+            AND   w.collection_time > $2
+            AND   w.collection_time <= $3
+            AND   {{PopulationPredicate("w", "h")}}
+        ),
+        page AS MATERIALIZED (
+            SELECT
+                w.collection_time,
+                w.collection_id
+            FROM query_snapshots AS w
+            LEFT JOIN heads AS h
+              ON  h.collection_time = w.collection_time
+              AND h.session_id = w.session_id
+            WHERE w.server_id = $1
+            AND   w.collection_time > $2
+            AND   w.collection_time <= $3
+            AND   {{PopulationPredicate("w", "h")}}
+            ORDER BY w.collection_time DESC, w.cpu_time_ms DESC, w.session_id, w.request_id
+            LIMIT $4
+        )
         SELECT
             p.collection_time,
             p.session_id,
@@ -254,22 +321,80 @@ internal static class DarlingSessionReader
             p.program_name,
             p.query_text,
             p.is_head_blocker,
-            p.blocker_in_capture,
             EXISTS (
                 SELECT 1
-                FROM population q
-                WHERE q.collection_time = p.collection_time
+                FROM query_snapshots AS b
+                WHERE b.server_id = $1
+                AND   b.collection_time = p.collection_time
+                AND   b.session_id = p.blocking_session_id
+            ) AS blocker_in_capture,
+            EXISTS (
+                SELECT 1
+                FROM query_snapshots AS q
+                LEFT JOIN heads AS hq
+                  ON  hq.collection_time = q.collection_time
+                  AND hq.session_id = q.session_id
+                WHERE q.server_id = $1
+                AND   q.collection_time = p.collection_time
                 AND   q.session_id = p.blocking_session_id
+                AND   {{PopulationPredicate("q", "hq")}}
             ) AS blocker_in_population,
-            COUNT(*) OVER () AS population_count,
+            (SELECT total_count FROM matched_count) AS population_count,
             p.wait_resource,
             p.percent_complete,
             p.query_hash,
             p.request_id,
             p.has_query_plan,
-            p.has_live_query_plan
-        FROM population AS p
-        ORDER BY p.collection_time DESC, p.cpu_time_ms DESC
+            p.has_live_query_plan,
+            p.tempdb_current_mb,
+            p.tran_log_used_mb,
+            p.tran_start_time
+        FROM (
+            SELECT
+                w.collection_time,
+                w.session_id,
+                w.database_name,
+                w.status,
+                w.cpu_time_ms,
+                w.total_elapsed_time_ms,
+                w.elapsed_time_formatted,
+                w.logical_reads,
+                w.reads,
+                w.writes,
+                w.wait_type,
+                w.wait_time_ms,
+                w.blocking_session_id,
+                w.dop,
+                w.parallel_worker_count,
+                CAST(w.granted_query_memory_gb AS double precision) AS granted_query_memory_gb,
+                w.transaction_isolation_level,
+                w.open_transaction_count,
+                w.login_name,
+                w.host_name,
+                w.program_name,
+                w.query_text,
+                (h.session_id IS NOT NULL) AS is_head_blocker,
+                w.wait_resource,
+                CAST(w.percent_complete AS double precision) AS percent_complete,
+                w.query_hash,
+                w.request_id,
+                (w.query_plan IS NOT NULL) AS has_query_plan,
+                (w.live_query_plan IS NOT NULL) AS has_live_query_plan,
+                CAST(w.tempdb_current_mb AS double precision) AS tempdb_current_mb,
+                CAST(w.tran_log_used_mb AS double precision) AS tran_log_used_mb,
+                w.tran_start_time
+            FROM query_snapshots AS w
+            LEFT JOIN heads AS h
+              ON  h.collection_time = w.collection_time
+              AND h.session_id = w.session_id
+            WHERE w.server_id = $1
+            AND   w.collection_time > $2
+            AND   w.collection_time <= $3
+            AND   w.collection_time >= (SELECT min(collection_time) FROM page)
+            AND   w.collection_id = ANY (ARRAY(SELECT collection_id FROM page))
+            AND   {{PopulationPredicate("w", "h")}}
+        ) AS p
+        ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
         LIMIT $4
         """;
 
@@ -311,6 +436,7 @@ internal static class DarlingSessionReader
     {
         var rows = new List<ActiveQueryRow>();
         long populationCount = 0;
+        var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
         await using var command = postgres.CreateCommand(QueryTagReadJoin.Apply(ActiveQueriesSql, serverId, tags));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
@@ -355,6 +481,9 @@ internal static class DarlingSessionReader
                 RequestId = reader.IsDBNull(29) ? null : reader.GetInt32(29),
                 HasQueryPlan = !reader.IsDBNull(30) && reader.GetBoolean(30),
                 HasLiveQueryPlan = !reader.IsDBNull(31) && reader.GetBoolean(31),
+                TempdbCurrentMb = reader.IsDBNull(32) ? null : reader.GetDouble(32),
+                TranLogUsedMb = reader.IsDBNull(33) ? null : reader.GetDouble(33),
+                TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),
             });
             populationCount = reader.GetInt64(25);
         }

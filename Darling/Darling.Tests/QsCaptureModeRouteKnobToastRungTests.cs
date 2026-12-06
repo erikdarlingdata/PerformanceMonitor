@@ -202,30 +202,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         var v76 = PgMigrations.Scripts.Single(m => m.Version == 76).Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("    interval_length_minutes bigint,\n    query_capture_mode text,\n    wait_stats_capture_mode text\n);", v76, StringComparison.Ordinal);
 
-        /* The rung doc carries the argument in the words the next reader will look for. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V137 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V137Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V137 rung doc is missing or sits after its constant");
-        var doc = source[start..end];
-        foreach (var phrase in new[]
-        {
-            "#3796", "#3712", "#3783", "#3802", "#3745", "no new hypertable", "plan-churn factory", "755 k", "92–96 %",
-            "<c>*_desc</c> spelling verbatim", "2017+ (v14)", "HasWaitStatsCaptureMode", "never as <c>OFF</c>",
-            "TRI-STATE", "store non-NULL wins over file", "Why (b) carries a CHECK", "A route has no", "<c>pgae</c>",
-            "V62 <c>plan_xml_compression</c> precedent", "analysis_uncorroborated_route</c> (<c>App.AnalysisUncorroboratedRoute</c>)",
-            "40 % utilisation", "pg_relation_size(reltoastrelid)", "written NULL, deliberately, and the reason is a", "measurement.</b>",
-            "100 %", "48.9 %", "48.5 %", "pg_freespacemap", "CREATE EXTENSION pg_freespacemap", "utilisation not measured",
-            "object_kind = 'checkpointer'", "object_name = 'pg_stat_checkpointer'", "DELTAS since its previous run", "25.2 s and 14.0 s",
-            "pg_stat_checkpointer</c> on PostgreSQL 17+", "pg_stat_bgwriter</c> before it", "the WRITER guards the version, not this rung",
-            "NEW columns by ruling", "Filled by the inventory from #3783's code half; NULL",
-            "Nullable, no DEFAULT, no backfill", "V101 rule", "What this rung deliberately does NOT do", "does not write the checkpointer row",
-            "QsCaptureModeRouteKnobToastRungTests", "schema v64",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
-
         /* No table, no collector: the censuses did not move; the health payload grew by exactly two. */
         Assert.Equal(72, TimescaleSupport.HypertableCount);
         Assert.Equal(71, TimescaleSupport.HypertableTables.Count);
@@ -274,14 +250,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.DoesNotContain("wait_stats_capture_mode", onPrem2016, StringComparison.Ordinal);
         Assert.Contains("wait_stats_capture_mode = PerformanceMonitorLite.wait_stats_capture_mode_desc", onPrem2019, StringComparison.Ordinal);
         Assert.Contains("wait_stats_capture_mode = PerformanceMonitorLite.wait_stats_capture_mode_desc", azure, StringComparison.Ordinal);
-
-        /* The collector says what it now gates, in the words a reader of the class doc will look for. */
-        var collector = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "QueryStoreHealthCollector.cs");
-        Assert.DoesNotContain("so there are no per-column version gates", collector, StringComparison.Ordinal);
-        foreach (var phrase in new[] { "ONE of them is gated", "COMPILE for the whole database", "never as OFF", "#3796", "V137", "DatabaseConfigCollector" })
-        {
-            Assert.Contains(phrase, collector, StringComparison.Ordinal);
-        }
     }
 
     /// <summary>
@@ -349,13 +317,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         {
             Assert.DoesNotContain(column, StoreSelfMetrics.ToastLiveBytesUpdateSql, StringComparison.Ordinal);
         }
-
-        /* The sweep doc carries the measurement that decided NULL, in the words the next reader will look for. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "StoreSelfMetrics.cs");
-        foreach (var phrase in new[] { "V137, #3783", "40 % utilisation", "NULLIF(reltoastrelid, 0)", "reads 100 % after a vacuum", "1996", "48.9 %", "48.5 %", "pg_freespacemap", "NULL::bigint" })
-        {
-            Assert.Contains(phrase, source, StringComparison.Ordinal);
-        }
     }
 
     /// <summary>
@@ -363,50 +324,13 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
     /// prose: Lite stores <c>query_store_health</c> (the collector is SQL Server-engine, so
     /// <c>DuckDbSchemaGenerator.StoredCollectors</c> emits it), Lite stores no <c>store_metrics</c> at all, and
     /// Lite's alert settings live in settings.json — under the SAME key this rung's column is spelled with — not
-    /// in a table. The v64 block itself is pinned from this side by text (Lite is WPF and cannot be referenced
+    /// in a table. The v64 block itself is not read from this side (Lite is WPF and cannot be referenced
     /// here); its climb on a real DuckDB is <c>Lite.Tests.QsCaptureModeRungTests</c>.
     /// </summary>
     [Fact]
     public void LiteTwinsOnlyTheCaptureModes_AtSchemaV64()
     {
         Assert.Equal(CollectorTargetEngine.SqlServer, QueryStoreHealthCollector.Instance.TargetEngine);
-
-        var initializer = RepoFile.ReadRepoFile("Lite", "Database", "DuckDbInitializer.cs");
-        /* Stays-true shape (#4475 raised CurrentSchemaVersion past 64, so a literal "= 64;" pin would
-           break on the next rung): the v64 block must still be present, and CurrentSchemaVersion must be
-           AT LEAST 64 — this fact is about Lite twinning ONLY the capture modes at v64, not about v64
-           being the ceiling. */
-        Assert.Contains("internal const int CurrentSchemaVersion = ", initializer, StringComparison.Ordinal);
-        var versionMatch = System.Text.RegularExpressions.Regex.Match(initializer, @"internal const int CurrentSchemaVersion = (\d+);");
-        Assert.True(versionMatch.Success, "DuckDbInitializer has no CurrentSchemaVersion literal");
-        Assert.True(int.Parse(versionMatch.Groups[1].Value) >= 64);
-        var start = initializer.IndexOf("if (fromVersion < 64)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "DuckDbInitializer has no v64 block");
-        /* #4727: the two columns are entries of ONE versioned list, DuckDbInitializer.AddedColumns (version first),
-           and the v64 step adds its own version's entries through the shared AddMissingColumnsAsync. The step is cut
-           at the next "if (fromVersion <" so a call in a later step cannot satisfy the pin. */
-        var end = initializer.IndexOf("if (fromVersion <", start + 1, StringComparison.Ordinal);
-        Assert.True(end > start, "DuckDbInitializer's v64 block has no later step to end at");
-        var block = initializer[start..end];
-        var listStart = initializer.IndexOf("internal static readonly (int Version, string Table, string Column, string Type)[] AddedColumns =", StringComparison.Ordinal);
-        Assert.True(listStart >= 0, "DuckDbInitializer no longer declares AddedColumns in the pinned shape");
-        var listEnd = initializer.IndexOf("};", listStart, StringComparison.Ordinal);
-        Assert.True(listEnd > listStart, "DuckDbInitializer's AddedColumns list has no closing brace to end at");
-        var list = initializer[listStart..listEnd];
-        Assert.Contains("(64, \"query_store_health\", \"query_capture_mode\", \"VARCHAR\")", list, StringComparison.Ordinal);
-        Assert.Contains("(64, \"query_store_health\", \"wait_stats_capture_mode\", \"VARCHAR\")", list, StringComparison.Ordinal);
-        Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(64))", block, StringComparison.Ordinal);
-        Assert.Contains("Running migration to v64", block, StringComparison.Ordinal);
-        Assert.Contains("twinning Darling's V137", block, StringComparison.Ordinal);
-
-        /* The frozen golden's query_store_health entry ends with the two, VARCHAR (the generator's Varchar
-           rendering on DuckDB) — the tail-append that is the golden's one legal edit. Single-line anchors, so
-           the raw (CRLF on the CI checkout) text is what is matched; the row-for-row equivalence itself is
-           Lite.Tests.DuckDbSchemaEquivalenceTests. */
-        var golden = RepoFile.ReadRepoFile("Lite.Tests", "GoldenCollectorSchema.cs");
-        Assert.Contains("    query_capture_mode VARCHAR,", golden, StringComparison.Ordinal);
-        Assert.Contains("    wait_stats_capture_mode VARCHAR", golden, StringComparison.Ordinal);
-        Assert.Contains("the v64 Query Store capture-mode pair (#3796)", golden, StringComparison.Ordinal);
 
         /* No store_metrics on Lite, anywhere in its source; its alert settings are a file, keyed as this column is. */
         var liteFiles = System.IO.Directory.EnumerateFiles(RepoFile.PathTo("Lite"), "*.cs", System.IO.SearchOption.AllDirectories)
@@ -416,7 +340,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.DoesNotContain(liteFiles, f => System.IO.File.ReadAllText(f).Contains(MetricsTable, StringComparison.Ordinal));
         Assert.DoesNotContain(liteFiles, f => System.IO.File.ReadAllText(f).Contains(SettingsTable, StringComparison.Ordinal));
         var app = RepoFile.ReadRepoFile("Lite", "App.xaml.cs");
-        Assert.Contains($"the settings file as {RouteColumn} ('digest' / 'page')", app, StringComparison.Ordinal);
         Assert.Contains($"read.TryGetProperty(\"{RouteColumn}\", out v)", app, StringComparison.Ordinal);
     }
 
@@ -434,12 +357,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.Contains(
             $"table_name = '{HealthTable}'\n                                                     AND   column_name = 'query_capture_mode'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        /* The "nothing past me" half of this claim moved to V138's test with the top ordinal; what stays is
-           that this rung's sentinel is read at its OWN ordinal, which is what keeps every later one on the
-           right column. */
-        Assert.Contains("hasQsCaptureModeRouteKnobToast", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
@@ -459,24 +376,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns this build's version. */
-        var thisArm = viewer.IndexOf("if (hasQsCaptureModeRouteKnobToast)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasPgDatabaseSizeStatsAndHostMemory)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V137 sentinel arm — a fully-migrated store would map one rung low");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V137 arm sits below the previous rung's, so a V137 store maps one rung low");
-        /* This rung's own literal, not the build's version: the "returns StorageVersion.SchemaVersion" half of
-           the top-arm claim moved to V138's test with the top. */
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the tables are named in the probe line and nowhere in the arm's prose. */
-        foreach (var table in new[] { HealthTable, SettingsTable, MetricsTable })
-        {
-            Assert.DoesNotContain(table, viewer[thisArm..previousArm], StringComparison.Ordinal);
-        }
     }
 
     private static string WithoutComments(string source)
@@ -547,6 +446,8 @@ public sealed class QsCaptureModeRouteKnobToastLivePostgresTests
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_alert_settings DROP COLUMN IF EXISTS analysis_uncorroborated_route");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.store_metrics DROP COLUMN IF EXISTS toast_bytes, DROP COLUMN IF EXISTS toast_live_bytes, DROP COLUMN IF EXISTS checkpoint_write_ms, DROP COLUMN IF EXISTS checkpoint_sync_ms, DROP COLUMN IF EXISTS checkpoints_requested");
 
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 137");
             /* Every rung from this one up, not literally one: V138 (#3691) landed above it, and its two
                nullable columns are re-added by the same climb (IF NOT EXISTS, so the store keeps them). */

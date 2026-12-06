@@ -1,0 +1,62 @@
+name: Set up the pinned .NET SDK
+description: >-
+  Installs exactly the SDK global.json names and fails the job unless `dotnet --version` from the repo root reports it.
+  Run it after actions/checkout.
+
+inputs:
+  cache:
+    description: Passed to actions/setup-dotnet as `cache`.
+    required: false
+    default: 'false'
+  cache-dependency-path:
+    description: Passed to actions/setup-dotnet as `cache-dependency-path`.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
+    # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
+    # With an exact version the install script downloads from the release feed and never asks aka.ms.
+    - name: Read the SDK version from global.json
+      id: globaljson_sdk
+      shell: pwsh
+      run: |
+        $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
+        if (-not $version) { throw 'global.json names no sdk.version' }
+        "version=$version" >> $env:GITHUB_OUTPUT
+
+    # A fresh folder, put first on PATH by setup-dotnet. The SDKs a runner image already carries (windows-latest has an
+    # 11.0 SDK) sit in the image's own folder, which the first dotnet on PATH never looks into.
+    - name: Choose a fresh install folder
+      shell: pwsh
+      run: |
+        "DOTNET_INSTALL_DIR=$(Join-Path $env:RUNNER_TEMP 'dotnet-pinned')" >> $env:GITHUB_ENV
+
+    - name: Install the SDK
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+        cache: ${{ inputs.cache }}
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+
+    # global.json says rollForward latestMajor so a source build works on any newer SDK, and the host then picks the
+    # HIGHEST installed SDK at or above the pin. CI has to build on the pin itself (#10384): it is the .NET runtime in the
+    # self-contained Lite and Viewer builds, and the lock files were written by it. A job that would build on another SDK fails here.
+    - name: Check that the pinned SDK is the one building
+      shell: pwsh
+      env:
+        PINNED_SDK: ${{ steps.globaljson_sdk.outputs.version }}
+      run: |
+        Push-Location $env:GITHUB_WORKSPACE
+        try {
+          $actual = (& dotnet --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "dotnet --version failed with exit code $LASTEXITCODE" }
+        }
+        finally { Pop-Location }
+        if ($actual -ne $env:PINNED_SDK) {
+          Write-Host "::error title=Wrong SDK::global.json pins SDK $($env:PINNED_SDK) but dotnet --version reports $actual from the repo root. A newer SDK installed on the runner won the roll-forward, so this job would build and publish on it."
+          exit 1
+        }
+        Write-Host "dotnet --version reports the pinned SDK $actual"

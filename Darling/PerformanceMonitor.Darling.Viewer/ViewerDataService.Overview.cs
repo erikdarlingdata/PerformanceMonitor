@@ -275,21 +275,21 @@ LIMIT 1";
     /// <summary>
     /// The identity columns at the warning bar or past it on one server (#6875) for its Overview card, from each database's newest scan in the last
     /// seven days through <see cref="DarlingIdentityCapacityReader.ReadNewestScansAsync"/> (the card needs the columns only, not the listing of databases waiting) and <see cref="IdentityCapacityMath.Band(double)"/>, the read and the band the web
-    /// fleet card, the tool and the alert use. Null when no column is.
+    /// fleet card, the tool and the alert use. A column an Identity Capacity exclusion covers (#10154) is not counted. Null when no column is.
     /// </summary>
     public async Task<IdentityCapacityCard?> GetIdentityCapacityCardAsync(int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
         var read = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
             _dataSource, serverId, DatabaseFilter.All, nowUtc.AddHours(-168), nowUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerStoreLogger.Instance, cancellationToken);
-        var bands = read.Columns.Select(c => c.Band).Where(b => b is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical).ToList();
+        var bands = read.Columns.Select(c => c.CountedBand).Where(b => b is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical).ToList();
         /* #8818: a column at the critical band outranks a fuller one at warning, so the tile names the column that bands the server. */
-        var worst = read.Columns.Where(c => c.Band is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical)
+        var worst = read.Columns.Where(c => c.CountedBand is IdentityCapacityMath.BandWarning or IdentityCapacityMath.BandCritical)
             .OrderByDescending(c => IdentityCapacityMath.Rank(c.Band)).ThenByDescending(c => c.PercentUsed ?? 0).FirstOrDefault();
         return bands.Count == 0
             ? null
             : new IdentityCapacityCard(bands.Contains(IdentityCapacityMath.BandCritical) ? IdentityCapacityMath.BandCritical : IdentityCapacityMath.BandWarning, bands.Count, bands.Count(b => b == IdentityCapacityMath.BandCritical),
-                read.Columns.Count(c => c.Band == IdentityCapacityMath.BandCritical && c.AtLimit), worst);
+                read.Columns.Count(c => c.CountedBand == IdentityCapacityMath.BandCritical && c.AtLimit), worst);
     }
 
     /// <summary>
@@ -301,6 +301,16 @@ LIMIT 1";
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
         return await DarlingDatabaseStateDeviations.ReadAsync(
             connection, serverId, nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10161: the replicas this server, as an availability group primary, has in a state the AG health read grades Warning or worse, or null when there are none (or its AG
+    /// sample is older than the offline mark). The service's fleet card reads the same rows through the same <see cref="DarlingAgReplicaBands"/>, so one primary bands alike on both.
+    /// </summary>
+    public async Task<FleetAgReplicaProblems?> GetAgReplicaProblemsAsync(int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var problems = await DarlingAgReplicaBands.ReadAsync(_dataSource, serverId, nowUtc, ViewerReadScope.Effective(cancellationToken));
+        return problems.GetValueOrDefault(serverId);
     }
 
     /// <summary>
@@ -598,6 +608,7 @@ LIMIT 1";
 
         var identityCapacity = await GetIdentityCapacityCardAsync(serverId, nowUtc, cancellationToken);
         var databaseStates = await GetDatabaseStatesAsync(serverId, nowUtc, cancellationToken);
+        var agReplicaProblems = await GetAgReplicaProblemsAsync(serverId, nowUtc, cancellationToken);
         /* #8645: the card reads on its own server's clock, never the active server tab's (every card took that one clock). */
         var cardClock = ViewerTimeHelper.ClockForServerOrMachine(await _alertClocks.GetAsync(cancellationToken), serverId, TimeZoneInfo.Local, nowUtc);
         return new ServerSummaryItem
@@ -605,6 +616,7 @@ LIMIT 1";
             Clock = cardClock,
             IdentityCapacity = identityCapacity,
             DatabaseStates = databaseStates,
+            AgReplicaProblems = agReplicaProblems,
             DisplayName = displayName,
             ServerId = serverId,
             CpuPercent = cpuPercent,
@@ -782,6 +794,13 @@ public sealed class ServerSummaryItem
     /// <summary>#7647: the databases whose state deviates, from the Database State alert's own read. Null before it is read. <see cref="DatabaseStateRead.Collected"/> false
     /// is not collected: no reading, and no claim either way. A Critical state (SUSPECT, RECOVERY_PENDING, EMERGENCY) bands the card Critical, as the service's fleet card does.</summary>
     public DatabaseStateRead? DatabaseStates { get; set; }
+
+    /// <summary>#10161: the replicas under this server, as an availability group primary, that the AG health read grades Warning or worse. Null when there are none. It bands the card at least
+    /// Warning, never Critical, as the service's fleet card does.</summary>
+    public FleetAgReplicaProblems? AgReplicaProblems { get; set; }
+
+    /// <summary>The Needs attention clause for the unhealthy replicas, or empty when there are none.</summary>
+    public string AgReplicaReason => AgReplicaProblems is { Count: > 0 } problems ? problems.Reason : "";
 
     /// <summary>The deviating databases the alert grades Critical.</summary>
     public int DatabaseStateCriticalCount => DatabaseStates is { Collected: true } ? DarlingDatabaseStateDeviations.Critical(DatabaseStates.Deviations).Count : 0;
@@ -1622,6 +1641,8 @@ public sealed class ServerSummaryItem
         IdentityCapacityCritical = IdentityCapacity is { ColumnsAtBar: > 0 } && IdentityCapacity.WorstBand == IdentityCapacityMath.BandCritical,
         /* #7647: a database in a state the alert grades Critical bands the card, as the service's fleet card does. Not collected leaves it false. */
         DatabaseStateCritical = DatabaseStateCriticalCount > 0,
+        /* #10161: an unhealthy replica under this primary bands the card at least Warning, as the service's fleet card does. */
+        AgReplicaUnhealthy = AgReplicaProblems is { Count: > 0 },
     };
 
     // ── Per-metric dot / value brushes ───────────────────────────────────────────────────────────────

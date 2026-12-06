@@ -84,6 +84,68 @@ public sealed class OptionalRunPublishTests : IDisposable
         Assert.Equal(Keys.ToHashSet(), Unknown());
     }
 
+    private static readonly DateTime Day = new(2026, 9, 26, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly (string? ServerName, string QueryPlanHash)[] PlanKeys = [("srv1", "0xAAAA"), (null, "0xBBBB")];
+    private static readonly (string PlanDigest, int FeatureVersion)[] FeatureDigests = [("d1", 1)];
+
+    /// <summary>One part on disk, a daily-snapshot marker, and query_snapshots plan keys and digests the run produced.</summary>
+    private OptionalRunResult RunWithSnapshotState()
+    {
+        var (manifest, _) = UploadTestSupport.WriteRun(OutDir, "store_a", "pg_statement_text");
+        return new OptionalRunResult(manifest.Tables.ToList(), [], [])
+        {
+            DailySnapshots = [("index_object_stats", Day)],
+            QuerySnapshotPlanKeys = [.. PlanKeys],
+            QuerySnapshotFeatureDigests = [.. FeatureDigests],
+        };
+    }
+
+    private (bool DayRecorded, int UnknownPlanKeys, int UnknownDigests) SnapshotState()
+    {
+        using var store = StateStore.Open(StateDir);
+        return (
+            store.HasDailySnapshot("store_a", "index_object_stats", Day),
+            store.FilterUnknownPlanKeys("store_a", PlanKeys).Count,
+            store.FilterUnknownFeatureDigests("store_a", FeatureDigests.Select(d => d.PlanDigest), 1).Count);
+    }
+
+    [Fact]
+    public async Task A_failed_upload_records_no_daily_snapshot_marker_and_no_query_snapshots_keys()
+    {
+        var uploader = new FakeUploader { FailureFor = (_, _) => new IOException("destination refused"), Permanent = _ => true };
+
+        await Assert.ThrowsAsync<IOException>(() => ExportRunner.PublishOptionalRunAsync(
+            Options(Path.Combine(_root, "landing")), RunWithSnapshotState(), TextWriter.Null, CancellationToken.None, _ => uploader));
+
+        Assert.Equal((false, PlanKeys.Length, FeatureDigests.Length), SnapshotState());
+    }
+
+    [Fact]
+    public async Task A_successful_upload_records_the_daily_snapshot_marker_and_the_query_snapshots_keys()
+    {
+        var uploader = new FakeUploader();
+
+        await ExportRunner.PublishOptionalRunAsync(
+            Options(Path.Combine(_root, "landing")), RunWithSnapshotState(), TextWriter.Null, CancellationToken.None, _ => uploader);
+
+        Assert.Equal((true, 0, 0), SnapshotState());
+    }
+
+    [Fact]
+    public async Task The_optional_manifest_carries_the_store_schema_version()
+    {
+        var (manifest, _) = UploadTestSupport.WriteRun(OutDir, "store_a", "pg_statement_text");
+
+        await ExportRunner.PublishOptionalRunAsync(
+            Options(null), new OptionalRunResult(manifest.Tables.ToList(), [], []), TextWriter.Null, CancellationToken.None, darlingSchemaVersion: 312);
+
+        var written = Directory.EnumerateFiles(OutDir, "*.json", SearchOption.AllDirectories)
+            .Where(f => f.Contains("_manifests", StringComparison.Ordinal))
+            .Select(f => System.Text.Json.JsonDocument.Parse(File.ReadAllText(f)))
+            .Where(d => d.RootElement.TryGetProperty("darling_schema_version", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number && v.GetInt32() == 312);
+        Assert.NotEmpty(written);
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { }

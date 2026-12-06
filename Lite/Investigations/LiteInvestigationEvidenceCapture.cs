@@ -59,6 +59,13 @@ public sealed class LiteInvestigationEvidenceCapture
 
     /// <summary>Characters of a top statement's sample text kept in <c>client_timeouts</c>.</summary>
     public const int ClientTimeoutStatementMaxChars = 1000;
+
+    /// <summary>Characters of an active tempdb-using query's text kept in <c>tempdb</c> (#10352).</summary>
+    public const int TempDbQueryMaxChars = 500;
+
+    /// <summary>Timeline points kept in <c>tempdb</c> (#10367, the twin of Darling's constant).</summary>
+    internal const int TempDbTimelineMaxRows = 20;
+
     public static readonly TimeSpan BreachLeadIn = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan BreachTail = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan PendingGrace = TimeSpan.FromMinutes(20);
@@ -84,6 +91,14 @@ public sealed class LiteInvestigationEvidenceCapture
 
     public static readonly IReadOnlyList<string> BlockingMetrics = new[] { AlertEngine.BlockingWatermarkMetric, AlertEngine.BlockingWaitPersistenceMetric };
 
+    /// <summary>The three tempdb alerts' metrics (#10352): data-file space, log space, and growth fit.</summary>
+    public static readonly IReadOnlyList<string> TempDbMetrics = new[]
+    {
+        AlertEngine.TempDbSpacePersistenceMetric,
+        AlertEngine.TempDbLogSpacePersistenceMetric,
+        AlertEngine.TempDbGrowthFitPersistenceMetric,
+    };
+
     /// <summary>The sections each scope key brings: a linked metric, or <c>family:&lt;name&gt;</c>.</summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SectionsByKey = BuildSectionsByKey();
 
@@ -99,6 +114,9 @@ public sealed class LiteInvestigationEvidenceCapture
         };
         foreach (var metric in BlockingMetrics)
             map[metric] = blocking;
+        var tempdb = new[] { "tempdb" };
+        foreach (var metric in TempDbMetrics)
+            map[metric] = tempdb;
         return map;
     }
 
@@ -115,6 +133,7 @@ public sealed class LiteInvestigationEvidenceCapture
         ["head_blocker"] = "blocked_process_report",
         ["regression_targets"] = "query_store",
         ["client_timeouts"] = AttentionWindowSql.CollectorName,
+        ["tempdb"] = "tempdb_stats",
     };
 
     internal const string CollectorRunsSql = @"
@@ -253,6 +272,7 @@ LIMIT 1";
 WITH deduped AS (
     SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
            (array_agg(query_plan_hash ORDER BY collection_time DESC, execution_count DESC))[1] AS query_plan_hash,
+           (array_agg(query_hash ORDER BY collection_time DESC, execution_count DESC))[1] AS query_hash,
            (array_agg(execution_count ORDER BY collection_time DESC, execution_count DESC))[1] AS execution_count,
            (array_agg(avg_cpu_time_us ORDER BY collection_time DESC, execution_count DESC))[1] AS avg_cpu_time_us,
            (array_agg(last_execution_time ORDER BY collection_time DESC, execution_count DESC))[1] AS last_execution_time
@@ -263,53 +283,85 @@ WITH deduped AS (
       AND collection_time >= $2
       AND first_execution_time <= $4
     GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time
-), plans AS (
-    SELECT database_name, query_id, plan_id, any_value(query_plan_hash) AS query_plan_hash,
+), plan_hashes AS (
+    -- One row per (plan_id, hash) (#10260, Darling's read): Query Store reuses a plan_id after a clear, a restore or a database recreate renumbers its ids, so one plan_id can name two
+    -- plans, each with its own cost. hashes_of_plan_id counts the hashes the plan_id carries in the query (a NULL hash names no plan), for the pick of a plan_id below.
+    -- #10262: the statement's query_hash is in the grain too, so the two statements a renumbered query_id can hold are two queries. A NULL query_hash is a key of its own.
+    -- hashes_of_plan_id is not per statement: a stored plan is one per plan_id, so an id both statements hold is shared.
+    SELECT database_name, query_id, query_hash, plan_id, query_plan_hash,
            SUM(execution_count) AS executions,
            CAST(SUM(avg_cpu_time_us * execution_count) AS DOUBLE) / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
-           COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions
+           COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions,
+           COUNT(query_plan_hash) OVER (PARTITION BY database_name, query_id, plan_id) AS hashes_of_plan_id
     FROM deduped
-    GROUP BY database_name, query_id, plan_id
+    GROUP BY database_name, query_id, query_hash, plan_id, query_plan_hash
+    HAVING SUM(execution_count) > 0
+), hash_groups AS (
+    -- The fact's plan_dedup grain: one group per (database, query, hash) over its plan_ids. A group is eligible to be compared when it has a hash and at least 25 executions, the
+    -- fact's floor, so a one-execution group, and a group of rows with no hash, never take the newest or the cheapest rank: the target is the pair the PLAN_REGRESSION detector
+    -- compares, and a plan that ran once is not a plan to force or to measure a regression against. An ineligible group still feeds the query's last run and window executions,
+    -- which say whether the query ran at all.
+    -- plan_id is the group's pick: an id that carries one hash in the query comes first, so an id another hash group also holds is picked only when the group has no other, then the
+    -- newest row (a NULL time is the oldest), then the larger id.
+    SELECT database_name, query_id, query_hash, query_plan_hash,
+           SUM(executions) AS executions,
+           SUM(cpu_per_exec_us * executions) / NULLIF(SUM(executions), 0) AS cpu_per_exec_us,
+           MAX(last_execution_time) AS last_execution_time,
+           SUM(window_executions) AS window_executions,
+           arg_max(plan_id, (hashes_of_plan_id <= 1, COALESCE(last_execution_time, '-infinity'), plan_id)) AS plan_id,
+           (query_plan_hash IS NOT NULL AND SUM(executions) >= 25) AS eligible
+    FROM plan_hashes
+    GROUP BY database_name, query_id, query_hash, query_plan_hash
 ), ranked AS (
-    SELECT p.*,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY last_execution_time DESC, plan_id DESC) AS newest,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY cpu_per_exec_us ASC NULLS LAST, plan_id) AS cheapest,
-           MAX(last_execution_time) OVER (PARTITION BY database_name, query_id) AS query_last_execution,
-           SUM(window_executions) OVER (PARTITION BY database_name, query_id) AS query_window_executions
-    FROM plans AS p
-    WHERE p.executions > 0
+    SELECT h.*,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, eligible ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) AS newest,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, eligible ORDER BY cpu_per_exec_us ASC NULLS LAST, query_plan_hash) AS cheapest
+    FROM hash_groups AS h
+), pairs AS (
+    -- One row per query and statement (#10262) that holds its newest and its cheapest eligible hash group side by side. The statement's last run and its window executions are
+    -- over every hash group of the statement, an ineligible group included. GROUP BY puts the NULL query_hash rows together, as one statement.
+    SELECT database_name, query_id, query_hash,
+           MAX(last_execution_time) AS query_last_execution,
+           SUM(window_executions) AS query_window_executions,
+           MAX(plan_id) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_id,
+           MAX(query_plan_hash) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_hash,
+           MAX(cpu_per_exec_us) FILTER (WHERE eligible AND cheapest = 1) AS good_cpu_per_exec_us,
+           MAX(executions) FILTER (WHERE eligible AND cheapest = 1) AS good_executions,
+           MAX(plan_id) FILTER (WHERE eligible AND newest = 1) AS bad_plan_id,
+           MAX(query_plan_hash) FILTER (WHERE eligible AND newest = 1) AS bad_plan_hash,
+           MAX(cpu_per_exec_us) FILTER (WHERE eligible AND newest = 1) AS bad_cpu_per_exec_us,
+           MAX(executions) FILTER (WHERE eligible AND newest = 1) AS bad_executions
+    FROM ranked
+    GROUP BY database_name, query_id, query_hash
 )
-SELECT b.database_name, b.query_id,
-       b.cpu_per_exec_us / g.cpu_per_exec_us AS regression_factor,
-       b.query_last_execution AS last_execution_time,
-       CAST(b.query_window_executions AS BIGINT) AS window_executions,
-       g.plan_id AS good_plan_id, g.query_plan_hash AS good_plan_hash, g.cpu_per_exec_us AS good_cpu_per_exec_us,
-       CAST(g.executions AS BIGINT) AS good_executions,
-       b.plan_id AS bad_plan_id, b.query_plan_hash AS bad_plan_hash, b.cpu_per_exec_us AS bad_cpu_per_exec_us,
-       CAST(b.executions AS BIGINT) AS bad_executions
-FROM ranked AS b
-JOIN ranked AS g
-  ON g.database_name = b.database_name
- AND g.query_id = b.query_id
- AND g.cheapest = 1
-WHERE b.newest = 1
-  AND g.plan_id <> b.plan_id
-  AND g.cpu_per_exec_us > 0
-  AND b.cpu_per_exec_us >= $5 * g.cpu_per_exec_us
+SELECT p.database_name, p.query_id,
+       p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us AS regression_factor,
+       p.query_last_execution AS last_execution_time,
+       CAST(p.query_window_executions AS BIGINT) AS window_executions,
+       p.good_plan_id, p.good_plan_hash, p.good_cpu_per_exec_us,
+       CAST(p.good_executions AS BIGINT) AS good_executions,
+       p.bad_plan_id, p.bad_plan_hash, p.bad_cpu_per_exec_us,
+       CAST(p.bad_executions AS BIGINT) AS bad_executions
+FROM pairs AS p
+WHERE p.good_plan_hash IS NOT NULL
+  AND p.bad_plan_hash IS NOT NULL
+  AND p.good_plan_hash <> p.bad_plan_hash
+  AND p.good_cpu_per_exec_us > 0
+  AND p.bad_cpu_per_exec_us >= $5 * p.good_cpu_per_exec_us
   -- #6548: SQL Server own housekeeping statements (change tracking cleanup and the like) are not application code. Left
   -- out BEFORE the row cap, so they cannot use up its rows. Any row of the query carrying the text is enough.
   AND NOT EXISTS (SELECT 1 FROM v_query_store_stats AS x
                   WHERE x.server_id = $1
-                    AND x.database_name = b.database_name
-                    AND x.query_id = b.query_id
+                    AND x.database_name = p.database_name
+                    AND x.query_id = p.query_id
                     AND x.last_execution_time >= $2
                     AND regexp_matches(lower(x.query_text), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"'))
-ORDER BY b.cpu_per_exec_us / g.cpu_per_exec_us DESC, b.database_name, b.query_id
+ORDER BY p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us DESC, p.database_name, p.query_id, p.query_hash NULLS LAST
 LIMIT $6";
 
     internal const string PlanTextSql = @"
-SELECT plan_id, query_plan_text
+SELECT plan_id, query_plan_hash, query_plan_text
 FROM v_query_store_stats
 WHERE server_id = $1
   AND database_name = $2
@@ -323,6 +375,7 @@ ORDER BY collection_time DESC";
     private readonly Func<DateTime> _utcNow;
     private readonly Func<string, int, int> _collectorIntervalMinutes;
     private readonly TimeSpan _sectionDeadline;
+    private readonly Func<SensitiveStatements.JudgeBudget> _newJudgeBudget;
 
     /// <param name="duckDb">Lite's database: the only data the capture reads.</param>
     /// <param name="requests">The request store over the same database (it should share <paramref name="utcNow"/>).</param>
@@ -334,7 +387,22 @@ ORDER BY collection_time DESC";
     public LiteInvestigationEvidenceCapture(
         DuckDbInitializer duckDb, DuckDbInvestigationStore requests, ILogger? logger = null, Func<DateTime>? utcNow = null,
         Func<string, int, int>? collectorIntervalMinutes = null, TimeSpan? sectionDeadline = null)
+        : this(duckDb, requests, logger, utcNow, collectorIntervalMinutes, sectionDeadline, null)
     {
+    }
+
+    /// <summary>The budget the public constructor gives each document the capture filters (#9873): the filter's read budget on the real clock, so a
+    /// document the filter cannot finish reading in <see cref="SensitiveStatements.ReadBudget"/> comes back withheld whole.</summary>
+    internal static SensitiveStatements.JudgeBudget DefaultJudgeBudget() => new(SensitiveStatements.ReadBudget);
+
+    /// <param name="judgeBudget">Builds the statement filter's budget for one document (#9873): a deadlock graph, a blocked-process
+    /// report or a stored plan each gets a fresh one. Defaults to <see cref="DefaultJudgeBudget"/>, which is what production runs. A test
+    /// supplies one speed cannot decide (a frozen clock) or one already spent.</param>
+    internal LiteInvestigationEvidenceCapture(
+        DuckDbInitializer duckDb, DuckDbInvestigationStore requests, ILogger? logger, Func<DateTime>? utcNow,
+        Func<string, int, int>? collectorIntervalMinutes, TimeSpan? sectionDeadline, Func<SensitiveStatements.JudgeBudget>? judgeBudget)
+    {
+        _newJudgeBudget = judgeBudget ?? DefaultJudgeBudget;
         _duckDb = duckDb ?? throw new ArgumentNullException(nameof(duckDb));
         _requests = requests ?? throw new ArgumentNullException(nameof(requests));
         _logger = logger;
@@ -541,6 +609,7 @@ ORDER BY collection_time DESC";
             "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             _ => new SectionRead(new List<JsonObject>()),
         };
 
@@ -643,6 +712,8 @@ ORDER BY collection_time DESC";
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>The <c>deadlocks</c> rows. Each graph goes through the statement filter whole before it is parsed or any statement is cut
+    /// (#4348), and a graph the filter withholds whole says so on its row (<see cref="DeadlockRow"/>, #9873).</summary>
     private Task<List<JsonObject>> ReadDeadlocksAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
         WithConnectionAsync(async connection =>
         {
@@ -651,52 +722,74 @@ ORDER BY collection_time DESC";
             using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                var graph = SensitiveStatements.Xml(reader.GetString(3)) ?? "";
-                var model = DeadlockGraphParser.Parse(graph);
-                var parties = new JsonArray();
-                var kept = model.Processes.OrderByDescending(p => p.IsVictim).Take(DeadlockPartiesMax).ToList();
-                foreach (var p in kept)
-                {
-                    parties.Add(new JsonObject
-                    {
-                        ["process_id"] = p.Id,
-                        ["spid"] = p.Spid,
-                        ["is_victim"] = p.IsVictim,
-                        ["database_name"] = p.DatabaseName,
-                        ["proc_name"] = p.ProcName,
-                        ["lock_mode"] = p.LockMode,
-                        ["wait_resource"] = p.WaitResource,
-                        ["contentious_object"] = p.ContentiousObject,
-                        ["isolation_level"] = p.IsolationLevel,
-                        ["login_name"] = p.LoginName,
-                        ["host_name"] = p.HostName,
-                        ["client_app"] = p.ClientApp,
-                        ["sql_text"] = Cut(p.SqlText, DeadlockStatementMaxChars),
-                    });
-                }
-
-                var objects = DeadlockObjects(graph);
-                var objectsDropped = Math.Max(0, objects.Count - DeadlockObjectsMax);
-                for (var i = 0; i < objectsDropped; i++)
-                    objects.RemoveAt(objects.Count - 1);
-                var row = new JsonObject
-                {
-                    ["deadlock_time"] = Value(reader.GetDateTime(0)),
-                    ["database_name"] = reader.IsDBNull(1) ? null : reader.GetString(1),
-                    ["victim_process_id"] = reader.IsDBNull(2) ? null : reader.GetString(2),
-                    ["is_parallel"] = model.IsParallel,
-                    ["objects"] = objects,
-                    ["parties"] = parties,
-                };
-                if (objectsDropped > 0)
-                    row["objects_dropped"] = objectsDropped;
-                if (model.Processes.Count > kept.Count)
-                    row["parties_dropped"] = model.Processes.Count - kept.Count;
-                rows.Add(row);
+                rows.Add(DeadlockRow(
+                    reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+                    FilterXml(reader.GetString(3)) ?? ""));
             }
 
             return rows;
         }, cancellationToken);
+
+    /// <summary>One <c>deadlocks</c> row from the row's own columns and its graph AFTER the statement filter (#9873). A graph the
+    /// filter withheld whole parses to no process, which would read as a deadlock that had none, so the row says the graph was
+    /// withheld (<c>graph_withheld</c>), leaves the parties and objects empty and does not say whether the deadlock was parallel.
+    /// A graph the filter only cut values out of is read as usual.</summary>
+    internal static JsonObject DeadlockRow(DateTime deadlockTime, string? database, string? victimProcessId, string graph)
+    {
+        var withheld = IsWithheldWhole(graph);
+        var model = withheld ? DeadlockGraphParser.Parse("") : DeadlockGraphParser.Parse(graph);
+        var parties = new JsonArray();
+        var kept = model.Processes.OrderByDescending(p => p.IsVictim).Take(DeadlockPartiesMax).ToList();
+        foreach (var p in kept)
+        {
+            parties.Add(new JsonObject
+            {
+                ["process_id"] = p.Id,
+                ["spid"] = p.Spid,
+                ["is_victim"] = p.IsVictim,
+                ["database_name"] = p.DatabaseName,
+                ["proc_name"] = p.ProcName,
+                ["lock_mode"] = p.LockMode,
+                ["wait_resource"] = p.WaitResource,
+                ["contentious_object"] = p.ContentiousObject,
+                ["isolation_level"] = p.IsolationLevel,
+                ["login_name"] = p.LoginName,
+                ["host_name"] = p.HostName,
+                ["client_app"] = p.ClientApp,
+                ["sql_text"] = Cut(p.SqlText, DeadlockStatementMaxChars),
+            });
+        }
+
+        var objects = withheld ? new JsonArray() : DeadlockObjects(graph);
+        var objectsDropped = Math.Max(0, objects.Count - DeadlockObjectsMax);
+        for (var i = 0; i < objectsDropped; i++)
+            objects.RemoveAt(objects.Count - 1);
+        var row = new JsonObject
+        {
+            ["deadlock_time"] = Value(deadlockTime),
+            ["database_name"] = database,
+            ["victim_process_id"] = victimProcessId,
+            ["is_parallel"] = withheld ? null : model.IsParallel,
+            ["objects"] = objects,
+            ["parties"] = parties,
+        };
+        if (withheld)
+            row["graph_withheld"] = InvestigationEvidenceWithheld.GraphReason;
+        if (objectsDropped > 0)
+            row["objects_dropped"] = objectsDropped;
+        if (model.Processes.Count > kept.Count)
+            row["parties_dropped"] = model.Processes.Count - kept.Count;
+        return row;
+    }
+
+    /// <summary>Runs one whole document (a deadlock graph, a blocked-process report, a plan) through the statement filter
+    /// under a fresh budget from <see cref="_newJudgeBudget"/> (#9873).</summary>
+    private string? FilterXml(string? xml) =>
+        string.IsNullOrEmpty(xml) ? xml : SensitiveStatements.Xml(xml, _newJudgeBudget());
+
+    /// <summary>Whether the filter's answer for a document is the marker it returns for a document it withheld whole (#9873).
+    /// A document the filter only cut values out of is not that marker.</summary>
+    private static bool IsWithheldWhole(string? filtered) => SensitiveStatements.IsWithheldPlan(filtered);
 
     private Task<List<BlockedReport>> ReadBlockedReportsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
         WithConnectionAsync(async connection =>
@@ -748,7 +841,7 @@ ORDER BY collection_time DESC";
             ["blocking_host_name"] = r.BlockingHost,
             ["report_xml"] = null,
         });
-        return new SectionRead(rows, ReportXml: chains.ConvertAll(r => SensitiveStatements.Xml(r.ReportXml)));
+        return new SectionRead(rows, ReportXml: chains.ConvertAll(r => FilterXml(r.ReportXml)));
     }
 
     private async Task<List<JsonObject>> ReadHeadBlockersAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
@@ -764,7 +857,9 @@ ORDER BY collection_time DESC";
             .OrderByDescending(h => h.Blocked).ThenByDescending(h => h.MaxWait).ThenBy(h => h.Newest!.BlockingSpid)
             .Take(SectionRows)
             .Select(h => (Newest: h.Newest!, h.Blocked, h.MaxWait,
-                          Process: BlockingProcess(SensitiveStatements.Xml(h.Newest!.ReportXml))))
+                          /* #4348: the report goes through the statement filter whole before it is parsed. */
+                          Filtered: FilterXml(h.Newest!.ReportXml)))
+            .Select(h => (h.Newest, h.Blocked, h.MaxWait, Process: BlockingProcess(h.Filtered), Withheld: IsWithheldWhole(h.Filtered)))
             .ToList();
 
         var statements = new Dictionary<(string Handle, int Start, int End), string>();
@@ -781,14 +876,14 @@ ORDER BY collection_time DESC";
         }
 
         var rows = new List<JsonObject>();
-        foreach (var (newest, blocked, maxWait, process) in heads)
+        foreach (var (newest, blocked, maxWait, process, withheld) in heads)
         {
             string? statement = null;
             if (process.SqlHandle is not null)
                 statements.TryGetValue((process.SqlHandle, process.StmtStart, process.StmtEnd), out statement);
 
             var exact = statement is not null;
-            rows.Add(new JsonObject
+            var row = new JsonObject
             {
                 ["spid"] = newest.BlockingSpid,
                 ["ecid"] = newest.BlockingEcid,
@@ -806,7 +901,12 @@ ORDER BY collection_time DESC";
                 ["statement_text"] = exact ? statement : process.InputBuffer ?? newest.BlockingSql,
                 ["input_buffer"] = process.InputBuffer,
                 ["report_time"] = Value(newest.EventTime),
-            });
+            };
+            /* #9873: a report the filter withheld whole has no frame or input buffer to read, which would pass for a blocker with
+               none. The row says the report was withheld. */
+            if (withheld)
+                row["report_withheld"] = InvestigationEvidenceWithheld.ReportReason;
+            rows.Add(row);
         }
 
         return rows;
@@ -826,18 +926,28 @@ ORDER BY collection_time DESC";
             var database = target["database_name"]?.GetValue<string>() ?? "";
             var good = target["good_plan_id"]!.GetValue<long>();
             var bad = target["bad_plan_id"]!.GetValue<long>();
+            var goodHash = target["good_plan_hash"]?.GetValue<string>();
+            var badHash = target["bad_plan_hash"]?.GetValue<string>();
             var plans = await WithConnectionAsync(async connection =>
             {
-                var found = new Dictionary<long, string?>();
+                /* #10260: a plan is its id and its hash. One id can stand for two plans, and a pair that names the id twice must read each side's own text. */
+                var found = new Dictionary<(long PlanId, string? Hash), string?>();
                 using var command = Command(connection, PlanTextSql, serverId, database, good, bad);
                 using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                    found.TryAdd(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetString(1));
+                    found.TryAdd((Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), reader.IsDBNull(1) ? null : reader.GetString(1)), reader.GetString(2));
                 return found;
             }, cancellationToken).ConfigureAwait(false);
-            target["good_compiled"] = Compiled(SensitiveStatements.Xml(plans.GetValueOrDefault(good)));
+            var goodPlan = FilterXml(plans.GetValueOrDefault((good, goodHash)));
+            target["good_compiled"] = Compiled(goodPlan);
+            /* #9873: a plan the filter withheld whole has null compiled values, as a missing plan has; the target says it was withheld. */
+            if (IsWithheldWhole(goodPlan))
+                target["good_plan_withheld"] = InvestigationEvidenceWithheld.PlanReason;
             cancellationToken.ThrowIfCancellationRequested();
-            target["bad_compiled"] = Compiled(SensitiveStatements.Xml(plans.GetValueOrDefault(bad)));
+            var badPlan = FilterXml(plans.GetValueOrDefault((bad, badHash)));
+            target["bad_compiled"] = Compiled(badPlan);
+            if (IsWithheldWhole(badPlan))
+                target["bad_plan_withheld"] = InvestigationEvidenceWithheld.PlanReason;
             target["stopped_running"] = target["window_executions"]?.GetValue<long>() == 0;
         }
 
@@ -1222,6 +1332,213 @@ ORDER BY collection_time DESC";
                 },
             };
         }, [new ArchiveWindow("attention_events", "collection_time", from)], cancellationToken);
+
+    /// <summary>
+    /// <c>tempdb</c> (#10352), the DuckDB twin of Darling's section: freezes the tempdb capacity/log timeline from
+    /// <c>tempdb_stats</c>, distinct historical log holders in the window (gated by #9247), and active tempdb-using
+    /// queries from <c>query_snapshots</c>. One summary row; an empty list when none of the three reads found any rows.
+    /// </summary>
+    private Task<List<JsonObject>> ReadTempDbAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
+        WithConnectionAsync(async (connection, plan) =>
+        {
+            var tempdb = plan.SourceFor("tempdb_stats");
+            var snapshots = plan.SourceFor("query_snapshots");
+
+            async Task<List<JsonObject>> QueryRows(string sql, Func<DuckDBDataReader, JsonObject> map)
+            {
+                using var command = Command(connection, sql, serverId, from, to);
+                var rows = new List<JsonObject>();
+                using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    rows.Add(map((DuckDBDataReader)reader));
+                return rows;
+            }
+
+            var timelineSql = $@"
+SELECT collection_time, user_object_reserved_mb, internal_object_reserved_mb,
+       version_store_reserved_mb, total_reserved_mb, unallocated_mb, max_size_mb,
+       log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc,
+       log_truncation_holdup_reason
+FROM {tempdb}
+WHERE server_id = $1
+  AND collection_time > $2
+  AND collection_time <= $3
+ORDER BY collection_time DESC
+LIMIT {TempDbTimelineMaxRows}";
+
+            var holdersSql = $@"
+SELECT holder_session_id, holder_login_name, holder_program_name, holder_begin_time,
+       MIN(collection_time) AS first_seen,
+       MAX(collection_time) AS last_seen,
+       CAST(COUNT(*) AS BIGINT) AS samples,
+       MAX(holder_log_bytes_used) AS max_log_bytes_used,
+       MAX(holder_log_bytes_reserved) AS max_log_bytes_reserved,
+       MAX(log_used_percent) AS peak_log_used_percent
+FROM {tempdb}
+WHERE server_id = $1
+  AND collection_time > $2
+  AND collection_time <= $3
+  AND (
+      holder_session_id IS NOT NULL
+      OR holder_begin_time IS NOT NULL
+      OR holder_log_bytes_used IS NOT NULL
+  )
+GROUP BY holder_session_id, holder_login_name, holder_program_name, holder_begin_time
+ORDER BY MAX(holder_log_bytes_used) DESC NULLS LAST,
+         MAX(log_used_percent) DESC NULLS LAST,
+         MAX(collection_time) DESC
+LIMIT 10";
+
+            /* Filtered and ranked on tempdb columns only: tran_log_used_mb sums across all databases,
+               so it is returned as informational context and never used to qualify or rank tempdb consumers. */
+            var activeQueriesSql = $@"
+SELECT collection_time, session_id, database_name, login_name, host_name, program_name,
+       status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
+       tran_log_used_mb, tran_start_time, open_transaction_count, query_text
+FROM (
+    SELECT DISTINCT ON (session_id, COALESCE(request_id, 0), login_name)
+           collection_time, session_id, database_name, login_name, host_name, program_name,
+           status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
+           tran_log_used_mb, tran_start_time, open_transaction_count, query_text
+    FROM {snapshots}
+    WHERE server_id = $1
+      AND collection_time > $2
+      AND collection_time <= $3
+      AND {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
+      AND (
+          COALESCE(tempdb_current_mb, 0) > 0
+          OR COALESCE(tempdb_allocations_mb, 0) > 0
+      )
+    ORDER BY session_id, COALESCE(request_id, 0), login_name,
+             COALESCE(tempdb_current_mb, 0) DESC,
+             COALESCE(tempdb_allocations_mb, 0) DESC,
+             collection_time DESC
+) AS q
+ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
+         COALESCE(tempdb_allocations_mb, 0) DESC,
+         collection_time DESC,
+         session_id
+LIMIT 10";
+
+            var timeline = await QueryRows(timelineSql, r => new JsonObject
+            {
+                ["collection_time"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+                ["user_object_reserved_mb"] = Value(r.IsDBNull(1) ? null : r.GetValue(1)),
+                ["internal_object_reserved_mb"] = Value(r.IsDBNull(2) ? null : r.GetValue(2)),
+                ["version_store_reserved_mb"] = Value(r.IsDBNull(3) ? null : r.GetValue(3)),
+                ["total_reserved_mb"] = Value(r.IsDBNull(4) ? null : r.GetValue(4)),
+                ["unallocated_mb"] = Value(r.IsDBNull(5) ? null : r.GetValue(5)),
+                ["max_size_mb"] = Value(r.IsDBNull(6) ? null : r.GetValue(6)),
+                ["log_total_mb"] = Value(r.IsDBNull(7) ? null : r.GetValue(7)),
+                ["log_used_mb"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+                ["log_used_percent"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+                ["log_reuse_wait_desc"] = r.IsDBNull(10) ? null : r.GetString(10),
+                ["log_truncation_holdup_reason"] = r.IsDBNull(11) ? null : r.GetString(11),
+            }).ConfigureAwait(false);
+
+            var holders = await QueryRows(holdersSql, r => new JsonObject
+            {
+                ["session_id"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+                ["login_name"] = r.IsDBNull(1) ? null : r.GetString(1),
+                ["program_name"] = r.IsDBNull(2) ? null : r.GetString(2),
+                ["begin_time"] = Value(r.IsDBNull(3) ? null : r.GetValue(3)),
+                ["first_seen"] = Value(r.IsDBNull(4) ? null : r.GetValue(4)),
+                ["last_seen"] = Value(r.IsDBNull(5) ? null : r.GetValue(5)),
+                ["samples"] = Value(r.IsDBNull(6) ? null : r.GetValue(6)),
+                ["max_log_bytes_used"] = Value(r.IsDBNull(7) ? null : r.GetValue(7)),
+                ["max_log_bytes_reserved"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+                ["peak_log_used_percent"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+            }).ConfigureAwait(false);
+
+            var queries = await QueryRows(activeQueriesSql, r => new JsonObject
+            {
+                ["collection_time"] = Value(r.IsDBNull(0) ? null : r.GetValue(0)),
+                ["session_id"] = Value(r.IsDBNull(1) ? null : r.GetValue(1)),
+                ["database_name"] = r.IsDBNull(2) ? null : r.GetString(2),
+                ["login_name"] = r.IsDBNull(3) ? null : r.GetString(3),
+                ["host_name"] = r.IsDBNull(4) ? null : r.GetString(4),
+                ["program_name"] = r.IsDBNull(5) ? null : r.GetString(5),
+                ["status"] = r.IsDBNull(6) ? null : r.GetString(6),
+                ["wait_type"] = r.IsDBNull(7) ? null : r.GetString(7),
+                ["elapsed_ms"] = Value(r.IsDBNull(8) ? null : r.GetValue(8)),
+                ["tempdb_current_mb"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
+                ["tempdb_allocations_mb"] = Value(r.IsDBNull(10) ? null : r.GetValue(10)),
+                ["tran_log_used_mb"] = Value(r.IsDBNull(11) ? null : r.GetValue(11)),
+                ["tran_start_time_server_local"] = FormatServerLocal(r.IsDBNull(12) ? null : r.GetValue(12)),
+                ["open_transaction_count"] = Value(r.IsDBNull(13) ? null : r.GetValue(13)),
+                ["sql_text"] = Cut(r.IsDBNull(14) ? null : r.GetString(14), TempDbQueryMaxChars),
+            }).ConfigureAwait(false);
+
+            if (timeline.Count == 0 && holders.Count == 0 && queries.Count == 0)
+                return new List<JsonObject>();
+
+            /* Scrub before fitting so placeholder expansion cannot push a near-cap row over MaxSectionBytes. */
+            timeline = ScrubRows(timeline, cancellationToken);
+            holders = ScrubRows(holders, cancellationToken);
+            queries = ScrubRows(queries, cancellationToken);
+
+            return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries) };
+        }, [new ArchiveWindow("tempdb_stats", "collection_time", from), new ArchiveWindow("query_snapshots", "collection_time", from)], cancellationToken);
+
+    /// <summary>Formats a server-local wall-clock timestamp (e.g. <c>query_snapshots.tran_start_time</c>) as naive ISO
+    /// without a trailing <c>Z</c> so non-UTC servers are never mislabelled as UTC.</summary>
+    private static JsonValue? FormatServerLocal(object? value) => value switch
+    {
+        null or DBNull => null,
+        DateTime dt => JsonValue.Create(dt.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)),
+        DateTimeOffset dto => JsonValue.Create(dto.DateTime.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)),
+        _ => JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture)),
+    };
+
+    /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c> if the
+    /// envelope would otherwise exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or
+    /// <c>timeline_dropped</c> (#10367).</summary>
+    internal static JsonObject FitTempDbRow(
+        DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries)
+    {
+        var row = new JsonObject
+        {
+            ["timeline"] = new JsonArray(timeline.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["log_holders"] = new JsonArray(holders.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+            ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
+        };
+
+        bool Fits() => StoredBytes(new JsonObject
+        {
+            ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ["rows"] = new JsonArray(row.DeepClone()),
+        }.ToJsonString()) <= MaxSectionBytes;
+
+        /* #10367: a cut says how many rows it took, the way deadlocks' objects_dropped does, and the count is set before
+           each fit check so its own bytes count against the cap. Left out when nothing was cut. */
+        var activeArray = (JsonArray)row["active_queries"]!;
+        var timelineArray = (JsonArray)row["timeline"]!;
+        var activeKept = activeArray.Count;
+        var timelineKept = timelineArray.Count;
+
+        void RecordDrops()
+        {
+            if (activeKept > activeArray.Count)
+                row["active_queries_dropped"] = activeKept - activeArray.Count;
+            if (timelineKept > timelineArray.Count)
+                row["timeline_dropped"] = timelineKept - timelineArray.Count;
+        }
+
+        while (activeArray.Count > 0 && !Fits())
+        {
+            activeArray.RemoveAt(activeArray.Count - 1);
+            RecordDrops();
+        }
+
+        while (timelineArray.Count > 1 && !Fits())
+        {
+            timelineArray.RemoveAt(timelineArray.Count - 1);
+            RecordDrops();
+        }
+
+        return row;
+    }
 
     /* #6579: cut at a text-element boundary, like ClientTimeoutsRead, so a surrogate pair or combining sequence is never split. */
     private static string? Cut(string? text, int max) =>

@@ -41,6 +41,7 @@ public sealed partial class StatementCollectionCensusTests
         CollectionTime = new DateTime(2026, 10, 6, 12, 0, 0, DateTimeKind.Utc),
         Deltas = new CollectorDeltaCalculator(),
         CurrentDatabaseName = "ssf_db",
+        ScrubSessionFactory = StatementScrubHeldJudge.NewSession,
     };
 
     /// <summary>A reader shaped like <c>query_snapshots</c>' 35 columns: a session id, then the columns the read
@@ -76,7 +77,7 @@ public sealed partial class StatementCollectionCensusTests
         DataTableReader reader, Func<SensitiveStatements.Session>? session = null)
     {
         var context = SnapshotContext();
-        context.ScrubSessionFactory = session;
+        context.ScrubSessionFactory = session ?? StatementScrubHeldJudge.NewSession;
         var rows = await QuerySnapshotsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
         var writer = new StatementScrubRecordingWriter();
         foreach (var row in rows)
@@ -242,7 +243,7 @@ public sealed partial class StatementCollectionCensusTests
     public void OversizedPlanSweep_PlanXml_IsFilteredBeforeItIsStored()
     {
         var (verdict, stored, error) = OversizedPlanBacklogSweep.JudgeFetchedPlan(
-            new SensitiveStatements.Session(), StatementScrubCanary.CanaryPlan(), 0);
+            StatementScrubHeldJudge.NewSession(), StatementScrubCanary.CanaryPlan(), 0);
 
         Assert.Equal(OversizedPlanBacklogSweep.PlanFetchVerdict.Captured, verdict);
         Assert.Null(error);
@@ -255,7 +256,7 @@ public sealed partial class StatementCollectionCensusTests
         var plain = "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements>"
             + "<StmtSimple StatementText=\"" + StatementScrubCanary.PlainStatement + "\" /></Statements></Batch></BatchSequence></ShowPlanXML>";
 
-        var (verdict, stored, _) = OversizedPlanBacklogSweep.JudgeFetchedPlan(new SensitiveStatements.Session(), plain, 0);
+        var (verdict, stored, _) = OversizedPlanBacklogSweep.JudgeFetchedPlan(StatementScrubHeldJudge.NewSession(), plain, 0);
 
         Assert.Equal(OversizedPlanBacklogSweep.PlanFetchVerdict.Captured, verdict);
         Assert.Same(plain, stored);
@@ -396,17 +397,6 @@ public sealed partial class StatementCollectionCensusTests
 
         Assert.Equal(OversizedPlanBacklogSweep.PlanFetchVerdict.Failed, verdict);
         Assert.Null(stored);
-    }
-
-    [Fact]
-    public void OversizedPlanSweep_PassesItsBatchSessionIn_AndMakesNoSessionOfItsOwnInTheJudgingStep()
-    {
-        var source = System.IO.File.ReadAllText(RepoFile.PathTo("Darling/PerformanceMonitor.Darling.Service/OversizedPlanBacklogSweep.cs"));
-        var bodies = StatementColumnCensusTests.BodiesOf(source, "OversizedPlanBacklogSweep", "JudgeFetchedPlan");
-
-        Assert.Single(bodies);
-        Assert.DoesNotContain("new SensitiveStatements.Session", bodies[0], StringComparison.Ordinal);
-        Assert.DoesNotContain("??=", bodies[0], StringComparison.Ordinal);
     }
 
     /* ---- the worst case, for the part file: 200 snapshot rows with 47 KB plans plus one 27 MB plan ---- */

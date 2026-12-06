@@ -63,6 +63,8 @@ public sealed class AlertEngineTests
         public bool ForcePlanFailureEnabled { get; set; } = true;
         public bool InstanceRestartedEnabled { get; set; } = true;
         public bool MemoryDumpsEnabled { get; set; } = true;
+        /* #8890: off, the shipped default; the severe error tests switch it on. */
+        public bool SevereErrorEnabled { get; set; }
         public int CpuThresholdPercent { get; set; } = 80;
         public int BlockingCountThreshold { get; set; } = 1;
         /* #1839: 0 = off, the shipped default — a test must opt in for the wait gate to run at all. */
@@ -331,6 +333,24 @@ public sealed class AlertEngineTests
         public Task<InstanceEventInfo> GetInstanceEventsAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(InstanceEvents);
 
+        /// <summary>#8890: the severe errors the fake store holds; the engine's read passes the lower bound it asked for into <see cref="LastSevereErrorSince"/>.</summary>
+        public List<SevereErrorEventInfo> SevereErrors { get; set; } = new();
+        public DateTime? LastSevereErrorSince { get; private set; }
+        public int SevereErrorReads { get; private set; }
+        public bool ThrowOnSevereErrors { get; set; }
+
+        public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+        {
+            SevereErrorReads++;
+            LastSevereErrorSince = collectedSinceUtc;
+            if (ThrowOnSevereErrors)
+            {
+                throw new InvalidOperationException("store down");
+            }
+
+            return Task.FromResult(SevereErrors.Where(e => e.CollectedAtUtc >= collectedSinceUtc).ToList());
+        }
+
         public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(string serverKey, CancellationToken cancellationToken = default)
         {
             ForcePlanFetches++;
@@ -538,6 +558,11 @@ public sealed class AlertEngineTests
         public List<AlertResolution> Resolutions { get; } = new();
         public List<FailedJobInfo> FailedJobs { get; } = new();
         public int FailedJobFetches { get; private set; }
+        /// <summary>#10162: the window, in minutes, the engine asked the failed-jobs fetcher to read on each call.</summary>
+        public List<int> FailedJobWindows { get; } = new();
+        /// <summary>#10162: when true the fetcher answers like the real query, only the failures that ENDED inside the window it was asked for.
+        /// False (the default) returns every entry whatever the window, as every pin above expects.</summary>
+        public bool FailedJobsHonourWindow { get; set; }
         public bool Muted { get; set; }
 
         /* #3539: an optional mute PROBE for pins that need to see which AlertMuteContext the engine asked
@@ -569,7 +594,14 @@ public sealed class AlertEngineTests
             Settings, Adapter, StateStore, Deliverer,
             isAlertMuted: ctx => IsMuted?.Invoke(ctx) ?? Muted,
             failedJobsFetcher: withFailedJobsFetcher
-                ? (_, _, _) => { FailedJobFetches++; return Task.FromResult(new List<FailedJobInfo>(FailedJobs)); }
+                ? (_, window, _) =>
+                {
+                    FailedJobFetches++;
+                    FailedJobWindows.Add(window);
+                    return Task.FromResult(FailedJobsHonourWindow
+                        ? FailedJobs.Where(j => j.FailedWithin(Now, window)).ToList()
+                        : new List<FailedJobInfo>(FailedJobs));
+                }
                 : null,
             agentJobStepResolver: withAgentJobResolver
                 ? (_, keys, _) =>
@@ -5349,9 +5381,9 @@ public sealed class AlertEngineTests
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Equal(firstFailure.AddMinutes(30), h.StateStore.FailedJobWatermarks[Key]);
-        /* #6703: two failures in the window read "2 job failures", the one-failure fire above "1 job failure". */
-        Assert.StartsWith("2 job failures in last 60m", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
-        Assert.StartsWith("2 job failures", h.Deliverer.Outcomes[1].ShortMessage, StringComparison.Ordinal);
+        /* #10162: the repeat lists only the failure past the watermark, so it reads "1 job failure" although both are in the window. */
+        Assert.StartsWith("1 job failure in last 61m: Index.Rebuild", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
+        Assert.StartsWith("1 job failure:", h.Deliverer.Outcomes[1].ShortMessage, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -5389,6 +5421,126 @@ public sealed class AlertEngineTests
         Assert.Contains(
             $"{AlertContextBuilders.FailureWindowFromLabel}: {AlertTimestamp.Utc(firedAt.AddMinutes(-45))}",
             fired.DetailText!, StringComparison.Ordinal);
+    }
+
+    /// <summary>A failed run on a server whose clock is UTC: it started at <paramref name="start"/> and ran <paramref name="minutes"/>.</summary>
+    private static FailedJobInfo Run(string job, DateTime start, double minutes) => new()
+    {
+        JobName = job, JobId = job, RunDateTime = start, UtcOffsetMinutes = 0, RunDurationSeconds = (int)(minutes * 60)
+    };
+
+    private static DateTime Utc(int hour, int minute, int second = 0) => new(2026, 7, 1, hour, minute, second, DateTimeKind.Utc);
+
+    /// <summary>
+    /// #10162: the watermark is when the run FAILED, so a run that started before an already-reported failure and failed after it
+    /// is new. By start it ranks older (11:00 against 11:20) and was never reported, and the alert body lists only it.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_ALongRunThatFailsAfterAReportedShortFailure_Alerts_AndTheBodyListsOnlyIt()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.FailedJobsHonourWindow = true;
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Now = Utc(11, 30);
+        h.FailedJobs.Add(Run("ShortJob", Utc(11, 20), 5));          /* ends 11:25 */
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(Utc(11, 25), h.StateStore.FailedJobWatermarks[Key]);
+
+        h.FailedJobs.Add(Run("LongJob", Utc(11, 0), 50));           /* started first, ends 11:50 */
+        h.Now = Utc(11, 55);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        var second = h.Deliverer.Outcomes[1];
+        Assert.StartsWith("1 job failure in last 61m: LongJob", second.CurrentValue, StringComparison.Ordinal);
+        Assert.Contains("LongJob", second.DetailText!, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShortJob", second.DetailText!, StringComparison.Ordinal);
+        Assert.Equal(Utc(11, 50), h.StateStore.FailedJobWatermarks[Key]);
+    }
+
+    /// <summary>
+    /// #10162: a run that began before the lookback and failed inside it alerts, and the saved watermark is the failure
+    /// instant (start plus duration), not the start. The window itself is applied by the query, which no suite can run.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_ARunStartedBeforeTheLookback_AlertsOnFailure_AndSavesTheFailureInstant()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.FailedJobsHonourWindow = true;
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Now = Utc(12, 0);
+        h.FailedJobs.Add(Run("Backup.Full", Utc(10, 50), 30));      /* 70 minutes old at its start, ends 11:20 */
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.StartsWith("1 job failure in last 60m: Backup.Full", fired.CurrentValue, StringComparison.Ordinal);
+        Assert.Equal(Utc(11, 20), h.StateStore.FailedJobWatermarks[Key]);
+    }
+
+    /// <summary>
+    /// #10162 effect 2: with the cooldown equal to the lookback, a failure that ends while the cooldown is holding the alert is
+    /// still in the read window when the cooldown ends, and is then reported alone. The fetcher answers by the window it is
+    /// asked for, so an engine that asks for only the lookback never sees it.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_AFailureThatEndsDuringTheCooldown_IsReportedWhenTheCooldownEnds()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.Settings.FailedJobLookbackMinutes = 60;
+        h.Settings.CooldownMinutes = 60;
+        h.FailedJobsHonourWindow = true;
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Now = Utc(12, 0);
+        h.FailedJobs.Add(Run("FirstJob", Utc(11, 50), 5));          /* ends 11:55 */
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.FailedJobs.Add(Run("MidJob", Utc(11, 10), 50.5));         /* ends 12:00:30, inside the cooldown */
+        h.Now = Utc(12, 30);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        /* The first sweep after the cooldown: the failure ended 60 minutes and 10 seconds ago. */
+        h.Now = Utc(13, 0, 40);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        var second = h.Deliverer.Outcomes[1];
+        Assert.StartsWith("1 job failure in last 61m: MidJob", second.CurrentValue, StringComparison.Ordinal);
+        Assert.DoesNotContain("FirstJob", second.DetailText!, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10162: with no saved watermark the body lists the whole lookback, however many failures that holds. The engine reads a
+    /// little wider than the lookback to cover the cooldown, and a failure in that margin is not part of a first report.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_AFirstRun_ListsTheWholeLookback_AndNothingOlder()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.FailedJobsHonourWindow = true;
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Now = Utc(12, 0);
+        h.FailedJobs.Add(Run("RecentJob", Utc(11, 55), 2));         /* ends 11:57 */
+        h.FailedJobs.Add(Run("EarlierJob", Utc(11, 5), 10));        /* ends 11:15, well inside the lookback */
+        h.FailedJobs.Add(Run("EdgeJob", Utc(10, 50), 9.5));         /* ends 10:59:30, past the lookback but inside the read window */
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(61, Assert.Single(h.FailedJobWindows));
+        Assert.StartsWith("2 job failures in last 60m", fired.CurrentValue, StringComparison.Ordinal);
+        Assert.Contains("RecentJob", fired.DetailText!, StringComparison.Ordinal);
+        Assert.Contains("EarlierJob", fired.DetailText!, StringComparison.Ordinal);
+        Assert.DoesNotContain("EdgeJob", fired.DetailText!, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -5637,6 +5789,8 @@ public sealed class AlertEngineTests
             Task.FromResult(new List<TempDbFileInfo>());
         public Task<InstanceEventInfo> GetInstanceEventsAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new InstanceEventInfo(null, null));
+        public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<SevereErrorEventInfo>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");
         public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
@@ -5682,6 +5836,438 @@ public sealed class AlertEngineTests
 
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Equal(new[] { "101", "202" }, h.Deliverer.Outcomes.Select(o => o.ServerKey).ToArray());
+    }
+
+    /* ---------------- severe errors (#8890) ---------------- */
+
+    private static SevereErrorEventInfo SevereError(Harness h, int number = 824, int severity = 24, int eventAgeMinutes = 6, int collectedAgeMinutes = 4,
+        string database = "Sales", string message = "SQL Server detected a logical consistency-based I/O error") =>
+        new(h.Now.AddMinutes(-eventAgeMinutes), number, severity, 2, message, database, h.Now.AddMinutes(-collectedAgeMinutes));
+
+    [Fact]
+    public async Task SevereError_SwitchedOff_DoesNotRead()
+    {
+        var h = new Harness();
+        h.Adapter.SevereErrors.Add(SevereError(h));
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(0, h.Adapter.SevereErrorReads);
+        Assert.DoesNotContain(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public async Task SevereError_Error824_FiresCritical_OnceForTheSameEvent()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+        Assert.Equal(AlertSeverityLevel.Critical, fired.Severity);
+        Assert.Contains("824", fired.CurrentValue, StringComparison.Ordinal);
+        Assert.Contains("Sales", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("logical consistency", fired.DetailText, StringComparison.Ordinal);
+        Assert.Equal(h.Now.AddMinutes(-AlertEngine.SevereErrorLookbackMinutes), h.Adapter.LastSevereErrorSince);
+    }
+
+    [Fact]
+    public async Task SevereError_Severity20_FiresWarning()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 17066, severity: 20, database: ""));
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+        Assert.Equal(AlertSeverityLevel.Warning, fired.Severity);
+    }
+
+    [Fact]
+    public async Task SevereError_ABurstOfOneNumber_IsOneMessageWithTheCount()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 8));
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 7));
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 6));
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 823, eventAgeMinutes: 6));
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        var burst = Assert.Single(fired, o => o.CurrentValue.Contains("824", StringComparison.Ordinal));
+        Assert.Equal(3d, burst.NumericCurrentValue);
+    }
+
+    [Fact]
+    public async Task SevereError_ANewErrorOfTheSameNumber_InsideTheCooldown_IsNotSentAgain_ButAfterItIs()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        h.Now = h.Now.AddMinutes(15);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+
+        /* The second message carries the error held inside the cooldown too, and both databases. */
+        Assert.Equal(2d, fired[1].NumericCurrentValue);
+        Assert.Contains("Sales, Billing", fired[1].DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_AnErrorHeldInTheCooldown_GoesOutWhenItEnds_WithNoNewerError()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        /* An 824 in another database inside the cooldown: held, not sent. */
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* The cooldown ends and nothing new arrived: the held error goes out on its own, once. */
+        h.Now = h.Now.AddMinutes(15);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Equal(1d, fired[1].NumericCurrentValue);
+        Assert.Contains("Billing", fired[1].DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_AnErrorOfTheSameSecond_StoredByALaterCollectorRun_StillFires()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        var second = h.Now.AddMinutes(-6);
+        h.Adapter.SevereErrors.Add(new SevereErrorEventInfo(second.AddMilliseconds(200), 824, 24, 2, "first", "Sales", h.Now.AddMinutes(-4)));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        /* The next collector run stores another error of the same second (its cutoff is the exact time of the first). */
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(new SevereErrorEventInfo(second.AddMilliseconds(700), 9001, 21, 1, "second", "Sales", h.Now.AddMinutes(-1)));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Contains("9001", fired[1].CurrentValue, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_AfterAHostRestart_DoesNotFireTheSameErrorAgain()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        /* A new engine, the same state store: what a host restart leaves. */
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public async Task SevereError_Suppressed_OrAzureSqlDatabase_DoesNotRead()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot(suppressed: true));
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: true));
+
+        Assert.Equal(0, h.Adapter.SevereErrorReads);
+        Assert.DoesNotContain(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public async Task SevereError_EveryChannelFailed_KeepsTheErrorsHeld_AndTheRetrySendsTheSameOnes_OnceDelivered_NoMore()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Deliverer.Report = _ => FailedByEmail();
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* #10179: nothing reached an operator, so the retry delay (a minute), not the 15 minute cooldown, gates the next send. */
+        h.Now = h.Now.AddSeconds(30);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        h.Now = h.Now.AddSeconds(31);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Equal(1d, fired[1].NumericCurrentValue);
+        Assert.Contains("Sales", fired[1].DetailText, StringComparison.Ordinal);
+
+        /* Delivery works again: the same error goes out once, and then it is spent for this process and for a restart. */
+        h.Deliverer.Report = _ => DeliveredByWebhook();
+        h.Now = h.Now.AddSeconds(121);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(3, fired.Count);
+        Assert.Equal(1d, fired[2].NumericCurrentValue);
+
+        h.Now = h.Now.AddMinutes(16);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(3, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+    }
+
+    [Fact]
+    public async Task SevereError_EveryChannelFailed_AHostRestartBeforeTheRetry_StillAnnouncesTheError()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Deliverer.Report = _ => FailedByWebhook();
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* A new engine on the same state store: the saved mark is not past the error that was never sent. */
+        h.Now = h.Now.AddMinutes(1);
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+    }
+
+    [Fact]
+    public async Task SevereError_AnErrorHeldInTheCooldown_ThenItsSendFailsOnAQuietPass_AHostRestartStillAnnouncesIt()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* #10179: a second 824 inside the cooldown is held, and that pass is the one that saved the mark past it before the fix. */
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* The cooldown ends, nothing new arrived, and the deferred send reaches no channel. */
+        h.Deliverer.Report = _ => FailedByEmail();
+        h.Now = h.Now.AddMinutes(15);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+
+        /* A host restart before the retry: the held error is read again and announced. */
+        h.Deliverer.Report = _ => DeliveredByWebhook();
+        h.Now = h.Now.AddMinutes(1);
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(3, fired.Count);
+        Assert.Equal(1d, fired[2].NumericCurrentValue);
+        Assert.Contains("Billing", fired[2].DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_AnErrorHeldInTheCooldown_AHostRestartBeforeAnySend_StillAnnouncesIt()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* The first engine held the 824 for the cooldown. A new engine has no cooldown in memory, and the saved mark is below the held error: it goes out at once. */
+        h.Now = h.Now.AddMinutes(1);
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Contains("Billing", fired[1].DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_ErrorsDroppedByAnOffPass_AreNotAnnouncedAfterAHostRestart()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        /* The alert is off for a pass, which drops the held error. A restart then must not read it again once the alert is back on. */
+        h.Settings.SevereErrorEnabled = false;
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        h.Settings.SevereErrorEnabled = true;
+        h.Now = h.Now.AddMinutes(1);
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public async Task SevereError_AQuietPass_AfterTheMarkIsSaved_WritesNothing()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var saves = h.StateStore.SavedEdge.Count(s => s.Metric == AlertEngine.SevereErrorFiredMetric);
+        Assert.Equal(1, saves);
+
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(saves, h.StateStore.SavedEdge.Count(s => s.Metric == AlertEngine.SevereErrorFiredMetric));
+    }
+
+    [Fact]
+    public async Task SevereError_OneNumberFailedAndAnotherDelivered_OnlyTheFailedOneIsSentAgain()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Deliverer.Report = o => o.CurrentValue.Contains("824", StringComparison.Ordinal) ? FailedByEmail() : DeliveredByWebhook();
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 823));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+
+        h.Deliverer.Report = _ => DeliveredByWebhook();
+        h.Now = h.Now.AddSeconds(61);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(3, fired.Count);
+        Assert.Contains("824", fired[2].CurrentValue, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SevereError_ErrorsHeldInTheCooldown_AreDropped_WhenTheAlertIsOffOrTheServerSuppressed(bool suppressed)
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        /* An 824 in another database inside the cooldown is held. */
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* The alert goes off (or the server is suppressed) for a while, then comes back after the cooldown: the held error is not announced late. */
+        h.Settings.SevereErrorEnabled = suppressed;
+        h.Now = h.Now.AddMinutes(20);
+        await engine.EvaluateServerAsync(Harness.Snapshot(suppressed: suppressed));
+        h.Settings.SevereErrorEnabled = true;
+        h.Now = h.Now.AddMinutes(20);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public async Task SevereError_AFailedRead_FiresNothing_AndTheNextPassJudgesTheSameError()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        h.Adapter.ThrowOnSevereErrors = true;
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.DoesNotContain(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        h.Adapter.ThrowOnSevereErrors = false;
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public void SevereErrorRule_PagesOnSeverity20OrHigher_AndOn823And824()
+    {
+        static SevereErrorRecord Record(int number, int severity) =>
+            new() { EventTime = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc), ErrorNumber = number, Severity = severity };
+
+        Assert.True(SevereErrorAlertRule.Qualifies(Record(824, 24)));
+        Assert.True(SevereErrorAlertRule.Qualifies(Record(823, 24)));
+        Assert.True(SevereErrorAlertRule.Qualifies(Record(17066, 20)));
+        Assert.False(SevereErrorAlertRule.Qualifies(Record(1205, 19)));
+        Assert.False(SevereErrorAlertRule.Qualifies(Record(208, 16)));
+        Assert.True(SevereErrorAlertRule.IsCritical(824, 24));
+        Assert.True(SevereErrorAlertRule.IsCritical(9001, 22));
+        Assert.False(SevereErrorAlertRule.IsCritical(17066, 20));
+    }
+
+    [Fact]
+    public void SevereErrorRule_KeepsEachStoredEventOnce()
+    {
+        const string Xml = """
+<event name="error_reported" package="sqlserver" timestamp="2026-07-01T11:54:00.000Z">
+  <data name="error_number"><value>824</value></data>
+  <data name="severity"><value>24</value></data>
+  <data name="state"><value>2</value></data>
+  <data name="message"><value>SQL Server detected a logical consistency-based I/O error</value></data>
+  <action name="database_id" package="sqlserver"><value>7</value></action>
+</event>
+""";
+        var first = new DateTime(2026, 7, 1, 11, 55, 0);
+        var stored = new[] { (Xml, first.AddMinutes(5)), (Xml, first) };
+
+        var errors = SevereErrorAlertRule.FromStoredEvents(stored, (id, _) => id == 7 ? "Sales" : "");
+
+        var error = Assert.Single(errors);
+        Assert.Equal(824, error.ErrorNumber);
+        Assert.Equal(24, error.Severity);
+        Assert.Equal("Sales", error.DatabaseName);
+        Assert.Equal(first, error.CollectedAtUtc);
+        Assert.Equal(DateTimeKind.Utc, error.EventTimeUtc.Kind);
     }
 
     /* ---------------- database state (baseline deviation) ---------------- */

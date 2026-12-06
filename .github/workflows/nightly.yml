@@ -187,21 +187,9 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-pinned-dotnet
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -405,12 +393,179 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # #10404: Darling.Tests and Lite.Tests are each built once, here, and the legs fetch the build, as pr.yml's build-darling
+  # and build-lite jobs do (#10053). The 6 darling-pg legs and pg-old-targets fetch build-darling's artifact, and the 4
+  # lite-tests legs fetch build-lite's. The two builds run in their own jobs, side by side, and start with the check job,
+  # so each leg waits only for the build it fetches. The legs' gating is these jobs' gating, so a run that skips the legs
+  # skips the builds. Each build records where it was made, and a leg fails unless that is its own workspace and commit:
+  # the tests find the repo root through [CallerFilePath], so a binary built at another path would read another tree.
+  # test-map-shard, altcover-probe and darling-live-sql build for themselves: AltCover instruments its build, and the
+  # live SQL leg builds without the Viewer. The artifacts keep 3 days, as publish's assets do, so a re-run of failed jobs
+  # a day later still finds the build.
+  build-darling:
+    name: Build Darling.Tests
+    needs: check
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Restore Darling.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
+
+      - name: Build Darling.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore
+
+      # Where this build was made and from what, for the legs' check. No dot-prefix (upload-artifact skips hidden files).
+      - name: Record where the darling build was made
+        shell: pwsh
+        env:
+          PRODUCER_WORKSPACE: ${{ github.workspace }}
+          PRODUCER_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Content -Path guard-build-origin-darling.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
+
+      # The legs run on windows-latest (win-x64), which loads only runtimes/win, runtimes/unix and runtimes/win-x64. The
+      # other platforms' native libraries are most of the artifact's size and nothing reads them (#6656). PDBs stay.
+      - name: Leave other platforms' native libraries out of the artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keep = @('win', 'win-x64', 'unix')
+          $roots = @('Darling/Darling.Tests/bin/Release', 'Darling/PerformanceMonitor.Darling.Service/bin/Release')
+          $removed = 0
+          foreach ($root in $roots) {
+            foreach ($runtimes in @(Get-ChildItem -Path $root -Directory -Recurse -Filter runtimes)) {
+              foreach ($rid in @(Get-ChildItem -Path $runtimes.FullName -Directory)) {
+                if ($keep -notcontains $rid.Name) {
+                  Remove-Item -Recurse -Force $rid.FullName
+                  $removed++
+                }
+              }
+            }
+          }
+          Write-Host "Removed $removed runtime folder(s) for other platforms."
+
+      # Three days of retention, as publish's assets keep: only this run's legs read it, and a re-run of failed jobs needs it.
+      - name: Upload the built test project
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-test-build-darling
+          path: |
+            guard-build-origin-darling.txt
+            Darling/Darling.Tests/bin/Release
+            Darling/PerformanceMonitor.Darling.Service/bin/Release
+            Darling/Darling.Tests/obj/project.assets.json
+            Darling/Darling.Tests/obj/project.nuget.cache
+            Darling/Darling.Tests/obj/*.nuget.g.props
+            Darling/Darling.Tests/obj/*.nuget.g.targets
+            Darling/Darling.Tests/obj/*.nuget.dgspec.json
+          retention-days: 3
+          compression-level: 1
+          overwrite: true
+          if-no-files-found: error
+
+  build-lite:
+    name: Build Lite.Tests
+    needs: check
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Restore Lite.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          dotnet restore Lite.Tests/Lite.Tests.csproj --locked-mode
+
+      - name: Build Lite.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore
+
+      - name: Record where the lite build was made
+        shell: pwsh
+        env:
+          PRODUCER_WORKSPACE: ${{ github.workspace }}
+          PRODUCER_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Content -Path guard-build-origin-lite.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
+
+      - name: Leave other platforms' native libraries out of the artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keep = @('win', 'win-x64', 'unix')
+          $roots = @('Lite.Tests/bin/Release')
+          $removed = 0
+          foreach ($root in $roots) {
+            foreach ($runtimes in @(Get-ChildItem -Path $root -Directory -Recurse -Filter runtimes)) {
+              foreach ($rid in @(Get-ChildItem -Path $runtimes.FullName -Directory)) {
+                if ($keep -notcontains $rid.Name) {
+                  Remove-Item -Recurse -Force $rid.FullName
+                  $removed++
+                }
+              }
+            }
+          }
+          Write-Host "Removed $removed runtime folder(s) for other platforms."
+
+      - name: Upload the built test project
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-test-build-lite
+          path: |
+            guard-build-origin-lite.txt
+            Lite.Tests/bin/Release
+            Lite/bin/**/PerformanceMonitorLite.runtimeconfig.json
+            Lite.Tests/obj/project.assets.json
+            Lite.Tests/obj/project.nuget.cache
+            Lite.Tests/obj/*.nuget.g.props
+            Lite.Tests/obj/*.nuget.g.targets
+            Lite.Tests/obj/*.nuget.dgspec.json
+          retention-days: 3
+          compression-level: 1
+          overwrite: true
+          if-no-files-found: error
+
   # Darling.Tests has live-PostgreSQL tests gated on env vars that the per-PR/push build never
   # sets, so regular CI runs only the ungated subset. This job stands up a throwaway PostgreSQL
   # from the bundled pg-runtime and runs the full Darling suite against it nightly, so the
-  # Postgres + managed-bootstrap paths get real coverage. The one live-SQL-Server E2E stays
-  # skipped (no SQL Server on the runner) — expected. Gated like the build job so it only runs
-  # when dev actually changed (or on manual dispatch).
+  # Postgres + managed-bootstrap paths get real coverage. The live SQL Server classes run in the
+  # darling-live-sql job below (a SQL Server container on Linux), not here: this runner has no SQL Server.
+  # Gated like the build job so it only runs when dev actually changed (or on manual dispatch).
   #
   # #5616: six legs, the same shard cut the pull request legs use (run-darling-pg-shard.ps1), so the
   # suite runs in about a sixth of the time and the publish job waits for the slowest leg, not the whole suite.
@@ -418,16 +573,17 @@ jobs:
   # keeps this job's single cluster and env, so the test set is the one the unsharded step ran.
   darling-pg:
     name: Darling PostgreSQL tests (shard ${{ matrix.shard }})
-    needs: check
+    needs: [check, build-darling]
     # Same gating as the build job: manual dispatches always run, the scheduled
     # re-dispatch (from_schedule=true) runs only when dev changed in the last 24h.
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
-    # Cold pg-runtime fetch + build + one shard of the live-PG suite. From numbers (#9015): the six legs ran the
-    # test step in 12.8 to 18.2 minutes (11-17) and 14.9 to 19.7 minutes (11-18, one leg cut off at its 22-minute
-    # step timeout), and the job ran 5.5 to 7.9 minutes longer than the step. 50 minutes is the 30-minute step
-    # plus that setup with 12 minutes to spare, and still bounds a cluster that never comes up (pg_ctl -w).
-    timeout-minutes: 50
+    # Cold pg-runtime fetch + the fetched build + one shard of the live-PG suite. From numbers (#9015, #10394): the job runs
+    # 5.5 to 7.9 minutes longer than the test step (6.7 on every leg of run 47227216511, 12-03). Those setup numbers were
+    # measured when each leg restored and built Darling.Tests itself, so they are an upper bound for a leg that fetches the
+    # build from build-darling (#10404). 62 minutes is the 41-minute step plus that setup with 13 minutes to spare, and
+    # still bounds a cluster that never comes up (pg_ctl -w).
+    timeout-minutes: 62
     strategy:
       fail-fast: false
       matrix:
@@ -445,23 +601,37 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
-      - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+      # #10404: the build comes from the build-darling job, not from a restore and build in this job.
+      - name: Fetch the build
+        uses: actions/download-artifact@v8
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
+          name: ci-test-build-darling
+          path: .
+
+      # A fetched build that is not for THIS workspace and commit is an error: the tests find the repo root through
+      # [CallerFilePath], so a binary built at another path would read another tree.
+      - name: Check the fetched build is for this workspace and commit
+        shell: pwsh
+        env:
+          THIS_WORKSPACE: ${{ github.workspace }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $origin = @{}
+          if (Test-Path guard-build-origin-darling.txt) {
+            foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          }
+          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+            exit 1
+          }
+          foreach ($file in @('Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.dll', 'Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe', 'Darling/Darling.Tests/obj/project.assets.json')) {
+            if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
+          }
+
+      # No .NET SDK install here, as pr.yml's legs have none (#7098, #10404): the shard script runs the built
+      # Darling.Tests.exe on the runner image's own .NET 10, and this leg compiles nothing. So this leg tests on the
+      # image's .NET 10 patch, not the pinned runtime the shipped zip carries, the trade pr.yml's legs make.
 
       # Darling bundles a PostgreSQL 18 + TimescaleDB runtime (pg-runtime.zip). The fetch script
       # pulls ~340MB of pinned EDB/TimescaleDB archives, so cache the assembled zip on the SAME
@@ -513,12 +683,6 @@ jobs:
         shell: pwsh
         run: ./Darling/tools/new-upgraded-store-fixture.ps1 -SkipNew
 
-      - name: Restore Darling.Tests
-        run: dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
-
-      - name: Build Darling.Tests
-        run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore
-
       # Stand up a throwaway cluster from the bundled runtime. initdb TRUST auth is acceptable
       # ONLY here: an ephemeral CI runner, loopback-only, throwaway data. The PRODUCT default is
       # the opposite (scram-sha-256 + a generated credential; see DarlingManagedPostgres). The
@@ -565,12 +729,14 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c '"
           & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
           if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
+          # #10015: pg_ctl -w can return before the server accepts connections, so wait for it before createdb.
+          & "$env:GITHUB_WORKSPACE\.github\scripts\wait-pg-ready.ps1" -Bin $bin -Port 5541 -LogFile $logFile
           & "$bin\createdb.exe" -h 127.0.0.1 -p 5541 -U darling darling
           if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
 
       # DARLING_TEST_PG lights up the [Collection("live-postgres")] classes; DARLING_TEST_PGRUNTIME lights up the
-      # managed-bootstrap E2E. DARLING_TEST_SQL is intentionally unset - the one live-SQL-Server E2E stays skipped
-      # (no SQL Server on the runner).
+      # managed-bootstrap E2E. DARLING_TEST_SQL is unset here: the live SQL Server classes run in the darling-live-sql
+      # job (a SQL Server container on Linux) and skip on this runner, which has no SQL Server.
       # #5616: this leg runs one shard of the suite. The cut, the chunking and the per-chunk runs are
       # .github/scripts/run-darling-pg-shard.ps1, the ONE copy the pull request legs call too; the Guard filter
       # is off here (no Guard job ran), so every class lands in exactly one leg, and no event is passed, so no
@@ -578,14 +744,14 @@ jobs:
       # #5587: the hang report build.yml's shards carry: `-longRunning 300` names a test that has run for 5 minutes,
       # and the runner output is teed to TestResults/darling-runner-<shard>.log and uploaded by the always() step
       # further down. The script's chunk loop fails the step when any chunk's runner fails.
-      # The step timeout is from numbers (#9015): the six legs ran this step for 12.8 to 18.2 minutes on 11-17 and 14.9
-      # to 19.7 minutes on 11-18 (the 11-18 leg that hit a 22-minute timeout had finished its first test host run in 18
-      # minutes). The weights table was rebuilt from five full runs, and the same table puts every leg at 17.4 to 18.0
-      # minutes, 19.1 for the slowest leg in any of those runs. 19.1 is 64% of 30, under the 70% bar (21 minutes). The
-      # job's timeout is 50: the job ran 5.5 to 7.9 minutes longer than the step. A job timeout would cancel the job and
-      # leave the uploads pending; a step timeout fails only this step.
+      # The step timeout is from numbers (#9015, #10394): on run 47227216511 (12-03, all green) the six legs ran this
+      # step for 18.5, 21.7, 24.5, 25.1, 26.1 and 28.2 minutes, and on run 47234508032 one leg passed every test and
+      # still hit the old 30-minute timeout. The suite has grown since the weights table was rebuilt (11-01). 28.2 is
+      # 69% of 41, under the 70% bar. #10394 rebuilds the weights to even the legs out again. The job's timeout is 62:
+      # the job runs 5.5 to 7.9 minutes longer than the step. A job timeout would cancel the job and leave the uploads
+      # pending; a step timeout fails only this step.
       - name: Run Darling PG tests
-        timeout-minutes: 30
+        timeout-minutes: 41
         shell: pwsh
         env:
           DARLING_TEST_PG: "Host=127.0.0.1;Port=5541;Username=darling;Database=darling"
@@ -697,15 +863,15 @@ jobs:
 
   # #5616: the Lite.Tests suite, in the four shards build.yml's lite-tests job runs (run-lite-shard.ps1, the ONE copy
   # both call). It used to be one step of the build job, 32 to 44 minutes long, and publish waited for it. Every leg
-  # builds Lite.Tests itself and runs a quarter of the classes, so publish waits for the slowest leg. No timing source
+  # fetches the Lite.Tests build from build-lite and runs a quarter of the classes, so publish waits for the slowest leg. No timing source
   # is passed, so the cut is the class-name hash (the cut the script falls back to when the gate pins none); no
   # ci-select call is made, so every class runs, the Guard classes too (there is no Guard job here). The release
   # run in build.yml still runs the suite whole, in one log.
   # #6985: every PostgreSQL collector against a REAL PostgreSQL 10, 13, 14, 16, 17, 18 and 19 (pr.yml runs the same job when a
-  # pull request changes a file it covers). Builds Darling.Tests itself: this workflow has no shared test build.
+  # pull request changes a file it covers). Fetches the Darling.Tests build from build-darling.
   pg-old-targets:
     name: PostgreSQL collectors on old targets
-    needs: check
+    needs: [check, build-darling]
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
     timeout-minutes: 45
@@ -714,18 +880,37 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
 
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
-      - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+      # #10404: the build comes from the build-darling job, not from a restore and build in this job.
+      - name: Fetch the build
+        uses: actions/download-artifact@v8
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+          name: ci-test-build-darling
+          path: .
+
+      # A fetched build that is not for THIS workspace and commit is an error: the tests find the repo root through
+      # [CallerFilePath], so a binary built at another path would read another tree.
+      - name: Check the fetched build is for this workspace and commit
+        shell: pwsh
+        env:
+          THIS_WORKSPACE: ${{ github.workspace }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $origin = @{}
+          if (Test-Path guard-build-origin-darling.txt) {
+            foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          }
+          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+            exit 1
+          }
+          foreach ($file in @('Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.dll', 'Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe', 'Darling/Darling.Tests/obj/project.assets.json')) {
+            if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
+          }
+
+      # This job still runs `dotnet run --no-build`, so it keeps the SDK install.
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
 
       # The same key as every other job (the fetch script's own content hash): a warm cache means no ~340MB download.
       - name: Cache Darling pg-runtime.zip
@@ -749,12 +934,6 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
           if (-not (Test-Path "$dest\pgsql\bin\pg_ctl.exe")) { throw "pg-runtime missing pgsql\bin\pg_ctl.exe" }
-
-      - name: Restore Darling.Tests
-        run: dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
-
-      - name: Build Darling.Tests
-        run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore
 
       # Fetch the five old servers (cached on the fetch script's own hash; the shared download cache stays out of it, five
       # 320 MB zips), start the 5541 store through the shared script, then one trust-auth loopback cluster per major.
@@ -812,7 +991,7 @@ jobs:
 
   lite-tests:
     name: Lite tests (shard ${{ matrix.shard }})
-    needs: check
+    needs: [check, build-lite]
     # Same gating as the build job: manual dispatches always run, the scheduled
     # re-dispatch (from_schedule=true) runs only when dev changed in the last 24h.
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
@@ -821,7 +1000,7 @@ jobs:
     # quarter is 8 to 11 minutes; build.yml's four legs ran this step for 5.6 to 19.9 minutes over the last 7
     # successful dev pushes (the job 0.4 to 0.8 minutes longer), with the timing-packed cut. The hash cut is less even
     # than the packed one, so allow twice the packed worst case: the step gets 40 minutes (the 19.9-minute worst case is
-    # 50% of that, under the 70% bar) and the job 50, which leaves 10 for the setup, the build and the uploads.
+    # 50% of that, under the 70% bar) and the job 50, which leaves 10 for the setup, the build fetch and the uploads.
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -833,29 +1012,36 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
-      - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+      # #10404: the build comes from the build-lite job, not from a restore and build in this leg.
+      - name: Fetch the build
+        uses: actions/download-artifact@v8
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
+          name: ci-test-build-lite
+          path: .
 
-      - name: Restore Lite.Tests
-        run: dotnet restore Lite.Tests/Lite.Tests.csproj --locked-mode
+      - name: Check the fetched build is for this workspace and commit
+        shell: pwsh
+        env:
+          THIS_WORKSPACE: ${{ github.workspace }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $origin = @{}
+          if (Test-Path guard-build-origin-lite.txt) {
+            foreach ($line in Get-Content guard-build-origin-lite.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          }
+          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+            exit 1
+          }
+          foreach ($file in @('Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.dll', 'Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.exe', 'Lite.Tests/obj/project.assets.json')) {
+            if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
+          }
 
-      - name: Build Lite.Tests
-        run: dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore
+      # The SDK stays: run-lite-shard.ps1 runs `dotnet run --no-build`, which build.yml's legs share. No NuGet cache, since
+      # the leg restores nothing.
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
 
       # #5587: the hang report build.yml's shards carry: `-longRunning 300` makes the runner print a test that has run
       # for 5 minutes while the step is still alive, and the runner output is teed to
@@ -931,21 +1117,9 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-pinned-dotnet
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -1008,6 +1182,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c '"
           & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
           if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
+          # #10015: pg_ctl -w can return before the server accepts connections, so wait for it before createdb.
+          & "$env:GITHUB_WORKSPACE\.github\scripts\wait-pg-ready.ps1" -Bin $bin -Port 5541 -LogFile $logFile
           & "$bin\createdb.exe" -h 127.0.0.1 -p 5541 -U darling darling
           if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
 
@@ -1356,21 +1532,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-pinned-dotnet
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -1438,6 +1602,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c '"
           & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
           if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
+          # #10015: pg_ctl -w can return before the server accepts connections, so wait for it before createdb.
+          & "$env:GITHUB_WORKSPACE\.github\scripts\wait-pg-ready.ps1" -Bin $bin -Port 5541 -LogFile $logFile
           & "$bin\createdb.exe" -h 127.0.0.1 -p 5541 -U darling darling
           if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
 
@@ -1635,6 +1801,227 @@ jobs:
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     uses: ./.github/workflows/darling-linux-tests.yml
 
+  # #10276: the Darling live SQL Server classes against one SQL Server 2022 container, on Linux. Every other Darling test job leaves
+  # DARLING_TEST_SQL unset, so the classes that read it (query stats and Query Store reads, blocking and deadlock snapshots, the default trace,
+  # Extended Events sessions and ring buffers, remediation, plan forcing, the monitoring grant script) skip there, and this job is the one that
+  # checks the SQL Darling sends to a SQL Server against a real one. The classes run one at a time, each in its own test host
+  # (.github/scripts/run-darling-live-sql.sh): they create and drop server-level objects on the one server they share. A class reaches the
+  # leg by carrying [Trait("LiveSql", "leg")]. LiveSqlLegCensusTests fails a class that reads DARLING_TEST_SQL and carries neither that trait
+  # nor [Trait("LiveSql", "cannot-run: <reason>")], so the list cannot drift. A class that needs what one container cannot give (an
+  # availability group with a readable secondary) says so in its trait and skips with the same reason.
+  #
+  # The password is generated for this run and masked before anything uses it; no repository secret is involved. The container is a `docker run`
+  # and not a `services:` entry, because a service container's environment is fixed before the first step runs and cannot take a password
+  # a step generates. Both containers are published on loopback only. The store is the Linux TimescaleDB the Darling Linux tests use.
+  #
+  # Report-only (continue-on-error) and NOT in publish's needs, for the same reason as the web UI smoke above: a red class is a finding to
+  # read. The flag comes off when one run of this job on a GitHub-hosted runner (a workflow_dispatch) is green, meaning every class passes,
+  # the only skips are the ones allowed_skips names, and the artifact holds no password. It comes off in the same change that adds the job
+  # to publish's needs: a job-level continue-on-error reports success to a needs consumer, so a need added while the flag is still set
+  # gates nothing. The run script names the one-test skips it accepts (allowed_skips, by class and test name, with the start of the skip
+  # reason) and fails the leg on any other skip or reason, on a server baseline it cannot set before a class, on a class that fails, on a class that runs no test, on a class that exceeds its time limit, and on a labelled test file
+  # the Linux build left out. Its step summary grows as each class ends.
+  #
+  # What a green leg proves: the SQL the collectors send is correct on a real SQL Server 2022, and, for the classes that connect as the
+  # monitoring login, that the login MonitoringGrantScript makes holds the permissions those collectors use. The login is made in the step
+  # after the build, with the product's own grant script. sa only scaffolds. A class listed in runs_as_sa in the run script still runs
+  # entirely as sa until its scaffolding is split from its product connections, and the step summary names each. The store is a
+  # trust-authentication superuser here, where an install owns its store as a plain role.
+  darling-live-sql:
+    name: Darling live SQL Server tests
+    needs: check
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    continue-on-error: true
+    # Both images are pinned by digest, the way pr.yml pins ACTIONLINT_IMAGE. Each reference keeps the tag its digest came from: the SQL
+    # Server digest is 2022-latest as the registry gave it on 2026-12-05 (#10479), the TimescaleDB digest is 2.32.1-pg17
+    # (image created 2026-11-19). To move one, pull the new tag, read its repo digest with `docker image inspect`, and replace the digest.
+    # The registry drops a superseded SQL Server digest, so a Start SQL Server step that fails with "not found" means this pin has to move (#10479).
+    # check-runtime-currency.ps1 reads the four store pins it names and not this file, so the store pin here moves with them by hand.
+    env:
+      STORE_IMAGE: timescale/timescaledb:2.32.1-pg17@sha256:2f5e6969faa5cd7f4b075d65f124e30dc50d456b7b807e5c1acd9d51ba7df51c
+      SQL_IMAGE: mcr.microsoft.com/mssql/server:2022-latest@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd
+
+    steps:
+      # The tests need no git access, so the checkout leaves no token in .git/config while they run.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+          persist-credentials: false
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+
+      # The store the live-postgres members of the leg run against, set up like the Darling Linux tests' store (darling-linux-tests.yml):
+      # the product's worker numbers, no durability (throwaway data), UTC, and a `darling` superuser with trust authentication on loopback.
+      - name: Start the store (a TimescaleDB container)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name darling-test-store --shm-size=1g -p 127.0.0.1:5541:5432 \
+            -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_HOST_AUTH_METHOD=trust \
+            "${STORE_IMAGE}" \
+            postgres -c shared_preload_libraries=timescaledb,pg_stat_statements \
+              -c timescaledb.max_background_workers=74 -c max_worker_processes=85 \
+              -c fsync=off -c full_page_writes=off -c timezone=UTC -c log_timezone=UTC \
+              -c "log_line_prefix=%m [%p] %c "
+          # The image starts a temporary server on the socket only, runs its init scripts, and starts the real one: wait for the init line, then for TCP.
+          ready=0
+          for _ in $(seq 1 60); do
+            if docker logs darling-test-store 2>&1 | grep 'PostgreSQL init process complete' >/dev/null \
+              && docker exec darling-test-store pg_isready -h 127.0.0.1 -U darling >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "${ready}" != 1 ]; then
+            echo "::error::The store did not become ready in 120 seconds."
+            docker logs darling-test-store 2>&1 | tail -n 40
+            exit 1
+          fi
+          docker exec darling-test-store psql -h 127.0.0.1 -U darling -d darling -v ON_ERROR_STOP=1 -q \
+            -c "CREATE DATABASE darlingtest" -c "CREATE DATABASE probe"
+
+      # Two passwords are made here: `sa`'s, which scaffolds (databases, Extended Events sessions, the blocker workload), and the one the
+      # monitoring login gets in the step after the build, which the product connections use. Each has the character classes SQL Server
+      # asks for and is masked before the first use. The sa password reaches the container through a file (a command line is visible to
+      # every process on the runner). Both leave this step as step outputs. The steps that need them (the login step, the test run and
+      # the scrub of the results) name them in their own env:. Neither is written to GITHUB_ENV, which would hand it to every later step.
+      # darling_live_sql_seed is the user database QueryStatsInlinePlanRankLiveSqlTests runs its statements in: it skips on a server with none.
+      # 'blocked process threshold (s)' is 0 on a new server, and the blocked-process batch then reads no gate counter, so
+      # XeTargetByAddressLiveSqlTests has no gate verdict to read. The threshold is set to 5 here, and the run script sets it to 5 again before
+      # each class. XeShredGateLiveSqlTests' threshold-off test sets it to 0 itself with the admin pair and restores it.
+      - name: Start SQL Server 2022 (a container, with a password generated for this run)
+        id: sqlserver
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          password="Pm1-$(openssl rand -hex 16)-Zz"
+          echo "::add-mask::${password}"
+          echo "password=${password}" >> "${GITHUB_OUTPUT}"
+          monitor_password="Pm1-$(openssl rand -hex 16)-Zz"
+          echo "::add-mask::${monitor_password}"
+          echo "monitor_password=${monitor_password}" >> "${GITHUB_OUTPUT}"
+          envfile="${RUNNER_TEMP}/darling-live-sql.env"
+          trap 'rm -f "${envfile}"' EXIT
+          ( umask 077; printf 'ACCEPT_EULA=Y\nMSSQL_SA_PASSWORD=%s\n' "${password}" > "${envfile}" )
+          docker run -d --name darling-live-sql --env-file "${envfile}" -p 127.0.0.1:1433:1433 "${SQL_IMAGE}"
+          rm -f "${envfile}"
+          ready=0
+          for _ in $(seq 1 90); do
+            if docker logs darling-live-sql 2>&1 | grep 'SQL Server is now ready for client connections' >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "${ready}" != 1 ]; then
+            echo "::error::SQL Server did not become ready in 180 seconds."
+            docker logs darling-live-sql 2>&1 | tail -n 40
+            exit 1
+          fi
+          # The log line comes before the server takes logins, so the seed database is also the first login: retry it.
+          seeded=0
+          for _ in $(seq 1 30); do
+            if SQLCMDPASSWORD="${password}" docker exec -e SQLCMDPASSWORD darling-live-sql /opt/mssql-tools18/bin/sqlcmd -C -No -S localhost -U sa -b \
+              -Q "IF DB_ID('darling_live_sql_seed') IS NULL CREATE DATABASE darling_live_sql_seed; EXEC sp_configure 'show advanced options', 1; RECONFIGURE; EXEC sp_configure 'blocked process threshold (s)', 5; RECONFIGURE;" >/dev/null 2>&1; then
+              seeded=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "${seeded}" != 1 ]; then
+            echo "::error::SQL Server took no login in 60 seconds."
+            docker logs darling-live-sql 2>&1 | tail -n 40
+            exit 1
+          fi
+          # DarlingCollectorRunnerTests' Query Store plan test collects what Query Store holds and skips when it holds nothing, which is
+          # what a new server's seed database does. Query Store is switched on in it explicitly with capture mode ALL (the default AUTO can
+          # leave a cheap statement out), a table is filled, one statement runs three times, and the flush to disk makes the plan and its
+          # runtime stats readable at once, so the test runs on every leg and is not in allowed_skips.
+          SQLCMDPASSWORD="${password}" docker exec -e SQLCMDPASSWORD darling-live-sql /opt/mssql-tools18/bin/sqlcmd -C -No -S localhost -U sa -b \
+            -Q "ALTER DATABASE darling_live_sql_seed SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL); USE darling_live_sql_seed; IF OBJECT_ID(N'dbo.qs_seed') IS NULL BEGIN CREATE TABLE dbo.qs_seed (id int NOT NULL PRIMARY KEY, v int NOT NULL); INSERT dbo.qs_seed (id, v) SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), 1 FROM sys.all_columns; END; DECLARE @i int = 0; WHILE @i < 3 BEGIN SELECT COUNT_BIG(*) FROM dbo.qs_seed WHERE v = 1; SET @i += 1; END; EXEC sp_query_store_flush_db;" >/dev/null
+
+      # No --locked-mode: the lock file beside the project describes the Windows package graph (see the project file).
+      - name: Build the suite without the Viewer
+        timeout-minutes: 15
+        run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release -p:DarlingTestsWithoutViewer=true -v m -nologo
+
+      # The store's worker numbers as the running server serves them: CiClusterWorkerSizingLiveTests fails the leg when max_worker_processes
+      # or timescaledb.max_background_workers is below the product's formula (BuildWorkerSizingConfAppend, from the hypertable count of this
+      # build). DARLING_TEST_PGRUNTIME is its gate (a store shaped like a managed one), and -failSkips fails the step if the gate ever skips it.
+      - name: Check the store's worker sizing
+        timeout-minutes: 5
+        env:
+          DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
+          DARLING_TEST_PGRUNTIME: live-sql-leg-store
+        run: dotnet Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll -noColor -failSkips -class Darling.Tests.CiClusterWorkerSizingLiveTests
+
+      # The monitoring login the product connections use, made by the product's own grant script (the one the CLI's --grant-script prints,
+      # with the FinOps and column_stats grants), run as sa. It is not a sysadmin, so a collector that needs a permission the script does
+      # not give fails the leg, as it would on an install.
+      - name: Make the monitoring login with the product's grant script
+        timeout-minutes: 5
+        shell: bash
+        env:
+          LIVE_SQL_ADMIN_PASSWORD: ${{ steps.sqlserver.outputs.password }}
+          LIVE_SQL_MONITOR_PASSWORD: ${{ steps.sqlserver.outputs.monitor_password }}
+        run: bash .github/scripts/create-darling-live-sql-login.sh pm_live_sql_monitor
+
+      # `localhost` and not 127.0.0.1: McpMachineIdentitySqlServerLiveTests reaches the server by a second name (the address the host name
+      # resolves to) and skips when the host is already an address. The classes read the monitoring login for what the product connects
+      # with and the admin pair (sa) for scaffolding; the run script says which classes still run entirely as sa.
+      - name: Run the live SQL classes
+        timeout-minutes: 35
+        shell: bash
+        env:
+          DARLING_TEST_SQL: localhost
+          DARLING_TEST_SQL_USER: pm_live_sql_monitor
+          DARLING_TEST_SQL_PASSWORD: ${{ steps.sqlserver.outputs.monitor_password }}
+          DARLING_TEST_SQL_ADMIN_USER: sa
+          DARLING_TEST_SQL_ADMIN_PASSWORD: ${{ steps.sqlserver.outputs.password }}
+          DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
+        run: bash .github/scripts/run-darling-live-sql.sh "${RUNNER_TEMP}/darling-live-sql"
+
+      # Test output can quote a connection string and a container log can quote what a server was given. The password is masked in the job log
+      # and not in an artifact, so the container logs are saved into the results first and the password is removed from every file of the
+      # results second. The upload below runs only when this step succeeded, so a scrub that stops part way ships nothing.
+      - name: Save the container logs and remove the password from the results
+        id: scrub
+        if: always()
+        shell: bash
+        env:
+          DARLING_TEST_SQL_PASSWORD: ${{ steps.sqlserver.outputs.password }}
+          LIVE_SQL_MONITOR_PASSWORD: ${{ steps.sqlserver.outputs.monitor_password }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/darling-live-sql"
+          docker logs darling-live-sql > "${RUNNER_TEMP}/darling-live-sql/sqlserver.log" 2>&1 || true
+          docker logs darling-test-store > "${RUNNER_TEMP}/darling-live-sql/store.log" 2>&1 || true
+          for secret in "${DARLING_TEST_SQL_PASSWORD:-}" "${LIVE_SQL_MONITOR_PASSWORD:-}"; do
+            if [ -n "${secret}" ]; then
+              find "${RUNNER_TEMP}/darling-live-sql" -type f -exec sed -i "s|${secret}|***|g" {} +
+            fi
+          done
+
+      - name: Upload the results
+        if: always() && steps.scrub.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: darling-live-sql
+          path: ${{ runner.temp }}/darling-live-sql
+          if-no-files-found: warn
+          retention-days: 7
+
+      # The two named containers go whether or not the steps before this one passed.
+      - name: Remove the containers
+        if: always()
+        shell: bash
+        run: docker rm -f darling-live-sql darling-test-store || true
+
   # #8017: the Darling Helm chart (darling-helm.yml, the same workflow a pull request touching the chart runs): lint, render
   # and schema checks, then installs of both store modes on a kind cluster. Gated like the other jobs here and NOT in
   # publish's needs, for the same reason as the web UI smoke above.
@@ -1675,21 +2062,9 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-pinned-dotnet
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
@@ -1963,7 +2338,7 @@ jobs:
       # The v4 action installs cosign v3, which stores the signature as a Sigstore bundle referrer (#7037).
       # Checked: cosign 2.6.5 and 3.0.6 both read that bundle, and cosign 3.1.3 verifies the nightly image with the command above.
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.3
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign container image (keyless, Sigstore)
         shell: bash

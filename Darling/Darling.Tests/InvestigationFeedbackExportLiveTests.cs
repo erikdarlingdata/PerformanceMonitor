@@ -50,7 +50,8 @@ public sealed class InvestigationFeedbackExportLiveTests
     private static readonly DarlingWebSeat ViewerSeat = new("vic@example.test", CanEdit: false);
 
     /* A reported request on (serverId, family) opened hoursAgo hours ago: a brief that holds the secret in a finding, a report that holds it
-       in its root cause. With credential set, the brief, the root cause and queries_run each also hold a credential statement. */
+       in its root cause. With credential set, the brief's finding, the root cause and the report's one evidence item each also hold a
+       credential statement, and the report has no queries_run. */
     internal static async Task<Guid> CaseAsync(
         NpgsqlDataSource owner, InvestigationRequestStore store, int serverId, string serverName, string family, double hoursAgo, CancellationToken ct,
         string? credential = null, string? dedup = null, Action<JsonObject>? shapeBrief = null)
@@ -430,7 +431,7 @@ public sealed class InvestigationFeedbackExportLiveTests
             }
 
             var export = DarlingCliCommands.ExportInvestigationsAsync(owner, args!, McpDataDetail.Full, output, error, ct);
-            await WaitForAsync(() => PartialsBeside(file).Length == 1, ct);
+            await TestWait.UntilAsync(() => PartialsBeside(file).Length == 1, "the export to start writing its partial file", TimeSpan.FromSeconds(20), ct);
             await File.WriteAllTextAsync(file, "someone else's file", ct);
             await transaction.RollbackAsync(ct);
 
@@ -474,7 +475,7 @@ public sealed class InvestigationFeedbackExportLiveTests
             }
 
             var export = DarlingCliCommands.ExportInvestigationsAsync(owner, args!, McpDataDetail.Full, output, error, cancel.Token);
-            await WaitForAsync(() => PartialsBeside(file).Length == 1, ct);
+            await TestWait.UntilAsync(() => PartialsBeside(file).Length == 1, "the export to start writing its partial file", TimeSpan.FromSeconds(20), ct);
             await cancel.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => export);
             await transaction.RollbackAsync(ct);
@@ -485,16 +486,6 @@ public sealed class InvestigationFeedbackExportLiveTests
         finally
         {
             File.Delete(file);
-        }
-    }
-
-    private static async Task WaitForAsync(Func<bool> condition, CancellationToken ct)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(20);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "the export did not start in time");
-            await Task.Delay(10, ct);
         }
     }
 
@@ -518,6 +509,11 @@ public sealed class InvestigationFeedbackExportLiveTests
     [Fact]
     public async Task TheWebDownload_ServesTheCases_ToASignedInAdmin_WithAnAdminStoreLogin_AndRefusesBadFilters()
     {
+        /* One export runs at a time. Each download below that reaches the gate follows a bounded wait for the one before it to have
+           given the gate back in its finally: the wait fails naming the gate if it did not, where a send into a held gate would fail
+           as a bare 429. */
+        var folder = Path.Combine(Path.GetTempPath(), "darling-export-test-" + Guid.NewGuid().ToString("N"));
+        var gate = new InvestigationExportGate(folder);
         await InvestigationFeedbackLiveTests.WithRawWebRoutesAsync("admin", AdminSeat, McpDataDetail.Full, null, async (owner, request, Send, ct) =>
         {
             /* No case has feedback yet: an empty download, not an error. */
@@ -526,6 +522,7 @@ public sealed class InvestigationFeedbackExportLiveTests
             Assert.Equal("", empty.Text);
             await new InvestigationFeedbackStore(owner, 30).RecordAsync(
                 new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             var served = Decode(await Send("GET", "/api/investigation-export", null, null));
             Assert.Equal(200, served.Status);
             var line = JsonNode.Parse(served.Text.TrimEnd('\n'))!;
@@ -534,12 +531,22 @@ public sealed class InvestigationFeedbackExportLiveTests
             Assert.Equal(400, Decode(await Send("GET", "/api/investigation-export?verdict=great", null, null)).Status);
             Assert.Equal(400, Decode(await Send("GET", "/api/investigation-export?since=never", null, null)).Status);
             Assert.Equal(400, Decode(await Send("GET", "/api/investigation-export?since=2026-10-02&until=2026-10-01", null, null)).Status);
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             var partial = Decode(await Send("GET", "/api/investigation-export?server=" + InvestigationFeedbackLiveTests.ServerName[..6], null, null));
             Assert.Equal(400, partial.Status);
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             var exact = await Send("GET", "/api/investigation-export?server=" + InvestigationFeedbackLiveTests.ServerName.ToLowerInvariant(), null, null);
             Assert.Equal(200, exact.Status);
             Assert.Contains(request.ToString(), Encoding.UTF8.GetString(exact.Raw), StringComparison.Ordinal);
-        });
+
+            /* On Windows the route deletes the work file before its finally gives the gate back, so a free gate means no work file is
+               left in the folder (off Windows the work file's name is removed when it is created). The folder is deleted below after the
+               same bounded wait. */
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+        }, gate);
+
+        if (Directory.Exists(folder))
+            Directory.Delete(folder, recursive: true);
     }
 
     [Fact]

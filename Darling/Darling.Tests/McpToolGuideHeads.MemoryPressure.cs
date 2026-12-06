@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -59,8 +60,8 @@ public sealed class McpToolGuideHeadsMemoryPressureTests
         Assert.DoesNotContain("unavailable", served, StringComparison.Ordinal);
     }
 
-    /// <summary>Nothing dropped: every sentence of the original description (both products' shared paragraphs,
-    /// plus Lite's own two extra sentences) still rides the tail, verbatim.</summary>
+    /// <summary>Nothing dropped: every sentence of the original description still rides the tail, verbatim, and
+    /// the tail carries the same two triage sentences as Lite's (#10489), each naming tools this SKU serves.</summary>
     [Fact]
     public void Tail_CarriesTheOriginalIndicatorScaleAndAzureSqlDbSentence()
     {
@@ -70,5 +71,12 @@ public sealed class McpToolGuideHeadsMemoryPressureTests
         Assert.Contains("2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)", tail, StringComparison.Ordinal);
         Assert.Contains("3+  = severe pressure (aggressive buffer pool / plan cache eviction)", tail, StringComparison.Ordinal);
         Assert.Contains("Not available on Azure SQL DB (ring buffer not exposed).", tail, StringComparison.Ordinal);
+        Assert.Contains("Process pressure: check get_memory_grants and get_memory_clerks.", tail, StringComparison.Ordinal);
+        Assert.Contains("System pressure with process normal: check get_server_properties (likely another process on the box, not SQL Server).", tail, StringComparison.Ordinal);
+
+        var servedNames = McpToolsListBudgetTests.Measure().Tools.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("get_memory_grants", servedNames);
+        Assert.Contains("get_memory_clerks", servedNames);
+        Assert.Contains("get_server_properties", servedNames);
     }
 }

@@ -89,6 +89,10 @@ public partial class ViewerServerTab
 
         if (!_server.IsPostgres)
         {
+            /* The landing tab is selected here, as the PostgreSQL branch below selects its own. A TabControl reports no selection (-1)
+               until its template is applied and its containers are generated, and a first refresh that reaches the load before the
+               first layout pass (every read before it answered from a cache) would read that -1 as the tab to load. */
+            InnerTabs.SelectedIndex = OverviewInnerTabIndex;
             return;
         }
 
@@ -561,7 +565,7 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
-            PgDeadlocksNote.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Deadlocks", timer, ex);
+            PgDeadlocksNote.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Deadlocks", timer, ex, hasRange: true);
         }
     }
 

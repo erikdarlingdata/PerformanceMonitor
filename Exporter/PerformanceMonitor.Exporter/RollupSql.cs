@@ -64,7 +64,7 @@ public sealed record RollupSpec(
     IReadOnlyList<string> Key,
     IReadOnlyList<RollupRule> Rules,
     bool HasSampleInterval = false,
-    int Version = 1)
+    int Version = 2)
 {
     /// <summary>True when a rule is a <see cref="RollupRuleKind.Counter"/>: the rollup then needs each key's last
     /// sample before the window to bridge the counter into the window's first hour.</summary>
@@ -82,6 +82,17 @@ public sealed record RollupSpec(
 public static class RollupSql
 {
     private static string Q(string identifier) => SqlBuilder.QuoteIdentifier(identifier);
+
+    /// <summary>
+    /// The value of <paramref name="target"/> at the row with the largest <paramref name="order"/>, NULL included. A plain
+    /// `arg_max(target, order)` skips rows where target is NULL, so when the last sample of the hour is NULL it returns the
+    /// last non-NULL one instead (measured on DuckDB: a NULL last sample came back as the earlier value). Packing the
+    /// value in a struct makes the row, not the value, decide.
+    /// </summary>
+    private static string ArgMax(string target, string order) => $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)})).v";
+
+    /// <summary>As <see cref="ArgMax"/>, for the row with the smallest <paramref name="order"/>.</summary>
+    private static string ArgMin(string target, string order) => $"(arg_min(struct_pack(v := {Q(target)}), {Q(order)})).v";
 
     /// <summary>Splits a `"column=alias"` entry. If there is no `=`, the column is its own alias.</summary>
     private static (string Column, string Alias) SplitAlias(string entry)
@@ -185,14 +196,14 @@ public static class RollupSql
         {
             $"avg({Q(c)}) AS {Q(c + "_avg")}",
             $"max({Q(c)}) AS {Q(c + "_max")}",
-            $"arg_max({Q(c)}, {Q(timeColumn)}) AS {Q(c + "_last")}",
+            $"{ArgMax(c, timeColumn)} AS {Q(c + "_last")}",
         }),
 
         RollupRuleKind.GaugeMin => rule.Columns.SelectMany(c => new[]
         {
             $"avg({Q(c)}) AS {Q(c + "_avg")}",
             $"min({Q(c)}) AS {Q(c + "_min")}",
-            $"arg_max({Q(c)}, {Q(timeColumn)}) AS {Q(c + "_last")}",
+            $"{ArgMax(c, timeColumn)} AS {Q(c + "_last")}",
         }),
 
         RollupRuleKind.DeltaSum => rule.Columns.Select(c =>
@@ -200,8 +211,8 @@ public static class RollupSql
 
         RollupRuleKind.Counter => rule.Columns.SelectMany(c => new[]
         {
-            $"arg_min({Q(c)}, {Q(timeColumn)}) AS {Q(c + "_first")}",
-            $"arg_max({Q(c)}, {Q(timeColumn)}) AS {Q(c + "_last")}",
+            $"{ArgMin(c, timeColumn)} AS {Q(c + "_first")}",
+            $"{ArgMax(c, timeColumn)} AS {Q(c + "_last")}",
             // a drop (_d_c < 0) is a reset: count the post-reset value (c) instead of the negative step.
             $"sum(CASE WHEN {Q("_d_" + c)} >= 0 THEN {Q("_d_" + c)} WHEN {Q("_d_" + c)} < 0 THEN {Q(c)} END) AS {Q(c + "_delta_in_hour")}",
             // the same sum with the step from the previous hour's last sample into this hour counted too.
@@ -209,7 +220,7 @@ public static class RollupSql
         }),
 
         RollupRuleKind.Last => rule.Columns.Select(c =>
-            $"arg_max({Q(c)}, {Q(timeColumn)}) AS {Q(c)}"),
+            $"{ArgMax(c, timeColumn)} AS {Q(c)}"),
 
         RollupRuleKind.Max => rule.Columns.Select(c => $"max({Q(c)}) AS {Q(c + "_max")}"),
 
@@ -239,7 +250,7 @@ public static class RollupSql
         for (var i = 1; i < columns.Count; i++)
         {
             var (target, alias) = SplitAlias(columns[i]);
-            yield return $"arg_max({Q(target)}, {Q(orderColumn)}) AS {Q(alias)}";
+            yield return $"{ArgMax(target, orderColumn)} AS {Q(alias)}";
         }
     }
 
@@ -282,7 +293,9 @@ public static class RollupSql
 
             new(
                 "ag_database_replica_states_hourly", "collect.ag_database_replica_states", "collection_time",
-                Key: ["ag_name", "database_name", "replica_server_name"],
+                // group_id is part of the source's identity (the change grain keys on it): two groups can carry the same
+                // ag_name, database and replica, and a key without it folds their samples into one row.
+                Key: ["ag_name", "database_name", "replica_server_name", "group_id"],
                 Rules:
                 [
                     new(RollupRuleKind.Gauge, ["log_send_queue_size", "redo_queue_size", "secondary_lag_seconds", "log_send_rate", "redo_rate"]),

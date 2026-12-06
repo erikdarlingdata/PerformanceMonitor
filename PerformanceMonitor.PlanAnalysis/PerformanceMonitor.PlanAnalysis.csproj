@@ -3,13 +3,12 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
     <RootNamespace>PerformanceMonitor.PlanAnalysis</RootNamespace>
     <AssemblyName>PerformanceMonitor.PlanAnalysis</AssemblyName>
     <Company>Darling Data, LLC</Company>
     <Copyright>Copyright © 2026 Darling Data, LLC</Copyright>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
   </PropertyGroup>
 
   <ItemGroup>

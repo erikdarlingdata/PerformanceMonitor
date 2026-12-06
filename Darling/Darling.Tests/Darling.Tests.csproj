@@ -67,6 +67,9 @@
          brings its Lite.Tests namespace with it and uses only the BCL, xunit and PerformanceMonitor.Alerting,
          which both projects carry. -->
     <Compile Include="..\..\Lite.Tests\CrossSkuSurfaceSourceTests.cs" Link="Linked\CrossSkuSurfaceSourceTests.cs" />
+    <!-- #10204: the shared status word oracle, one file both suites compile so Lite and Darling answer the same word for the same stored state. -->
+    <Compile Include="..\..\tests\Shared\StatusWordParity.cs" Link="Linked\StatusWordParity.cs" />
+    <Compile Include="..\..\tests\Shared\EvidenceTargetsFixture.cs" Link="Linked\EvidenceTargetsFixture.cs" />
     <!-- #9611: the Teams card reader. Lite and Darling build their Teams payload with the one shared builder, so both
          test projects read a built card with the one reader. It uses only the BCL and xunit. -->
     <Compile Include="..\..\Lite.Tests\TeamsCard.cs" Link="Linked\TeamsCard.cs" />
@@ -154,6 +157,9 @@
          CiShardHangReportTests) read these copies. -->
     <None Include="..\..\.github\scripts\run-darling-pg-shard.ps1" Link="Fixtures\run-darling-pg-shard.ps1" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\.github\scripts\run-lite-shard.ps1" Link="Fixtures\run-lite-shard.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <!-- #10276: the trait that puts a test class in the nightly live SQL leg, one line in the file the leg's script reads. LiveSqlLegCensusTests
+         reads this copy, so the script and the census name the same label. -->
+    <None Include="..\..\.github\scripts\live-sql-leg-trait.txt" Link="Fixtures\live-sql-leg-trait.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- #4322: the Linux compose file, copied beside the test binary so CiComposeWorkerSizingTests parses
          the REAL file rather than a copy that can go stale. Its worker-sizing flags are a restatement of
          TimescaleSupport.HypertableCount via the same formula BuildWorkerSizingConfAppend writes for the
@@ -192,8 +198,8 @@
   <!-- #9686: which test files the build without the Viewer leaves out. Two sets, both read from the code of each file, with
        comments and plain strings blanked, so a test that names the Viewer only in a comment, a path or a message still
        compiles and runs. An interpolated string is kept whole, because the holes in it are code.
-         NamesViewer: the file names the Viewer, the shared WPF library, a System.Windows namespace or ScottPlot (the Viewer's
-           chart package, which reaches this project only through the Viewer).
+         NamesViewer: the file names the Viewer, the shared WPF library, a System.Windows namespace, ScottPlot or Hardcodet (the
+           Viewer's chart and tray icon packages, which reach this project only through the Viewer).
          UsesLeftOut: the file uses a type that a left-out file declares, so it cannot compile either. The step repeats until
            no file is added, because a file left out this way can declare a type that a third file uses. A name the file
            declares itself is its own (a private helper that shares a name with one in a left-out file). Every part of a
@@ -219,7 +225,7 @@
             @"(?<keep>\$+(?<q>""{3,})[\s\S]*?\k<q>|\$@""(?:""""|[^""])*""|@\$""(?:""""|[^""])*""|\$""(?:\\.|[^""\\\n])*"")"
             + @"|(?<r>""{3,})[\s\S]*?\k<r>|@""(?:""""|[^""])*""|""(?:\\.|[^""\\\n])*""|'(?:\\.|[^'\\\n])+'|//[^\n]*|/\*[\s\S]*?\*/",
             RegexOptions.Compiled);
-        var viewer = new Regex(@"\bPerformanceMonitor\.Darling\.Viewer\b|\bPerformanceMonitor\.Ui\b|\bSystem\.Windows\b|\bScottPlot\b", RegexOptions.Compiled);
+        var viewer = new Regex(@"\bPerformanceMonitor\.Darling\.Viewer\b|\bPerformanceMonitor\.Ui\b|\bSystem\.Windows\b|\bScottPlot\b|\bHardcodet\b", RegexOptions.Compiled);
         var word = new Regex(@"[A-Za-z_][A-Za-z0-9_]*", RegexOptions.Compiled);
         const string type = @"(?:class|record[ \t]+struct|record[ \t]+class|record|struct|interface|enum)[ \t]+([A-Za-z_][A-Za-z0-9_]*)";
         var topLevelType = new Regex(@"^(?:(?:public|internal|static|sealed|abstract|partial|file|readonly|ref|unsafe)[ \t]+)*" + type, RegexOptions.Multiline | RegexOptions.Compiled);

@@ -330,12 +330,16 @@ public static class PgTableTuning
     private static readonly HashSet<string> s_startBuildBudget = new(StringComparer.Ordinal)
     {
         LegacyRowIndexName,
-        QueryStatsRestartRowIndexName,
-        ProcedureStatsRestartRowIndexName,
+        QueryStatsServerRestartRowIndexName,
+        ProcedureStatsServerRestartRowIndexName,
         ProcedureStatsNameIndex.IndexName,
         WaitStatsDailyCoverIndexName,
         CpuWindowCoverIndexName,
         QueryStoreServerHashIndexName,
+        CollectionLogHourlyCoverIndexName,
+        QueryStoreTopDailyServerDayIndexName,
+        QueryStoreTextLookupIndexName,
+        QueryStoreFailingRowIndexName,
     };
 
     /// <summary>True for an index whose build shares the start's build time budget.</summary>
@@ -453,16 +457,36 @@ public static class PgTableTuning
     public const string LegacyRowIndexName = "idx_query_store_stats_server_time_null_start";
 
     /// <summary>
-    /// The partial index over the restart rows of <c>collect.query_stats</c>:
-    /// <c>(collection_time) WHERE sample_interval_seconds = 0</c>. It serves
-    /// <see cref="IntervalRollupRestartRows.QueryStatsRestartRowsSql"/>. The statement that builds it carries the
-    /// whole account (what it holds, why it builds at start, what the build costs); the procedure_stats twin,
-    /// <see cref="ProcedureStatsRestartRowIndexName"/>, is the same shape on the other table.
+    /// #10440: the partial index over the restart rows of <c>collect.query_stats</c>, led by the server:
+    /// <c>(server_id, collection_time) WHERE sample_interval_seconds = 0</c>. It serves the one-server restart reads
+    /// (DailySummarySql's credited pairs, the Top Queries grid) and the cross-server one,
+    /// <see cref="IntervalRollupRestartRows.QueryStatsRestartRowsSql"/>. The statement that builds it carries the whole account
+    /// (what it holds, why it builds at start, what the build costs).
+    /// </summary>
+    public const string QueryStatsServerRestartRowIndexName = "idx_query_stats_server_restart_rows_time";
+
+    /// <summary>
+    /// #10440: the time-led restart-row index on <c>collect.query_stats</c>, <c>(collection_time) WHERE sample_interval_seconds = 0</c>,
+    /// which <see cref="QueryStatsServerRestartRowIndexName"/> replaces. The start path drops it once the replacement exists and is valid
+    /// (<see cref="s_replacedBy"/>), so a store whose replacement build has not finished keeps it.
     /// </summary>
     public const string QueryStatsRestartRowIndexName = "idx_query_stats_restart_rows_time";
 
-    /// <summary>The restart-row partial index on <c>collect.procedure_stats</c>, built and read like <see cref="QueryStatsRestartRowIndexName"/>.</summary>
+    /// <summary>
+    /// #10445: the time-led restart-row index on <c>collect.procedure_stats</c>, <c>(collection_time) WHERE sample_interval_seconds = 0</c>,
+    /// which <see cref="ProcedureStatsServerRestartRowIndexName"/> replaces. The start path drops it once the replacement exists and is
+    /// valid (<see cref="s_replacedBy"/>), so a store whose replacement build has not finished keeps it.
+    /// </summary>
     public const string ProcedureStatsRestartRowIndexName = "idx_procedure_stats_restart_rows_time";
+
+    /// <summary>
+    /// #10177, #10445: the partial index over the restart rows of <c>collect.procedure_stats</c>, led by the server:
+    /// <c>(server_id, collection_time) WHERE sample_interval_seconds = 0</c>. The Top Procedures grid's ranking pass reads one server's
+    /// zero-interval rows of a window through it, and the cross-server read,
+    /// <see cref="IntervalRollupRestartRows.ProcedureStatsRestartRowsSql"/>, reads every server's. The statement that builds it carries
+    /// the account.
+    /// </summary>
+    public const string ProcedureStatsServerRestartRowIndexName = "idx_procedure_stats_server_restart_rows_time";
 
     /// <summary>#7147: the covering index for the Daily Summary's per-day wait sums, on a store where <c>collect.wait_stats</c> is a plain table.</summary>
     public const string WaitStatsDailyCoverIndexName = "idx_wait_stats_daily_cover";
@@ -477,22 +501,60 @@ public static class PgTableTuning
     public const string CpuWindowCoverIndexName = "idx_cpu_utilization_stats_window_cover";
 
     /// <summary>
+    /// #10086: the partial index over the <c>collect.store_metrics</c> rows that are not hourly catalog estimates:
+    /// <c>(object_kind, object_name, metric_time DESC) WHERE size_estimated IS NOT TRUE</c>. The store kind's daily reads
+    /// (<c>DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql</c>) take each day's newest exact row from it. The predicate is the
+    /// read's own, written as the same literal, so the planner can prove the index applies.
+    /// </summary>
+    public const string StoreMetricsNotEstimatedIndexName = "idx_store_metrics_not_estimated_kind_name_time";
+
+    /// <summary>
     /// #9171: the covering index for the dropped-database read (<c>QueryStoreBackfillState.LastSeenPerDatabaseSql</c>, run by
     /// <c>CurrentDatabaseScope.ReadDroppedAsync</c> for the top-queries reads): <c>(server_id, collection_time) INCLUDE (database_name)</c>.
     /// </summary>
     public const string DatabaseStatesNameCoverIndexName = "idx_database_states_server_time_cover";
 
+    /// <summary>
+    /// #10102: <c>(server_id, day)</c> on <c>collect.query_store_top_daily</c>, the index the top-queries read's per-day range arms
+    /// (<c>DarlingDataReader.WithDayArms</c>) seek the server's whole days through. The table's only other index is the unique key, which
+    /// is wide (nine columns), so a bitmap index scan over it reads many more index pages for the same rows.
+    /// </summary>
+    public const string QueryStoreTopDailyServerDayIndexName = "idx_query_store_top_daily_server_day";
+
+    /// <summary>
+    /// #10417: <c>(server_id, database_name, query_id, collection_time DESC, collection_id DESC) WHERE query_text IS NOT NULL</c> on
+    /// <c>collect.query_store_stats</c>. The Query Store top read's inline text fallback (<c>fb</c> in <c>DarlingDataReader</c>'s tail,
+    /// and the Viewer's twin) takes the newest inline text of each key without text in <c>query_store_text</c> in the window, and this
+    /// index holds only the rows that carry inline text, which it reads by server and window.
+    /// </summary>
+    public const string QueryStoreTextLookupIndexName = "idx_query_store_stats_server_db_query_text_time";
+
+    /// <summary>
+    /// #10417: <c>(server_id, collection_time) WHERE execution_type_desc IN ('Aborted', 'Exception')</c> on <c>collect.query_store_stats</c>.
+    /// <c>get_query_store_aborts</c> finds the keys with a failed run in the window (<c>failing</c> in <c>DarlingQueryStoreAbortsReader</c>)
+    /// through it.
+    /// </summary>
+    public const string QueryStoreFailingRowIndexName = "idx_query_store_stats_server_time_failing";
+
     /// <summary>#9171: the narrow <c>database_states</c> index the cover replaces. It was created by migration rung 49.</summary>
     public const string DatabaseStatesNarrowIndexName = "idx_database_states_time";
 
     /// <summary>
-    /// #9171: an index that a covering one replaces, mapped to the replacement. The drop of the old index runs only when the
-    /// replacement exists and is valid, so a build that gave up (lock timeout, a start that built another index first) never
+    /// #10098: the covering index on <c>collect.collection_log_hourly</c>, <c>(server_id, hour_start) INCLUDE (total_runs, error_count)</c>.
+    /// The Daily Summary's rolled collection log read (<c>coll_rolled</c> in <c>DailySummarySql</c>) takes its rows from it as an index-only scan.
+    /// </summary>
+    public const string CollectionLogHourlyCoverIndexName = "idx_collection_log_hourly_server_hour_cover";
+
+    /// <summary>
+    /// #9171, #10440, #10445: an index that another one replaces, mapped to the replacement. The drop of the old index runs only when
+    /// the replacement exists and is valid, so a build that gave up (lock timeout, a start that built another index first) never
     /// leaves the table with neither.
     /// </summary>
     private static readonly Dictionary<string, string> s_replacedBy = new(StringComparer.Ordinal)
     {
         [DatabaseStatesNarrowIndexName] = DatabaseStatesNameCoverIndexName,
+        [QueryStatsRestartRowIndexName] = QueryStatsServerRestartRowIndexName,
+        [ProcedureStatsRestartRowIndexName] = ProcedureStatsServerRestartRowIndexName,
     };
 
     /// <summary>
@@ -727,9 +789,51 @@ public static class PgTableTuning
            serially, cold (#5021). At that rate the serial scans take about 60 s and 33 s, so the first-start builds
            are roughly 60-100 s and 33-56 s, one statement each: at least 3x headroom inside the 300 s
            SetupTimeoutSeconds per statement. A build that runs out of time is abandoned and retried at the next
-           start; the hourly pass never builds it. RestartRowIndexLiveTests holds the plan and the definitions. */
-        "CREATE INDEX IF NOT EXISTS " + QueryStatsRestartRowIndexName + " ON collect.query_stats (collection_time) WHERE sample_interval_seconds = 0",
-        "CREATE INDEX IF NOT EXISTS " + ProcedureStatsRestartRowIndexName + " ON collect.procedure_stats (collection_time) WHERE sample_interval_seconds = 0",
+           start; the hourly pass never builds it. RestartRowIndexLiveTests holds the plan and the definitions.
+
+           #10440: on query_stats the index is led by the server. The one-server restart reads (DailySummarySql's credited pairs, the
+           Top Queries grid) fetched every server's restart rows of the window through an index on the time alone, to keep one
+           server's. The cross-server read (IntervalRollupRestartRows) reads the same rows through this index: it holds only restart
+           rows, and chunk exclusion bounds the scan to the window's chunks, so it fetches the same heap pages as through the time-led
+           index. Without btree skip scan (before PostgreSQL 18) it reads all of each window chunk's index where the time-led one read
+           only the window's range, so a window that starts or ends inside a chunk reads more index pages, few, since the index holds
+           only restart rows. The time-led index it replaces
+           is dropped on the next line once this one is valid (s_replacedBy), so a start whose build ran out of the shared build time
+           keeps the old index and the next start builds this one and drops the old. Measured on PostgreSQL 18 and 16 with TimescaleDB
+           2.32.1 (11 servers, 5.2 M rows in 6 hour chunks, 3.9 GB of heap, cold, median of 3): the grid's read 5,326 -> 1,836 ms,
+           the Daily Summary's credited pairs 4,885 -> 989 ms on 18 and 4,898 -> 931 ms on 16, the cross-server read 4,126 -> 4,227 ms
+           on 16 with the same pages read, rows equal on every read. It indexes the same rows as the old one, so it costs the same writes.
+           The build took 15.2 s over 3.9 GB of heap (an insert waits for all of it), about 93 s at 24 GB of uncompressed heap. */
+        "CREATE INDEX IF NOT EXISTS " + QueryStatsServerRestartRowIndexName + " ON collect.query_stats (server_id, collection_time) WHERE sample_interval_seconds = 0",
+        GuardedDrop(QueryStatsRestartRowIndexName),
+        /* #10177, #10445: procedure_stats' restart rows, indexed led by the server. The Top Procedures grid's ranking pass adds one
+           server's zero-interval rows of the whole hours to the hourly rollup (the rollup leaves them out), and reads them as a range
+           of one server's rows. With an index on the time alone beside this one the planner takes that one for the read: every
+           server's restart rows, to keep one server's few. The cross-server read (IntervalRollupRestartRows) reads its rows through
+           this index too: it holds only restart rows, and chunk exclusion bounds the scan to the window's chunks, so it fetches the
+           same heap pages as through an index on the time alone. Without btree skip scan (before PostgreSQL 18) it reads all of each
+           window chunk's index where the time-led one read only the window's range, so a window that starts or ends inside a chunk
+           reads more index pages, few, since the index holds only restart rows. The time-led index this one
+           replaces is dropped on the next line once this one is valid (s_replacedBy), so a start whose build ran out of the shared
+           build time keeps the old index, and the next start builds this one and drops the old. Measured on PostgreSQL 18 and 16 with
+           TimescaleDB 2.32.1 (11 servers, 6.8 M rows in 6 hour chunks, 4.1 GB of heap, cold, median of 3), the grid's ranking pass
+           with both indexes against this one alone: 18,950 -> 4,519 ms on 18 and 18,843 -> 4,284 ms on 16 (130,957 blocks read ->
+           10,311). The cross-server read: 20,020 -> 19,775 ms on 18 and 19,958 -> 21,295 ms on 16, the same pages read. Rows equal on
+           every read. A collection batch costs the same with one index as with two, in time and in WAL. The grid ranks from the rollup
+           only where this index and the name index both exist, and reads raw as before where either is missing
+           (ProcedureStatsServerRestartRowIndex.IsPresentAsync).
+
+           WHAT IT HOLDS: only rows WHERE sample_interval_seconds = 0, a small fraction of the table, so it costs few writes and
+           little WAL, as the query_stats restart-row index above does. WHY THE START PATH: the plain CREATE INDEX takes a ShareLock
+           on the hypertable root, which is safe before collectors start and not while they write, and CONCURRENTLY is refused on
+           hypertables, so the build runs only here and shares the start's build time budget (s_startBuildBudget, #9795). COMPRESSED
+           CHUNKS: each gets an empty 8 KB index and the columnar scan reads them, as for the indexes above.
+
+           THE BUILD'S COST: it scans each uncompressed chunk's heap once, the same read as the query_stats restart-row index above,
+           whose build the #4605 comment prices. A build that runs out of time is abandoned and retried at the next start, and the
+           grid keeps reading raw until then. */
+        "CREATE INDEX IF NOT EXISTS " + ProcedureStatsServerRestartRowIndexName + " ON collect.procedure_stats (server_id, collection_time) WHERE sample_interval_seconds = 0",
+        GuardedDrop(ProcedureStatsRestartRowIndexName),
         /* #8570: the one-procedure duration trend (DarlingTrendReader.ProcedureDurationTrendOneProcedureByNameSql) fetches its
            procedure's rows WHERE server_id = $1, the database and the procedure's full name, inside its collection_time window.
            Every other index on the table leads on the server and the time, or on the time alone, so without this one that read
@@ -800,7 +904,7 @@ public static class PgTableTuning
            been vacuumed 152 times. The parent is the half that matters here, because the dead rows a purge
            leaves behind are precisely the index entries the NEXT purge has to visit and test for visibility
            before discarding (from V298, #9304, those are the idx_query_plan_dim_seen_last_seen entries of the
-           narrow stamp table, which cascades with the row; the wide row's own last_seen is no longer indexed).
+           narrow stamp table, whose rows the GC deletes with the row; the wide row's own last_seen is no longer indexed).
            Untuned, each purge makes the following one slower and then waits days for cleanup.
 
            0.02 + 10000 sizes the trigger to roughly one purge's worth of deletions rather than to the
@@ -811,7 +915,8 @@ public static class PgTableTuning
            already mostly empty space needs one rewrite before the settings show (the store health page flags it, #8787).
 
            Each table was classified by its write path:
-           - oversized_plan_backlog: UPDATE-heavy and DELETE-heavy. A re-sighting updates last_seen_at and observed_bytes, a
+           - oversized_plan_backlog: UPDATE-heavy and DELETE-heavy. A re-sighting updates last_seen_at once per
+             OversizedPlanBacklog.SightingRefreshWidthMinutes and observed_bytes when it changes, a
              fetch updates plan_xml, captured_at and the attempt stamps, and the trim and the retention horizon delete. Its
              indexes lead on observed_bytes and on expired_at, so a deleted row leaves half-empty pages in the middle of the
              index that VACUUM never merges (#8570). Fillfactor 80 lets an update that leaves those columns alone stay on its
@@ -862,9 +967,12 @@ public static class PgTableTuning
            - pg_io_stats_hourly: clears and rebuilds an hour, and prunes below the retention floor.
            - analysis_findings, fleet_sweep_server_verdicts and procedure_stats_totals: inserts plus a retention DELETE of the
              oldest rows. Whole pages empty out, but only a vacuum makes them reusable.
-           - collection_log_hourly: UPDATE-heavy. Every pass upserts the newest CollectionLogHourly.RecomputeHours hours, so a
-             row is rewritten many times. The upsert changes only value columns (the key columns, the only indexed ones,
-             never change), so every update can be HOT when the page has room; fillfactor 80 gives it that room.
+           - collection_log_hourly: UPDATE-heavy. Every pass recomputes the newest CollectionLogHourly.RecomputeHours hours and
+             writes the rows whose values differ from the stored row (#10216), so a row is rewritten when a run lands late in an
+             hour already rolled. The upsert changes only value columns. total_runs and error_count are carried by the
+             covering index idx_collection_log_hourly_server_hour_cover (#10098), so an update that changes either of them is not
+             HOT and writes a new entry in every index on the table. An update that changes neither can be HOT when the page has
+             room, and fillfactor 80 gives it that room.
            These are smaller, so 0.02 + 1000 starts cleanup after about 2% of the rows are dead. */
         "ALTER TABLE collect.query_store_compose_stamp SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_compose_fleet SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
@@ -906,6 +1014,23 @@ public static class PgTableTuning
            StoreMetricsLatestSql below, the latest read went from 7,772 ms to 15 ms on the same seed with
            identical rows (251). */
         "CREATE INDEX IF NOT EXISTS idx_store_metrics_kind_name_time ON collect.store_metrics (object_kind, object_name, metric_time DESC)",
+        /* #10086: the store kind's daily reads (DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql, which get_store_metrics and
+           get_store_host call) keep one point a day: the day's newest EXACT row (size_estimated IS NOT TRUE), or its newest estimate when
+           the day has no exact row. The hourly sweep writes about 24 rows a day for the store kind, 23 of them estimates, and each sweep's
+           rows are spread over the heap (about 300 rows a sweep, one heap page each for one kind), so reading the kind's whole window
+           touched one page per hourly row: 9,688 heap pages at 400 days, read once per statement. idx_store_metrics_kind_name_time
+           cannot probe a day for the exact row, because size_estimated is not in it: the probe walks back over the day's estimate rows,
+           a heap fetch each, to reach it. This index holds only the rows that are not estimates, so a day's newest exact row is the first
+           entry the probe meets. The reads write the same literal predicate (size_estimated IS NOT TRUE), which is what lets the planner
+           prove the index applies. Results-invariant like #3934: no migration rung, built idempotently by the Tuning stage. No INCLUDE: the
+           reads return every payload column, and a covering index would copy 13 columns of every job and dimension row (about two thirds
+           of the table) into it for 400 heap pages a call. Plain CREATE INDEX, not CONCURRENTLY, the same as every statement in this list:
+           the build takes a ShareLock on collect.store_metrics, so the sweep's insert waits for it, and it reads the table once. On a
+           missing index the reads give the same rows, through idx_store_metrics_kind_name_time. Measured on a lab store of 400 days of
+           hourly sweeps (2,880,300 rows, about 300 rows a sweep, 1,960,200 of them not estimates): the index is 236,773,376 bytes (the
+           heap is 334,905,344 and idx_store_metrics_kind_name_time 352,428,032), a plain build takes 1.6 s and a CONCURRENTLY build 1.9 s,
+           and a sweep's 300-row insert takes about 0.9 ms longer with it (1.1 ms without, 2.0 ms with, steady state). */
+        "CREATE INDEX IF NOT EXISTS " + StoreMetricsNotEstimatedIndexName + " ON collect.store_metrics (object_kind, object_name, metric_time DESC) WHERE size_estimated IS NOT TRUE",
         /* #7147: the Daily Summary and calendar month read on a store where wait_stats is a plain table (a bring-your-own
            PostgreSQL store, or one with TimescaleDB installed that runs in plain-PostgreSQL mode: plain heaps, no rollups). That read has no rollup to take, so it scans a month of one server's raw
            wait_stats; the servers interleave in the heap by time, so with only the (server_id, collection_time) index it
@@ -965,6 +1090,46 @@ public static class PgTableTuning
            the database-name lists) is served by the cover, which carries the same two key columns. */
         "CREATE INDEX IF NOT EXISTS " + DatabaseStatesNameCoverIndexName + " ON collect.database_states (server_id, collection_time) INCLUDE (database_name)",
         GuardedDrop(DatabaseStatesNarrowIndexName),
+        /* #10098: the Daily Summary's rolled collection log read (coll_rolled in DailySummarySql: server_id, hour_start range, SUM of
+           total_runs and error_count per hour). Every server's rows for an hour share pages (the rollup writes an hour's rows for every
+           server and collector together), so through the primary key (server_id, collector_name, hour_start) the read touches about one
+           heap page for each row of one server's range, and a cold first call pays a disk wait for each page. This index covers exactly
+           that read, so it is an Index Only Scan over the server's own range, with no heap fetch on a page the visibility map covers.
+           The table is a plain table on every store (V186), and the build is one pass over it under the start's shared build time
+           budget (#9795). The hourly rollup upsert writes total_runs and error_count, which this index carries, so an upsert that
+           changes either value is not HOT and writes a new entry in every index on the table. On a missing index the read gives the
+           same rows through the primary key. */
+        "CREATE INDEX IF NOT EXISTS " + CollectionLogHourlyCoverIndexName + " ON collect.collection_log_hourly (server_id, hour_start) INCLUDE (total_runs, error_count)",
+        /* #10102: the top-queries read takes the whole days of a long window from query_store_top_daily. Its per-day range arms are a bitmap
+           OR over the server's days, and the unique key is nine columns wide, so the bitmap index scans read most of it. The narrow
+           (server_id, day) key holds the same rows in a fraction of the pages. The table is a plain table that the daily builder
+           rewrites a day at a time, so the write cost of a second index is the day's rows, once or twice a day. The build shares the
+           start's build time budget (s_startBuildBudget), and it is last in the list so the other builds go first. The read does not
+           wait for the index: the per-day ranges run on the unique key until it exists. */
+        "CREATE INDEX IF NOT EXISTS " + QueryStoreTopDailyServerDayIndexName + " ON collect.query_store_top_daily (server_id, day)",
+        /* #10417: the top read's inline text fallback (fb in DarlingDataReader's tail, the Viewer's twin) is one DISTINCT ON over the
+           window's rows of the keys that have no text in query_store_text, newest first by collection_time then collection_id. The read
+           uses the index by server and window (its index condition is server_id and collection_time), keeps the fallback keys with a
+           hash semi join, sorts, and DISTINCT ON keeps each key's newest row, so it reads every text-bearing row of the server in the
+           window once, not one row per key. The index's value is that it holds only rows with inline text: it is partial on query_text
+           IS NOT NULL, which the read states in the same words, and the collector writes no inline text since #2150 (it fetches text
+           separately), so on a current store that range is close to empty. Without the index the same statement runs as a scan of the
+           window.
+
+           WHY THE START PATH: the plain CREATE INDEX takes a ShareLock on the hypertable root for the whole build: reads proceed, every
+           INSERT queues. That is safe before collectors start and not while they write, and CONCURRENTLY is refused on a hypertable
+           (see QueryStoreServerHashIndexName). The hourly pass never builds it: it warns once that the next start does (as for
+           LegacyRowIndexName). It shares the start's build time budget (s_startBuildBudget, #9795). Compressed chunks get an empty
+           8 KB index and are read through the columnar scan as before. */
+        "CREATE INDEX IF NOT EXISTS " + QueryStoreTextLookupIndexName + " ON collect.query_store_stats (server_id, database_name, query_id, collection_time DESC, collection_id DESC) WHERE query_text IS NOT NULL",
+        /* #10417: get_query_store_aborts (DarlingQueryStoreAbortsReader) first finds the keys with an Aborted or Exception run in the
+           window, then reads the rows of those keys only. The keys come from this index: the time range of one server, over only the
+           rows of those two outcomes, which are a small share of a store. Partial on the read's own IN list, written as the read writes
+           it, so the planner can prove the index applies. Without it the same statement reads the window's rows to find them.
+
+           WHY THE START PATH: as for QueryStoreTextLookupIndexName. The hourly pass never builds it, and it shares the start's build
+           time budget (s_startBuildBudget, #9795). */
+        "CREATE INDEX IF NOT EXISTS " + QueryStoreFailingRowIndexName + " ON collect.query_store_stats (server_id, collection_time) WHERE execution_type_desc IN ('Aborted', 'Exception')",
     };
 
     /// <summary>
@@ -977,13 +1142,29 @@ public static class PgTableTuning
         ApplyAsync(connection, logger, hourly: false, cancellationToken);
 
     /// <summary>
-    /// Indexes the hourly pass found absent and has already warned about, so the warning is logged once per
-    /// process rather than every hour.
+    /// Indexes the hourly pass found absent and has already warned about, keyed by store database and index name, so the
+    /// warning is logged once per store per process rather than every hour. #10190: the key names the database because a process
+    /// that runs the hourly pass over two stores (the test suite runs many beside each other) must warn for each, and a service
+    /// has one store, so there it is still once per index per process.
     /// </summary>
     private static readonly ConcurrentDictionary<string, byte> s_hourlyMissingWarned = new(StringComparer.Ordinal);
 
-    /// <summary>Clears the once-per-process warned set so a test can observe the first warning again.</summary>
-    internal static void ResetHourlyMissingWarnings() => s_hourlyMissingWarned.Clear();
+    /// <summary>
+    /// Clears one store's entries in the warned set so a test can observe that store's first warning again. Per store, not the whole
+    /// set (#10190): the set is process-wide and the test classes run beside each other, so a whole-set clear from one test landed
+    /// between another test's reset and its hourly pass and gave that test the wrong warning count.
+    /// </summary>
+    internal static void ResetHourlyMissingWarnings(string database)
+    {
+        var prefix = database + "/";
+        foreach (var key in s_hourlyMissingWarned.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                s_hourlyMissingWarned.TryRemove(key, out _);
+            }
+        }
+    }
 
     /// <summary>
     /// <see cref="ApplyAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> with a choice of pass. With
@@ -1076,7 +1257,7 @@ public static class PgTableTuning
 
                     if (hourly)
                     {
-                        if (s_hourlyMissingWarned.TryAdd(indexName, 0))
+                        if (s_hourlyMissingWarned.TryAdd(connection.Database + "/" + indexName, 0))
                         {
                             logger?.LogWarning(
                                 "Index collect.{Index} on {Table} is missing; the hourly pass does not build indexes beside live collection, so the next service start builds it",

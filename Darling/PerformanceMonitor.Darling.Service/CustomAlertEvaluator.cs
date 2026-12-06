@@ -40,7 +40,10 @@ namespace PerformanceMonitor.Darling.Service;
 ///
 /// <para>No-data (an empty window, or an always-NULL measure such as ACU headroom on a provisioned instance)
 /// FREEZES the streak — it is never a breach and never a clear — so a data gap neither fires nor resolves.
-/// A rule that no longer parses (a measure drifted out of the catalog) is logged and skipped rather than
+/// The exception is a rule on a source whose rows exist only while something is happening (<c>running_jobs</c>,
+/// <see cref="MeasureCatalog.RowsExistOnlyWhileActive"/>, #10193): there an empty window is a CLEAR sample, because
+/// no rows is how that source says nothing is running, but only when that server's collector logged a successful run in the window
+/// (<see cref="CollectorRanInWindowAsync"/>): a collector that timed out proves nothing, so that window freezes like any other gap. A rule that no longer parses (a measure drifted out of the catalog) is logged and skipped rather than
 /// silently treated as healthy.</para>
 /// </summary>
 public sealed class CustomAlertEvaluator
@@ -264,11 +267,14 @@ public sealed class CustomAlertEvaluator
            means looked up, nothing unregistered). A fault answers with the storage name itself, the safe fallback the lookup documents. */
         var unregistered = await ComposeServerScope.FindUnregisteredAsync(_viewer, new[] { storageName }, cancellationToken, _logger)
             ?? (IReadOnlyList<string>)Array.Empty<string>();
+        /* #10279: the storage name's registry ids, once per server as well; every rule below binds the same array. A fault answers null and
+           each rule then resolves its own ids in its own transaction. */
+        var serverIds = await ComposeServerScope.ResolveServerIdsAsync(_viewer, new[] { storageName }, cancellationToken, _logger);
         foreach (var (row, def, _) in applicable)
         {
             try
             {
-                await EvaluateRuleForServerAsync(row, def, serverId, storageName, displayName, now, rollups, coverage, composedSeconds, unregistered, cancellationToken);
+                await EvaluateRuleForServerAsync(row, def, serverId, storageName, displayName, now, rollups, coverage, composedSeconds, unregistered, serverIds, cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -317,7 +323,7 @@ public sealed class CustomAlertEvaluator
     private async Task EvaluateRuleForServerAsync(
         CustomAlertRule row, CustomAlertRuleDefinition def, int serverId, string storageName, string displayName,
         DateTime now, RollupAvailability rollups, RollupCoverage coverage, int composedSeconds,
-        IReadOnlyList<string> unregistered, CancellationToken cancellationToken)
+        IReadOnlyList<string> unregistered, IReadOnlyList<int>? serverIds, CancellationToken cancellationToken)
     {
         var state = await _stateStore.LoadAsync(row.Id, serverId, row.Version, cancellationToken);
 
@@ -330,7 +336,21 @@ public sealed class CustomAlertEvaluator
 
         var nextDue = now.AddSeconds(intervalSeconds);
 
-        var value = await RunScalarAsync(def, storageName, now, rollups, coverage, composedSeconds, unregistered, cancellationToken);
+        var value = await RunScalarAsync(def, storageName, now, rollups, coverage, composedSeconds, unregistered, serverIds, cancellationToken);
+
+        if (value is null && def.NoRowsIsClear
+            && await CollectorRanInWindowAsync(_viewer, serverId, def.Plan.Measure.SourceTable, now.AddHours(-def.WindowHours), now, composedSeconds, cancellationToken))
+        {
+            // #10193: a source that stores rows only while something is happening (running_jobs) has no rows when nothing is, so
+            // this window is a clear sample, not a gap, when its collector logged a successful run in the window. It also never raises
+            // the no-data flag: no rows is that source's normal state. A collector that did not run (a timeout under heavy blocking, a
+            // stall during a long job) leaves the same empty window and proves nothing, so it falls to the no-data freeze below.
+            _noDataSinceUtc.TryRemove(row.Id, out _);
+            var clearedState = await ApplyValueAsync(
+                row, def, serverId, displayName, now, nextDue, null, state, cancellationToken);
+            await _stateStore.SaveAsync(row.Id, serverId, clearedState, cancellationToken);
+            return;
+        }
 
         if (value is null)
         {
@@ -353,6 +373,54 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
+    /// #10193: whether a collector that writes <paramref name="source"/> logged a SUCCESS or SKIPPED run on <paramref name="serverId"/> in
+    /// [<paramref name="start"/>, <paramref name="end"/>], the same status words <c>last_success_time</c> reads in the collection-health
+    /// rollup. One index probe on (server_id, collector_name, collection_time), run only for a window with no rows on a
+    /// rows-only-while-active source. The cycle rows carry other collector names, so they never match.
+    /// </summary>
+    internal static async Task<bool> CollectorRanInWindowAsync(
+        NpgsqlDataSource pool, int serverId, string source, DateTime start, DateTime end, int commandSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = pool.CreateCommand(
+            @"SELECT EXISTS (SELECT 1 FROM v_collection_log
+                             WHERE server_id = $1 AND collector_name = ANY($2) AND status IN ('SUCCESS', 'SKIPPED')
+                             AND   collection_time >= $3 AND collection_time <= $4)");
+        command.CommandTimeout = commandSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(MeasureCatalog.CollectorNamesFor(source).ToArray());
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>
+    /// The backtest's twin of <see cref="CollectorRanInWindowAsync"/> (#10193): the times of every successful run of a collector that
+    /// writes <paramref name="source"/> in [<paramref name="start"/>, <paramref name="end"/>], oldest first, in ONE read for the whole replay.
+    /// </summary>
+    internal static async Task<IReadOnlyList<DateTime>> ReadSuccessfulRunTimesAsync(
+        NpgsqlDataSource pool, int serverId, string source, DateTime start, DateTime end, int commandSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = pool.CreateCommand(
+            @"SELECT collection_time FROM v_collection_log
+              WHERE server_id = $1 AND collector_name = ANY($2) AND status IN ('SUCCESS', 'SKIPPED')
+              AND   collection_time >= $3 AND collection_time <= $4
+              ORDER BY collection_time");
+        command.CommandTimeout = commandSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(MeasureCatalog.CollectorNamesFor(source).ToArray());
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        var times = new List<DateTime>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            times.Add(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc));
+        }
+
+        return times;
+    }
+
+    /// <summary>
     /// The decision half of one (rule, server) evaluation, split out of <see cref="EvaluateRuleForServerAsync"/> so a
     /// test can drive it without a store: given the loaded <paramref name="state"/> and one observed
     /// <paramref name="value"/>, it runs the persistence gate, sends the fire, the severity change or the resolve
@@ -360,9 +428,12 @@ public sealed class CustomAlertEvaluator
     /// </summary>
     internal async Task<CustomAlertRuleState> ApplyValueAsync(
         CustomAlertRule row, CustomAlertRuleDefinition def, int serverId, string displayName,
-        DateTime now, DateTime nextDue, double value, CustomAlertRuleState state, CancellationToken cancellationToken)
+        DateTime now, DateTime nextDue, double? value, CustomAlertRuleState state, CancellationToken cancellationToken)
     {
-        var breaching = def.IsBreaching(value);
+        /* #10193: a null value is a window with no rows on a source whose rows exist only while something happens: never a breach,
+           so it runs the gate as a clear sample. Every value below is read only when breaching, which needs a value. */
+        var breaching = value is double observed && def.IsBreaching(observed);
+        var current = value.GetValueOrDefault();
         var evaluation = AlertPersistenceGate.Evaluate(state.Persistence, breaching, def.BreachSamples, def.ClearSamples);
         var newState = state with { Persistence = evaluation.State, LastEvaluatedAt = now, NextDueAt = nextDue };
 
@@ -373,8 +444,8 @@ public sealed class CustomAlertEvaluator
                 // the incident is open but FiredSeverity stays null (opened, not delivered): the None arm sends the
                 // fire again while the condition holds, after 1, 2, 4 ... minutes, and a resolve never goes out for
                 // it. A muted or throttled fire, a partial failure and a null report all read as delivered.
-                var severity = def.SeverityFor(value);
-                var fireDelivery = await DeliverFireAsync(row, def, serverId, displayName, value, severity, cancellationToken);
+                var severity = def.SeverityFor(current);
+                var fireDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, severity, cancellationToken);
                 newState = newState with
                 {
                     FiredSeverity = RecordSendResult(row, serverId, displayName, now, fireDelivery) ? severity.ToString() : null,
@@ -407,8 +478,8 @@ public sealed class CustomAlertEvaluator
                     // below needs a delivered band to change.
                     if (RetryIsDue(row.Id, serverId, now))
                     {
-                        var retrySeverity = def.SeverityFor(value);
-                        var retryDelivery = await DeliverFireAsync(row, def, serverId, displayName, value, retrySeverity, cancellationToken);
+                        var retrySeverity = def.SeverityFor(current);
+                        var retryDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, retrySeverity, cancellationToken);
                         if (RecordSendResult(row, serverId, displayName, now, retryDelivery))
                         {
                             newState = newState with { FiredSeverity = retrySeverity.ToString() };
@@ -425,11 +496,11 @@ public sealed class CustomAlertEvaluator
                 // #4795: when every channel failed the change, FiredSeverity keeps the band the operator was last
                 // told about, so the next pass still sees the change, and it is sent again only once the wait is over.
                 else if (ClassifySeverityChange(
-                        newState.Persistence.Firing, breaching, def.SeverityFor(value), state.FiredSeverity)
+                        newState.Persistence.Firing, breaching, def.SeverityFor(current), state.FiredSeverity)
                     is { } changedSeverity
                     && RetryIsDue(row.Id, serverId, now))
                 {
-                    var changeDelivery = await DeliverFireAsync(row, def, serverId, displayName, value, changedSeverity, cancellationToken);
+                    var changeDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, changedSeverity, cancellationToken);
                     if (RecordSendResult(row, serverId, displayName, now, changeDelivery))
                     {
                         newState = newState with { FiredSeverity = changedSeverity.ToString() };
@@ -484,8 +555,8 @@ public sealed class CustomAlertEvaluator
 
     private Task<double?> RunScalarAsync(
         CustomAlertRuleDefinition def, string storageName, DateTime now, RollupAvailability rollups, RollupCoverage coverage,
-        int composedSeconds, IReadOnlyList<string> unregistered, CancellationToken cancellationToken) =>
-        EvaluateScalarNowAsync(_viewer, def, storageName, now, rollups, coverage, composedSeconds, _logger, cancellationToken, unregistered);
+        int composedSeconds, IReadOnlyList<string> unregistered, IReadOnlyList<int>? serverIds, CancellationToken cancellationToken) =>
+        EvaluateScalarNowAsync(_viewer, def, storageName, now, rollups, coverage, composedSeconds, _logger, cancellationToken, unregistered, serverIds);
 
     /// <summary>
     /// Compiles the rule's Scalar metric scoped to ONE server and reads its current value on the given
@@ -503,14 +574,16 @@ public sealed class CustomAlertEvaluator
     public static async Task<double?> EvaluateScalarNowAsync(
         NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, DateTime nowUtc,
         RollupAvailability rollups, RollupCoverage coverage, int composedQuerySeconds,
-        ILogger? logger, CancellationToken cancellationToken, IReadOnlyList<string>? resolvedUnregistered = null)
+        ILogger? logger, CancellationToken cancellationToken, IReadOnlyList<string>? resolvedUnregistered = null,
+        IReadOnlyList<int>? resolvedServerIds = null)
     {
         var start = nowUtc.AddHours(-definition.WindowHours);
         var servers = new[] { storageName };
         /* #5525: the compiler scopes by server_id; a storage name with no registry row keeps matching on the row's stored name. */
         var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, servers, cancellationToken, logger);
+        /* #10279: the compiler scopes by the storage name's registry ids, so the planner knows them when it plans the fact scan. */
         var context = new ComposeRunContext(
-            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered);
+            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
 
         var (compiled, compileError) = ComposeCompiler.Compile(definition.Plan, context);
         if (compileError is not null || compiled is null)
@@ -519,15 +592,54 @@ public sealed class CustomAlertEvaluator
             return null;
         }
 
-        await using var command = pool.CreateCommand(compiled.Sql);
-        command.CommandTimeout = composedQuerySeconds;
-        foreach (var parameter in compiled.Parameters)
+        /* A sweep and a backtest resolve the ids once per server and pass them (resolvedServerIds), so a rule's read is one autocommit
+           statement, or the folded statement's own transaction. A caller that passes none (the evaluate-now tool) has its ids resolved
+           ahead of the read, in the read's own read only transaction. */
+        if (resolvedServerIds is not null)
         {
-            command.Parameters.Add(parameter);
+            ComposePanelRunner.BindServerIds(compiled, resolvedServerIds);
         }
 
-        var scalar = await command.ExecuteScalarAsync(cancellationToken);
+        var scalar = compiled.FoldsAdHocHandles || compiled.ServerIdsParameter is { Value: null }
+            ? await ReadScalarInTransactionAsync(pool, compiled, composedQuerySeconds, cancellationToken)
+            : await ReadScalarAsync(pool.CreateCommand(compiled.Sql), compiled, composedQuerySeconds, cancellationToken);
         return scalar is null or DBNull ? null : Convert.ToDouble(scalar, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Runs <paramref name="command"/> (the compiled statement, in autocommit or in the transaction it was built on) with the
+    /// compose deadline and the compiled parameters, and disposes it.</summary>
+    private static async Task<object?> ReadScalarAsync(
+        NpgsqlCommand command, ComposeCompiled compiled, int composedQuerySeconds, CancellationToken cancellationToken)
+    {
+        await using (command)
+        {
+            command.CommandTimeout = composedQuerySeconds;
+            foreach (var parameter in compiled.Parameters)
+            {
+                command.Parameters.Add(parameter);
+            }
+
+            return await command.ExecuteScalarAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The compiled statement runs as the panel runner runs its own: on one connection of <paramref name="pool"/>, in a read only
+    /// transaction that ends with a rollback. A statement comes here when its transaction carries something it needs ahead of it. A scoped
+    /// storage name whose ids no caller resolved resolves to them on this connection (<see cref="ComposePanelRunner.BindServerIdsAsync"/>,
+    /// #10279), so the planner knows the ids when it plans the fact scan. And a statement that folds the ad hoc handles of its module pre-aggregate
+    /// (<see cref="ComposeCompiled.FoldsAdHocHandles"/>, #9960) has the runner's own <see cref="ComposePanelRunner.RaiseModuleKeyHashLimitAsync"/>
+    /// raise <c>hash_mem_multiplier</c> for the transaction: without the raise, a store at a small <c>work_mem</c> scans the module keys
+    /// once per fact row, the command times out, and the rule reads no value, which is never a breach. The rollback also drops the raised setting.
+    /// </summary>
+    private static async Task<object?> ReadScalarInTransactionAsync(
+        NpgsqlDataSource pool, ComposeCompiled compiled, int composedQuerySeconds, CancellationToken cancellationToken)
+    {
+        await using var connection = await pool.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await ComposePanelRunner.BeginComposeReadOnlyTransactionAsync(connection, cancellationToken);
+        await ComposePanelRunner.BindServerIdsAsync(connection, compiled, cancellationToken);
+        await ComposePanelRunner.RaiseModuleKeyHashLimitAsync(connection, compiled, cancellationToken);
+        return await ReadScalarAsync(new NpgsqlCommand(compiled.Sql, connection, transaction), compiled, composedQuerySeconds, cancellationToken);
     }
 
     /// <summary>
@@ -618,7 +730,7 @@ public sealed class CustomAlertEvaluator
     /// <see cref="CustomAlertTeardown.JudgedRuleName"/>.</summary>
     internal static string JudgedRuleName(string safeName) => CustomAlertTeardown.JudgedRuleName(safeName);
 
-    private async Task DeliverResolveAsync(CustomAlertRule row, int serverId, string displayName, double value)
+    private async Task DeliverResolveAsync(CustomAlertRule row, int serverId, string displayName, double? value)
     {
         var metricName = MetricNameFor(row.Id);
         var serverKey = serverId.ToString(CultureInfo.InvariantCulture);
@@ -627,8 +739,9 @@ public sealed class CustomAlertEvaluator
            too or it re-opens the mute-pre-fill spoof on the recovery row. */
         var safeName = SanitizeDisplayText(row.Name, CustomAlertRuleStore.MaxNameLength);
         var title = JudgedRuleName(safeName) + " Resolved";
+        /* #10193: a clear on a window with no rows has no value to show. */
         var message = string.Create(CultureInfo.InvariantCulture,
-            $"{displayName}: {safeName} back within threshold (now {value:0.###})");
+            $"{displayName}: {safeName} back within threshold ({(value is double now ? $"now {now:0.###}" : "no rows in the window")})");
 
         /* The local log line keeps the name as typed (L4, #5360): it never leaves the machine. */
         _logger.LogInformation("{Line}", AlertFiringLog.Resolved(displayName, safeName + " Resolved", message));
@@ -843,6 +956,10 @@ public sealed class CustomAlertEvaluator
 
         return null;
     }
+
+    /// <summary>When this rule's current no-data run began, or null when it has none (#3304). The tests read it to see whether a
+    /// sweep started the run that <see cref="NoDataFlagWindow"/> turns into a "produces no data" flag.</summary>
+    internal DateTime? NoDataSince(long ruleId) => _noDataSinceUtc.TryGetValue(ruleId, out var since) ? since : null;
 
     /// <summary>
     /// Builds the fleet-global custom-alert-rule health report (#3304): the broken rules found at the last

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -126,6 +127,24 @@ public static class RollupBackfill
                 BucketWidth: r.BucketWidth))
             .OrderBy(SourceDepth)
             .ToArray();
+
+    /// <summary>
+    /// The rollups the operator verbs (the Query Store slice repair and <c>--backfill-rollups</c>) refresh on a store whose legacy Query
+    /// Store hourly freeze reads <paramref name="freeze"/> (#10227): <see cref="Targets"/> without the legacy hourly when it is
+    /// <see cref="LegacyQueryStoreFreeze.Frozen"/>, since refreshing a frozen rollup is what its freeze stops. Every other verdict keeps
+    /// it: an operator verb is explicit, and <see cref="LegacyQueryStoreFreeze.Unknown"/> may be a read that failed.
+    /// </summary>
+    public static IReadOnlyList<RollupBackfillTarget> TargetsFor(LegacyQueryStoreFreeze freeze)
+        => freeze == LegacyQueryStoreFreeze.Frozen
+            ? Targets.Where(t => !TimescaleSupport.IsLegacyQueryStoreHourly(t.View)).ToArray()
+            : Targets;
+
+    /// <summary>The one line an operator verb logs when <see cref="TargetsFor"/> left the frozen legacy Query Store hourly out, or
+    /// <c>null</c> when it kept it.</summary>
+    public static string? FrozenLegacyQueryStoreHourlySkipLine(LegacyQueryStoreFreeze freeze)
+        => freeze == LegacyQueryStoreFreeze.Frozen
+            ? $"{TimescaleSupport.QueryStoreStatsHourlyView}: frozen (#10227), the corrected Query Store pair replaced it, so it is not refreshed."
+            : null;
 
     /// <summary>How many rollups sit between <paramref name="target"/> and the raw table underneath it: 0 for a
     /// raw-sourced rollup, 1 for one reading a raw-sourced rollup, and so on. The backfill's ordering key —
@@ -384,18 +403,27 @@ SELECT
     /// <para><paramref name="force"/> (#7981) runs the slice as a forced refresh from the start. The caller sets
     /// it for a slice the engine already counts as built (<see cref="CountedAsBuilt"/>): a plain refresh over
     /// such a slice does nothing, so running it plain only to escalate at the end wastes every slice.</para>
+    ///
+    /// <para><paramref name="budgetLeft"/>, when given, bounds the <see cref="ConcurrentRefreshSqlState"/> wait by what is left
+    /// of the caller's own time budget (#10320): a wait that would run past it is not started, and the 55P03 propagates, so a
+    /// caller with a short budget hears "the policy is refreshing this aggregate, not now" instead of being cut mid-wait.</para>
+    ///
+    /// <para><paramref name="concurrentWait"/>, when given, hears the time of each attempt that answered 55P03 plus the wait after it,
+    /// also when a cancellation ends that wait, so a caller timing the slice can tell its own run from the time it spent waiting
+    /// on another refresh (#10320).</para>
     /// </summary>
     public static async Task<DateTime?> RunSliceAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
-        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, bool force = false)
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, bool force = false, Func<TimeSpan>? budgetLeft = null,
+        Action<TimeSpan>? concurrentWait = null)
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
-        await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts);
+        await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
         return await ReadCoverageFloorAsync(connection, view, cancellationToken);
     }
 
@@ -489,16 +517,23 @@ AND   ca.user_view_name = '{view}'";
     /// so on an older bring-your-own store this raises 42883 — which the caller reports rather than crashing
     /// the run, and which never happens at all unless a shortfall was already measured.</para>
     /// </summary>
-    public static async Task<DateTime?> RepairAsync(
+    public static Task<DateTime?> RepairAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
         RefreshDisclosure disclosure, CancellationToken cancellationToken)
+        => RepairWithCopyLockHookAsync(connection, view, fromUtc, toUtc, disclosure, beforeCopyLock: null, cancellationToken);
+
+    /// <summary>The forced repair with a hook that runs just before the Query Store corrected daily refresh takes the copy's lock
+    /// (tests only).</summary>
+    internal static async Task<DateTime?> RepairWithCopyLockHookAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
+        RefreshDisclosure disclosure, Func<CancellationToken, Task>? beforeCopyLock, CancellationToken cancellationToken)
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
-        await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken);
+        await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken, beforeCopyLock: beforeCopyLock);
         return await ReadCoverageFloorAsync(connection, view, cancellationToken);
     }
 
@@ -525,15 +560,75 @@ AND   ca.user_view_name = '{view}'";
 
     private static readonly TimeSpan ConcurrentRefreshDelay = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// Every slice and repair refresh runs here. For the Query Store corrected daily (#10227) the range is clamped to start no lower
+    /// than the copy's floor (<see cref="TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync"/>): the days below it are copied from the
+    /// legacy daily and have no source rows, so any refresh over them deletes them. A frozen store whose raw table still holds days
+    /// below the copy's floor is the exception (#10343): those days have source rows, so the floor drops to the first day the source and raw hold whole. A range
+    /// wholly below the floor is refused (nothing runs). The refresh takes the copy's lock (<see cref="TimescaleSupport.QueryStoreDailyCopyLockKey"/>) by try-lock and throws
+    /// when the copy holds it. The floor is read once the lock is held, so a refresh that starts while a copy pass runs clamps to the
+    /// floor that pass wrote. <paramref name="beforeCopyLock"/> runs just before the try-lock (tests only).
+    /// </summary>
     private static async Task RefreshAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
-        int concurrentRefreshAttempts = ConcurrentRefreshAttempts)
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
+        Action<TimeSpan>? concurrentWait = null, Func<CancellationToken, Task>? beforeCopyLock = null)
     {
         ArgumentNullException.ThrowIfNull(disclosure);
 
+        if (!string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
+        {
+            await RefreshUnclampedAsync(
+                connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+            return;
+        }
+
+        if (beforeCopyLock is not null)
+        {
+            await beforeCopyLock(cancellationToken);
+        }
+
+        using (var take = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", connection) { CommandTimeout = ProbeTimeoutSeconds })
+        {
+            take.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
+            if (await take.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                throw new QueryStoreDailyCopyLockHeldException(
+                    $"The Query Store corrected daily copy (#10227) holds its lock, so {view} is not refreshed now. Run it again after the copy finishes.");
+            }
+        }
+
+        try
+        {
+            if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken) is DateTime floor && fromUtc < floor)
+            {
+                fromUtc = floor;
+            }
+
+            if (fromUtc < toUtc)
+            {
+                await RefreshUnclampedAsync(
+                    connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+            }
+        }
+        finally
+        {
+            using var release = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection) { CommandTimeout = ProbeTimeoutSeconds };
+            release.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
+            await release.ExecuteScalarAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task RefreshUnclampedAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
+        RefreshDisclosure disclosure, CancellationToken cancellationToken,
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
+        Action<TimeSpan>? concurrentWait = null)
+    {
         for (var attempt = 1; ; attempt++)
         {
+            var attemptClock = Stopwatch.StartNew();
             try
             {
                 /* PreventInTransactionBlock: the CALL can never be wrapped in an explicit transaction. */
@@ -559,9 +654,17 @@ AND   ca.user_view_name = '{view}'";
                     "rather than on anything this tool asked for.");
             }
             catch (PostgresException ex)
-                when (attempt < concurrentRefreshAttempts && ex.SqlState == ConcurrentRefreshSqlState)
+                when (attempt < concurrentRefreshAttempts && ex.SqlState == ConcurrentRefreshSqlState
+                      && (budgetLeft is null || budgetLeft() > ConcurrentRefreshDelay))
             {
-                await Task.Delay(ConcurrentRefreshDelay, cancellationToken);
+                try
+                {
+                    await Task.Delay(ConcurrentRefreshDelay, cancellationToken);
+                }
+                finally
+                {
+                    concurrentWait?.Invoke(attemptClock.Elapsed);
+                }
             }
         }
     }
@@ -799,6 +902,10 @@ public sealed class RefreshDisclosure
 /// hierarchical rollup that is not a daily. See <see cref="RollupBackfill.Targets"/>.</summary>
 public sealed record RollupBackfillTarget(
     string View, string RawTable, string Source, string SourceTimeColumn, bool IsHierarchical, TimeSpan BucketWidth);
+
+/// <summary>A refresh of the Query Store corrected daily found the corrected daily copy's lock held (#10227), so nothing was refreshed.
+/// A lock wait, not a failure: the rebuilt-rollup refill counts it as a lock deferral (#10335).</summary>
+public sealed class QueryStoreDailyCopyLockHeldException(string message) : InvalidOperationException(message);
 
 /// <summary>One rollup's measured state (<see cref="RollupBackfill.ProbeSql"/>).</summary>
 public sealed record RollupBackfillProbe(

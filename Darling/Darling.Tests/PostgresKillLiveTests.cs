@@ -139,7 +139,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         public async Task SetSslAsync(bool on, CancellationToken ct)
         {
             var prefer = new NpgsqlConnectionStringBuilder(SuperuserConnectionString) { SslMode = SslMode.Prefer }.ConnectionString;
-            await using (var admin = new NpgsqlConnection(prefer))
+            await using (var admin = PostgresTlsChainPolicy.CreateConnection(prefer))
             {
                 await admin.OpenAsync(ct);
                 await ExecAsync(admin, on ? "ALTER SYSTEM RESET ssl" : "ALTER SYSTEM SET ssl = off", ct);
@@ -148,7 +148,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
 
             for (var i = 0; i < 100; i++)
             {
-                await using var connection = new NpgsqlConnection(prefer);
+                await using var connection = PostgresTlsChainPolicy.CreateConnection(prefer);
                 await connection.OpenAsync(ct);
                 await using var command = new NpgsqlCommand("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", connection);
                 if ((bool)(await command.ExecuteScalarAsync(ct))! == on)
@@ -200,7 +200,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 return;
             }
 
-            await using var fresh = new NpgsqlConnection(target.SuperuserConnectionString);
+            await using var fresh = PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
             await fresh.OpenAsync(CancellationToken.None);
             await cleanup(fresh);
         });
@@ -227,7 +227,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         public async Task<(NpgsqlConnection Connection, int Pid, string BackendId)> OpenVictimAsync(string? role = null, string? password = null, string? application = null)
         {
             var builder = new NpgsqlConnectionStringBuilder(Target.ConnectionString(role ?? Roles.Victim, password ?? VictimPassword)) { ApplicationName = application ?? "pm5632-victim" };
-            var connection = new NpgsqlConnection(builder.ConnectionString);
+            var connection = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
             await connection.OpenAsync(Ct);
             var pid = Convert.ToInt32(await Scalar(connection, "SELECT pg_backend_pid()"), CultureInfo.InvariantCulture);
             await using var read = new NpgsqlCommand(CollectorBackendIdSql, Admin);
@@ -284,7 +284,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         var roles = new Roles();
         await using var scratch = await ScratchPostgres.CreateAsync(Cluster!, ct, emptyStore: true);
         var bodySucceeded = false;
-        await using var admin = new NpgsqlConnection(target.SuperuserConnectionString);
+        await using var admin = PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
         await admin.OpenAsync(ct);
         try
         {
@@ -296,7 +296,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await ExecAsync(admin, $"GRANT pg_read_all_stats TO \"{roles.Remediation}\"", ct);
             Environment.SetEnvironmentVariable(roles.EnvName, roles.Secret);
 
-            await using var store = new NpgsqlConnection(scratch.ConnectionString);
+            await using var store = PostgresTlsChainPolicy.CreateConnection(scratch.ConnectionString);
             await store.OpenAsync(ct);
             await PgMigrations.MigrateAsync(store, ct);
             await ExecAsync(store,
@@ -310,7 +310,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await ExecAsync(store, "INSERT INTO config.config_server_actions (server_id, action, enabled, set_by) VALUES (7, 'kill_session', true, 'test')", ct);
 
             var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
-            await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+            await using var source = PostgresTlsChainPolicy.CreateDataSource(builder.ConnectionString);
             var requests = new InvestigationRequestStore(source, 30);
             var alert = new InvestigationAlert(1, 7, "pg-7", "blocking", "Blocking", DateTime.UtcNow, Array.Empty<string>(), null, 20, 100,
                 LeaseMinutes: 15, ExpiryMinutes: 240) { AutonomyLevel = 3 };
@@ -343,6 +343,17 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
 
     private static JsonObject Parse(string answer) => JsonNode.Parse(answer)!.AsObject();
 
+    /// <summary>Asserts the answer's status and puts the answer's own status, reason and message in the failure text, so a connect that timed out, a
+    /// server reply that was lost and a real defect read differently in the log.</summary>
+    private static void AssertStatus(string expected, JsonObject answer) =>
+        Assert.True(string.Equals(expected, (string?)answer["status"], StringComparison.Ordinal),
+            $"Expected status \"{expected}\" but the answer was status \"{(string?)answer["status"]}\", reason \"{(string?)answer["reason"]}\", message: {(string?)answer["message"]}");
+
+    /// <summary>Asserts the answer's reason the same way: the failure text holds the answer's status, reason and message.</summary>
+    private static void AssertReason(string expected, JsonObject answer) =>
+        Assert.True(string.Equals(expected, (string?)answer["reason"], StringComparison.Ordinal),
+            $"Expected reason \"{expected}\" but the answer was status \"{(string?)answer["status"]}\", reason \"{(string?)answer["reason"]}\", message: {(string?)answer["message"]}");
+
     [Fact]
     public async Task ADryRunKill_ShowsTheSession_KillsNothing_JournalsNothing_AndTheKillIsDryByDefault()
     {
@@ -351,7 +362,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: true));
-            Assert.Equal("dry_run", (string?)json["status"]);
+            AssertStatus("dry_run", json);
             Assert.Equal(id, (string?)json["session"]!["backend_id"]);
             Assert.Equal(c.Roles.Victim, (string?)json["session"]!["login_name"]);
             Assert.Equal("client backend", (string?)json["session"]!["backend_type"]);
@@ -477,7 +488,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await open.ExecuteNonQueryAsync(c.Ct);
 
             var first = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("proposed", (string?)first["status"]);
+            AssertStatus("proposed", first);
             Assert.Equal("kill_session", (string?)first["kind"]);
             Assert.Equal("pg-7", (string?)first["server"]);
             Assert.False((bool)first["dry_run"]!);
@@ -519,7 +530,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             Assert.True((await PersonDirectory.AddGrantAsync(c.Source, ann, 7, null, "approve", [ServerActionNames.KillSession], actor, ServerActionSurfaces.Viewer, c.Ct)).Succeeded);
 
             var retry = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("proposed", (string?)retry["status"]);
+            AssertStatus("proposed", retry);
             Assert.Equal(proposalId.ToString(), (string?)retry["proposal_id"]);
             Assert.False((bool)retry["nobody_can_approve"]!);
             Assert.DoesNotContain("Nobody can approve", (string?)retry["message"], StringComparison.Ordinal);
@@ -576,10 +587,10 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             }
 
             var first = await AskAsync();
-            Assert.Equal("proposed", (string?)first["status"]);
+            AssertStatus("proposed", first);
             Assert.True(Guid.TryParse((string?)first["proposal_id"], out var proposalId));
             var second = await AskAsync();
-            Assert.Equal("proposed", (string?)second["status"]);
+            AssertStatus("proposed", second);
             Assert.Equal(proposalId.ToString(), (string?)second["proposal_id"]);
 
             Assert.Equal(1L, await new NpgsqlCommand("SELECT count(*) FROM config.agent_action_proposals", c.Store).ExecuteScalarAsync(c.Ct));
@@ -605,7 +616,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: true));
-            Assert.Equal("dry_run", (string?)json["status"]);
+            AssertStatus("dry_run", json);
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(0L, await new NpgsqlCommand("SELECT count(*) FROM config.agent_action_proposals", c.Store).ExecuteScalarAsync(c.Ct));
         }, approval: "required");
@@ -621,7 +632,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("proposed", (string?)json["status"]);
+            AssertStatus("proposed", json);
             Assert.False((bool)json["nobody_can_approve"]!);
             Assert.DoesNotContain("Nobody can approve", (string?)json["message"], StringComparison.Ordinal);
             Assert.True(await c.StillAliveAsync(pid));
@@ -648,7 +659,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             Assert.Contains("rolls that transaction back", (string?)Assert.Single(dry["warnings"]!.AsArray()), StringComparison.Ordinal);
 
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("done", (string?)json["status"]);
+            AssertStatus("done", json);
             Assert.Null(json["notice"]);
             Assert.Contains("There is no undo", (string?)json["message"], StringComparison.Ordinal);
             /* The read after the signal: an idle session in a transaction ends at once, so it is gone when read. */
@@ -670,8 +681,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal("server_action_off", (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason("server_action_off", json);
             Assert.True(await c.StillAliveAsync(pid));
         });
     }
@@ -689,8 +700,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             {
                 var answer = await c.Kill(wrong, dryRun);
                 var json = Parse(answer);
-                Assert.Equal("refused", (string?)json["status"]);
-                Assert.Equal("session_reused", (string?)json["reason"]);
+                AssertStatus("refused", json);
+                AssertReason("session_reused", json);
                 /* Nothing about the session that has the pid now: not its id, not its facts. */
                 Assert.Null(json["actual_backend_id"]);
                 Assert.Null(json["session"]);
@@ -711,8 +722,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             await connection.DisposeAsync();
             Assert.False(await c.AliveAsync(pid));
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal("session_gone", (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason("session_gone", json);
         });
     }
 
@@ -726,8 +737,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             foreach (var dryRun in new[] { true, false })
             {
                 var json = Parse(await c.Kill(id, dryRun));
-                Assert.Equal("refused", (string?)json["status"]);
-                Assert.Equal("not_permitted", (string?)json["reason"]);
+                AssertStatus("refused", json);
+                AssertReason("not_permitted", json);
                 Assert.Contains("pg_signal_backend", (string?)json["message"], StringComparison.Ordinal);
             }
 
@@ -744,8 +755,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal("not_permitted", (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason("not_permitted", json);
             Assert.Contains("pg_read_all_stats", (string?)json["message"], StringComparison.Ordinal);
             Assert.True(await c.StillAliveAsync(pid));
         });
@@ -759,8 +770,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync(ScramTlsCluster.Superuser, c.Target.SuperuserPassword);
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal("not_permitted", (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason("not_permitted", json);
             Assert.Contains("superuser", (string?)json["message"], StringComparison.Ordinal);
             Assert.True(await c.StillAliveAsync(pid));
         });
@@ -788,8 +799,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 foreach (var dry in new[] { true, false })
                 {
                     var json = Parse(await c.Kill(id, dryRun: dry));
-                    Assert.Equal("refused", (string?)json["status"]);
-                    Assert.Equal(RemediationResult.Reasons.ToolLoginSession, (string?)json["reason"]);
+                    AssertStatus("refused", json);
+                    AssertReason(RemediationResult.Reasons.ToolLoginSession, json);
                     Assert.Null(json["session"]);
                     Assert.True(await c.StillAliveAsync(pid));
                 }
@@ -809,10 +820,10 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync(application: "PerformanceMonitorDarling-Collector");
             await using var victimConnection = connection;
             var dry = Parse(await c.Kill(id, dryRun: true));
-            Assert.Equal("dry_run", (string?)dry["status"]);
+            AssertStatus("dry_run", dry);
             Assert.True(await c.StillAliveAsync(pid));
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("done", (string?)json["status"]);
+            AssertStatus("done", json);
             Assert.False(await c.AliveAsync(pid));
         });
     }
@@ -847,8 +858,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             }
 
             var json = Parse(answer);
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal(RemediationResult.Reasons.ToolLoginSession, (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason(RemediationResult.Reasons.ToolLoginSession, json);
             Assert.Null(json["session"]);
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(0, await c.JournalAsync("action_done"));
@@ -863,14 +874,14 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             foreach (var bad in new[] { null, "", "abc", "-5", "12345", "1.5e9" })
-                Assert.Equal("bad_backend_id", (string?)Parse(await c.Kill(bad, dryRun: false))["reason"]);
-            Assert.Equal("bad_backend_id", (string?)Parse(await c.Kill(id, dryRun: false, session: pid + 1))["reason"]);
+                AssertReason("bad_backend_id", Parse(await c.Kill(bad, dryRun: false)));
+            AssertReason("bad_backend_id", Parse(await c.Kill(id, dryRun: false, session: pid + 1)));
             /* The pid is required alongside backend_id, so an id changed on the way is caught rather than naming a neighbour. */
             foreach (var dryRun in new[] { true, false })
-                Assert.Equal("bad_backend_id", (string?)Parse(await c.Kill(id, dryRun, omitPid: true))["reason"]);
+                AssertReason("bad_backend_id", Parse(await c.Kill(id, dryRun, omitPid: true)));
             /* backend_id one off (what a conversion through a double can do): the pid passed with it no longer agrees. */
             var nudged = (long.Parse(id, CultureInfo.InvariantCulture) + 1).ToString(CultureInfo.InvariantCulture);
-            Assert.Equal("bad_backend_id", (string?)Parse(await c.Kill(nudged, dryRun: false, session: pid))["reason"]);
+            AssertReason("bad_backend_id", Parse(await c.Kill(nudged, dryRun: false, session: pid)));
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(0, await c.JournalAsync("action_called"));
         });
@@ -900,7 +911,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             }
 
             var json = Parse(answer);
-            Assert.Equal("outcome_unknown", (string?)json["status"]);
+            AssertStatus("outcome_unknown", json);
             Assert.Contains("may have ended", (string?)json["message"], StringComparison.Ordinal);
             Assert.NotNull(json["journal_id"]);
             Assert.False(await c.AliveAsync(pid));
@@ -946,7 +957,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 PostgresRemediationExecutor.KillStatementSeam.Value = null;
             }
 
-            Assert.Equal("outcome_unknown", (string?)Parse(answer)["status"]);
+            AssertStatus("outcome_unknown", Parse(answer));
             Assert.False(await c.AliveAsync(pid));
             Assert.Equal(1, await c.JournalAsync("action_called"));
             Assert.Equal(0, await c.JournalAsync("action_failed"));
@@ -1009,7 +1020,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 PostgresRemediationExecutor.KillStatementSeam.Value = null;
             }
 
-            Assert.Equal("failed", (string?)Parse(answer)["status"]);
+            AssertStatus("failed", Parse(answer));
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(1, await c.JournalAsync("action_failed"));
         });
@@ -1030,7 +1041,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             try
             {
                 string collected;
-                await using (var seen = new NpgsqlConnection(c.Target.ConnectionString(monitor, VictimPassword)))
+                await using (var seen = PostgresTlsChainPolicy.CreateConnection(c.Target.ConnectionString(monitor, VictimPassword)))
                 {
                     await seen.OpenAsync(c.Ct);
                     await using var read = new NpgsqlCommand(CollectorBackendIdSql, seen);
@@ -1042,8 +1053,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 foreach (var dryRun in new[] { true, false })
                 {
                     var json = Parse(await c.Kill(collected, dryRun));
-                    Assert.Equal("refused", (string?)json["status"]);
-                    Assert.Equal("backend_id_has_no_session_start", (string?)json["reason"]);
+                    AssertStatus("refused", json);
+                    AssertReason("backend_id_has_no_session_start", json);
                     Assert.Contains("pg_read_all_stats", (string?)json["message"], StringComparison.Ordinal);
                     Assert.DoesNotContain("reused", (string?)json["message"], StringComparison.Ordinal);
                 }
@@ -1132,7 +1143,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             try
             {
                 /* A database owner who is not a superuser can do all of this. */
-                await using (var asOwner = new NpgsqlConnection(c.Target.ConnectionString(owner, VictimPassword)))
+                await using (var asOwner = PostgresTlsChainPolicy.CreateConnection(c.Target.ConnectionString(owner, VictimPassword)))
                 {
                     await asOwner.OpenAsync(c.Ct);
                     await ExecAsync(asOwner, PlantSql, c.Ct);
@@ -1140,7 +1151,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 }
 
                 /* The plant works: a session that takes the database's setting runs it, and its pid filter matches every row. */
-                await using (var plain = new NpgsqlConnection(c.Target.ConnectionString(c.Roles.Victim, VictimPassword)))
+                await using (var plain = PostgresTlsChainPolicy.CreateConnection(c.Target.ConnectionString(c.Roles.Victim, VictimPassword)))
                 {
                     await plain.OpenAsync(c.Ct);
                     await using var probe = new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE pid = 0", plain);
@@ -1156,11 +1167,11 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await using var bystander = bystanderConnection;
 
                 var dry = Parse(await c.Kill(id, dryRun: true));
-                Assert.Equal("dry_run", (string?)dry["status"]);
+                AssertStatus("dry_run", dry);
                 Assert.Equal(0, await CallsAsync(c));
 
                 var json = Parse(await c.Kill(id, dryRun: false));
-                Assert.Equal("done", (string?)json["status"]);
+                AssertStatus("done", json);
                 Assert.False(await c.AliveAsync(pid));
                 Assert.True(await c.StillAliveAsync(bystanderPid));
                 Assert.Equal(0, await CallsAsync(c));
@@ -1207,7 +1218,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         var bodySucceeded = false;
         try
         {
-            await using (var asOwner = new NpgsqlConnection(c.Target.ConnectionString(owner, VictimPassword)))
+            await using (var asOwner = PostgresTlsChainPolicy.CreateConnection(c.Target.ConnectionString(owner, VictimPassword)))
             {
                 await asOwner.OpenAsync(c.Ct);
                 await ExecAsync(asOwner, PlantSql, c.Ct);
@@ -1250,7 +1261,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 /* The type read compares oids many times, and each comparison records a row, so it runs far past the 30-second budget. */
                 var control = new NpgsqlConnectionStringBuilder(built.ConnectionString) { CommandTimeout = 600, Timeout = 120 };
                 control.Remove("Server Compatibility Mode");
-                await using (var withTypes = new NpgsqlConnection(control.ConnectionString))
+                await using (var withTypes = PostgresTlsChainPolicy.CreateConnection(control.ConnectionString))
                 {
                     await withTypes.OpenAsync(c.Ct);
                 }
@@ -1258,7 +1269,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 Assert.True(await CallsAsync(c) > 0, "the control connection did not run the planted operator, so this test would not notice type loading");
                 await ExecAsync(c.Admin, "TRUNCATE planted.calls", c.Ct);
 
-                await using (var connection = new NpgsqlConnection(built.ConnectionString))
+                await using (var connection = PostgresTlsChainPolicy.CreateConnection(built.ConnectionString))
                 {
                     await connection.OpenAsync(c.Ct);
                     await using var show = new NpgsqlCommand("SHOW search_path", connection);
@@ -1288,8 +1299,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                     foreach (var dryRun in new[] { true, false })
                     {
                         var json = Parse(await c.Kill(id, dryRun));
-                        Assert.Equal("refused", (string?)json["status"]);
-                        Assert.Equal(RemediationResult.Reasons.SearchPathNotPinned, (string?)json["reason"]);
+                        AssertStatus("refused", json);
+                        AssertReason(RemediationResult.Reasons.SearchPathNotPinned, json);
                         Assert.Contains("search_path", (string?)json["message"], StringComparison.Ordinal);
                         Assert.Contains("planted", (string?)json["message"], StringComparison.Ordinal);
                         Assert.Contains("Nothing was run", (string?)json["message"], StringComparison.Ordinal);
@@ -1305,7 +1316,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 Assert.Equal(0, await c.JournalAsync("action_called"));
 
                 /* Without the seam the sign-in option applies, and the same call goes through. */
-                Assert.Equal("dry_run", (string?)Parse(await c.Kill(id, dryRun: true))["status"]);
+                AssertStatus("dry_run", Parse(await c.Kill(id, dryRun: true)));
             });
         });
     }
@@ -1325,16 +1336,19 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var md5Done = false;
             try
             {
-                /* A TLS mode that requires TLS: under Optional, Npgsql tries again without TLS after a failed sign-in, and the server then
-                   offers SCRAM without channel binding, which is refused for that reason instead. */
-                await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET remediation_username = '{md5}', encrypt_mode = 'Mandatory' WHERE server_id = 7", c.Ct);
-                foreach (var dryRun in new[] { true, false })
+                /* Under both encryption modes the live entry can use (its certificate is trusted), the refusal names the method the server asked
+                   for: both require TLS, so no second attempt without TLS can replace it with a channel binding refusal. */
+                foreach (var mode in new[] { "Optional", "Mandatory" })
                 {
-                    var json = Parse(await c.Kill(id, dryRun));
-                    Assert.Equal("refused", (string?)json["status"]);
-                    Assert.Equal(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
-                    Assert.Contains("\"MD5\" authentication method is not allowed", (string?)json["message"], StringComparison.Ordinal);
-                    Assert.Contains("password_encryption = 'scram-sha-256'", (string?)json["message"], StringComparison.Ordinal);
+                    await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET remediation_username = '{md5}', encrypt_mode = '{mode}' WHERE server_id = 7", c.Ct);
+                    foreach (var dryRun in new[] { true, false })
+                    {
+                        var json = Parse(await c.Kill(id, dryRun));
+                        AssertStatus("refused", json);
+                        AssertReason(RemediationResult.Reasons.SignInNotStrongEnough, json);
+                        Assert.Contains("\"MD5\" authentication method is not allowed", (string?)json["message"], StringComparison.Ordinal);
+                        Assert.Contains("password_encryption = 'scram-sha-256'", (string?)json["message"], StringComparison.Ordinal);
+                    }
                 }
 
                 md5Done = true;
@@ -1345,28 +1359,34 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await c.CleanupAsync(md5Done, async cleanup => await ExecAsync(cleanup, $"DROP ROLE IF EXISTS \"{md5}\"", CancellationToken.None));
             }
 
-            /* No TLS: SCRAM is offered, but channel binding needs TLS. */
+            /* No TLS: SCRAM is offered, but channel binding needs TLS. Both encryption modes require TLS, so the server's answer to the request for it is what is reported. */
             await c.Target.SetSslAsync(on: false, c.Ct);
             try
             {
-                foreach (var dryRun in new[] { true, false })
+                foreach (var mode in new[] { "Optional", "Mandatory" })
                 {
-                    var json = Parse(await c.Kill(id, dryRun));
-                    Assert.Equal("refused", (string?)json["status"]);
-                    Assert.Equal(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
-                    Assert.Contains("ssl = on", (string?)json["message"], StringComparison.Ordinal);
+                    await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{mode}' WHERE server_id = 7", c.Ct);
+                    foreach (var dryRun in new[] { true, false })
+                    {
+                        var json = Parse(await c.Kill(id, dryRun));
+                        AssertStatus("refused", json);
+                        AssertReason(RemediationResult.Reasons.SignInNotStrongEnough, json);
+                        Assert.Contains("No SSL enabled connection", (string?)json["message"], StringComparison.Ordinal);
+                        Assert.Contains("ssl = on", (string?)json["message"], StringComparison.Ordinal);
+                    }
                 }
             }
             finally
             {
                 await c.Target.SetSslAsync(on: true, CancellationToken.None);
+                await ExecAsync(c.Store, "UPDATE config.config_monitored_servers SET encrypt_mode = 'Optional' WHERE server_id = 7", CancellationToken.None);
             }
 
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(0, await c.JournalAsync("action_called"));
 
             /* With TLS back, the same call goes through. */
-            Assert.Equal("dry_run", (string?)Parse(await c.Kill(id, dryRun: true))["status"]);
+            AssertStatus("dry_run", Parse(await c.Kill(id, dryRun: true)));
         });
     }
 
@@ -1382,8 +1402,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             try
             {
                 var json = Parse(await c.Kill(id, dryRun: false));
-                Assert.Equal("refused", (string?)json["status"]);
-                Assert.Equal(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
+                AssertStatus("refused", json);
+                AssertReason(RemediationResult.Reasons.SignInFailed, json);
                 Assert.Contains("GRANT CONNECT ON DATABASE postgres", (string?)json["message"], StringComparison.Ordinal);
                 refused = true;
             }
@@ -1396,11 +1416,268 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         });
     }
 
+    /// <summary>
+    /// #10242: a wrong password is a failed sign-in under every encryption mode the live cluster can serve (its certificate is self-signed, so the
+    /// server entry trusts it). The connection requires TLS under Optional as it does under Mandatory, so no second attempt without TLS exists to
+    /// end in a channel binding refusal that would hide the server's answer. The password changes on the server and the service keeps the old one,
+    /// which forces the failure with no race.
+    /// </summary>
     [Theory]
-    [InlineData("Optional", true, SslMode.Prefer, ChannelBinding.Require)]
-    [InlineData("Optional", false, SslMode.Prefer, ChannelBinding.Require)]
+    [InlineData("Optional")]
+    [InlineData("Mandatory")]
+    public async Task AWrongPassword_IsAFailedSignIn_UnderEveryEncryptionMode_AndIsNotReportedAsAServerThatIsNotStrongEnough(string encryptMode)
+    {
+        await RunAsync(Grants.SignalAndStats, Without.Nothing, async c =>
+        {
+            var (connection, pid, id) = await c.OpenVictimAsync();
+            await using var victimConnection = connection;
+            await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{encryptMode}' WHERE server_id = 7", c.Ct);
+            await ExecAsync(c.Admin, $"ALTER ROLE \"{c.Roles.Remediation}\" PASSWORD 'Bb2{Guid.NewGuid():N}'", c.Ct);
+
+            foreach (var dryRun in new[] { true, false })
+            {
+                var json = Parse(await c.Kill(id, dryRun));
+                AssertStatus("failed", json);
+                AssertReason(RemediationResult.Reasons.SignInFailed, json);
+                Assert.Contains("password authentication failed", (string?)json["message"], StringComparison.Ordinal);
+                Assert.DoesNotContain("ssl = on", (string?)json["message"], StringComparison.Ordinal);
+            }
+
+            Assert.True(await c.StillAliveAsync(pid));
+            Assert.Equal(0, await c.JournalAsync("action_called"));
+        });
+    }
+
+    /// <summary>
+    /// A TCP relay in front of the test cluster. A connection whose first message asks for encryption (an SSLRequest or a GSSENCRequest) is reset at
+    /// once, for the first <c>resetFirst</c> such connections (every one of them by default) and is relayed to the cluster after that. Any other
+    /// connection starts with a plain-text startup message and is relayed to the cluster. It stands for a server, or something in front of it, that
+    /// cannot set up TLS, or that loses a sign-in. No clock is read and nothing waits: the first eight bytes of a connection and the number of the
+    /// connections before it decide what happens to it.
+    /// </summary>
+    private sealed class TlsResettingProxy : IDisposable
+    {
+        private const int SslRequestCode = 80877103;
+        private const int GssEncRequestCode = 80877104;
+
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly int _targetPort;
+        private readonly int _resetFirst;
+        private int _asked;
+        private int _resets;
+        private int _relayed;
+        private int _passed;
+
+        public TlsResettingProxy(int targetPort, int resetFirst = int.MaxValue)
+        {
+            _targetPort = targetPort;
+            _resetFirst = resetFirst;
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(AcceptAsync);
+        }
+
+        public int Port { get; }
+
+        /// <summary>Connections that asked for encryption and were reset.</summary>
+        public int Resets => Volatile.Read(ref _resets);
+
+        /// <summary>Connections that did not ask for encryption and were relayed to the cluster.</summary>
+        public int Relayed => Volatile.Read(ref _relayed);
+
+        /// <summary>Connections that asked for encryption after the first <c>resetFirst</c> and were relayed to the cluster.</summary>
+        public int Passed => Volatile.Read(ref _passed);
+
+        private async Task AcceptAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    _ = Task.Run(() => HandleAsync(client));
+                }
+            }
+            catch (Exception)
+            {
+                /* The listener is stopped when the proxy is disposed. */
+            }
+        }
+
+        private async Task HandleAsync(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    var first = new byte[8];
+                    var got = 0;
+                    while (got < first.Length)
+                    {
+                        var read = await stream.ReadAsync(first.AsMemory(got), _stop.Token);
+                        if (read == 0)
+                            return;
+                        got += read;
+                    }
+
+                    var code = (first[4] << 24) | (first[5] << 16) | (first[6] << 8) | first[7];
+                    if (code is SslRequestCode or GssEncRequestCode)
+                    {
+                        if (Interlocked.Increment(ref _asked) <= _resetFirst)
+                        {
+                            Interlocked.Increment(ref _resets);
+                            client.Client.LingerState = new LingerOption(true, 0);
+                            return;
+                        }
+
+                        Interlocked.Increment(ref _passed);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref _relayed);
+                    }
+
+                    using var server = new TcpClient();
+                    await server.ConnectAsync(IPAddress.Loopback, _targetPort, _stop.Token);
+                    var upstream = server.GetStream();
+                    await upstream.WriteAsync(first, _stop.Token);
+                    await Task.WhenAny(CopyAsync(stream, upstream), CopyAsync(upstream, stream));
+                }
+            }
+            catch (Exception)
+            {
+                /* A dropped pair ends the relay. */
+            }
+        }
+
+        private async Task CopyAsync(NetworkStream source, NetworkStream destination)
+        {
+            var buffer = new byte[16384];
+            try
+            {
+                int read;
+                while ((read = await source.ReadAsync(buffer, _stop.Token)) > 0)
+                    await destination.WriteAsync(buffer.AsMemory(0, read), _stop.Token);
+            }
+            catch (Exception)
+            {
+                /* Either side closing ends the copy. */
+            }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _listener.Stop();
+            _stop.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// #10242: the TLS attempt dies before the server can answer, whatever the reason (here a reset). The connection requires TLS under Optional as
+    /// it does under Mandatory, so it never signs in again without TLS, and the failure is reported as the lost connection it is. A sign-in without
+    /// TLS cannot have channel binding, so it could only end in a refusal that says the server is not strong enough, and that refusal would hide
+    /// the failed attempt. The relay lets no connection without TLS reach the cluster, and nothing is killed.
+    /// </summary>
+    [Theory]
+    [InlineData("Optional")]
+    [InlineData("Mandatory")]
+    public async Task ATlsAttemptThatIsReset_IsAFailedConnection_AndNeverASignInWithoutTls_UnderEveryEncryptionMode(string encryptMode)
+    {
+        await RunAsync(Grants.SignalAndStats, Without.Nothing, async c =>
+        {
+            var (connection, pid, id) = await c.OpenVictimAsync();
+            await using var victimConnection = connection;
+            var perOpen = await ConnectionsPerOpenAsync(c, encryptMode);
+            using var proxy = new TlsResettingProxy(c.Target.Port);
+            await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{encryptMode}', port = {proxy.Port} WHERE server_id = 7", c.Ct);
+
+            foreach (var dryRun in new[] { true, false })
+            {
+                var resetsBefore = proxy.Resets;
+                var json = Parse(await c.Kill(id, dryRun));
+                AssertStatus("failed", json);
+                Assert.NotEqual(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
+                Assert.NotEqual(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
+                Assert.DoesNotContain("ssl = on", (string?)json["message"], StringComparison.Ordinal);
+                Assert.DoesNotContain("ChannelBinding", (string?)json["message"], StringComparison.Ordinal);
+                /* A sign-in that loses every connection is opened once more and then reported: exactly two opens' worth of connections, every call. */
+                Assert.Equal(2 * perOpen, proxy.Resets - resetsBefore);
+            }
+
+            Assert.True(proxy.Resets > 0, "the relay reset no TLS attempt, so the test did not reach the case it is for");
+            Assert.Equal(0, proxy.Relayed);
+            Assert.Equal(0, proxy.Passed);
+            Assert.True(await c.StillAliveAsync(pid));
+            Assert.Equal(0, await c.JournalAsync("action_called"));
+        });
+    }
+
+    /// <summary>The connections one open of the remediation connection makes when every one of them is reset: the attempts Npgsql makes inside one open.</summary>
+    private static async Task<int> ConnectionsPerOpenAsync(Ctx c, string encryptMode)
+    {
+        using var measure = new TlsResettingProxy(c.Target.Port);
+        await using var probe = new NpgsqlConnection(RemediationConnection.BuildPostgresConnectionString(
+            new RemediationServer("127.0.0.1", EncryptMode: encryptMode, TrustServerCertificate: true, Port: measure.Port),
+            new RemediationLogin(c.Roles.Remediation, c.Roles.Secret)));
+        await Assert.ThrowsAsync<NpgsqlException>(() => probe.OpenAsync(c.Ct));
+        Assert.True(measure.Resets > 0, "the relay reset no TLS attempt, so the open was never lost");
+        return measure.Resets;
+    }
+
+    /// <summary>
+    /// #10242: the first open loses every connection it makes (a reset while the sign-in is still being read loses the server's answer), and the
+    /// open is made once more. The second open reaches the server, whose answer is what is reported: a refusal of CONNECT on the database, with
+    /// what to grant. Without the second open the answer stays lost and the call fails with the lost connection. The relay resets exactly the
+    /// connections of the first open and the second open's connections reach the cluster.
+    /// </summary>
+    [Theory]
+    [InlineData("Optional")]
+    [InlineData("Mandatory")]
+    public async Task ASignInWhoseFirstOpenLosesItsConnections_StillGetsTheServersRefusalOfConnect_UnderEveryEncryptionMode(string encryptMode)
+    {
+        await RunAsync(Grants.SignalAndStats, Without.Nothing, async c =>
+        {
+            var (connection, pid, id) = await c.OpenVictimAsync();
+            await using var victimConnection = connection;
+            var perOpen = await ConnectionsPerOpenAsync(c, encryptMode);
+            using var proxy = new TlsResettingProxy(c.Target.Port, resetFirst: perOpen);
+            await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{encryptMode}', port = {proxy.Port} WHERE server_id = 7", c.Ct);
+            await ExecAsync(c.Admin, "REVOKE CONNECT ON DATABASE postgres FROM PUBLIC", c.Ct);
+            var refused = false;
+            try
+            {
+                var json = Parse(await c.Kill(id, dryRun: false));
+                AssertStatus("refused", json);
+                AssertReason(RemediationResult.Reasons.SignInFailed, json);
+                Assert.Contains("GRANT CONNECT ON DATABASE postgres", (string?)json["message"], StringComparison.Ordinal);
+                Assert.Equal(perOpen, proxy.Resets);
+                Assert.True(proxy.Passed > 0, "the second open never reached the cluster");
+                Assert.Equal(0, proxy.Relayed);
+                refused = true;
+            }
+            finally
+            {
+                await c.CleanupAsync(refused, async cleanup => await ExecAsync(cleanup, "GRANT CONNECT ON DATABASE postgres TO PUBLIC", CancellationToken.None));
+            }
+
+            Assert.True(await c.StillAliveAsync(pid));
+        });
+    }
+
+    /* Every pair of the two settings the connection reads (#10075): the encryption mode (Optional, Mandatory, Strict, unset) and Trust server certificate. */
+    [Theory]
+    [InlineData("Optional", true, SslMode.Require, ChannelBinding.Require)]
+    [InlineData("Optional", false, SslMode.Require, ChannelBinding.Require)]
+    [InlineData("optional", false, SslMode.Require, ChannelBinding.Require)]
+    [InlineData(" Optional ", true, SslMode.Require, ChannelBinding.Require)]
     [InlineData("Mandatory", true, SslMode.Require, ChannelBinding.Require)]
     [InlineData("Mandatory", false, SslMode.VerifyFull, ChannelBinding.Prefer)]
+    [InlineData("Strict", true, SslMode.Require, ChannelBinding.Require)]
+    [InlineData("Strict", false, SslMode.VerifyFull, ChannelBinding.Prefer)]
+    [InlineData(null, true, SslMode.Require, ChannelBinding.Require)]
     [InlineData(null, false, SslMode.VerifyFull, ChannelBinding.Prefer)]
     public void TheRemediationConnection_OpensPostgres_PinsSearchPath_AndRequiresScram_WithChannelBindingUnlessTheCertificateIsVerified(
         string? encryptMode, bool trust, SslMode sslMode, ChannelBinding channelBinding)
@@ -1412,6 +1689,51 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         Assert.Equal("ScramSHA256", built.RequireAuth);
         Assert.Equal(sslMode, built.SslMode);
         Assert.Equal(channelBinding, built.ChannelBinding);
+        Assert.Equal(sslMode, RemediationConnection.PostgresSslMode(server));
+    }
+
+    /// <summary>
+    /// #10242: under Prefer or Allow, Npgsql opens the sign-in again without TLS after any failure of a TLS attempt that comes before the server's
+    /// last sign-in message is read, and channel binding exists only on TLS, so that second attempt can only end in Npgsql's own channel binding
+    /// refusal. The refusal then replaces the error of the TLS attempts: a wrong password is reported as a server that is not strong enough every
+    /// time, and a database the login may not open is reported so whenever a TLS attempt loses the server's answer to a reset (the server's own
+    /// answer to a CONNECT refusal is read outside the retry). No pair of the two settings may produce a TLS mode that falls back to plain text.
+    /// </summary>
+    [Theory]
+    [InlineData("Optional", true)]
+    [InlineData("Optional", false)]
+    [InlineData("Mandatory", true)]
+    [InlineData("Mandatory", false)]
+    [InlineData("Strict", true)]
+    [InlineData("Strict", false)]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    public void TheRemediationConnection_NeverFallsBackToPlainText_WhateverTheEncryptionSettings(string? encryptMode, bool trust)
+    {
+        var server = new RemediationServer("db.example.test", EncryptMode: encryptMode, TrustServerCertificate: trust);
+        var built = new NpgsqlConnectionStringBuilder(RemediationConnection.BuildPostgresConnectionString(server, new RemediationLogin("rem", "pw")));
+        Assert.Contains(built.SslMode, new[] { SslMode.Require, SslMode.VerifyCA, SslMode.VerifyFull });
+    }
+
+    /// <summary>
+    /// The three refusals Npgsql raises by itself for a sign-in the connection string rules out, and what is not one of them. A plain
+    /// <see cref="NpgsqlException"/> with no inner exception and one of the three texts is a rule refusal. A failure that carries a cause (a
+    /// lost connection, a timeout) is not, whatever its text says.
+    /// </summary>
+    [Theory]
+    [InlineData("\"MD5\" authentication method is not allowed. Allowed methods: ScramSHA256", false, true)]
+    [InlineData("Couldn't connect because ChannelBinding is set to Require but the server doesn't support SCRAM-SHA-256-PLUS", false, true)]
+    [InlineData("SSL connection requested. No SSL enabled connection from this host is configured.", false, true)]
+    [InlineData("Exception while reading from stream", false, false)]
+    [InlineData("The operation has timed out", false, false)]
+    [InlineData("SSL connection requested. No SSL enabled connection from this host is configured.", true, false)]
+    [InlineData("Couldn't connect because ChannelBinding is set to Require but the server doesn't support SCRAM-SHA-256-PLUS", true, false)]
+    /* Npgsql could not compute the binding on its own side (no certificate, or a signature algorithm it has no hash for): not a rule of the server's. */
+    [InlineData("Unable to bind to SCRAM-SHA-256-PLUS, check logs for more information", false, false)]
+    public void AClientSideSignInRuleRefusal_IsToldApartFromOtherConnectionFailures(string message, bool withCause, bool expected)
+    {
+        var ex = withCause ? new NpgsqlException(message, new IOException("cause")) : new NpgsqlException(message);
+        Assert.Equal(expected, PostgresConnectionOpen.IsSignInRuleRefusal(ex));
     }
 
     [Fact]

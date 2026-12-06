@@ -288,16 +288,29 @@ public static partial class TimescaleSupport
     /// and <c>EXISTS</c>, PostgreSQL pulls both up into joins, and neither join can push the per-bucket bound into
     /// its scan. The planner made the materialization side a merge anti-join that read the WHOLE materialization
     /// hypertable (every server, its whole retention, decompressing every compressed chunk to sort it by bucket),
-    /// and the source side a semi-join over a <c>Materialize</c> of the WHOLE source table. On a healthy store
-    /// the second never runs, because no bucket survives the first. After an outage, which is the case this pass
-    /// exists for, every outage bucket survives, holds no source row, and reads the entire materialized source
-    /// through once; the first one builds it, spilling past <c>work_mem</c>. That is the #3905 defect in
+    /// and the source side a semi-join over a <c>Materialize</c> of the WHOLE source table. In that unfenced form
+    /// the source join sees only the buckets the materialization lacks, so a healthy store never reaches it. After
+    /// an outage, which is the case this pass exists for, every outage bucket reaches it, holds no source row, and
+    /// reads the entire materialized source through once, and the first one builds it, spilling past
+    /// <c>work_mem</c>. That is the #3905 defect in
     /// <see cref="DailySummarySql"/>'s not-carried probes without the <c>server_id</c> that bounded it there to
     /// one server's rows. So each probe carries <c>OFFSET 0</c>, which PostgreSQL will not pull up into a join
     /// (<c>simplify_EXISTS_query</c>: "OFFSET 0 ... traditionally is used as an optimization fence"), and runs as
     /// a SubPlan once per bucket with the chunk it needs picked at run time. The candidate buckets are fenced the
-    /// same way, so the source is probed only for the buckets the materialization probe found empty. Measured
-    /// with the old text as the oracle: the same buckets, in the same order, on every target.</para>
+    /// same way. Measured with the unfenced text as the oracle: the same buckets, in the same order, on every
+    /// target.</para>
+    ///
+    /// <para><b>The source is probed first, and the materialization only for buckets the source holds rows for
+    /// (#10415).</b> The fenced candidate subquery keeps the buckets whose source window holds a row the
+    /// aggregate's filter admits, and the outer <c>NOT EXISTS</c> probes the materialization for those buckets
+    /// alone. A bucket is a hole only when both hold, so the set and the order are the same in either order. The
+    /// order decides which probe runs for a bucket whose source window is empty: every bucket past the source's
+    /// retention, and the outage hours this scan exists for. There the source probe is one index seek that finds
+    /// nothing, and the materialization probe, which on a compressed chunk scans the compressed heap with the
+    /// min/max filter, never runs. A bucket whose source holds rows runs both probes, the healthy case included: a
+    /// bucket the materialization already holds costs one source index seek more than a materialization-first
+    /// order spends on it, which is small next to the compressed-heap scans this order skips for every empty
+    /// source window.</para>
     ///
     /// <para><b>The materialization probe is a range pair, not an equality (#5521).</b> Every materialization has
     /// the default <c>bucket_idx</c> (<c>bucket DESC</c>), and the probe with <c>m.bucket = b.bucket</c> still did a
@@ -333,21 +346,21 @@ public static partial class TimescaleSupport
     public static string MaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
     {
         var filter = MaterializationHoleSourceFilterFor(target.CreateSql);
-        var sourceFilter = filter.Length == 0 ? string.Empty : $"\n    AND   {filter}";
+        var sourceFilter = filter.Length == 0 ? string.Empty : $"\n        AND   {filter}";
 
         return $@"
 SELECT c.bucket
 FROM (
     SELECT b.bucket
     FROM generate_series($1::timestamp, $2::timestamp, $3::interval) AS b(bucket)
-    WHERE NOT EXISTS (SELECT 1 FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)} AS m WHERE m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)
+    WHERE EXISTS (
+        SELECT 1 FROM collect.{target.Source} AS s
+        WHERE s.{target.SourceTimeColumn} >= b.bucket
+        AND   s.{target.SourceTimeColumn} < b.bucket + $3::interval{sourceFilter}
+        OFFSET 0)
     OFFSET 0
 ) AS c
-WHERE EXISTS (
-    SELECT 1 FROM collect.{target.Source} AS s
-    WHERE s.{target.SourceTimeColumn} >= c.bucket
-    AND   s.{target.SourceTimeColumn} < c.bucket + $3::interval{sourceFilter}
-    OFFSET 0)
+WHERE NOT EXISTS (SELECT 1 FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)} AS m WHERE m.bucket >= c.bucket AND m.bucket <= c.bucket OFFSET 0)
 ORDER BY c.bucket";
     }
 
@@ -679,6 +692,14 @@ ORDER BY c.bucket";
             return new MaterializationHoleRepairSummary(0, targets.Count, 0, 0, 0, 0, 0, 0, 0, 0, 0, passClock.Elapsed);
         }
 
+        /* #10227: a store at the legacy Query Store hourly's freeze point does not repair it. Refreshing a frozen rollup is the one
+           thing its freeze forbids, and the buckets it never took after the freeze are not holes anyone waits on. A store that could
+           not be measured does not repair it either: the next pass reads the store again. */
+        if (targets.Any(t => IsLegacyQueryStoreHourly(t.View)))
+        {
+            targets = HoleWalkTargetsFor(await ReadLegacyQueryStoreHourlyFreezeAsync(connection, utcNow, cancellationToken), targets);
+        }
+
         var disclosure = new RefreshDisclosure(message => logger?.LogWarning(
             "Materialization-hole repair (#3653): {Message}", message));
 
@@ -713,7 +734,8 @@ ORDER BY c.bucket";
 
                 /* #4186 seam fix, lowered by #4301's ruling ("fill the successor CONTIGUOUSLY DOWNWARD"):
                    a successor whose legacy is frozen (LegacyOf, non-null only for the three
-                   SupersededHourlyRollups successors) can hold an un-materialized span BELOW its own floor —
+                   SupersededHourlyRollups successors and the two io hourlies, whose legacy is their frozen
+                   interval hourly, #10226) can hold an un-materialized span BELOW its own floor —
                    not only the seam an outage opens between the legacy's last bucket and the successor's
                    first refresh, but any hole INSIDE the legacy's own frozen span from an outage that predates
                    this store's freeze (see this class's doc, and RetentionArmSafetySql's, for the full shape).
@@ -1227,6 +1249,32 @@ ORDER BY c.bucket";
         return holes.Count == 0;
     }
 
+    /// <summary>
+    /// The hole check a read makes before it trusts the hourly or daily rollup <paramref name="view"/> over <c>[from, to)</c>: the rollup's
+    /// registered target (<see cref="RollupCoverageProbeTargets"/>) through <see cref="HoleFreeThroughAsync"/>, on one connection from
+    /// <paramref name="dataSource"/>. True when every bucket of the range has a row in the rollup, or the raw source holds nothing for it.
+    /// A measured ceiling says the rollup was refreshed up to a bucket, not that every bucket below it was built.
+    /// With <paramref name="fromRawFloor"/> the range starts no earlier than the bucket that holds the oldest raw row: the buckets before it
+    /// have no raw rows to fall back to, so the rollup is the only answer for them whatever its state, and they are not probed.
+    /// </summary>
+    public static async Task<bool> RollupHoleFreeAsync(
+        NpgsqlDataSource dataSource, string view, DateTime from, DateTime to, bool fromRawFloor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var target = RollupCoverageProbeTargets.Single(t => string.Equals(t.View, view, StringComparison.Ordinal));
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        if (fromRawFloor)
+        {
+            var rawFloor = await RawFloorHorizonAsync(connection, target, DateTime.UtcNow, cancellationToken);
+            if (rawFloor > from)
+            {
+                from = rawFloor;
+            }
+        }
+
+        return await HoleFreeThroughAsync(connection, target, ("collect", view), from, to, Array.Empty<(DateTime Start, DateTime End)>(), cancellationToken);
+    }
+
     /// <summary>The hole buckets of one aggregate over <c>[from, to]</c> inclusive, oldest first.</summary>
     private static async Task<List<DateTime>> ScanHolesAsync(
         NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization,
@@ -1386,6 +1434,7 @@ ORDER BY c.bucket";
     /// <c>query_store_stats_interval_hourly</c> has two (corrected and interval); a daily's own dependents chain
     /// on (<c>query_store_stats_interval_daily</c> feeds <c>query_store_stats_daygrain_daily</c>); an hourly
     /// that reads another hourly (<c>query_store_stats_corrected_hourly</c>) is excluded by its width.
+    /// #10226: the io dailies are <see cref="DailyAggregates"/> members, so each one is its io hourly's dependent.
     /// </summary>
     public static IReadOnlyList<string> DependentDailiesOf(string view) =>
         RollupViews

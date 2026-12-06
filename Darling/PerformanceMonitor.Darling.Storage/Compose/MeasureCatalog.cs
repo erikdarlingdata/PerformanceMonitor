@@ -103,8 +103,8 @@ public enum ComposeTimeBucket
     Day,
 
     /// <summary>Adaptive: the compiler resolves this to a concrete grain (minute/hour/day) from the panel's
-    /// window at compile time (see <see cref="MeasureCatalog.ResolveBucket"/>), so any range renders a readable,
-    /// bounded point count. Never reaches <c>date_trunc</c> as-is.</summary>
+    /// window and server scope at compile time (see <see cref="MeasureCatalog.ResolveBucket(ComposeTimeBucket, double, bool)"/>),
+    /// so any range renders a readable, bounded point count. Never reaches <c>date_trunc</c> as-is.</summary>
     Auto,
 }
 
@@ -2193,6 +2193,48 @@ public static class MeasureCatalog
     public static bool IsKnownSource(string? source) =>
         source is not null && Measures.Any(m => string.Equals(m.SourceTable, source, StringComparison.Ordinal));
 
+    /// <summary>
+    /// #10193: the sources whose collector stores a row only while the thing the row describes is in flight or held, so a window
+    /// with no rows says nothing is happening, not that collection stopped. A custom alert rule on one of these counts an empty
+    /// window as a clear sample (and never flags it as producing no data), where on every other source an empty window freezes the
+    /// streak. Audited against each collector's query:
+    /// <list type="bullet">
+    /// <item><c>running_jobs</c>: SQL Agent jobs with a start and no stop, so none is stored while no job runs.</item>
+    /// <item><c>waiting_tasks</c>: user tasks currently in a wait, none stored on an idle server.</item>
+    /// <item><c>query_snapshots</c>: requests running now (the collector's own session left out), none stored when idle.</item>
+    /// <item><c>dmv_blocking_snapshots</c>: sessions waiting on a lock holder, none stored while nothing is blocked.</item>
+    /// <item><c>pg_lock_stats</c>: the locks backends hold or wait on (the service's own connections left out), none stored while none is held.</item>
+    /// <item><c>pg_xmin_horizon</c>: one row per holder pinning the xmin horizon, none stored when nothing pins it.</item>
+    /// </list>
+    /// Left out on purpose: the event captures (deadlocks, blocked_process_reports, long_query_completions, system_health_events,
+    /// default_trace_events, job_history, plan_correction), whose rows are past events that stay in the window, so an empty window is
+    /// not a condition that ended, and a count over one is 0, not no data. <c>pg_replication_stats</c> and <c>pg_replication_slot_stats</c>:
+    /// a replica or slot that vanished is the fault, not a recovery. Every other source is read as collected each run, so an empty window there is a gap.
+    /// </summary>
+    private static readonly HashSet<string> s_rowsOnlyWhileActive = new(StringComparer.Ordinal)
+    {
+        "running_jobs",
+        "waiting_tasks",
+        "query_snapshots",
+        "dmv_blocking_snapshots",
+        "pg_lock_stats",
+        "pg_xmin_horizon",
+    };
+
+    /// <summary>Whether a window with no rows on <paramref name="source"/> means nothing is happening (#10193), so a custom alert rule
+    /// counts it as a clear sample instead of freezing the streak. False for every always-collected source and for null.</summary>
+    public static bool RowsExistOnlyWhileActive(string? source) =>
+        source is not null && s_rowsOnlyWhileActive.Contains(source);
+
+    /// <summary>The <c>collection_log.collector_name</c> values of the collectors that write <paramref name="source"/> (#10193): an empty
+    /// window on a <see cref="RowsExistOnlyWhileActive"/> source is a clear only when one of these logged a successful run in it. Read
+    /// from the collector catalog because a name is not always the table's (<c>dmv_blocking_snapshots</c> is written by <c>dmv_blocking_snapshot</c>).</summary>
+    public static IReadOnlyList<string> CollectorNamesFor(string source) =>
+        PerformanceMonitor.Collectors.CollectorCatalog.All
+            .Where(c => string.Equals(c.TargetTable, source, StringComparison.Ordinal))
+            .Select(c => c.Name)
+            .ToArray();
+
     /* ─────────────────────────── annotation sources (design D5) ─────────────────────────── */
 
     /// <summary>The event sources a composed time-series panel may overlay as annotation markers (design D5).
@@ -2280,10 +2322,25 @@ public static class MeasureCatalog
     public static int BucketSeconds(ComposeTimeBucket value) => s_bucketWire.First(x => x.Value == value).Seconds;
 
     /// <summary>Resolve <see cref="ComposeTimeBucket.Auto"/> to a concrete grain for a window of
-    /// <paramref name="windowSeconds"/>: minute up to 2 days, hour up to 60 days, day beyond — so any range
-    /// yields a readable, bounded point count (≤ ~2880, well under <see cref="ComposeLimits.MaxBuckets"/>).
-    /// Any non-Auto bucket is returned unchanged, so existing panels compile byte-for-byte as before.</summary>
-    public static ComposeTimeBucket ResolveBucket(ComposeTimeBucket value, double windowSeconds)
+    /// <paramref name="windowSeconds"/>, for a caller that has no server scope: minute up to 2 days, hour up to 60 days,
+    /// day beyond, so any range yields a readable, bounded point count (at most about 2880, well under
+    /// <see cref="ComposeLimits.MaxBuckets"/>). Any non-Auto bucket is returned unchanged, so a panel with an explicit
+    /// bucket compiles byte-for-byte the same. A caller that knows the run's scope and source uses
+    /// <see cref="ResolveBucket(ComposeTimeBucket, double, bool)"/>.</summary>
+    public static ComposeTimeBucket ResolveBucket(ComposeTimeBucket value, double windowSeconds) =>
+        ResolveBucket(value, windowSeconds, fleetHourlySource: false);
+
+    /// <summary>Resolve <see cref="ComposeTimeBucket.Auto"/> from the window and the run's scope (#9883). The rule, in order:
+    /// a window over 60 days is day, a window over 2 days is hour, a window of
+    /// <see cref="ComposeSourceRouter.HourlyRawEdgesMinWindow"/> (12 hours) or more is hour when
+    /// <paramref name="fleetHourlySource"/> is true, and anything else is minute. <paramref name="fleetHourlySource"/> is
+    /// <see cref="ComposeSourceRouter.IsFleetHourlySource"/>: the run has no server scope (the whole fleet) and reads a source
+    /// the hourly rollup can serve. A minute series cannot come from an hourly rollup, so a fleet series left on Auto at the
+    /// default 24 hours would read every server's raw rows, and an hour series is the one the hourly-raw-edges route serves.
+    /// The grain depends on the scope, the source and the window only, never on whether the rollup is present, current or
+    /// passes its count guard: a run the route cannot serve reads raw at the same hour grain, so the picture is the same
+    /// either way. Any non-Auto bucket is returned unchanged.</summary>
+    public static ComposeTimeBucket ResolveBucket(ComposeTimeBucket value, double windowSeconds, bool fleetHourlySource)
     {
         if (value != ComposeTimeBucket.Auto)
         {
@@ -2292,7 +2349,9 @@ public static class MeasureCatalog
 
         if (windowSeconds <= 2d * 86_400d)
         {
-            return ComposeTimeBucket.Minute;
+            return fleetHourlySource && windowSeconds >= ComposeSourceRouter.HourlyRawEdgesMinWindow.TotalSeconds
+                ? ComposeTimeBucket.Hour
+                : ComposeTimeBucket.Minute;
         }
 
         return windowSeconds <= 60d * 86_400d ? ComposeTimeBucket.Hour : ComposeTimeBucket.Day;

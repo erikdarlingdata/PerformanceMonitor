@@ -66,7 +66,7 @@ public sealed class DarlingMcpQueryHeatmapTools
         + "The top query text is the newest text stored for that query hash, and is empty when no raw row of it is left.";
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_heatmap"), Description("Draws the desktop viewer's Query Heatmap as a table: how many distinct queries fell into each (time bin x log-magnitude bucket) cell over a window, plus the most-executed query in each cell. It answers when a server was slow and how slow at the same time - get_top_queries_by_cpu ranks queries over a whole window and cannot show that the window had two very different halves. Bins are 5 minutes wide by default because that is exactly what the desktop viewer uses, so a browser, an agent and a desktop pointed at the same server draw the same picture; raise bucket_minutes for a longer window, which is also the lever that fits more of the window inside the cell cap. For duration and cpu at 60 minutes or more, whole hours come from the hourly rollup (the reply's source says hourly_rollup, and precision_note says which hours): a cell then counts each query's hourly average rather than each collection sample, and the hours the rollup has not built yet and the partial hours at the window's edges are read raw. Under 60 minutes, and for the other metrics, every collection sample is read raw (source raw). Magnitude buckets are the viewer's seven, in the metric's own unit: under 1, 1-10, 10-100, 100-1K, 1K-10K, 10K-100K and over 100K." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_query_heatmap"), Description("Draws the desktop viewer's Query Heatmap as a table: how many distinct queries fell into each (time bin x log-magnitude bucket) cell over a window, plus the most-executed query in each cell. It answers when a server was slow and how slow at the same time - get_top_queries_by_cpu ranks queries over a whole window and cannot show that the window had two very different halves. Bins are 5 minutes wide by default because that is exactly what the desktop viewer uses, so a browser, an agent and a desktop pointed at the same server draw the same picture; raise bucket_minutes for a longer window, which is also the lever that fits more of the window inside the cell cap. For duration and cpu at 60 minutes or more, whole hours come from the hourly rollup (the reply's source says hourly_rollup, and precision_note says which hours): a cell then counts each query's hourly average rather than each collection sample, and the hours the rollup has not built yet and the partial hours at the window's edges are read raw. Under 60 minutes, and for the other metrics, a cell counts every collection sample (source raw): at 5-minute bins with at most one database filter, the whole hours the store has built into its hourly cell table come from that table, which holds the same cells the samples give, and only the rest of the window is read from the raw rows. Magnitude buckets are the viewer's seven, in the metric's own unit: under 1, 1-10, 10-100, 100-1K, 1K-10K, 10K-100K and over 100K." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetQueryHeatmap(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -90,6 +90,23 @@ public sealed class DarlingMcpQueryHeatmapTools
     /// databases" for two or more, null for all) and the empty-grid text (<see cref="EmptyAsync"/>). For one name
     /// both read exactly as they did.
     /// </summary>
+    internal static Task<string> GetQueryHeatmap(
+        NpgsqlDataSource postgres,
+        string? server_name,
+        int hours_back,
+        string? metric,
+        DatabaseFilter databaseFilter,
+        int bucket_minutes,
+        int limit,
+        string? as_of,
+        bool full_text,
+        ILogger? logger,
+        CancellationToken cancellationToken)
+        => GetQueryHeatmap(
+            postgres, server_name, hours_back, metric, databaseFilter, bucket_minutes, limit, as_of, full_text, logger, boundTheRead: true, cancellationToken);
+
+    /// <summary><see cref="GetQueryHeatmap(NpgsqlDataSource, string?, int, string?, DatabaseFilter, int, int, string?, bool, ILogger?, CancellationToken)"/> with the choice
+    /// of reading the whole window at once (<paramref name="boundTheRead"/> false), which is the oracle the tests compare the bounded read to (#9965).</summary>
     internal static async Task<string> GetQueryHeatmap(
         NpgsqlDataSource postgres,
         string? server_name,
@@ -101,6 +118,7 @@ public sealed class DarlingMcpQueryHeatmapTools
         string? as_of,
         bool full_text,
         ILogger? logger,
+        bool boundTheRead,
         CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -143,11 +161,15 @@ public sealed class DarlingMcpQueryHeatmapTools
             */
             var previewLength = full_text ? FullTextPreviewLength : DefaultPreviewLength;
 
+            /* #9965: the cap keeps the newest cells, so the read covers the fewest newest bins that can answer limit + 1 cells first, and the bins the last slice's
+               own density says the cap needs (at least twice as many) each time a slice answers fewer than that, until it reads the whole window (#10243). The
+               cells, the over-fetch and the trim below are the same as a whole-window read. At 5-minute bins the whole hours the store has built into its hourly cell table come from it and only the rest is read raw
+               (#10243): those cells are the raw rows' cells, so the payload still says raw. boundTheRead false reads the whole window from the raw rows alone. */
             /* #8570: a bin of 60 minutes or more reads whole hours from the hourly rollup (duration and cpu only), and the hours it has not built yet, and the
                partial hours at the window's edges, from the raw rows. The store's measured coverage decides; a store with no rollup reads raw as before. */
             var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
             var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-                postgres, coverage, resolved.ServerId, parsedMetric, start, end, databaseFilter, bucket_minutes, limit + 1, previewLength, cancellationToken);
+                postgres, coverage, resolved.ServerId, parsedMetric, start, end, databaseFilter, bucket_minutes, limit + 1, previewLength, boundTheRead, cancellationToken);
             var rows = read.Rows;
 
             /* #4966: where this server's query_stats start, read ahead of the empty answers, which carry it too: an empty grid
@@ -278,16 +300,24 @@ public sealed class DarlingMcpQueryHeatmapTools
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, int hours_back,
         McpWindowNotice notice, DatabaseFilter databaseFilter, CancellationToken cancellationToken)
     {
+        /* #10212: the engine gate first (permanent outranks fixable). Lite's twin does the same. */
+        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } engineGap)
+        {
+            return engineGap;
+        }
+
         var (hasAny, hasInWindow) = await DarlingQueryHeatmapReader.GetCoverageAsync(postgres, serverId, start, end, cancellationToken);
+
+        /* #10212: the collector's newest run speaks only where the window holds no measured answer. A window with captures, all of them idle,
+           is measured (the answer at the end), so today's run does not replace it. The rest says nothing was measured: a named skip is
+           asked before the window notice, the healthy-empty message and the unavailable text. Lite's twin. */
+        if (!(hasAny && hasInWindow) && await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } precondition)
+        {
+            return precondition;
+        }
 
         if (!hasAny)
         {
-            var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken);
-            if (gated != null)
-            {
-                return gated;
-            }
-
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable". */
             var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(

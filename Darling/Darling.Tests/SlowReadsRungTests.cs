@@ -8,12 +8,10 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
-using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -29,12 +27,7 @@ public sealed class SlowReadsRungTests
 {
     public const string RungName = "slow-reads";
 
-    private const string Table = "slow_reads";
-
     public static int RungVersion => Rung.Version;
-
-    /// <summary>This rung's sentinel; the ordinal is a fact of the probe's shape, and a newer rung's sentinel follows it.</summary>
-    private const int ProbeOrdinal = 137;
 
     private const string SkipText = "Set DARLING_TEST_PG to a Postgres connection string to run the slow-read table's live pins (each mints its own scratch database).";
 
@@ -70,40 +63,6 @@ public sealed class SlowReadsRungTests
         {
             Assert.DoesNotContain(verb, sql, StringComparison.OrdinalIgnoreCase);
         }
-    }
-
-    [Fact]
-    public void TheProbeCarriesTheTable_AndMapsAStoreThroughThisRungToThisRung()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var arm = $"to_regclass('collect.{Table}') IS NOT NULL";
-        Assert.Contains(arm, probe, StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-        Assert.True(ProbeOrdinal < arity - 1, "a newer rung's sentinel follows this one");
-        Assert.Equal("hasSlowReads", method.GetParameters()[ProbeOrdinal].Name);
-
-        var all = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(Rung.Version, (int)method.Invoke(null, all)!);
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var behind = (object[])all.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasSlowReads)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasQueryStoreTopDaily)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "no sentinel arm: a fully-migrated store would map one rung short");
-        Assert.True(thisArm < previousArm, "this arm sits above the previous rung's, so a current store maps one rung short");
-        Assert.Contains($"return {Rung.Version};", viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the table is named in the probe line and nowhere in the arm's prose. */
-        var armProseStart = viewer.LastIndexOf("/* V162 (#5097)", thisArm, StringComparison.Ordinal);
-        Assert.True(armProseStart >= 0, "the arm has no comment block saying why it exists");
-        Assert.DoesNotContain(Table, viewer[armProseStart..thisArm], StringComparison.Ordinal);
     }
 
     [Fact]

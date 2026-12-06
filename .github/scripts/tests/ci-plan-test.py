@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -17,6 +18,10 @@ cp = importlib.util.module_from_spec(spec)
 sys.modules["cp"] = cp
 spec.loader.exec_module(cp)
 cs = cp._CS
+# Every estimate in a plan loads lite-shard-pack.py again from source (about 460 times in this file). It is a module of pure
+# functions, so the plans here share one load.
+_shard_pack = cp._load_shard_pack()
+cp._load_shard_pack = lambda: _shard_pack
 
 failures = []
 
@@ -119,7 +124,7 @@ def run(files, event="pull_request", base="dev", head="feature/x", labels=(), ca
 # --- the gate -------------------------------------------------------------------------------------------------
 check("gate: a PR without labels runs", run(["README.md"], labels=())["outcome"], "run")
 check("gate: an unrelated label runs", run(["README.md"], labels=("bug",))["outcome"], "run")
-check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "2")
+check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "3")
 check("gate: draft runs", run(["Darling/X.cs"])["outcome"], "run")
 check("gate: draft is run", run(["Darling/X.cs"])["run"], "true")
 check("gate: train label", run(["Darling/X.cs"], labels=("merge-train",))["outcome"], "train-blocked")
@@ -141,13 +146,13 @@ check("darling: areas", r["areas"], "darling")
 check("darling: scopes", (r["darling_scope"], r["lite_scope"]), ("full", "reads"))
 check("darling: build", r["build"], "true")
 check("darling: minutes (4 darling + the 10 min Lite reads class)", r["test_minutes"], "14.0")
-check("darling: legs", (r["legs"], r["legs_json"]), ("2", "[1,2]"))
+check("darling: legs", (r["legs"], r["legs_json"]), ("3", "[1,2,3]"))
 
 r = run(["Lite/Services/X.cs"])
 check("lite: areas", r["areas"], "lite")
 check("lite: scopes", (r["darling_scope"], r["lite_scope"]), ("reads-lite", "full"))
 check("lite: minutes (Guard + reads-lite Darling = 2, Lite 30)", r["test_minutes"], "32.0")
-check("lite: legs (32 minutes / 8.5)", r["legs"], "4")
+check("lite: legs (32 minutes / 5)", r["legs"], "7")
 
 r = run(["Lite/Controls/X.xaml", "README.md"])
 check("lite xaml with docs: scopes", (r["darling_scope"], r["lite_scope"]), ("reads-lite", "full"))
@@ -187,23 +192,23 @@ check("legs: capped at the PR maximum", cp.leg_count(500), cp.MAX_LEGS)
 check("legs: the PR maximum is 16", cp.MAX_LEGS, 16)
 check("legs: a small push gets the floor of 6", cp.leg_count(0.02, "push"), 6)
 check("legs: a push just over the floor follows the estimate", cp.leg_count(cp.MINUTES_PER_LEG * 7 - 0.1, "push"), 7)
-check("legs: a push of 131 minutes is 10", cp.leg_count(131, "push"), 10)
-check("legs: a push is capped at 10", cp.leg_count(500, "push"), cp.DEV_PUSH_MAX_LEGS)
-check("legs: the push maximum is 10", cp.DEV_PUSH_MAX_LEGS, 10)
+check("legs: a push of 131 minutes is 12", cp.leg_count(131, "push"), 12)
+check("legs: a push is capped at 12", cp.leg_count(500, "push"), cp.DEV_PUSH_MAX_LEGS)
+check("legs: the push maximum is 12", cp.DEV_PUSH_MAX_LEGS, 12)
 check("legs: a push with no tests is 0", cp.leg_count(0, "push"), 0)
 check("legs: a narrowed push takes the PR count, no floor (#7819)", cp.leg_count(0.02, "push", narrowed=True), 1)
 check("legs: a narrowed push follows the estimate", cp.leg_count(cp.MINUTES_PER_LEG * 3 - 0.1, "push", narrowed=True), 3)
 check("legs: a narrowed push keeps the push cap", cp.leg_count(500, "push", narrowed=True), cp.DEV_PUSH_MAX_LEGS)
 check("legs: a dispatch gets the push floor", cp.leg_count(0.02, "workflow_dispatch"), cp.DEV_PUSH_MIN_LEGS)
-check("legs: a dispatch is capped at 10", cp.leg_count(500, "workflow_dispatch"), cp.DEV_PUSH_MAX_LEGS)
+check("legs: a dispatch is capped at 12", cp.leg_count(500, "workflow_dispatch"), cp.DEV_PUSH_MAX_LEGS)
 
 r = run(["Darling/X.cs"], cat=big)
 check("big suite: capped legs", (r["legs"], r["legs_json"]), ("16", json.dumps(list(range(1, 17)), separators=(",", ":"))))
 full = {"classes": {"darling": classes([f"F{i}" for i in range(131)]), "lite": l_cls},
         "darling_weights": {f"F{i}": 60 for i in range(131)}, "lite_weights": {"L1": 0, "L2": 0, "L3": 0}}
 check("full all-areas PR run: 16 legs", run(["unknown/odd.txt"], cat=full)["legs"], "16")
-check("same change as a dev push: 10 legs", run(["unknown/odd.txt"], event="push", cat=full)["legs"], "10")
-check("a dev push's legs_json", run(["README.md"], event="push", cat=full)["legs_json"], json.dumps(list(range(1, 11)), separators=(",", ":")))
+check("same change as a dev push: 12 legs", run(["unknown/odd.txt"], event="push", cat=full)["legs"], "12")
+check("a dev push's legs_json", run(["README.md"], event="push", cat=full)["legs_json"], json.dumps(list(range(1, 13)), separators=(",", ":")))
 
 # an unknown class weighs the mean; a missing Lite table falls back to the stand-in constants
 mean_cat = {"classes": {"darling": classes(["D1", "D2", "New"]), "lite": {}},
@@ -317,7 +322,11 @@ with tempfile.TemporaryDirectory() as hroot:
 
 # The real file table: a class file maps to its classes, a helper and a missing map do not narrow.
 real_cat = cp.load_catalog()
-# --- a draft narrows the scope (#7727) -------------------------------------------------------------------------
+# The tree does not change while this file runs and a plan never changes the catalog it reads, so every later plan that
+# loads the real catalog (the command-line runs below) is given this one instead of scanning the test sources again.
+_scan_catalog = cp.load_catalog
+cp.load_catalog = lambda root=cp.ROOT: real_cat if root == cp.ROOT else _scan_catalog(root)
+# --- a draft plans as a ready pull request does (#10387, was: a draft narrows the scope, #7727) ----------------------------------------------------------------------
 def draft_run(files, draft=True, event="pull_request", base="dev", **kw):
     """The plan of a draft (or, with draft=False, of a pull request that is ready). A plan that has no draft input answers a draft
     with nothing, so its checks fail."""
@@ -328,51 +337,10 @@ def draft_run(files, draft=True, event="pull_request", base="dev", **kw):
 
 
 LITE_SRC = "Lite/Services/X.cs"
-r = draft_run([SERVICE, DT + "D3Tests.cs"])
-check("draft: product file + changed test file: areas", r.get("areas"), "classes")
-check("draft: product file + changed test file: scope", (r.get("darling_scope"), r.get("lite_scope")), ("classes", "none"))
-check("draft: product file + changed test file: the class and the Guard classes", r.get("darling_classes"), "D3,D4,D1")
-check("draft: product file + changed test file: minutes and legs", (r.get("test_minutes"), r.get("legs")), ("3.0", "1"))
-check("draft: the why line names the rule",
-      "a draft runs only its own test classes and the Stage=Guard classes of each suite in its scope" in r.get("why", ""), True)
-r = draft_run([SERVICE])
-check("draft: product file only: Guard classes only", (r.get("areas"), r.get("darling_scope"), r.get("darling_classes")), ("classes", "classes", "D1"))
-check("draft: product file only: no Lite", (r.get("lite_scope"), r.get("lite_classes"), r.get("build")), ("none", "", "true"))
-r = draft_run([SERVICE, DT + "D1Tests.cs"])
-check("draft: a changed Guard class is picked once", r.get("darling_classes"), "D1")
-r = draft_run([SERVICE, LITE_SRC, DT + "D3Tests.cs", LT + "L2Tests.cs"])
-check("draft: both suites: classes", (r.get("darling_classes"), r.get("lite_classes")), ("D3,D4,D1", "L2"))
-check("draft: both suites: scope", (r.get("areas"), r.get("darling_scope"), r.get("lite_scope")), ("classes", "classes", "classes"))
-r = draft_run([LITE_SRC])
-check("draft: a Lite-only product file: Darling Guard, no Lite", (r.get("areas"), r.get("darling_classes"), r.get("lite_scope")), ("classes", "D1", "none"))
-r = draft_run([LITE_SRC, LT + "L1Tests.cs"])
-check("draft: a Lite product file + Lite test: both", (r.get("darling_classes"), r.get("lite_classes")), ("D1", "L1"))
-# #8355: a draft runs the Lite Stage=Guard classes that hold a test whenever its Lite scope is not none, as it runs Darling's.
+# #8355: the Lite Stage=Guard classes join a narrow selection (a test-only change, below).
 # LG1 and LG2 are Lite Guard classes with tests; LGHelper carries the trait and holds no test, so it is never named.
 lg_cls = {"darling": d_cls, "lite": {**l_cls, "LG1": {"Stage=Guard"}, "LG2": {"Stage=Guard"}, "LGHelper": {"Stage=Guard", cs.NO_TESTS_TRAIT}}}
 lg_cat = {**cc_cat, "classes": lg_cls, "lite_weights": {**cc_cat["lite_weights"], "LG1": 60, "LG2": 60}}
-r = draft_run([LITE_SRC, LT + "L1Tests.cs"], cat=lg_cat)
-check("draft lite guard: a Lite product file + Lite test: its class, then every Lite Guard class that holds a test", r.get("lite_classes"), "L1,LG1,LG2")
-check("draft lite guard: the Darling side is as before", (r.get("darling_scope"), r.get("darling_classes")), ("classes", "D1"))
-r = draft_run([SERVICE, LITE_SRC, DT + "D3Tests.cs", LT + "L2Tests.cs"], cat=lg_cat)
-check("draft lite guard: both suites", (r.get("darling_classes"), r.get("lite_classes")), ("D3,D4,D1", "L2,LG1,LG2"))
-r = draft_run([LITE_SRC], cat=lg_cat)
-check("draft lite guard: a Lite product file with no changed test file runs the Guard classes of both suites",
-      (r.get("darling_classes"), r.get("lite_scope"), r.get("lite_classes")), ("D1", "classes", "LG1,LG2"))
-r = draft_run([SERVICE], cat=lg_cat)
-check("draft lite guard: a Darling file that Lite classes read (Lite scope reads) runs the Lite Guard classes",
-      (r.get("darling_classes"), r.get("lite_scope"), r.get("lite_classes")), ("D1", "classes", "LG1,LG2"))
-r = draft_run(["Darling/X.cs"], cat=lg_cat)
-check("draft lite guard: a Lite scope of none picks no Lite class", (r.get("darling_classes"), r.get("lite_scope"), r.get("lite_classes")), ("D1", "none", ""))
-check("draft lite guard: the why line names both suites' Guard classes",
-      "a draft runs only its own test classes and the Stage=Guard classes of each suite in its scope" in r.get("why", ""), True)
-lg_files = {**cc_files, LT + "LG1Tests.cs": {"suite": "lite", "classes": ["LG1"], "tests": ["LG1"], "safe": True}}
-r = draft_run([LITE_SRC, LT + "LG1Tests.cs"], cat={**lg_cat, "files": lg_files})
-check("draft lite guard: a changed Lite Guard class is picked once", r.get("lite_classes"), "LG1,LG2")
-# #7744: a Guard class the test host does not list never reaches a plan, in either suite.
-r = cp.plan("pull_request", "dev", "feature/x", [], [LITE_SRC, LT + "L1Tests.cs"], rules, {**lg_cat, "listed": lambda suite, name: name not in ("LG2", "D1")}, draft=True)
-check("draft lite guard: a Guard class the host does not list is dropped, in either suite",
-      (r.get("darling_scope"), r.get("darling_classes"), r.get("lite_classes")), ("none", "", "L1,LG1"))
 # #8355: a test-only change (rule 6) runs the changed classes with the Stage=Guard classes of each suite in its scope, on a draft and
 # on a ready pull request alike. Most Guard classes scan the test sources, so a change to a test file is one that can trip them.
 # Rule 6 is already narrow, so the Guard classes only add to it; documentation alone stays docs-only.
@@ -394,25 +362,9 @@ r = cp.plan("pull_request", "dev", "feature/x", [], [LT + "L1Tests.cs"], rules, 
 check("test-only guard: a Guard class the host does not list is dropped", r.get("lite_classes"), "L1,LG1")
 r = draft_run([LT + "L1Tests.cs", DT + "D1Tests.cs"], cat=lg_cat)
 check("test-only guard: a changed Guard class is listed once", (r.get("darling_classes"), r.get("lite_classes")), ("D1", "L1,LG1,LG2"))
-# The Lite Guard classes join a selection that is already narrow and never narrow a draft on their own: a draft that changes only a
-# Lite file no test class or Darling class answers for (a manifest, a config file the app reads at run time) runs the Lite suite in
-# full, as it does when it is ready for review.
-for lone in ("Lite/app.manifest", "Lite/config/collection_schedule.json"):
-    r = draft_run([lone], cat=lg_cat)
-    ready = draft_run([lone], draft=False, cat=lg_cat)
-    check(f"draft lite guard: {lone} alone runs the Lite suite in full",
-          (r.get("areas"), r.get("darling_scope"), r.get("lite_scope"), r.get("lite_classes")), ("lite", "none", "full", ""))
-    check(f"draft lite guard: {lone} alone: the areas, scopes and legs of a ready pull request",
-          (r.get("areas"), r.get("darling_scope"), r.get("lite_scope"), r.get("legs")),
-          (ready.get("areas"), ready.get("darling_scope"), ready.get("lite_scope"), ready.get("legs")))
-    check(f"draft lite guard: {lone} alone: the why line says no class is selected", "no class is selected" in r.get("why", ""), True)
-r = draft_run(["Lite/app.manifest", LT + "L1Tests.cs"], cat=lg_cat)
-check("draft lite guard: the same file with a changed Lite test file is narrow, and the Lite Guard classes join",
-      (r.get("areas"), r.get("darling_scope"), r.get("lite_classes")), ("classes", "none", "L1,LG1,LG2"))
-# A changed test file that is not safe: the whole pull request runs as it does today, and the why line says so.
+# A changed test file that is not safe: the whole pull request runs in full, as it does for a ready pull request.
 r = draft_run([SERVICE, DT + "Helpers.cs"])
 check("draft: an unsafe test file: full", (r.get("areas"), r.get("darling_scope")), ("darling", "full"))
-check("draft: an unsafe test file: the why line", "Helpers.cs is not a plain test class file" in r.get("why", ""), True)
 r = draft_run([SERVICE, DT + "NoSuchTests.cs"])
 check("draft: a test file the map does not know: full", r.get("darling_scope"), "full")
 r = draft_run([SERVICE, DT + "Probe.csproj"])
@@ -558,20 +510,6 @@ check("class lists: the Darling file holds one name a line", (len(written_names)
 check("class lists: an empty Lite list writes no file", os.path.exists(os.path.join(class_dir, "lite-classes.txt")), False)
 check("class lists: the output lines say so", lines, ["class_lists=true", "darling_class_count=1202", "lite_class_count=0"])
 check("class lists: nothing selected says false", cp.write_class_lists(os.path.join(tmp, "none"), {"darling_classes": "", "lite_classes": ""})[0], "class_lists=false")
-# --- a draft also runs the classes whose source names a changed product file (#7734) --------------------------------
-r = cp.plan("pull_request", "dev", "feature/x", [], [SERVICE], rules, cc_cat, draft=True, named={"darling": ["D3", "Gone"], "lite": ["L2"]})
-check("draft named: the named class joins the Guard class, a class the tree lacks is dropped", r.get("darling_classes"), "D1,D3")
-check("draft named: a named Lite class runs although no Lite file changed", (r.get("lite_scope"), r.get("lite_classes")), ("classes", "L2"))
-check("draft named: the why line counts the classes that run, not the ones dropped", "2 classes whose source names a changed file" in r.get("why", ""), True)
-# #7744: a named class the test host does not list (a private nested fixture) never reaches a plan, whatever the scope.
-listed_cat = {**cc_cat, "listed": lambda suite, name: name != "D3"}
-r = cp.plan("pull_request", "dev", "feature/x", [], [SERVICE], rules, listed_cat, draft=True, named={"darling": ["D3", "D2"], "lite": ["L2"]})
-check("draft named: a class in the tree that the host does not list is dropped", r.get("darling_classes"), "D1,D2")
-check("draft named: the why line counts only the listed ones", "2 classes whose source names a changed file" in r.get("why", ""), True)
-r = cp.plan("pull_request", "dev", "feature/x", [], [SERVICE], rules, cc_cat, draft=True, named=None)
-check("draft named: no named classes is the #7727 rule", (r.get("darling_classes"), "names a changed file" in r.get("why", "")), ("D1", False))
-r = cp.plan("pull_request", "dev", "feature/x", [], [SERVICE], rules, cc_cat, draft=True, named_error="the scan failed")
-check("draft named: a failed scan runs the pull request as a ready one", (r.get("areas"), r.get("darling_scope"), "the scan failed" in r.get("why", "")), ("darling", "full", True))
 # classes_naming_files over a small tree: a path built from literals names the file, a comment does not, and a file name that
 # too many classes name is matched by path only.
 tree = os.path.join(tmp, "namedtree")
@@ -600,10 +538,149 @@ check("shared: a const change in Collectors is FULL", "const" in (cs.shared_chan
 check("shared: a Collectors change with no diff is FULL", cs.shared_change_reason([COLL], None) is not None, True)
 check("shared: the Ui theme loader is a registration file",
       cs.shared_change_reason(["PerformanceMonitor.Ui/ThemeManager.cs"], plain) is not None, True)
-# A draft keeps the #7727 rule, a dev push and a base other than dev run everything, docs-only and test-only are as before.
-r = ready_run([SERVICE], draft=True)
-check("map: a draft keeps its rule", (r.get("areas"), r.get("darling_classes"), "a draft runs only" in r.get("why", "")), ("classes", "D1", True))
-check("map: a draft never uses the map", "nightly test map" in ready_run([SERVICE], draft=True).get("why", ""), False)
+# --- #10402: a private const no code outside its type can read selects like any other edit ----------------------------
+def src_block(path, source):
+    """The source block symbol_diff_text() appends: a header with the line count, then every line behind the marker."""
+    body = source.split("\n")
+    return "\n" + "\n".join([cs._SRC_MARK + "SOURCE %d %s" % (len(body), path)] + [cs._SRC_MARK + ln for ln in body]) + "\n"
+
+def const_change(decl, source):
+    """shared_change_reason() over a diff that changes `decl` in COLL, with `source` as the file after the change (None: no source block)."""
+    diff = plain.replace("var a = 2;", decl).replace("var a = 1;", decl.replace("2", "1"))
+    if source is not None:
+        diff += src_block(COLL, source)
+    return cs.shared_change_reason([COLL], diff)
+
+PRIV = "private const int Limit = 2;"
+CLS = "class Foo {\n    %s\n    int M() { return Limit; }\n}\n"
+check("const: a plain private const selects by the map", const_change(PRIV, CLS % PRIV), None)
+check("const: a const with no modifier is private in a class", const_change("const int Limit = 2;", CLS % "const int Limit = 2;"), None)
+check("const: a private string const and a local const select by the map",
+      (const_change("private const string Limit = \"x\";", CLS % PRIV), const_change("        const int Limit = 2;", CLS % PRIV)), (None, None))
+check("const: a public const keeps the full suite", "not private" in (const_change("public const int Limit = 2;", CLS % PRIV) or ""), True)
+check("const: an internal const keeps the full suite", "not private" in (const_change("internal const int Limit = 2;", CLS % PRIV) or ""), True)
+check("const: a protected and a private protected const keep the full suite",
+      ["not private" in (const_change(f"{m} const int Limit = 2;", CLS % PRIV) or "") for m in ("protected", "private protected")], [True, True])
+check("const: a private const that changes from public keeps the full suite",
+      "not private" in (cs.shared_change_reason([COLL], plain.replace("var a = 1;", "public const int Limit = 1;").replace("var a = 2;", PRIV) + src_block(COLL, "class Foo {}")) or ""), True)
+check("const: a private const with no source block keeps the full suite", "source could not be read" in (const_change(PRIV, None) or ""), True)
+check("const: a partial type keeps the full suite", "partial type" in (const_change(PRIV, "partial class Foo {\n    %s\n}\n" % PRIV) or ""), True)
+check("const: a partial struct and a partial record keep the full suite",
+      ["partial type" in (const_change(PRIV, f"{k} {{\n    {PRIV}\n}}\n") or "") for k in ("partial struct Foo", "public sealed partial record Foo")], [True, True])
+check("const: the word partial in a comment, a string or an initializer does not keep the full suite",
+      const_change(PRIV, '// partial class\nclass Foo {\n    %s\n    string s = "partial class";\n    object o = new { partial = IsPartial, other = 1 };\n}\n' % PRIV), None)
+check("const: a modifier-less const in a file with an interface keeps the full suite",
+      "interface" in (const_change("const int Limit = 2;", "interface IFoo { const int Limit = 2; }\n") or ""), True)
+check("const: an explicit private const in a file with an interface selects by the map",
+      const_change(PRIV, "interface IFoo { void M(); }\nclass Foo {\n    %s\n}\n" % PRIV), None)
+check("const: an attribute argument keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    [Range(0, Limit)] public int P { get; set; }\n}\n" % PRIV) or ""), True)
+check("const: a multi-line attribute argument keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    [Foo(\n        Name = \"x\",\n        Max = Limit)]\n    int P;\n}\n" % PRIV) or ""), True)
+check("const: a parameter attribute argument keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    void M([Range(1, Limit)] int a) { }\n}\n" % PRIV) or ""), True)
+check("const: a default parameter value keeps the full suite",
+      "default parameter" in (const_change(PRIV, "class Foo {\n    %s\n    void M(string s, int n = Limit) { }\n}\n" % PRIV) or ""), True)
+check("const: a default value in a generic-typed parameter keeps the full suite",
+      "default parameter" in (const_change(PRIV, "class Foo {\n    %s\n    void M(Dictionary<int, string> d, int n = Limit * 2) { }\n}\n" % PRIV) or ""), True)
+check("const: the initializer of a public const keeps the full suite",
+      "non-private const Other" in (const_change(PRIV, "class Foo {\n    %s\n    public const int Other = Limit + 1;\n}\n" % PRIV) or ""), True)
+check("const: the initializer of a const in an interpolated string keeps the full suite",
+      "non-private const Other" in (const_change(PRIV, "class Foo {\n    %s\n    internal const string Other = $\"n={Limit}\";\n}\n" % PRIV) or ""), True)
+check("const: a private const read through another private const that an attribute reads keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    private const int Twice = Limit * 2;\n    [Range(0, Twice)] int P;\n}\n" % PRIV) or ""), True)
+check("const: a private const read through another private const that a public const reads keeps the full suite",
+      "non-private const Pub" in (const_change(PRIV, "class Foo {\n    %s\n    const int Twice = Limit * 2;\n    public const int Pub = Twice;\n}\n" % PRIV) or ""), True)
+check("const: a second name in one declaration is followed too",
+      "attribute argument" in (const_change("private const int A = 1, Limit = 2;", "class Foo {\n    private const int A = 1, Limit = 2;\n    [Range(0, Limit)] int P;\n}\n") or ""), True)
+check("const: a comparison, a switch label, an indexer, an unrelated attribute and a string do not keep the full suite",
+      const_change(PRIV, 'class Foo {\n    %s\n    [Fact] [Obsolete("Limit")] int M(int[] a, int n = 3) {\n        if (n == Limit) return a[Limit];\n        switch (n) { case Limit: return 1; }\n        var x = new[] { Limit };\n        return n >= Limit ? 1 : 0;\n    }\n}\n' % PRIV), None)
+check("const: a protected internal const keeps the full suite",
+      "not private" in (const_change("protected internal const int Limit = 2;", CLS % PRIV) or ""), True)
+check("const: a second attribute list right after the first keeps the full suite",
+      "attribute argument" in (const_change(PRIV, "class Foo {\n    %s\n    [Required][Range(0, Limit)] public int P { get; set; }\n}\n" % PRIV) or ""), True)
+check("const: an enum member that reads it keeps the full suite, on one line and on several",
+      ["enum member" in (const_change(PRIV, src) or "") for src in (
+          "class Foo {\n    %s\n    public enum Kind { A = Limit }\n}\n" % PRIV,
+          "class Foo {\n    %s\n    public enum Kind\n    {\n        A = 1,\n        B = Limit + 1,\n    }\n}\n" % PRIV)], [True, True])
+check("const: an enum that does not read it does not keep the full suite",
+      const_change(PRIV, "class Foo {\n    %s\n    public enum Kind { A = 1, B }\n    int M() { return Limit; }\n}\n" % PRIV), None)
+check("const: a source line that is exactly END does not cut the block short",
+      "attribute argument" in (const_change(PRIV, 'class Foo {\n    %s\n    string q = @"\nEND\n";\n    [Range(0, Limit)] int P;\n}\n' % PRIV) or ""), True)
+check("const: a loop bound reading it selects by the map, not a default parameter",
+      const_change(PRIV, "class Foo {\n    %s\n    int M(int n = 3) {\n        for (int i = 0; i < Limit; i++) { }\n        return (int)Limit;\n    }\n}\n" % PRIV), None)
+check("const: a cast default, a grouped default and an indexer default keep the full suite",
+      ["default parameter" in (const_change(PRIV, src) or "") for src in (
+          "class Foo {\n    %s\n    void M(long n = (long)Limit) { }\n}\n" % PRIV,
+          "class Foo {\n    %s\n    void M(int n = (Limit + 1) * 2) { }\n}\n" % PRIV,
+          "class Foo {\n    %s\n    int this[int i = Limit] => i;\n}\n" % PRIV)], [True, True, True])
+check("const: a short cast, an enum cast and a nested cast in a default keep the full suite (review bot)",
+      ["default parameter" in (const_change(PRIV, "class Foo {\n    %s\n    public void M(%s) { }\n}\n" % (PRIV, p)) or "")
+       for p in ("short x = (short)Limit", "MyEnum x = (MyEnum)Limit", "int x = (int)(Limit + 1)")], [True, True, True])
+check("const: a global:: typed public const that reads it keeps the full suite (review bot)",
+      "non-private const Y" in (const_change(PRIV, "class Foo {\n    %s\n    public const global::System.String Y = Limit;\n}\n" % PRIV) or ""), True)
+check("const: a one-line class with an enum member that reads it keeps the full suite (review bot)",
+      "enum member" in (const_change(PRIV, "public class Foo { %s public enum Kind { Max = Limit } }\n" % PRIV) or ""), True)
+check("const: a default that stops before it, then a body that reads it, selects by the map",
+      const_change(PRIV, "class Foo {\n    %s\n    int M(int a = 3) { var y = (long)Limit; return a; }\n    int this[int i = 3] => arr[Limit];\n}\n" % PRIV), None)
+for label, params in (
+        ("a global:: typed parameter", "global::System.Int32 n = Limit"),
+        ("a verbatim-named parameter", "int @event = Limit"),
+        ("an attribute with a nested array before it", "[Foo(new[] {1})] int n = Limit"),
+        ("an attribute with typeof of an array before it", "[Foo(typeof(int[]))] int n = Limit"),
+        ("a preprocessor line before it", "int a,\n#if X\n        int b,\n#endif\n        int n = Limit")):
+    check(f"const: a default read ({label}) keeps the full suite (#10409)",
+          "default parameter" in (const_change(PRIV, "class Foo {\n    %s\n    void M(%s) { }\n}\n" % (PRIV, params)) or ""), True)
+check("const: a for loop bound and an assignment outside parentheses select by the map (#10409)",
+      const_change(PRIV, "class Foo {\n    %s\n    int M(int n = 3) {\n        int t = Limit;\n        for (int i = 0; i < Limit; i += Limit) { t += Limit; }\n        return t;\n    }\n}\n" % PRIV), None)
+check("const: a const with a modifier written after const keeps the full suite (#10409)",
+      "non-private const Z" in (const_change(PRIV, "class Foo {\n    %s\n    const public int Z = Limit;\n}\n" % PRIV) or ""), True)
+check("const: public on the line above const keeps the full suite",
+      "not private" in (const_change("const int Limit = 2;", "class Foo {\n    public\n    const int Limit = 2;\n}\n") or ""), True)
+check("const: a private const on a line after an unrelated line that holds a modifier word selects by the map",
+      const_change(PRIV, "class Foo {\n    public int P { get; set; }\n    %s\n}\n" % PRIV), None)
+check("const: an enum member still keeps the full suite",
+      "enum" in (cs.shared_change_reason([COLL], "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -3,1 +3,1 @@ public enum Kind\n-    A = 1,\n+    A = 2,\n" % (COLL, COLL, COLL, COLL)) or ""), True)
+# End to end through git: symbol_diff_text() attaches the source of a shared file whose diff changes a const, from the
+# second rev of a range, and only for such a file.
+with tempfile.TemporaryDirectory() as groot:
+    def run_git(*args):
+        return subprocess.run(["git", "-C", groot, *args], capture_output=True, text=True, check=True).stdout
+    os.makedirs(os.path.join(groot, "PerformanceMonitor.Collectors"))
+    os.makedirs(os.path.join(groot, "PerformanceMonitor.Common"))
+    def put(rel, text):
+        with open(os.path.join(groot, rel), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    put(COLL, "class Foo {\n    private const int Limit = 1;\n    int M() { return Limit; }\n}\n")
+    put("PerformanceMonitor.Common/Bar.cs", 'class Bar {\n    private const int Cap = 1;\n    string q = @"\nEND\n";\n    [Range(0, Cap)] int P;\n}\n')
+    put("PerformanceMonitor.Common/Baz.cs", "class Baz {\n    int a = 1;\n}\n")
+    run_git("init", "-q")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+    put(COLL, "class Foo {\n    private const int Limit = 2;\n    int M() { return Limit; }\n}\n")
+    put("PerformanceMonitor.Common/Bar.cs", 'class Bar {\n    private const int Cap = 2;\n    string q = @"\nEND\n";\n    [Range(0, Cap)] int P;\n}\n')
+    put("PerformanceMonitor.Common/Baz.cs", "class Baz {\n    int a = 2;\n}\n")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "two")
+    text = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    check("const: the diff carries the source of the two files that change a const, not the third",
+          sorted(ln.split(" ", 2)[2] for ln in text.split("\n") if ln.startswith(cs._SRC_MARK + "SOURCE ")),
+          ["PerformanceMonitor.Collectors/Foo.cs", "PerformanceMonitor.Common/Bar.cs"])
+    check("const: a private const that only its own type reads selects by the map",
+          cs.shared_change_reason([COLL], text), None)
+    check("const: a private const that an attribute argument reads keeps the full suite, from a real diff",
+          "attribute argument" in (cs.shared_change_reason(["PerformanceMonitor.Common/Bar.cs"], text) or ""), True)
+    check("const: the source block adds no changed symbol",
+          cs.changed_symbols(text), cs.changed_symbols(text.split(cs._SRC_MARK)[0]))
+    check("const: the same diff from the working tree carries the source too",
+          cs._SRC_MARK + "SOURCE 5 " + COLL in cs.symbol_diff_text(groot, "HEAD^1"), True)
+    # The local tools append an untracked file after the block: its section must still be read (an enum is FULL).
+    put(COLL, "class Foo {\n    private const int Limit = 3;\n    int M() { return Limit; }\n}\n")
+    put("PerformanceMonitor.Common/New.cs", "public enum K { A }\n")
+    wt = cs.symbol_diff(groot, "HEAD")
+    check("const: an untracked file after the source block keeps its own section",
+          (cs.shared_change_reason([COLL], wt[1]), "enum" in (cs.shared_change_reason([COLL, "PerformanceMonitor.Common/New.cs"], wt[1]) or "")), (None, True))
+# A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
 r = ready_run([SERVICE], event="push")
@@ -614,7 +691,7 @@ r = ready_run([SERVICE], event="push", selection={"map": None, "error": "no nigh
 check("map: a dev push without a readable map runs its areas in full, as rule 5 says", (r.get("areas"), r.get("darling_scope"), r.get("legs"), r.get("full_suite")), ("darling", "full", "6", "false"))
 check("map: a dev push without a readable map: the why line", "A dev push picks its classes from the nightly test map, but no nightly run has a test-map artifact" in r.get("why", ""), True)
 r = ready_run(["unknown/odd.txt"], event="push", selection={"map": None, "error": "no nightly run has a test-map artifact", "now": NOW}, cat=full)
-check("map: a dev push of a path the workflow marked unknown, without a map, is the full suite", (r.get("areas"), r.get("legs"), r.get("full_suite")), ("all", "10", "true"))
+check("map: a dev push of a path the workflow marked unknown, without a map, is the full suite", (r.get("areas"), r.get("legs"), r.get("full_suite")), ("all", "12", "true"))
 r = ready_run([SERVICE, "global.json"], event="push")
 check("map: a dev push of a keep-full file is FULL", (r.get("areas"), r.get("full_suite")), ("all", "true"))
 check("map: a dev push of documentation only builds nothing", (ready_run(["README.md"], event="push").get("areas"), ready_run(["README.md"], event="push").get("build")), ("docs-only", "false"))
@@ -622,7 +699,7 @@ check("map: a dev push of a path the workflow marked unknown is FULL", ready_run
 check("map: a dev push with an empty file list is FULL", ready_run([], event="push").get("areas"), "all")
 check("map: a dev push without the map input is FULL", (run([SERVICE], event="push").get("areas"), run([SERVICE], event="push").get("full_suite")), ("all", "true"))
 r = run([SERVICE], event="workflow_dispatch", cat=full)
-check("map: the hourly dispatch runs every area", (r.get("outcome"), r.get("areas"), r.get("legs"), r.get("full_suite")), ("run", "all", "10", "true"))
+check("map: the hourly dispatch runs every area", (r.get("outcome"), r.get("areas"), r.get("legs"), r.get("full_suite")), ("run", "all", "12", "true"))
 check("map: a dispatch given the map still runs every area", ready_run([SERVICE], event="workflow_dispatch").get("areas"), "all")
 check("map: a pull request that runs every area says full_suite too", run(["unknown/odd.txt"]).get("full_suite"), "true")
 check("map: a mapped pull request is not the full suite", ready_run([SERVICE]).get("full_suite"), "false")
@@ -684,9 +761,7 @@ check("quiet: ready, a missing map: the product file's areas in full, the reader
 r = quiet_run([Q], selection={"map": None, "error": "no nightly run has a test-map artifact", "now": NOW})
 check("quiet: ready, a missing map, only the file: the reader alone", (r["areas"], r["darling_classes"]), ("classes", "D3"))
 r = quiet_run([SERVICE, Q], draft=True)
-check("quiet: a draft with a product file: its Guard class plus the reader", (r["areas"], r["darling_classes"]), ("classes", "D1,D3"))
-r = quiet_run([SERVICE, Q], draft=True, named={"darling": ["D4"], "lite": []})
-check("quiet: a draft's named classes join through the draft rule, the quiet file's readers through the scan", r["darling_classes"], "D1,D4,D3")
+check("quiet: a draft with a product file and no map: the Darling suite in full holds the reader", (r["areas"], r["darling_scope"]), ("darling", "full"))
 r = quiet_run([Q], draft=True)
 check("quiet: a draft with only the file: the reader alone", (r["areas"], r["darling_classes"]), ("classes", "D3"))
 r = quiet_run([SERVICE, Q])
@@ -707,10 +782,17 @@ check("quiet: a failed scan is every area", (r["areas"], "scan for test classes 
 # What keeps the whole suite.
 for label, f in (("the workflow's unknown/ path", "unknown/forced"), ("a restore input", "Directory.Packages.props"), ("a lock file", "other/packages.lock.json"),
                  ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"), ("the CI workflow", ".github/workflows/pr.yml"),
-                 ("the test workflow", ".github/workflows/build.yml"), ("the compiler settings", ".editorconfig"), ("the test build project", ".github/ci-test-build.proj"),
+                 ("the test workflow", ".github/workflows/build.yml"), ("the compiler settings", ".editorconfig"),
                  ("the quarantine list", ".github/ci-quarantine.txt"), ("global.json beside nothing else", "global.json")):
     r = quiet_run([Q, f], readers=NO_READERS, selection=sel())
     check(f"keeps the whole suite: {label}", r["areas"], "all")
+# A composite action every job runs before its build (#10384): a change of only the action file plans the full suite, draft or ready,
+# else a later PR that edits it plans docs-only, builds nothing and breaks every build on dev.
+ACTION = ".github/actions/setup-pinned-dotnet/action.yml"
+for label, draft in (("a ready pull request", False), ("a draft", True)):
+    r = quiet_run([ACTION], readers=NO_READERS, selection=sel(), draft=draft)
+    check(f"keeps the whole suite: only the pinned-SDK composite action, {label}", r["areas"], "all")
+check("keeps_full: a composite action under .github/actions/", cp.keeps_full(ACTION), True)
 check("keeps the whole suite: a CI script with a quiet file", quiet_run([Q, "tools/x.py", ".github/scripts/ci-plan.py"], readers=NO_READERS)["areas"], "all")
 check("keeps the whole suite: a cut-off list",
       quiet_run([Q] + [f"docs/f{i}.csv" for i in range(cp.FILES_API_CAP)], readers=NO_READERS)["areas"], "all")
@@ -729,6 +811,8 @@ got = cs.map_select(qmap, [Q], [], disc, quiet={Q}, **args)
 check("map_select: with the quiet set it is not FULL and the file is named as selecting nothing", (got["full"], Q in got["unknown"]), (False, True))
 check("map_select: a quiet .cs file the map does not know is not FULL", cs.map_select(qmap, [TOOL_SRC], [], disc, quiet={TOOL_SRC}, **args)["full"], False)
 check("map_select: an unknown .cs file outside the quiet set is FULL", cs.map_select(qmap, [TOOL_SRC], [], disc, **args)["full"], True)
+check("map_select: a composite action stays FULL even when it is passed as quiet (#10384)",
+      cs.map_select(qmap, [ACTION], [], disc, quiet={ACTION}, **args)["full"], True)
 check("map_select: a quiet file does not hide an unknown product file", cs.map_select(qmap, [Q, SERVICE + ".new"], [], disc, quiet={Q}, **args)["full"], True)
 
 # The command line: a pull request with a map error is FULL and the why line says why; a map file that is not at hand says so.
@@ -811,6 +895,20 @@ check("scripts: a script of the run itself is a trigger too",
 check("scripts: a test file is no trigger", scripts_run([".github/scripts/tests/ci-plan-test.py"], sc_map).get("legs", ""), "1")
 check("scripts: documentation beside the script", scripts_run(["README.md", TRIGGER], sc_map).get("areas", ""), "classes")
 check("scripts: a draft gets the same plan", scripts_run([TRIGGER], sc_map, draft=True).get("self_test_darling", ""), "D3")
+# #10405: the MCP read timer is a tool outside .github/scripts whose test is a Python test, so a change to it runs the script tests.
+TOOL = "Darling/tools/time-mcp-reads.py"
+r = scripts_run([TOOL])
+check("scripts: the MCP read timer alone runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+r = scripts_run([TOOL, ".github/scripts/tests/time-mcp-reads-test.py"])
+check("scripts: the MCP read timer with its test runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+# #10456: the seed layer's offline test sits beside it and runs on the same plans.
+TOOL_SEEDS_TEST = ".github/scripts/tests/time-mcp-reads-seeds-test.py"
+r = scripts_run([TOOL, TOOL_SEEDS_TEST])
+check("scripts: the MCP read timer with its seed test runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+r = scripts_run([TOOL_SEEDS_TEST])
+check("scripts: the seed test alone runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
+r = scripts_run([TOOL, SERVICE])
+check("scripts: the MCP read timer with a product file is every area and runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
 fetched = []
 scripts_run([SCRIPT], fetched=fetched)
 scripts_run([SERVICE], fetched=fetched)
@@ -819,10 +917,34 @@ scripts_run([TRIGGER], sc_map, fetched=fetched)
 check("scripts: the map is fetched for a self-test leg", fetched, [1])
 # A script together with a file of any other area is the old rule: every area.
 r = scripts_run([TRIGGER, SERVICE], sc_map)
-check("scripts: with a product file it is every area", (r.get("areas", ""), r.get("darling_scope", ""), r.get("script_tests", "")), ("all", "full", "false"))
+check("scripts: with a product file it is every area", (r.get("areas", ""), r.get("darling_scope", ""), r.get("script_tests", "")), ("all", "full", "true"))
 check("scripts: with a path no area knows it is every area", scripts_run([TRIGGER, "no-such-area/odd.bin"], sc_map).get("areas", ""), "all")
 check("scripts: a dev push is every area", scripts_run([TRIGGER], sc_map, event="push").get("areas", ""), "all")
 check("scripts: no Guard class in the catalog is every area", scripts_run([TRIGGER], sc_map, cat={**cc_cat, "classes": {"darling": {"D3": set()}, "lite": l_cls}}).get("areas"), "all")
+# #10424: the script tests run whenever a CI script changed, whatever else the change touches and whatever areas the plan picks.
+r = scripts_run([SCRIPT, DT + "D3Tests.cs"], sc_map)
+check("script tests: a script with a test class runs them", r.get("script_tests", ""), "true")
+r = scripts_run([SCRIPT, SERVICE], sc_map)
+check("script tests: a script with a product file runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
+r = scripts_run([".github/scripts/tests/ci-plan-test.py", DT + "D3Tests.cs", SERVICE], sc_map)
+check("script tests: a script test with a test class and a product file runs them", r.get("script_tests", ""), "true")
+r = scripts_run(["Darling/tools/time-mcp-reads.py", DT + "D3Tests.cs"], sc_map)
+check("script tests: a SCRIPT_TOOL_FILES file with a test class runs them", r.get("script_tests", ""), "true")
+r = scripts_run([SERVICE], sc_map)
+check("script tests: a product file alone does not run them", r.get("script_tests", ""), "false")
+check("script tests: a test class alone does not run them", scripts_run([DT + "D3Tests.cs"], sc_map).get("script_tests", ""), "false")
+check("script tests: documentation alone does not run them", scripts_run(["README.md"], sc_map).get("script_tests", ""), "false")
+r = scripts_run([SERVICE, "unknown/odd.bin"], sc_map)
+# #10424: a pull request that plans every area without a script or workflow file does not pay leg 1 for the script tests.
+check("script tests: a product file that plans every area on a pull request does not run them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "false"))
+r = scripts_run([SERVICE, "unknown/odd.bin"], sc_map, event="push")
+check("script tests: a dev push that plans every area runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
+check("script tests: a dev push of every area runs them", scripts_run([SERVICE], event="push").get("script_tests", ""), "true")
+check("script tests: the hourly full run runs them", scripts_run([], event="workflow_dispatch").get("script_tests", ""), "true")
+r = scripts_run([".github/workflows/pr.yml"], sc_map)
+check("script tests: a workflow file alone runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
+cp.write_leg_extras(os.path.join(tmp, "e4"), scripts_run([SCRIPT, SERVICE], sc_map))
+check("script tests: a script with a product file writes script-tests.txt", os.path.exists(os.path.join(tmp, "e4", "script-tests.txt")), True)
 # The self-test leg never fails for the map: the Guard classes run instead, and the note says why.
 for label, kw, word in (("a missing map", {"map_": None, "error": "no nightly run has a test-map artifact"}, "no nightly run has a test-map artifact"),
                         ("a map nobody gave", {"map_": None}, "no test map was given"),
@@ -854,6 +976,9 @@ with open(os.path.join(extras, "script-tests.txt"), encoding="utf-8") as fh:
 check("leg extras: the script tests are every .py of the tests folder",
       (listed_tests == sorted(listed_tests), all(t.startswith(".github/scripts/tests/") and t.endswith(".py") for t in listed_tests),
        ".github/scripts/tests/ci-plan-test.py" in listed_tests), (True, True, True))
+check("leg extras: both MCP read timer tests are listed",
+      [t for t in (".github/scripts/tests/time-mcp-reads-test.py", TOOL_SEEDS_TEST) if t in listed_tests],
+      [".github/scripts/tests/time-mcp-reads-test.py", TOOL_SEEDS_TEST])
 with open(os.path.join(extras, "self-test-darling-classes.txt"), encoding="utf-8") as fh:
     check("leg extras: the self-test Darling list", fh.read(), "D3\n")
 with open(os.path.join(extras, "self-test.txt"), encoding="utf-8") as fh:
@@ -946,7 +1071,160 @@ for wf in (".github/workflows/pr.yml", ".github/workflows/build.yml"):
 check("real filters: a workflow file alone is every area",
       cp.classify(live, "pull_request", "dev", [".github/workflows/pr.yml"], sc_cat)["areas"], "all")
 
+# --- a draft plans exactly as a ready pull request does (#10387) -------------------------------------------------------------
+# Marking a pull request ready starts no run, so the run on a draft's head commit is the one a merge relies on. Every field of the
+# plan is the same for the two, with the nightly map and without it. The draft flag is accepted and changes nothing.
+def plan_pair(files, selection, cat=cc_cat):
+    ready = cp.plan("pull_request", "dev", "feature/x", [], files, rules, cat, draft=False, selection=selection)
+    draft = cp.plan("pull_request", "dev", "feature/x", [], files, rules, cat, draft=True, selection=selection)
+    return draft, ready
+
+
+same_cases = {
+    "a product change": [SERVICE],
+    "a product change and a changed test file": [SERVICE, DT + "D3Tests.cs"],
+    "a Lite product change": [LITE_SRC],
+    "a test-only change": [DT + "D3Tests.cs"],
+    "a Lite test-only change": [LT + "L1Tests.cs"],
+    "a docs-only change": ["README.md"],
+    "a build input": ["global.json"],
+    "a build input beside a product file": [SERVICE, "Directory.Packages.props"],
+    "a project file": [SERVICE, "Darling/PerformanceMonitor.Darling.Service/X.csproj"],
+}
+for name, files in same_cases.items():
+    for label, selection in (("with the map", sel()), ("without the map", None), ("with a missing map", {"map": None, "error": "none", "now": NOW})):
+        d, rd = plan_pair(files, selection)
+        check(f"draft = ready: {name}, {label}: the plan", d, rd)
+        check(f"draft = ready: {name}, {label}: no draft rule in the why line", "a draft runs" in d["why"], False)
+
+# The three outcomes that matter, spelled out so a regression names itself.
+d, rd = plan_pair([SERVICE], sel())
+check("draft = ready: a product change selects the map's classes and the Guard class",
+      (d["areas"], d["darling_classes"], d["lite_scope"], d["full_suite"]), ("classes", "D1,D2", "none", "false"))
+d, rd = plan_pair([SERVICE], None)
+check("draft = ready: a product change with no map runs the Darling suite in full",
+      (d["areas"], d["darling_scope"], d["darling_classes"]), ("darling", "full", ""))
+d, rd = plan_pair([SERVICE, DT + "D3Tests.cs"], sel())
+check("draft = ready: a product change beside a test file takes the map's classes, not the changed file's alone",
+      d["darling_classes"], rd["darling_classes"])
+check("draft = ready: ... and that is the map's selection", "D2" in d["darling_classes"].split(","), True)
+d, rd = plan_pair([DT + "D3Tests.cs"], sel())
+check("draft = ready: a test-only change runs its classes and the Guard class", (d["areas"], d["darling_classes"]), ("classes", "D3,D4,D1"))
+d, rd = plan_pair(["README.md"], sel())
+check("draft = ready: a docs-only change builds nothing", (d["areas"], d["build"], d["legs"]), ("docs-only", "false", "0"))
+d, rd = plan_pair(["global.json"], sel())
+check("draft = ready: a build input runs the full suite", (d["areas"], d["full_suite"], d["darling_scope"], d["lite_scope"]), ("all", "true", "full", "full"))
+d, rd = plan_pair([SERVICE, "global.json"], sel())
+check("draft = ready: a build input beside a product file runs the full suite", (d["areas"], d["full_suite"]), ("all", "true"))
+# The command line takes --draft and ignores it: the two runs write the same outputs.
+cli_dir = tempfile.mkdtemp()
+cli_files = os.path.join(cli_dir, "files.txt")
+with open(cli_files, "w", encoding="utf-8") as fh:
+    fh.write("global.json\n")
+cli_out = {}
+for flag in ("true", "false"):
+    out_path = os.path.join(cli_dir, f"out-{flag}.txt")
+    with contextlib.redirect_stdout(io.StringIO()):
+        cp.main(["--event", "pull_request", "--base", "dev", "--draft", flag, "--files-file", cli_files, "--github-output", out_path,
+                 "--map", "", "--map-error", "no map in this test"])
+    with open(out_path, encoding="utf-8") as fh:
+        cli_out[flag] = fh.read()
+check("draft = ready: the command line's --draft changes no output", cli_out["true"], cli_out["false"])
+check("draft = ready: the command line plans a build input as the full suite", "full_suite=true" in cli_out["true"], True)
+
+# --- decide_only: the build jobs' early check (#10053) ---------------------------------------------------------------------------
+# The build jobs start with the plan job and ask only run and build, with no catalog and no map. Both must be the plan's own
+# answers on every change, except documentation plus a file no area knows: decide_only builds that, the plan may not.
+NO_MAP = {"map": None, "error": "", "now": None, "shared_diff": None, "named": None}
+UNKNOWN = "decide-only-fixture/unknown-file.dat"
+decide_cases = {
+    "docs only": (["README.md", "docs/guide.md"], {}),
+    "a Darling file": (["Darling/PerformanceMonitor.Darling.Service/X.cs"], {}),
+    "a Lite file": (["Lite/Services/X.cs"], {}),
+    "a workflow": ([".github/workflows/pr.yml"], {}),
+    "a CI script": ([".github/scripts/ci-plan.py"], {}),
+    "docs and a Darling file": (["README.md", "Darling/PerformanceMonitor.Darling.Service/X.cs"], {}),
+    "no files": ([], {}),
+    "a file list that cannot be trusted": (["unknown/changed-files-unavailable"], {}),
+    "docs, a draft": (["README.md"], {"draft": True}),
+    "a product file, a draft": (["Lite/Services/X.cs"], {"draft": True}),
+    "docs, base main": (["README.md"], {"base": "main"}),
+    "docs, a merge-train label": (["README.md"], {"labels": ["merge-train"]}),
+    "docs, a train branch": (["README.md"], {"head": "train/1"}),
+    "docs, a dev push": (["README.md"], {"event": "push"}),
+    "a product file, a dev push": (["Lite/Services/X.cs"], {"event": "push"}),
+    "the hourly dispatch": ([], {"event": "workflow_dispatch"}),
+}
+for name, (files, kw) in decide_cases.items():
+    event = kw.get("event", "pull_request")
+    shared = dict(draft=kw.get("draft", False), selection=NO_MAP if event == "push" else None)
+    args = (event, kw.get("base", "dev"), kw.get("head", "feature/x"), list(kw.get("labels", [])), files, live, sc_cat)
+    full = cp.plan(*args, **shared)
+    quick = cp.plan(*args, **shared, decide_only=True)
+    check(f"decide_only: {name}: run", quick["run"], full["run"])
+    check(f"decide_only: {name}: build", quick["build"], full["build"])
+check("decide_only: docs alone builds nothing", cp.plan("pull_request", "dev", "feature/x", [], ["README.md"], live, sc_cat, decide_only=True)["build"], "false")
+blocked = cp.plan("pull_request", "dev", "feature/x", ["merge-train"], ["README.md"], live, sc_cat, decide_only=True)
+check("decide_only: a train-blocked run neither runs nor builds", (blocked["run"], blocked["build"]), ("false", "false"))
+odd = cp.plan("pull_request", "dev", "feature/x", [], ["README.md", UNKNOWN], live, sc_cat, decide_only=True)
+check("decide_only: documentation plus a file no area knows builds (the plan may not)", odd["build"], "true")
+
+# #10400: the CI quarantine decision the plan makes for a run. A pull request leaves a live entry out unless its own selection
+# reaches the test; a dev run (a push or the hourly full run on dev) honors it; any other run ignores the file; every honored
+# entry is listed in the summary lines.
+import datetime as _dt
+_now = _dt.datetime(2026, 12, 4, 12, 0, tzinfo=_dt.timezone.utc)
+_q_test = "Lite.Tests.OwnTests.Runs"
+with tempfile.TemporaryDirectory() as _qd:
+    _qtext = f"{_q_test} | 1 | 2026-12-04T10:00:00Z | #5999\nLite.Tests.OldTests.Runs | 1 | 2026-11-30T10:00:00Z | #5998\nnot an entry\n"
+    _unrelated = {"sel": {"full": False, "why": {"lite": {"OtherTests": "covers a changed file"}}}}
+    _reached = {"sel": {"full": False, "why": {"lite": {"OwnTests": "own file changed"}}}}
+    _pr, _lines = cp.quarantine_for_run("pull_request", False, _qtext, _unrelated, _now)
+    check("quarantine plan: a pull request honors the live entry and leaves the test out", json.loads(_pr)["mode"], "pull_request")
+    check("quarantine plan: the honored test", [h["name"] for h in json.loads(_pr)["honored"]], [_q_test])
+    check("quarantine plan: the summary names the honored entry", any(_q_test in l and "#5999" in l for l in _lines), True)
+    check("quarantine plan: the summary names the expired and malformed lines", sum(1 for l in _lines if "not honored" in l), 2)
+    check("quarantine plan: a pull request that reaches the test runs it", cp.quarantine_for_run("pull_request", False, _qtext, _reached, _now)[0], "")
+    check("quarantine plan: a pull request with no selection runs it", cp.quarantine_for_run("pull_request", False, _qtext, None, _now)[0], "")
+    for _event in ("push", "workflow_dispatch"):
+        _dev = cp.quarantine_for_run(_event, True, _qtext, None, _now)[0]
+        check(f"quarantine plan: a {_event} on dev honors the entry in dev mode", (json.loads(_dev)["mode"], len(json.loads(_dev)["honored"])), ("dev", 1))
+    check("quarantine plan: a run on another branch ignores the file", cp.quarantine_for_run("workflow_dispatch", False, _qtext, None, _now), ("", []))
+    check("quarantine plan: an unreadable list honors nothing", cp.quarantine_for_run("push", True, cp.quarantine_list_text("push", os.path.join(_qd, "none.txt")), None, _now), ("", []))
+
+    # A list that is not UTF-8 is an unreadable list, not a crash of the plan job.
+    _bad = os.path.join(_qd, "bad.txt")
+    with open(_bad, "wb") as _fh:
+        _fh.write(b"Lite.Tests.A.B | 1 | 2026-12-04T10:00:00Z | #5\xff\xfe\n")
+    check("quarantine plan: a list that is not UTF-8 honors nothing", cp.quarantine_list_text("push", _bad), None)
+
+    # A pull request reads the list from its base (HEAD^1 of the merge commit), so a line it adds takes no effect on its own run.
+    import subprocess as _sp
+    _repo = os.path.join(_qd, "repo")
+    os.makedirs(os.path.join(_repo, ".github"))
+    _list = os.path.join(_repo, ".github", "ci-quarantine.txt")
+
+    def _git(*a):
+        _sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *a], cwd=_repo, check=True, capture_output=True)
+
+    _git("init", "-q")
+    with open(_list, "w", encoding="utf-8", newline="\n") as _fh:
+        _fh.write("# empty\n")
+    _git("add", ".")
+    _git("commit", "-q", "-m", "base")
+    with open(_list, "w", encoding="utf-8", newline="\n") as _fh:
+        _fh.write("# empty\n" + _qtext)
+    _git("commit", "-q", "-am", "the pull request adds a line")
+    _own = cp.quarantine_list_text("pull_request", ".github/ci-quarantine.txt", _repo)
+    check("quarantine plan: a pull request reads the list from its base, without its own added line", (_own or "").strip(), "# empty")
+    check("quarantine plan: a pull request whose base list is missing honors nothing",
+          cp.quarantine_list_text("pull_request", ".github/ci-quarantine.txt", _qd), None)
+    check("quarantine plan: a dev push reads the checked-out list, with the line",
+          _q_test in (cp.quarantine_list_text("push", ".github/ci-quarantine.txt", _repo) or ""), True)
+    check("quarantine plan: the base's list leaves nothing honored for the pull request",
+          cp.quarantine_for_run("pull_request", False, _own, _unrelated, _now)[0], "")
+
 if failures:
-    print("\n".join(failures))
+    print("\\n".join(failures))
     sys.exit(1)
 print("ci-plan: all checks passed")

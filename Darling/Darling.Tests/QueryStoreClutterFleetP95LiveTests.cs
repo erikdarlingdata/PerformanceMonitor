@@ -191,4 +191,165 @@ FROM
         Assert.NotNull(fromFull.PlansPerQueryP95);
         Assert.Equal(fromFull, fromNarrow);
     }
+
+    /// <summary>
+    /// #9882: the fleet read runs the narrow statement once per server, each on that server's own route (#10419). On a fleet of more servers than
+    /// run at once it returns the rows of one statement over the whole fleet, and so the same fleet median, on the raw route, the day
+    /// route and the hour route. The statement seam holds each statement until <see cref="DarlingQueryStoreClutterReader.FleetChurnParallelism"/>
+    /// are in flight, so the read is shown to run that many at once, with each server read once on its own, and no more were seen in flight together.
+    /// </summary>
+    [Fact]
+    public async Task ThePerServerRead_GivesTheRowsAndTheMedianOfOneStatementOverTheFleet_AndRunsItsStatementsABoundedNumberAtATime()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
+        await SeedAsync(store, ct);
+        var servers = new[] { A, B, -9882001, -9882002, -9882003, -9882004 };
+        foreach (var extra in servers.Skip(2))
+        {
+            await QueryStoreClutterRollupLiveTests.SeedServerAsync(store, extra, E.AddDays(-6), 6, 24, 8, true, ct, oddRows: true);
+        }
+
+        /* one statement at a time still fills the gate when it is the last server's turn, so the fleet is larger than the bound */
+        var atOnce = DarlingQueryStoreClutterReader.FleetChurnParallelism;
+        Assert.True(servers.Length > atOnce);
+
+        async Task CompareAsync(Window w, string label)
+        {
+            var route = await DarlingQueryStoreClutterReader.ResolveClutterRouteAsync(store.Postgres, servers, w.Start, w.End, ct);
+            var single = await DarlingQueryStoreClutterReader.ReadPlanChurnP95StatementAsync(store.Postgres, servers, w.Start, w.End, route, ct);
+
+            var gate = new object();
+            var seen = new List<int[]>();
+            int inFlight = 0, most = 0;
+            var full = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingQueryStoreClutterReader.FleetChurnStatementSeam.Value = async (ids, token) =>
+            {
+                lock (gate)
+                {
+                    seen.Add(ids);
+                    inFlight++;
+                    most = Math.Max(most, inFlight);
+                    if (inFlight == atOnce) full.TrySetResult();
+                }
+
+                try
+                {
+                    /* held until the bound is reached: a read that ran fewer at once would stop here */
+                    await full.Task.WaitAsync(TimeSpan.FromSeconds(60), token);
+                }
+                finally
+                {
+                    lock (gate) inFlight--;
+                }
+            };
+            List<DarlingQueryStoreClutterReader.PlanChurnP95Row> perServer;
+            try
+            {
+                perServer = await DarlingQueryStoreClutterReader.GetPlanChurnP95Async(store.Postgres, servers, w.Start, w.End, asOfUtc: null, cancellationToken: ct);
+            }
+            finally
+            {
+                DarlingQueryStoreClutterReader.FleetChurnStatementSeam.Value = null;
+            }
+
+            Assert.True(single.Count > 0, $"{label} / {w.Label}: the single statement returned no rows");
+            Assert.Equal(servers.Order().ToArray(), single.Select(r => r.ServerId).Distinct().Order().ToArray());
+            Assert.Equal(
+                Lines(single.Select(r => (r.ServerId, r.DatabaseName, r.PlansPerQueryP95)).ToList()),
+                Lines(perServer.Select(r => (r.ServerId, r.DatabaseName, r.PlansPerQueryP95)).ToList()));
+            var fromSingle = QueryStoreClutter.ComputeFleetMedian(servers, [], single, [], []);
+            Assert.NotNull(fromSingle.PlansPerQueryP95);
+            Assert.Equal(fromSingle, QueryStoreClutter.ComputeFleetMedian(servers, [], perServer, [], []));
+
+            Assert.Equal(servers.Order().ToArray(), seen.Select(ids => Assert.Single(ids)).Order().ToArray());
+            Assert.Equal(atOnce, most);
+        }
+
+        foreach (var w in Windows)
+        {
+            Assert.Null(await DarlingQueryStoreClutterReader.ResolveClutterRouteAsync(store.Postgres, servers, w.Start, w.End, ct));
+            await CompareAsync(w, "raw");
+        }
+
+        var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, DayRetention, ct, TickNow, RawRetention);
+        Assert.True(tick.HoursBuilt > 0, "the tick built no hour");
+        var hoursSeen = false;
+        var daysSeen = false;
+        foreach (var w in Windows)
+        {
+            var route = await DarlingQueryStoreClutterReader.ResolveClutterRouteAsync(store.Postgres, servers, w.Start, w.End, ct);
+            Assert.True(route is not null, $"{w.Label}: nothing is served from the rollups, so the comparison would prove nothing");
+            hoursSeen |= route!.Value.Hours;
+            daysSeen |= route.Value.DayStart < route.Value.DayEnd;
+            await CompareAsync(w, "routed");
+        }
+
+        Assert.True(hoursSeen, "no window took the hour route");
+        Assert.True(daysSeen, "no window took whole days from the daily rollups");
+    }
+
+    /// <summary>
+    /// #10419: each server's statement takes the route its own server holds. With one server the rollups do not cover (never built), a
+    /// fleet-wide route is raw, so every server read raw rows. Each statement now resolves its route over its own server alone: a covered
+    /// server reads the rollups, the uncovered server reads raw, and the rows and the fleet median are those of a raw read of the whole fleet.
+    /// </summary>
+    [Fact]
+    public async Task TheFleetRead_TakesEachServersOwnRoute_WhenOneServerIsNotCovered_AndGivesTheRowsOfARawReadOfTheFleet()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
+        await SeedAsync(store, ct);
+        var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, DayRetention, ct, TickNow, RawRetention);
+        Assert.True(tick.HoursBuilt > 0, "the tick built no hour");
+
+        /* A server added after the tick: it has raw rows in the window and no built day or hour, so only raw serves it. */
+        const int uncovered = -10419001;
+        await QueryStoreClutterRollupLiveTests.SeedServerAsync(store, uncovered, E.AddDays(-6), 6, 24, 8, false, ct, oddRows: true);
+
+        var servers = new[] { A, B, uncovered };
+        var w = Windows[1];
+        var routeA = await DarlingQueryStoreClutterReader.ResolveClutterRouteAsync(store.Postgres, [A], w.Start, w.End, ct);
+        Assert.True(routeA is not null, "the covered server is served from no rollup, so the test would prove nothing");
+        Assert.Null(await DarlingQueryStoreClutterReader.ResolveClutterRouteAsync(store.Postgres, [uncovered], w.Start, w.End, ct));
+        Assert.Null(await DarlingQueryStoreClutterReader.ResolveClutterRouteAsync(store.Postgres, servers, w.Start, w.End, ct));
+
+        var gate = new object();
+        var seen = new Dictionary<int, DarlingQueryStoreClutterReader.ClutterRoute?>();
+        DarlingQueryStoreClutterReader.FleetChurnRouteSeam.Value = (ids, route) =>
+        {
+            lock (gate) seen[Assert.Single(ids)] = route;
+        };
+        List<DarlingQueryStoreClutterReader.PlanChurnP95Row> perServer;
+        try
+        {
+            perServer = await DarlingQueryStoreClutterReader.GetPlanChurnP95Async(store.Postgres, servers, w.Start, w.End, asOfUtc: null, cancellationToken: ct);
+        }
+        finally
+        {
+            DarlingQueryStoreClutterReader.FleetChurnRouteSeam.Value = null;
+        }
+
+        Assert.Equal(servers.Order().ToArray(), seen.Keys.Order().ToArray());
+        foreach (var server in servers)
+        {
+            var alone = await DarlingQueryStoreClutterReader.ResolveClutterRouteAsync(store.Postgres, [server], w.Start, w.End, ct);
+            Assert.Equal(alone, seen[server]);
+        }
+
+        Assert.Equal(routeA, seen[A]);
+        Assert.Null(seen[uncovered]);
+
+        /* a raw read of the whole fleet: the rows and the fleet median are the same */
+        var raw = await DarlingQueryStoreClutterReader.ReadPlanChurnP95StatementAsync(store.Postgres, servers, w.Start, w.End, null, ct);
+        Assert.Equal(servers.Order().ToArray(), raw.Select(r => r.ServerId).Distinct().Order().ToArray());
+        Assert.Equal(
+            Lines(raw.Select(r => (r.ServerId, r.DatabaseName, r.PlansPerQueryP95)).OrderBy(r => r.ServerId).ThenBy(r => r.DatabaseName, StringComparer.Ordinal).ToList()),
+            Lines(perServer.Select(r => (r.ServerId, r.DatabaseName, r.PlansPerQueryP95)).OrderBy(r => r.ServerId).ThenBy(r => r.DatabaseName, StringComparer.Ordinal).ToList()));
+        var fromRaw = QueryStoreClutter.ComputeFleetMedian(servers, [], raw, [], []);
+        Assert.NotNull(fromRaw.PlansPerQueryP95);
+        Assert.Equal(fromRaw, QueryStoreClutter.ComputeFleetMedian(servers, [], perServer, [], []));
+    }
 }

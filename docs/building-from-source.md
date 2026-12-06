@@ -30,6 +30,8 @@ PerformanceMonitor/
 
 All projects target .NET 10.0.
 
+You need the .NET 10 SDK, version 10.0.404 or newer. Any newer major version, such as the .NET 11 SDK, also builds the projects. Use it from Visual Studio or from the command line. `global.json` sets the minimum version and lets a newer SDK take over. The projects still target .NET 10.0 and keep the .NET 10 analyzer rules, so a newer SDK gives the same warnings as the 10.0.404 SDK. A CI job builds on the newest SDK to check this.
+
 ```
 # Lite Edition
 dotnet build Lite/PerformanceMonitorLite.csproj

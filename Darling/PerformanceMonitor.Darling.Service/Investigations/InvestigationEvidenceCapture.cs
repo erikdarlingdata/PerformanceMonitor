@@ -127,6 +127,14 @@ public sealed partial class InvestigationEvidenceCapture
     /// <summary>The two blocking alerts' metrics (#6002): the blocked-process report alert and the blocking wait alert.</summary>
     public static readonly IReadOnlyList<string> BlockingMetrics = new[] { AlertEngine.BlockingWatermarkMetric, AlertEngine.BlockingWaitPersistenceMetric };
 
+    /// <summary>The three tempdb alerts' metrics (#10352): data-file space, log space, and growth fit.</summary>
+    public static readonly IReadOnlyList<string> TempDbMetrics = new[]
+    {
+        AlertEngine.TempDbSpacePersistenceMetric,
+        AlertEngine.TempDbLogSpacePersistenceMetric,
+        AlertEngine.TempDbGrowthFitPersistenceMetric,
+    };
+
     /// <summary>The sections each scope key brings (#6002), in the order they are written: a linked metric, or a family as
     /// <see cref="InvestigationEvidenceScope.FamilyKey"/>.</summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SectionsByKey = BuildSectionsByKey();
@@ -149,6 +157,9 @@ public sealed partial class InvestigationEvidenceCapture
         };
         foreach (var metric in BlockingMetrics)
             map[metric] = blocking;
+        var tempdb = new[] { "tempdb" };
+        foreach (var metric in TempDbMetrics)
+            map[metric] = tempdb;
         return map;
     }
 
@@ -166,6 +177,7 @@ public sealed partial class InvestigationEvidenceCapture
         ["head_blocker"] = "blocked_process_report",
         ["regression_targets"] = "query_store",
         ["client_timeouts"] = AttentionWindowSql.CollectorName,
+        ["tempdb"] = "tempdb_stats",
     };
 
     /// <summary>The collectors that have a successful run at or after <c>$3</c> for server <c>$1</c> ($2 the collector names).
@@ -294,6 +306,7 @@ LIMIT 10";
     private readonly Func<DateTime> _utcNow;
     private readonly Func<string, int, int> _collectorIntervalMinutes;
     private readonly TimeSpan _sectionDeadline;
+    private readonly Func<SensitiveStatements.JudgeBudget> _newJudgeBudget;
 
     /// <param name="store">The monitoring store's data source: the only connection the capture holds.</param>
     /// <param name="requests">The request store, over the same store (it should share <paramref name="utcNow"/>).</param>
@@ -305,7 +318,22 @@ LIMIT 10";
     public InvestigationEvidenceCapture(
         NpgsqlDataSource store, InvestigationRequestStore requests, ILogger logger, Func<DateTime>? utcNow = null,
         Func<string, int, int>? collectorIntervalMinutes = null, TimeSpan? sectionDeadline = null)
+        : this(store, requests, logger, utcNow, collectorIntervalMinutes, sectionDeadline, null)
     {
+    }
+
+    /// <summary>The budget the public constructor gives each document the capture filters (#9873): the filter's read budget on the real clock, so a
+    /// document the filter cannot finish reading in <see cref="SensitiveStatements.ReadBudget"/> comes back withheld whole.</summary>
+    internal static SensitiveStatements.JudgeBudget DefaultJudgeBudget() => new(SensitiveStatements.ReadBudget);
+
+    /// <param name="judgeBudget">Builds the statement filter's budget for one document (#9873): a deadlock graph, a blocked-process
+    /// report or a stored plan each gets a fresh one. Defaults to a budget at <see cref="SensitiveStatements.ReadBudget"/>, which
+    /// is what production runs. A test supplies one speed cannot decide (a frozen clock) or one already spent.</param>
+    internal InvestigationEvidenceCapture(
+        NpgsqlDataSource store, InvestigationRequestStore requests, ILogger logger, Func<DateTime>? utcNow,
+        Func<string, int, int>? collectorIntervalMinutes, TimeSpan? sectionDeadline, Func<SensitiveStatements.JudgeBudget>? judgeBudget)
+    {
+        _newJudgeBudget = judgeBudget ?? DefaultJudgeBudget;
         _sectionDeadline = sectionDeadline ?? RequestDeadline;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _requests = requests ?? throw new ArgumentNullException(nameof(requests));
@@ -599,6 +627,7 @@ GROUP BY database_name";
             "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             _ => new SectionRead(new List<JsonObject>()),
         };
 

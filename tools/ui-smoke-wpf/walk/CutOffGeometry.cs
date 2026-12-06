@@ -1,0 +1,28 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+
+namespace UiWalk;
+
+/// <summary>The rectangle rule of the cut-off check (#10500), on its own so Lite.Tests compiles it and tests it with plain rectangles.</summary>
+internal static class CutOffGeometry
+{
+    /// <summary>A child can reach this far past its parent before it counts as cut off: borders and rounding.</summary>
+    public const int TolerancePx = 2;
+
+    /// <summary>How far <paramref name="child"/> reaches past <paramref name="parent"/>'s edges, as the words a finding uses. Empty when
+    /// it stays inside (within the tolerance) and when it lies wholly outside the parent: a child with no overlap at all is not a
+    /// clipped child, it is a read taken while WPF recycled the row it belongs to, before the rectangles settled. A recycled row of
+    /// a scrolled grid reported "Text 'pg_deadlocks' reaches 110px past the top of its parent" for a grid that was drawn
+    /// correctly. A child that overlaps the parent and reaches past an edge is still listed.</summary>
+    public static List<string> Parts(Rectangle child, Rectangle parent)
+    {
+        var parts = new List<string>();
+        if (!child.IntersectsWith(parent)) return parts;
+        if (child.Right - parent.Right > TolerancePx) parts.Add((child.Right - parent.Right) + "px past the right");
+        if (parent.Left - child.Left > TolerancePx) parts.Add((parent.Left - child.Left) + "px past the left");
+        if (child.Bottom - parent.Bottom > TolerancePx) parts.Add((child.Bottom - parent.Bottom) + "px past the bottom");
+        if (parent.Top - child.Top > TolerancePx) parts.Add((parent.Top - child.Top) + "px past the top");
+        return parts;
+    }
+}

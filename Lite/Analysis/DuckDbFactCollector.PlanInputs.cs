@@ -52,7 +52,10 @@ public partial class DuckDbFactCollector
         double? LatestRows = null,
         double? BestRows = null,
         bool Unverified = false,
-        int InputBasis = 0);
+        int InputBasis = 0,
+        string? LatestHash = null,
+        string? BestHash = null,
+        string? QueryHash = null);
 
     /// <summary>
     /// #9195: why a candidate stays unverified. Every unverified candidate has exactly one, so the counts on the slow-check
@@ -70,7 +73,7 @@ public partial class DuckDbFactCollector
         /// <summary>Answered from a skip entry: an earlier failure or withheld compare, under an hour ago.</summary>
         Skipped,
 
-        /// <summary>No plan source, or the detector's row has no plan id, so there was nothing to fetch.</summary>
+        /// <summary>No plan source, or the detector's row has no plan id, or both groups are one plan_id's two hashes (one stored plan cannot stand for the two), so there was nothing to fetch.</summary>
         NoPlanToFetch,
 
         /// <summary>A plan fetch ended with no plan, a timeout or a fault, on either plan.</summary>
@@ -143,15 +146,22 @@ public partial class DuckDbFactCollector
     /// that any replica's row excludes is out for every replica. A query is therefore judged whole, every replica
     /// row of it, the first time its key comes up: the exclusion is known before any row of it is kept, and the cut
     /// to 20 counts only rows that stay. The excluded count is distinct queries, whatever the reason.</para>
+    ///
+    /// <para>#10262: the key holds the statement (query_hash) too, as the offender and the drill-down's statement filter do, so a
+    /// verdict on one statement of a renumbered query_id leaves the other statement's rows to be judged on their own. A query one
+    /// of whose candidates has a NULL hash is keyed by (database, query_id) alone and judged whole: the drill-down cannot tell its
+    /// statements apart (a NULL-hash offender keeps every row of the query in the drill-down's statement filter), so a verdict on
+    /// any statement of it covers every statement of it.</para>
     /// </summary>
     private async Task<PlanRegressionVerification> VerifyPlanRegressionInputsAsync(
         AnalysisContext context, List<PlanRegressionCandidate> candidates)
     {
+        var wholeQueries = candidates.Where(c => c.QueryHash is null).Select(c => (c.DatabaseName, c.QueryId)).ToHashSet();
         var kept = new List<PlanRegressionCandidate>();
-        var excludedKeys = new HashSet<(string Database, long QueryId)>();
-        var judgedKeys = new HashSet<(string Database, long QueryId)>();
+        var excludedKeys = new HashSet<(string Database, long QueryId, string? QueryHash)>();
+        var judgedKeys = new HashSet<(string Database, long QueryId, string? QueryHash)>();
         var judgements = new Dictionary<int, PlanInputJudgement>();
-        var outcomes = new Dictionary<(string Database, long Latest, long Best), PairJudgement>();
+        var outcomes = new Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PairJudgement>();
         var causes = new int[PlanUnverifiedCauseCount];
         /* #9195: an interactive read has no per-pass budget. It answers from the outcomes an earlier pass cached, and for a pair with
            none it draws on the call's allowance (3 fetches, 3 s, shared by every context of the call, see FetchPlanForInputsAsync).
@@ -169,12 +179,15 @@ public partial class DuckDbFactCollector
             context.CancellationToken.ThrowIfCancellationRequested();
 
             var candidate = candidates[i];
-            var queryKey = (candidate.DatabaseName, candidate.QueryId);
+            var queryKey = (candidate.DatabaseName, candidate.QueryId,
+                QueryHash: wholeQueries.Contains((candidate.DatabaseName, candidate.QueryId)) ? null : candidate.QueryHash);
             if (judgedKeys.Add(queryKey))
             {
                 for (var j = i; j < candidates.Count; j++)
                 {
-                    if (candidates[j].DatabaseName != queryKey.DatabaseName || candidates[j].QueryId != queryKey.QueryId) continue;
+                    if (candidates[j].DatabaseName != queryKey.DatabaseName || candidates[j].QueryId != queryKey.QueryId
+                        || (queryKey.QueryHash is not null
+                            && !string.Equals(candidates[j].QueryHash, queryKey.QueryHash, StringComparison.Ordinal))) continue;
 
                     var judgement = await JudgePlanRegressionCandidateAsync(context, candidates[j], outcomes, budget, overall.Token);
                     if (judgement.Exclude)
@@ -227,7 +240,7 @@ public partial class DuckDbFactCollector
 
     private async Task<PlanInputJudgement> JudgePlanRegressionCandidateAsync(
         AnalysisContext context, PlanRegressionCandidate candidate,
-        Dictionary<(string Database, long Latest, long Best), PairJudgement> outcomes,
+        Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PairJudgement> outcomes,
         PlanFetchBudget budget, CancellationToken overallToken)
     {
         /* Decided from the read alone: no plan is fetched for a recompile statement or for a plan that only returns more. */
@@ -241,32 +254,43 @@ public partial class DuckDbFactCollector
             cause = PlanUnverifiedCause.NoPlanToFetch;
             if (_queryStorePlanSource is not null && candidate.LatestPlanId is long latestPlanId && candidate.BestPlanId is long bestPlanId)
             {
-                /* Two replicas of one query can be two candidates over the same two plans: one comparison. */
-                var key = (candidate.DatabaseName, latestPlanId, bestPlanId);
-                if (!outcomes.TryGetValue(key, out var judged))
+                if (latestPlanId == bestPlanId)
                 {
-                    /* #9195: a pair an earlier pass compared is answered from the cache and uses no fetch. A stored outcome is
-                       conclusive, or the unverified answer of an uncomparable pair (see PlanInputOutcomeCache), so a miss is a
-                       pair not compared, or one whose compare a withheld plan may have cut short. */
-                    var cacheKey = new PlanInputOutcomeCache.Key(context.ServerId, candidate.DatabaseName, latestPlanId, bestPlanId);
-                    if (_planInputCache.TryGet(cacheKey, out var cached))
-                    {
-                        budget.CacheHits++;
-                        judged = new PairJudgement(
-                            cached, cached == PlanInputOutcome.KeepUnverified ? PlanUnverifiedCause.Uncomparable : PlanUnverifiedCause.None);
-                    }
-                    else
-                    {
-                        judged = await JudgeFetchedPlansAsync(
-                            context, budget, candidate.DatabaseName, latestPlanId, bestPlanId, overallToken);
-                        _planInputCache.Store(cacheKey, judged.Outcome);
-                    }
-
-                    outcomes[key] = judged;
+                    /* #10260: a plan_id that carries two hashes can be both groups' plan, and its one stored plan cannot stand for the two, so
+                       there is no second plan to fetch. Reading the same plan twice would answer "same inputs" for a pair the check never saw. */
+                    outcome = PlanInputOutcome.KeepUnverified;
+                    cause = PlanUnverifiedCause.NoPlanToFetch;
                 }
+                else
+                {
+                    /* Two replicas of one query can be two candidates over the same two plans: one comparison. The hashes are in the key (#10260):
+                       the same two plan_ids under another pair of hashes are another comparison, since an id can be renumbered to another plan. */
+                    var key = (candidate.DatabaseName, latestPlanId, bestPlanId, candidate.LatestHash, candidate.BestHash);
+                    if (!outcomes.TryGetValue(key, out var judged))
+                    {
+                        /* #9195: a pair an earlier pass compared is answered from the cache and uses no fetch. A stored outcome is
+                           conclusive, or the unverified answer of an uncomparable pair (see PlanInputOutcomeCache), so a miss is a
+                           pair not compared, or one whose compare a withheld plan may have cut short. */
+                        var cacheKey = new PlanInputOutcomeCache.Key(
+                            context.ServerId, candidate.DatabaseName, latestPlanId, bestPlanId, candidate.LatestHash, candidate.BestHash);
+                        if (_planInputCache.TryGet(cacheKey, out var cached))
+                        {
+                            budget.CacheHits++;
+                            judged = new PairJudgement(
+                                cached, cached == PlanInputOutcome.KeepUnverified ? PlanUnverifiedCause.Uncomparable : PlanUnverifiedCause.None);
+                        }
+                        else
+                        {
+                            judged = await JudgeFetchedPlansAsync(context, budget, cacheKey, overallToken);
+                            _planInputCache.Store(cacheKey, judged.Outcome);
+                        }
 
-                outcome = judged.Outcome;
-                cause = judged.Cause;
+                        outcomes[key] = judged;
+                    }
+
+                    outcome = judged.Outcome;
+                    cause = judged.Cause;
+                }
             }
         }
 
@@ -289,12 +313,15 @@ public partial class DuckDbFactCollector
     /// whatever withheld it, so such a pair keeps the one-hour skip and is judged again once it ends.
     /// </summary>
     private async Task<PairJudgement> JudgeFetchedPlansAsync(
-        AnalysisContext context, PlanFetchBudget budget,
-        string databaseName, long latestPlanId, long bestPlanId, CancellationToken overallToken)
+        AnalysisContext context, PlanFetchBudget budget, PlanInputOutcomeCache.Key pairKey, CancellationToken overallToken)
     {
+        var databaseName = pairKey.Database;
+        var latestPlanId = pairKey.LatestPlanId;
+        var bestPlanId = pairKey.BestPlanId;
+
         /* #9195: a plan whose fetch failed in the last hour, or a pair whose compare a withheld plan cut short in it, is not
-           tried again. That uses no fetch and no time, and the candidate stays unverified, as one the budget never reached does. */
-        var pairKey = new PlanInputOutcomeCache.Key(context.ServerId, databaseName, latestPlanId, bestPlanId);
+           tried again. That uses no fetch and no time, and the candidate stays unverified, as one the budget never reached does.
+           A fetch failure is about a plan_id at the source, so the plan keys have no hash; the pair key has (#10260). */
         if (_planInputCache.IsSkipped(pairKey)
             || _planInputCache.IsSkipped(new PlanInputOutcomeCache.PlanKey(context.ServerId, databaseName, latestPlanId))
             || _planInputCache.IsSkipped(new PlanInputOutcomeCache.PlanKey(context.ServerId, databaseName, bestPlanId)))
@@ -305,15 +332,46 @@ public partial class DuckDbFactCollector
             return new PairJudgement(PlanInputOutcome.KeepUnverified, PlanUnverifiedCause.Skipped);
         }
 
-        var latest = await FetchPlanForInputsAsync(context, budget, databaseName, latestPlanId, overallToken);
-        if (latest.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
+        /* #9994: the pair's two fetches run at the same time, so a pair waits for the slower of its plans and not for both in
+           turn. Each fetch takes its turn from the allowance or the budget as it starts, the latest plan first, under the
+           same per-fetch and total limits. A latest fetch that has already ended when it returns (a refused turn, or a source
+           that answers at once) leaves the best fetch to start after it, and not at all when it brought no plan. A latest fetch
+           that brings no plan after the best fetch has started has spent the best plan's turn as well: that fetch was made, so
+           it counts, and a pass or a call makes no more fetches than its budget or its allowance. */
+        using var bestNotNeeded = new CancellationTokenSource();
+        var latestFetch = FetchPlanForInputsAsync(context, budget, databaseName, latestPlanId, overallToken, default);
+        PlanFetch latest;
+        PlanFetch best;
+        if (latestFetch.IsCompleted || FetchesPlanPairsInTurnForTests)
+        {
+            latest = await latestFetch;
+            if (latest.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
 
-        var best = await FetchPlanForInputsAsync(context, budget, databaseName, bestPlanId, overallToken);
+            best = await FetchPlanForInputsAsync(context, budget, databaseName, bestPlanId, overallToken, default);
+        }
+        else
+        {
+            var bestFetch = FetchPlanForInputsAsync(context, budget, databaseName, bestPlanId, overallToken, bestNotNeeded.Token);
+            var latestWatched = CancelWhenNoPlanAsync(latestFetch, bestNotNeeded);
+            await SettleAsync(latestWatched, bestFetch);
+            /* Awaited latest first, so the pass's own cancellation leaves from the fetch it left from in turn. */
+            latest = await latestWatched;
+            if (latest.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
+
+            best = await bestFetch;
+        }
+
         if (best.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(best));
 
         try
         {
-            var judged = PlanInputComparison.JudgePlans(latest.Xml, best.Xml);
+            /* #10260: a fetched plan whose own hash is not the hash the compare named is not that plan: the id was reused, or the plan moved on
+               under its id. The pair is kept unverified, never judged on a plan it did not compare, as Darling's check does (Lite has no plan
+               map, so the plan text's own hash alone decides). */
+            var judged = PlanInputComparison.IsComparedPlan(latest.Xml, null, pairKey.LatestHash)
+                && PlanInputComparison.IsComparedPlan(best.Xml, null, pairKey.BestHash)
+                ? PlanInputComparison.JudgePlans(latest.Xml, best.Xml)
+                : PlanInputOutcome.KeepUnverified;
             if (judged != PlanInputOutcome.KeepUnverified) return new PairJudgement(judged, PlanUnverifiedCause.None);
 
             if (CarriesWithheldText(latest.Xml) || CarriesWithheldText(best.Xml))
@@ -341,6 +399,28 @@ public partial class DuckDbFactCollector
         }
     }
 
+    /// <summary>A test seam: true fetches a pair's best plan after its latest plan has ended, the reference a test compares the two fetches run together against (#9994). False in production.</summary>
+    internal bool FetchesPlanPairsInTurnForTests { get; set; }
+
+    /// <summary>
+    /// The latest plan's fetch, and when it brings no plan (or throws) the best plan's fetch is told to stop: the pair is
+    /// unverified without it, and the candidate does not wait for a plan nothing reads.
+    /// </summary>
+    private static async Task<PlanFetch> CancelWhenNoPlanAsync(Task<PlanFetch> latestFetch, CancellationTokenSource bestNotNeeded)
+    {
+        var broughtAPlan = false;
+        try
+        {
+            var latest = await latestFetch;
+            broughtAPlan = latest.Xml is not null;
+            return latest;
+        }
+        finally
+        {
+            if (!broughtAPlan) bestNotNeeded.Cancel();
+        }
+    }
+
     /// <summary>A fetch that returned no plan: unreached when it never started (the budget or the pass's time was spent), failed otherwise.</summary>
     private static PlanUnverifiedCause FetchCause(PlanFetch fetch) =>
         fetch.Tried ? PlanUnverifiedCause.FetchFailed : PlanUnverifiedCause.Unreached;
@@ -357,7 +437,7 @@ public partial class DuckDbFactCollector
     /// </summary>
     private async Task<PlanFetch> FetchPlanForInputsAsync(
         AnalysisContext context, PlanFetchBudget budget,
-        string databaseName, long planId, CancellationToken overallToken)
+        string databaseName, long planId, CancellationToken overallToken, CancellationToken notNeeded)
     {
         var fetchLimit = PlanInputFetchTimeout;
         var allowance = context.InteractiveRead ? context.InteractiveFetches : null;
@@ -368,18 +448,21 @@ public partial class DuckDbFactCollector
             if (allowance is null || !allowance.TryTake(out var remaining)) return new PlanFetch(null, Tried: false);
             if (remaining < fetchLimit) fetchLimit = remaining;
         }
-        else if (budget.Left <= 0)
+
+        /* #9994: a pair's two fetches run at the same time, so every write to the pass's counts is under the budget's lock. */
+        lock (budget)
         {
-            return new PlanFetch(null, Tried: false);
-        }
-        else
-        {
-            budget.Left--;
+            if (!context.InteractiveRead)
+            {
+                if (budget.Left <= 0) return new PlanFetch(null, Tried: false);
+                budget.Left--;
+            }
+
+            budget.Fetches++;
         }
 
-        budget.Fetches++;
-
-        using var one = CancellationTokenSource.CreateLinkedTokenSource(overallToken);
+        /* notNeeded ends a best plan's fetch whose latest plan brought nothing (#9994). */
+        using var one = CancellationTokenSource.CreateLinkedTokenSource(overallToken, notNeeded);
         one.CancelAfter(fetchLimit);
 
         /* #9195: each fetch's time and how it ended goes to the Debug log with the plan's size in characters, never its text. */
@@ -395,16 +478,20 @@ public partial class DuckDbFactCollector
             if (string.IsNullOrWhiteSpace(xml))
             {
                 result = "none";
-                budget.NoPlan++;
+                lock (budget) budget.NoPlan++;
                 _planInputCache.Skip(new PlanInputOutcomeCache.PlanKey(context.ServerId, databaseName, planId));
                 return new PlanFetch(null, Tried: true);
             }
 
             result = "plan";
             chars = xml.Length;
-            budget.PlansRead++;
-            budget.SlowestPlanTicks = Math.Max(budget.SlowestPlanTicks, Stopwatch.GetTimestamp() - started);
-            budget.LargestPlanChars = Math.Max(budget.LargestPlanChars, chars);
+            lock (budget)
+            {
+                budget.PlansRead++;
+                budget.SlowestPlanTicks = Math.Max(budget.SlowestPlanTicks, Stopwatch.GetTimestamp() - started);
+                budget.LargestPlanChars = Math.Max(budget.LargestPlanChars, chars);
+            }
+
             return new PlanFetch(xml, Tried: true);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
@@ -412,10 +499,16 @@ public partial class DuckDbFactCollector
             /* One fetch's own timeout is an OperationCanceledException with the pass's token unfired: expected, so unverified
                and not logged as a fault. Anything else is a fault in the plan source. */
             var skipPlan = true;
-            if (ex is OperationCanceledException)
+            if (ex is OperationCanceledException && notNeeded.IsCancellationRequested)
+            {
+                /* #9994: stopped because the pair's latest plan brought nothing. That says nothing of this plan: no skip entry. */
+                result = "not needed";
+                skipPlan = false;
+            }
+            else if (ex is OperationCanceledException)
             {
                 result = "timeout";
-                budget.Timeouts++;
+                lock (budget) budget.Timeouts++;
 
                 /* #9195: the pass's fetch time running out is the pass's limit, not this plan's: no skip entry. */
                 skipPlan = !overallToken.IsCancellationRequested;
@@ -426,12 +519,15 @@ public partial class DuckDbFactCollector
             else
             {
                 result = "fault";
-                budget.Faults++;
-                if (!budget.FaultReported)
+                bool firstFault;
+                lock (budget)
                 {
+                    budget.Faults++;
+                    firstFault = !budget.FaultReported;
                     budget.FaultReported = true;
-                    ReportCollectionFailure(ex, context, nameof(CollectPlanRegressionFactsAsync), record: false);
                 }
+
+                if (firstFault) ReportCollectionFailure(ex, context, nameof(CollectPlanRegressionFactsAsync), record: false);
             }
 
             if (skipPlan) _planInputCache.Skip(new PlanInputOutcomeCache.PlanKey(context.ServerId, databaseName, planId));
@@ -440,7 +536,7 @@ public partial class DuckDbFactCollector
         finally
         {
             var elapsedTicks = Stopwatch.GetTimestamp() - started;
-            budget.FetchTicks += elapsedTicks;
+            lock (budget) budget.FetchTicks += elapsedTicks;
             allowance?.RecordFetchTime(Stopwatch.GetElapsedTime(0, elapsedTicks));
             AppLogger.Debug("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
                 $"Plan input fetch {result} in {(long)Stopwatch.GetElapsedTime(0, elapsedTicks).TotalMilliseconds} ms ({chars} characters) for plan {planId} in {databaseName} on {context.ServerName} (server {context.ServerId})"));

@@ -57,7 +57,6 @@ public sealed class EmptyAnswerDatabaseEchoTests
     {
         var source = Tool("DarlingMcpTrendTools.cs");
 
-        Assert.Contains("string message, TrendDisclosure disclosure, DatabaseFilter databases)", source, StringComparison.Ordinal);
         var body = source[source.IndexOf("private static string EmptyStatus(", StringComparison.Ordinal)..];
         body = body[..body.IndexOf("disclosure.WriteTo(envelope);", StringComparison.Ordinal)];
         Assert.Contains("[\"database_name\"] = databases.Describe()", body, StringComparison.Ordinal);

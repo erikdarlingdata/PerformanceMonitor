@@ -218,15 +218,42 @@ WHERE server_id = ANY($1::integer[])
     /// partial of a text none of whose rows carries a text or a digest, as <c>MAX</c> does. An aggregate of any other shape has no fold
     /// here and stops the type from loading, so a new column cannot be built wrong in silence.
     /// </summary>
-    private static string Fold((string Name, string Type, string Aggregate) column) => column switch
+    private static string Fold((string Name, string Type, string Aggregate) column) => FoldOver(column, "p.");
+
+    /// <summary>
+    /// <see cref="Fold"/>'s rule over partial rows under the alias <paramref name="alias"/> (with its dot): how rows of the rollup's shape
+    /// add up to one row per key. #10434: the Viewer's host hourly grid folds its pass 2 units (rollup rows and raw rows of the same shape) with it.
+    /// </summary>
+    public static string FoldOver((string Name, string Type, string Aggregate) column, string alias) => column switch
     {
-        { Name: "digests" } => "array_agg(p.query_text_digest ORDER BY p.query_text_digest) FILTER (WHERE p.raw_rows > 0 AND p.query_text_digest IS NOT NULL)",
-        _ when column.Aggregate.StartsWith("COUNT(", StringComparison.Ordinal) || column.Aggregate.StartsWith("CAST(SUM(", StringComparison.Ordinal) => $"CAST(SUM(p.{column.Name}) AS bigint)",
-        _ when column.Aggregate.StartsWith("MIN(", StringComparison.Ordinal) => $"MIN(p.{column.Name})",
-        _ when column.Aggregate.StartsWith("MAX(", StringComparison.Ordinal) => $"MAX(p.{column.Name})",
-        _ when column.Aggregate.StartsWith(ByteaMaxSql.Before, StringComparison.Ordinal) => ByteaMaxSql.Of($"p.{column.Name}"),
+        { Name: "digests" } => $"array_agg({alias}query_text_digest ORDER BY {alias}query_text_digest) FILTER (WHERE {alias}raw_rows > 0 AND {alias}query_text_digest IS NOT NULL)",
+        _ when column.Aggregate.StartsWith("COUNT(", StringComparison.Ordinal) || column.Aggregate.StartsWith("CAST(SUM(", StringComparison.Ordinal) => $"CAST(SUM({alias}{column.Name}) AS bigint)",
+        _ when column.Aggregate.StartsWith("MIN(", StringComparison.Ordinal) => $"MIN({alias}{column.Name})",
+        _ when column.Aggregate.StartsWith("MAX(", StringComparison.Ordinal) => $"MAX({alias}{column.Name})",
+        _ when column.Aggregate.StartsWith(ByteaMaxSql.Before, StringComparison.Ordinal) => ByteaMaxSql.Of($"{alias}{column.Name}"),
         _ => throw new InvalidOperationException($"The host hourly build has no fold for the aggregate of {column.Name}."),
     };
+
+    /// <summary>
+    /// A value column's aggregate over every raw row, the interval-honest filter taken off: what the Viewer's raw grid computes for the
+    /// column, which sums and bounds the zero-interval rows too (#10434). The observations (newest execution, peak CPU rate, newest text)
+    /// carry no filter and come back unchanged. <c>raw_rows</c> and <c>digests</c> describe the build, not the grid, and have none.
+    /// </summary>
+    public static string EveryRowAggregate((string Name, string Type, string Aggregate) column)
+    {
+        if (column.Name is "raw_rows" or "digests")
+        {
+            throw new InvalidOperationException($"The host hourly column {column.Name} has no every-row aggregate.");
+        }
+
+        var aggregate = column.Aggregate.Replace($" FILTER (WHERE {Honest})", "", StringComparison.Ordinal);
+        if (aggregate.Contains(Honest, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"The host hourly column {column.Name} still filters on the interval after its filter was taken off.");
+        }
+
+        return aggregate;
+    }
 
     /// <summary>
     /// Fills one hour of the rollup for a set of servers from raw, in one read of the hour. $1 server ids, $2 hour. The rows of the hour
@@ -670,27 +697,33 @@ ORDER BY h.bucket;";
     /// plan against the same horizon, then build each planned hour in its own transaction, newest first. An hour that fails is logged and the loop
     /// goes on; the next tick plans it again. A prune slice that fails is logged and ends the prune for the tick, and the plan and builds go on. Once <see cref="MaxPruneDuration"/> has passed no further slice starts, and once
     /// <see cref="MaxTickDuration"/> has passed no further hour starts and the planned hours left are reported as deferred.
-    /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>.
+    /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>. <paramref name="pacerFactory"/> paces the prune's slices.
+    /// With <paramref name="buildPacerFactory"/> the WAL the store wrote across each built hour goes to the pacer it builds after the hour commits, so
+    /// ticks that run one after another hold the retention purge's share of the checkpoint budget. Null builds unpaced, which is how the hourly
+    /// tick runs its one tick.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null)
+        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null,
+        Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory = null)
     {
         var clock = Stopwatch.StartNew();
-        return RunTickAsync(dataSource, nowUtc, retentionDays, logger, () => clock.Elapsed, cancellationToken, pacerFactory);
+        return RunTickAsync(dataSource, nowUtc, retentionDays, logger, () => clock.Elapsed, cancellationToken, pacerFactory, buildPacerFactory);
     }
 
-    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken, Func{CancellationToken, Task{IBatchWalPacer?}}?)"/> with the
+    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken, Func{CancellationToken, Task{IBatchWalPacer?}}?, Func{CancellationToken, Task{IBatchWalPacer?}}?)"/> with the
     /// elapsed time since the tick began supplied by <paramref name="elapsed"/>, read before each slice and each hour starts.</summary>
     public static async Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null)
+        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null,
+        Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(elapsed);
 
         int hoursBuilt = 0, serverHours = 0, failed = 0, started = 0;
+        DateTime? oldestHour = null, newestHour = null;
         string? pruneFailure = null;
 
         await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.QueryStatsHostHourly, cancellationToken);
@@ -703,6 +736,7 @@ ORDER BY h.bucket;";
                     slice.From, slice.To, ex.Message);
             });
         var plan = await PlanBuildsAsync(connection, nowUtc, horizonDays, cancellationToken);
+        var buildPacer = plan.Count > 0 && buildPacerFactory is not null ? await buildPacerFactory(cancellationToken) : null;
 
         foreach (var item in plan)
         {
@@ -712,10 +746,19 @@ ORDER BY h.bucket;";
             }
 
             started++;
+            var walBefore = buildPacer is null ? null : await buildPacer.ReadWalPositionAsync(connection, cancellationToken);
             try
             {
                 await BuildHourAsync(connection, item.ServerIds, item.Bucket, nowUtc, cancellationToken);
                 hoursBuilt++;
+                if (oldestHour is null || item.Bucket < oldestHour)
+                {
+                    oldestHour = item.Bucket;
+                }
+                if (newestHour is null || item.Bucket > newestHour)
+                {
+                    newestHour = item.Bucket;
+                }
                 serverHours += item.ServerIds.Length;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -724,11 +767,24 @@ ORDER BY h.bucket;";
                 logger.LogWarning(ex, "Query stats host hourly rollup: building hour {Hour:yyyy-MM-dd HH}:00 for {Servers} server(s) failed and is retried next tick: {Message}",
                     item.Bucket, item.ServerIds.Length, ex.Message);
             }
+
+            if (buildPacer is not null)
+            {
+                await buildPacer.AfterBatchAsync(connection, walBefore, cancellationToken);
+            }
         }
 
         var deferred = plan.Count - started;
-        logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
-            hoursBuilt, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        if (hoursBuilt > 0)
+        {
+            logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) ({OldestHour:yyyy-MM-dd HH}:00 to {NewestHour:yyyy-MM-dd HH}:00) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
+                hoursBuilt, oldestHour, newestHour, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        }
+        else
+        {
+            logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
+                hoursBuilt, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        }
         return new TickResult(hoursBuilt, serverHours, failed, deferred, removed, pruneFailure);
     }
 }

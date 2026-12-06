@@ -245,7 +245,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         /* Reader two: the offenders the drill-down follows. */
         Assert.Equal(
             [new PlanRegressionOffender(Database, StatisticsFlipQuery), new PlanRegressionOffender(Database, SameValuesQuery)],
-            pass.PlanRegressionOffenders);
+            pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
 
         /* Reader three: the regressed-queries drill-down, which also feeds the force-plan targets. */
         var rows = await DrillDownRowsAsync(pass);
@@ -443,7 +443,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal(1, fact.Metadata["inputs_unverified_count"]);
         Assert.Equal(0, fact.Metadata["worst_input_basis"]);
-        Assert.Equal([new PlanRegressionOffender(Database, ManifestsB)], pass.PlanRegressionOffenders);
+        Assert.Equal([new PlanRegressionOffender(Database, ManifestsB)], pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
     }
 
     [Fact]
@@ -493,8 +493,8 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
 
         var fact = (await pass).Single(f => f.Key == "PLAN_REGRESSION");
         Assert.Equal(1, fact.Metadata["inputs_unverified_count"]);
-        /* The first plan hung, so the second was never asked for. */
-        Assert.Single(source.Fetched);
+        /* The pair's two plans are asked for together (#9994) and both fetches are left at the timeout. Nothing else is asked for. */
+        Assert.Equal(2, source.Fetched.Count);
     }
 
     [Fact]
@@ -560,7 +560,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(1, fact.Metadata["offender_count"]);
         Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal(1, fact.Metadata["inputs_unverified_count"]);
-        Assert.Equal([new PlanRegressionOffender(Database, ManifestsB)], pass.PlanRegressionOffenders);
+        Assert.Equal([new PlanRegressionOffender(Database, ManifestsB)], pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
     }
 
     [Fact]
@@ -586,10 +586,153 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(1, fact.Metadata["offender_count"]);
         Assert.Equal(RealRegression, (long)fact.Metadata["worst_query_id"]);
         Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
-        Assert.Equal([new PlanRegressionOffender(Database, RealRegression)], pass.PlanRegressionOffenders);
+        Assert.Equal([new PlanRegressionOffender(Database, RealRegression)], pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
         var rows = await DrillDownRowsAsync(pass);
         Assert.Equal([RealRegression], rows.Select(r => r.GetProperty("query_id").GetInt64()).Distinct());
     }
+
+    [Fact]
+    public async Task AChangeOfInputOnOneStatement_UnderARenumberedQueryId_LeavesTheOtherStatementsRealRegression()
+    {
+        /* #10262: query ManifestsB was renumbered, so it holds two statements. The older one (0xQHOLD, the dearer) had its two plans
+           compiled for different values, a change of input; the newer one (0xQHNEW) for the same value, a real regression. The verdict
+           on the older statement leaves the newer one reported, and the drill-down lists only the newer one. */
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 81, costlyPlanId: 82, queryHash: "0xQHOLD");
+        source.Add(81, "7");
+        source.Add(82, "1");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 83, costlyPlanId: 84, queryHash: "0xQHNEW");
+        source.Add(83, "7");
+        source.Add(84, "7");
+        await SeedRegressionAsync(RealRegression, PlainText, factor: 3);
+        source.Add(CheapPlanId(RealRegression), "7");
+        source.Add(CostlyPlanId(RealRegression), "7");
+
+        var pass = NewContext();
+        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
+            .Single(f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal(
+            [$"{ManifestsB}|0xQHNEW", $"{RealRegression}|0xQH{RealRegression}"],
+            pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+        var rows = await DrillDownRowsAsync(pass);
+        Assert.Equal(
+            ["0xCHEAP83|0xCOSTLY84"],
+            rows.Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
+                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeOfInputOnEitherStatement_OfAQueryWithANullHashStatement_LeavesTheWholeQueryOut(
+        bool theNullHashStatementIsTheChangeOfInput)
+    {
+        /* #10262: query ManifestsB holds a statement the read cannot tell apart (a NULL hash) and a hashed one, each with its own
+           plan pair. One pair is a change of input (the dearer), the other a real regression. The verdict on either covers the
+           whole query, as the (database, query_id) key did, so no row of ManifestsB reaches the fact or the drill-down. */
+        var changedHash = theNullHashStatementIsTheChangeOfInput ? NoQueryHash : "0xQHMIX";
+        var realHash = theNullHashStatementIsTheChangeOfInput ? "0xQHMIX" : NoQueryHash;
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: changedHash);
+        source.Add(85, "7");
+        source.Add(86, "1");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: realHash);
+        source.Add(87, "7");
+        source.Add(88, "7");
+        await SeedRegressionAsync(RealRegression, PlainText, factor: 3);
+        source.Add(CheapPlanId(RealRegression), "7");
+        source.Add(CostlyPlanId(RealRegression), "7");
+
+        var pass = NewContext();
+        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
+            .Single(f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal(
+            [$"{RealRegression}|0xQH{RealRegression}"],
+            pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+        var rows = (await DrillDownRowsAsync(pass))
+            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
+            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+            .ToList();
+        Assert.DoesNotContain("0xCHEAP85|0xCOSTLY86", rows);
+        Assert.Empty(rows);
+    }
+
+    [Fact]
+    public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown()
+    {
+        /* #10262: 49 recompiling queries outrank everything, so query ManifestsB's hashed statement (0xQHMIX, a real regression) is the
+           last candidate the cost read keeps (PlanRegressionCostCap, 50) and its NULL-hash statement, whose two plans were compiled for
+           different values, is the first it cuts. The input check never judges the NULL-hash pair, so the fact names ManifestsB by its
+           hashed statement only, and the drill-down lists that statement's plans and not the unjudged NULL-hash pair. */
+        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 1;
+        var source = new FixturePlanSource();
+        for (long q = 1000; q < 1000 + Fillers; q++)
+        {
+            await SeedRegressionAsync(q, RecompileText, factor: q);
+        }
+
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: "0xQHMIX");
+        source.Add(85, "7");
+        source.Add(86, "7");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: NoQueryHash);
+        source.Add(87, "7");
+        source.Add(88, "1");
+
+        var pass = NewContext();
+        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
+            .Single(f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(Fillers, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal([$"{ManifestsB}|0xQHMIX"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+        var rows = (await DrillDownRowsAsync(pass))
+            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
+            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString());
+        Assert.Equal(["0xCHEAP85|0xCOSTLY86"], rows);
+    }
+
+    [Fact]
+    public async Task ANullHashStatementInsideTheCut_OfAQueryWhoseHashedStatementIsARealRegression_LeavesTheWholeQueryOut()
+    {
+        /* #10262: the same query ManifestsB with 47 recompiling queries and one real regression (RealRegression) above it, so its hashed
+           statement (0xQHMIX, a real regression) is the 49th candidate and its NULL-hash statement, whose two plans were compiled for
+           different values, the 50th, inside the cost read's cap (PlanRegressionCostCap, 50). The input check judges the NULL-hash pair,
+           finds a change of input and leaves ManifestsB out whole, so the fact names the real regression above it alone and the drill-down
+           lists no row of ManifestsB. */
+        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 3;
+        var source = new FixturePlanSource();
+        for (long q = 1000; q < 1000 + Fillers; q++)
+        {
+            await SeedRegressionAsync(q, RecompileText, factor: q);
+        }
+
+        await SeedRegressionAsync(RealRegression, PlainText, factor: 40);
+        source.Add(CheapPlanId(RealRegression), "7");
+        source.Add(CostlyPlanId(RealRegression), "7");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: "0xQHMIX");
+        source.Add(85, "7");
+        source.Add(86, "7");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: NoQueryHash);
+        source.Add(87, "7");
+        source.Add(88, "1");
+
+        var pass = NewContext();
+        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
+            .Single(f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(Fillers + 1, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal([$"{RealRegression}|0xQH{RealRegression}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+        var rows = (await DrillDownRowsAsync(pass))
+            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
+            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString());
+        Assert.Empty(rows);
+    }
+
+    /// <summary>A query hash <see cref="SeedPlanAsync"/> writes as NULL, as a statement the read cannot tell apart.</summary>
+    private const string NoQueryHash = "<null>";
 
     [Fact]
     public async Task ARecompileQueryOnTwoReplicas_CountsOnce()
@@ -705,19 +848,19 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
     /// <summary>A cheap plan that ran five days back and a costlier one still running at the window's end.</summary>
     private async Task SeedRegressionAsync(
         long queryId, string? text, double factor, string? replicaRole = null, long? cheapPlanId = null, long? costlyPlanId = null,
-        long?[]? cheapRows = null, long?[]? costlyRows = null)
+        long?[]? cheapRows = null, long?[]? costlyRows = null, string? queryHash = null)
     {
         var cheap = cheapPlanId ?? CheapPlanId(queryId);
         var costly = costlyPlanId ?? CostlyPlanId(queryId);
         await SeedPlanAsync(queryId, cheap, "0xCHEAP" + cheap, text, cpuUs: 100_000,
-            firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), replicaRole, rowsByInterval: cheapRows);
+            firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), replicaRole, rowsByInterval: cheapRows, queryHash: queryHash);
         await SeedPlanAsync(queryId, costly, "0xCOSTLY" + costly, text, cpuUs: 100_000 * factor,
-            firstIntervalId: 11, lastExec: PeriodEnd, replicaRole, rowsByInterval: costlyRows);
+            firstIntervalId: 11, lastExec: PeriodEnd, replicaRole, rowsByInterval: costlyRows, queryHash: queryHash);
     }
 
     private async Task SeedPlanAsync(
         long queryId, long planId, string planHash, string? text, double cpuUs, long firstIntervalId, DateTime lastExec,
-        string? replicaRole = null, long?[]? rowsByInterval = null)
+        string? replicaRole = null, long?[]? rowsByInterval = null, string? queryHash = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         if (_seedConn is null)
@@ -749,7 +892,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
                 cmd.Parameters.Add(new DuckDBParameter { Value = planId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = firstExec });
                 cmd.Parameters.Add(new DuckDBParameter { Value = lastExec.AddHours(-(1 - interval)) });
-                cmd.Parameters.Add(new DuckDBParameter { Value = "0xQH" + queryId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = queryHash == NoQueryHash ? DBNull.Value : queryHash ?? "0xQH" + queryId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = 50L * collection });
                 cmd.Parameters.Add(new DuckDBParameter { Value = (long)cpuUs });
                 cmd.Parameters.Add(new DuckDBParameter { Value = (long)cpuUs + 20_000 });
@@ -876,11 +1019,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source, planInputCache: cache).CollectFactsAsync(pass))
             .Single(f => f.Key == "PLAN_REGRESSION");
 
-        /* The first fetch is cut at what the clock allows (400 ms here), not at the 5 s a fetch may otherwise take. Its pair fails, and
-           the pairs after it find the clock spent, so they never fetch. All three stay unverified. No assert is made on the read's own
-           time, so load cannot fail it. A fetch not cut to the clock would run its full 5 s, and the plan would then be set aside for
-           the hour as a fault of its own, which the last assert catches. */
-        Assert.Single(source.Fetched);
+        /* The first pair's fetches are cut at what the clock allows (400 ms here), not at the 5 s a fetch may otherwise take. Its pair
+           fails, and the pairs after it find the clock spent, so they never fetch. All three stay unverified. No assert is made on the
+           read's own time, so load cannot fail it. A fetch not cut to the clock would run its full 5 s, and the plan would then be set
+           aside for the hour as a fault of its own, which the last assert catches. The pair's two plans are asked for together (#9994):
+           the best plan's fetch takes its turn only while the clock still has a fetch's time on it, so one or both were asked for. */
+        Assert.InRange(source.Fetched.Count, 1, 2);
+        Assert.All(source.Fetched, plan => Assert.Contains(plan, new[] { CostlyPlanId(ValuesOnlyQuery), CheapPlanId(ValuesOnlyQuery) }));
         Assert.Equal(3, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
         /* The clock cut that fetch, not a fault of the plan, so the plan is not set aside for the hour. */
         Assert.False(cache.IsSkipped(new PlanInputOutcomeCache.PlanKey(ServerId, Database, CostlyPlanId(ValuesOnlyQuery))));
@@ -1324,6 +1469,112 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
 
         Assert.Equal([84L, 83L], source.Fetched.ToArray());
         Assert.Null(second);
+    }
+
+    /// <summary>
+    /// #10260: one plan_id can stand for two plans (Query Store renumbers its ids), so the pair's two plan_ids do not say it is the pair an
+    /// earlier pass judged: the hashes are part of what a stored outcome answers for.
+    /// </summary>
+    [Fact]
+    public async Task TheSameTwoPlanIdsUnderAnotherPairOfHashes_AreFetchedAgain()
+    {
+        var source = new FixturePlanSource();
+        await SeedPlanAsync(ManifestsB, 83, "0xCHEAP83", PlainText, cpuUs: 100_000, firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5));
+        await SeedPlanAsync(ManifestsB, 82, "0xTIED", PlainText, cpuUs: 3_000_000, firstIntervalId: 11, lastExec: PeriodEnd);
+        source.Add(83, "7");
+        source.Add(82, "7");
+        var cache = new PlanInputOutcomeCache();
+
+        await RunSharedAsync(source, cache);
+        Assert.Equal([82L, 83L], source.Fetched.ToArray());
+
+        /* Plan 83 is renumbered onto a cheaper plan under another hash: the pair is plan 82 against plan 83 again, with another best plan. */
+        await SeedPlanAsync(ManifestsB, 83, "0xRENUMBERED83", PlainText, cpuUs: 50_000, firstIntervalId: 5, lastExec: PeriodStart.AddDays(-4));
+        source.Fetched.Clear();
+        await RunSharedAsync(source, cache);
+        Assert.Equal([82L, 83L], source.Fetched.ToArray());
+
+        /* The new pair is kept under its own key, so a third pass fetches nothing. */
+        source.Fetched.Clear();
+        await RunSharedAsync(source, cache);
+        Assert.Empty(source.Fetched);
+    }
+
+    /// <summary>
+    /// #10260: a plan_id that carries both groups' hashes is one stored plan, and it cannot stand for the two. Fetching it twice would
+    /// compare the plan with itself and answer "same inputs" for a pair the check never saw, so nothing is fetched and the candidate is kept unverified.
+    /// </summary>
+    [Fact]
+    public async Task APlanIdThatCarriesBothGroupsHashes_IsNotFetched_AndTheCandidateStaysUnverified()
+    {
+        var source = new FixturePlanSource();
+        await SeedPlanAsync(ManifestsB, 90, "0xOLDER90", PlainText, cpuUs: 100_000, firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5));
+        await SeedPlanAsync(ManifestsB, 90, "0xNEWER90", PlainText, cpuUs: 3_000_000, firstIntervalId: 11, lastExec: PeriodEnd);
+        source.Add(90, "7");
+
+        var (fact, _) = await RunSharedAsync(source, new PlanInputOutcomeCache());
+
+        Assert.Empty(source.Fetched);
+        Assert.NotNull(fact);
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["offender_count"]));
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
+    }
+
+    /// <summary>A plan as the live fetch returns it: the statement carries the hash of the plan stored under the id.</summary>
+    private static string WithPlanHash(string planXml, string hash) =>
+        planXml.Replace("StatementType=\"SELECT\"", "StatementType=\"SELECT\" QueryPlanHash=\"" + hash + "\"", StringComparison.Ordinal);
+
+    /// <summary>
+    /// #10260: 0xH3 is the query's cheapest plan (plan 7). 0xH1, the newest and costly plan, sits under plan 5 and plan 9, and plan 5 also
+    /// holds 0xH2: the newest id of 0xH1 is plan 5, an id that stands for two plans.
+    /// </summary>
+    private async Task SeedAHashUnderTwoIdsOneOfWhichAnotherHashHoldsAsync()
+    {
+        await SeedPlanAsync(ManifestsB, 7, "0xH3", PlainText, cpuUs: 100_000, firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5));
+        await SeedPlanAsync(ManifestsB, 5, "0xH2", PlainText, cpuUs: 500_000, firstIntervalId: 5, lastExec: PeriodStart.AddDays(-4));
+        await SeedPlanAsync(ManifestsB, 5, "0xH1", PlainText, cpuUs: 3_000_000, firstIntervalId: 11, lastExec: PeriodEnd);
+        await SeedPlanAsync(ManifestsB, 9, "0xH1", PlainText, cpuUs: 3_000_000, firstIntervalId: 21, lastExec: PeriodEnd.AddHours(-3));
+    }
+
+    /// <summary>
+    /// #10260: a hash group that has an id no other hash holds is read through that id, as Darling's read does, even when another of its ids
+    /// ran more recently: the plan fetched behind an id that carries two hashes may be the other hash's plan.
+    /// </summary>
+    [Fact]
+    public async Task TheLatestGroupsPlan_IsAnIdNoOtherHashHolds_NotTheNewerIdAnotherHashAlsoHolds()
+    {
+        var source = new FixturePlanSource();
+        await SeedAHashUnderTwoIdsOneOfWhichAnotherHashHoldsAsync();
+        source.AddXml(9, WithPlanHash(Plan([("@location_id", "7")], DefaultStatistics), "0xH1"));
+        source.AddXml(7, WithPlanHash(Plan([("@location_id", "7")], DefaultStatistics), "0xH3"));
+        source.AddXml(5, WithPlanHash(Plan([("@location_id", "7")], DefaultStatistics), "0xH2"));
+
+        var (fact, _) = await RunSharedAsync(source, new PlanInputOutcomeCache());
+
+        Assert.Equal([9L, 7L], source.Fetched.ToArray());
+        Assert.NotNull(fact);
+        Assert.Equal(0, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
+    }
+
+    /// <summary>
+    /// #10260: a fetched plan whose own hash is not the hash the compare named is not that plan (the id was renumbered, or the plan changed
+    /// under it). Both plans carry the same compiled value, so judged as they stand they would say "same inputs" for a pair the check never
+    /// saw: the pair is kept unverified, as Darling's check keeps it.
+    /// </summary>
+    [Fact]
+    public async Task APlanWhoseOwnHashIsNotTheOneTheCompareNamed_KeepsThePairUnverified_NotJudgedOnThatPlan()
+    {
+        var source = new FixturePlanSource();
+        await SeedAHashUnderTwoIdsOneOfWhichAnotherHashHoldsAsync();
+        source.AddXml(9, WithPlanHash(Plan([("@location_id", "7")], DefaultStatistics), "0xH2"));
+        source.AddXml(7, WithPlanHash(Plan([("@location_id", "7")], DefaultStatistics), "0xH3"));
+
+        var (fact, _) = await RunSharedAsync(source, new PlanInputOutcomeCache());
+
+        Assert.Equal([9L, 7L], source.Fetched.ToArray());
+        Assert.NotNull(fact);
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["offender_count"]));
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
     }
 
     [Fact]
