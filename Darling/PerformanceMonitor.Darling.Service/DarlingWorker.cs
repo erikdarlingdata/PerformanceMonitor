@@ -206,8 +206,8 @@ public sealed partial class DarlingWorker : BackgroundService
     private static readonly TimeSpan s_rebuiltRollupRefillBudget = TimeSpan.FromMinutes(1);
 
     /* #10609: the time the end of the retention pass keeps for the coverage sweep, the raw purge trigger and the epoch relaunch. The
-       corrected daily copy's reserve, the seam repair's budget and the rebuilt-rollup refill's budget are all capped against it: a step
-       gets the smaller of its own budget and what the pass has left after this reserve, and a step with nothing left is skipped for the
+       corrected daily copy's reserve counts it. The seam repair's and the rebuilt-rollup refill's budgets are capped against it: each
+       gets the smaller of its own budget and what the pass has left after this reserve, and one with nothing left is skipped for the
        pass and resumes on the next one. */
     private static readonly TimeSpan s_retentionTailReserve = TimeSpan.FromMinutes(1);
 

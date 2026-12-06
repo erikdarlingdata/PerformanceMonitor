@@ -718,7 +718,8 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// The retention re-evaluation pass's refill of the rollups the ensure sweep rebuilt WITH NO DATA (#10320,
-    /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its own child budget (<c>s_rebuiltRollupRefillBudget</c>) linked to
+    /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its own child budget (<paramref name="stepBudget"/>, which the caller caps at
+    /// <c>s_rebuiltRollupRefillBudget</c> and at what the pass has left after the tail reserve, #10609) linked to
     /// the pass's token and a slice cap, the seam repair's shape: a budget cut leaves the markers and the floor inside refreshed
     /// ground, and the next pass resumes from the measured floor. Failure-isolated: only the pass's own budget or shutdown passes
     /// through, so the coverage sweep and the purge trigger after it still run.
@@ -820,8 +821,9 @@ public sealed partial class DarlingWorker
                ANALYZE of the copied chunks, the heal stamp and the pass record) runs on a budget of its own, QueryStoreDailyCopyFinishBudget:
                when it runs out the chunks not analyzed yet stay pending in the copy's marker for a later pass and the step returns. Either
                way the steps after it still run this pass. Once that finish budget is spent, up to three writes (the marker, the heal
-               stamp and the pass record) still run on a 10 s timeout each, so up to 30 s more fall outside the reserve and come out of
-               the minute left for the coverage sweep and the purge trigger. */
+               stamp and the pass record) still run on a 10 s timeout each. Those up to 30 s come out of the seam repair's and the
+               refill's budgets below, which are capped against the pass clock and the tail reserve (#10609), not out of the reserve
+               itself. */
             await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
                 connection, _logger, DateTime.UtcNow, s_retentionReevaluationBudget - passClock.Elapsed,
                 TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + s_retentionTailReserve, budget.Token);
@@ -858,8 +860,8 @@ public sealed partial class DarlingWorker
             }
             else
             {
-                /* #4300: the seam repair's own child budget (s_seamRepairBudget), linked to the pass's budget
-                   rather than sharing it unbounded — a seam wide enough to spend the whole pass budget would
+                /* #4300: the seam repair's own child budget (s_seamRepairBudget, capped by #10609 at what the pass
+                   has left after the tail reserve), linked to the pass's budget rather than sharing it unbounded — a seam wide enough to spend the whole pass budget would
                    otherwise starve the coverage sweep, the purge trigger and the epoch relaunch below for that
                    hour, on every hour the seam stays open on a slow store. */
                 using var seamBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
