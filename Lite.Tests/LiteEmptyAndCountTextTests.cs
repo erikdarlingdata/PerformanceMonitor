@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -436,18 +437,26 @@ public sealed class LiteEmptyAndCountTextTests
         }
     }
 
+    /* #10515: the frame each window Open showed, read once at the show (StaTestThread.ShowAt), for Resize. */
+    private static readonly ConditionalWeakTable<Window, StrongBox<Size>> Frames = new();
+
+    /// <summary>
+    /// Shows <paramref name="content"/> in a frameless window and gives it the content area of a <paramref name="width"/> x <paramref name="height"/>
+    /// window whatever the desktop is (#10515: Windows clamps a shown window to the desktop, and an 800x600 desktop gave a 1000 px pane 820 px).
+    /// </summary>
     private static Window Open(FrameworkElement content, int width, int height)
     {
-        var window = new Window { Content = content, Width = width, Height = height, Left = 0, Top = 0, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize };
-        StaTestThread.ShowOffScreen(window);
+        var window = new Window { Content = content, Left = 0, Top = 0, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize };
+        var (frame, _) = StaTestThread.ShowAt(window, new Size(width, height));
+        Frames.AddOrUpdate(window, new StrongBox<Size>(frame));
         Settle(window);
         return window;
     }
 
     private static void Resize(Window window, int width, int height)
     {
-        window.Width = width;
-        window.Height = height;
+        Assert.True(Frames.TryGetValue(window, out var frame), "the window was not shown through Open");
+        StaTestThread.LayOutAt(window, new Size(width, height), frame.Value);
         Settle(window);
     }
 

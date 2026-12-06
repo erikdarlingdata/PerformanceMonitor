@@ -237,6 +237,52 @@ internal static class StaTestThread
         ShowUnactivated(window);
     }
 
+    /// <summary>
+    /// #10515: shows a window off screen (<see cref="ShowOffScreen"/>) and lays its content out at the content area a window of
+    /// <paramref name="outer"/> gets, whatever the desktop is. Windows clamps a shown window to the desktop, so on a desktop smaller than
+    /// <paramref name="outer"/> the shown window and everything in it come up smaller than the test asked for (an 800x600 desktop gives a
+    /// 980 px wide window 820 px). The frame, the window's outer size less the template root that fills its content area, stays the same
+    /// when the window is clamped. It is read right after the show, before the content is sized, and the content is given
+    /// <paramref name="outer"/> less that frame, less its own margin. On a desktop that holds <paramref name="outer"/> that is the size the
+    /// content gets anyway. Returns the frame, for <see cref="LayOutAt"/>, and the content area.
+    /// </summary>
+    internal static (Size Frame, Size Area) ShowAt(Window window, Size outer)
+    {
+        window.Width = outer.Width;
+        window.Height = outer.Height;
+        ShowOffScreen(window);
+        LayOutPass(window);
+        var client = (FrameworkElement)System.Windows.Media.VisualTreeHelper.GetChild(window, 0);
+        var frame = new Size(window.ActualWidth - client.ActualWidth, window.ActualHeight - client.ActualHeight);
+        return (frame, LayOutAt(window, outer, frame));
+    }
+
+    /// <summary>
+    /// #10515: resizes a window shown with <see cref="ShowAt"/> to <paramref name="outer"/> and gives its content the content area that size
+    /// leaves inside <paramref name="frame"/> (the frame <see cref="ShowAt"/> returned), less the content's own margin, then lets it settle.
+    /// The frame is not read again: once the content has a size of its own the template root grows to it. Returns the content area.
+    /// </summary>
+    internal static Size LayOutAt(Window window, Size outer, Size frame)
+    {
+        window.Width = outer.Width;
+        window.Height = outer.Height;
+        var area = new Size(outer.Width - frame.Width, outer.Height - frame.Height);
+        var root = (FrameworkElement)window.Content;
+        root.Width = Math.Max(0, area.Width - root.Margin.Left - root.Margin.Right);
+        root.Height = Math.Max(0, area.Height - root.Margin.Top - root.Margin.Bottom);
+        LayOutPass(window);
+        return area;
+    }
+
+    private static void LayOutPass(Window window)
+    {
+        Step("LayOutPass: the layout pass before the idle frame");
+        window.UpdateLayout();
+        WaitForIdle(window.Dispatcher, IdleLimit);
+        Step("LayOutPass: the layout pass after the idle frame");
+        window.UpdateLayout();
+    }
+
     private static void ShowUnactivated(Window window)
     {
         window.ShowActivated = false;
