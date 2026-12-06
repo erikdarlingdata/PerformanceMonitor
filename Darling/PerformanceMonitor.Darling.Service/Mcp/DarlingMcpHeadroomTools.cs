@@ -52,15 +52,15 @@ public sealed class DarlingMcpHeadroomTools
         "CPU headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it. <<GUIDE>> " +
         "A projection, not a forecast of plan changes: it assumes the workload keeps its weekly shape and scales only by the queries multiplier asked. " +
         "Reads the cpu_utilization_stats minute samples, the cpu_scheduler_stats CPU counts and the hourly Batch Requests/sec of perfmon_stats over lookback_days (default and most 28) ending at as_of, never a monitored server. " +
-        "An hour counts when at least 30 of its minutes were sampled (by collection time). Each hour's CPU percent is turned into cores used with that hour's CPU count (the last count sampled before the hour ends, else the first) and shown as a percent of today's CPU count, the count in the last counted hour. A CPU count change is applied and stated in cpu.cpu_count_sentence, never read as a workload change. " +
-        "The CPU count is the stored cpu_count, one value per collection. On an Azure SQL Database it is the vcore_count its service objective gives it, because the stored cpu_count is the schedulers it can see and overstates the box, and a DTU-model objective or an elastic pool has no count, so CPU percent is used as sampled. cpu.cpu_count_source says which. " +
+        "An hour counts when at least 30 distinct minutes of it were sampled, each sample placed by its sample time (sample_time_utc, else collection time on rows written before it), so a ring-buffer catch-up lands in the hours it sampled and Azure SQL Database 15 second rows count once per minute. Only rows collected before as_of are read. A window that does not start on the hour has a partial first and last hour, which hold only the minutes inside the window and count by the same 30-minute rule. Each hour's CPU percent is turned into cores used with that hour's CPU count (the last count sampled before the hour ends, else the first) and shown as a percent of today's CPU count, the count in the last counted hour. A CPU count change is applied and stated in cpu.cpu_count_sentence, never read as a workload change. " +
+        "The CPU count is the stored cpu_count, one value per collection. On an Azure SQL Database it is the vcore_count its service objective gives it, because the stored cpu_count is the schedulers it can see and overstates the box, and a DTU-model objective or an elastic pool has no count, so CPU percent is used as sampled. Each count sample takes the vcore_count of the newest server_properties capture at or before it, so a vCore scale inside the lookback is a CPU count change, and with no cpu_scheduler_stats row in the window the captures are the samples. cpu.cpu_count_source says which. " +
         "The projection for each hour of the week is the median of that hour over the lookback weeks, for the hourly 95th percentile and the hourly mean, falling back to the hour of the day and then to every hour. No trend line is drawn, because a trend needs 8 weeks and this read uses at most 4. Hours are UTC. " +
         "The band is around the hourly 95th percentile: each lookback week is predicted from the others, and the residuals' 10th and 90th percentiles give the 80% band and the 2.5th and 97.5th the 95% band, widened for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule. With fewer than 2 lookback weeks, or fewer than 14 UTC days holding 12 or more used hours, there is no band: cpu.band_measured is false, the band fields are null, the answer is low confidence and no quiet sentence is given. " +
         "A level step is a window of at least 5 days, after at least 5 baseline days, whose weekday-adjusted daily level differs from the rest by at least 5 points and 25% of the rest's level, with no CPU count change within a day of its edges. By default every week is used and the answer is low confidence while a step is unresolved, so it keeps its hours and gets no quiet sentence. level_shift since_step refits from the step's start, exclude leaves the step's window out, keep_both uses every week and widens the band to cover both levels. " +
-        "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A passing server is offered the multiplier up to the highest hourly load it has shown over its typical weekly peak load, and an asked multiplier above that is clamped to it, which an assumption states. The hourly mean moves along that fit and the hourly 95th percentile along its own fit against load, or along the larger of the two slopes when its own fit fails the same check, which the queries_multiplier assumption states. Past the highest load shown an hour is labeled beyond_measured_load and its band widens by the asked load over that highest load. A failing server is not offered the multiplier and the answer says why. Load hours whose collections carry no sample interval are skipped and counted in an assumption. " +
+        "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A passing server is offered the multiplier up to the highest hourly load it has shown over its typical weekly peak load, and an asked multiplier above that is clamped to it, which an assumption states. The hourly mean moves along that fit and the hourly 95th percentile along its own fit against load, or along the larger of the two slopes when its own fit fails the same check, which the queries_multiplier assumption states. Past the highest load shown an hour is labeled beyond_measured_load and its band widens by the asked load over that highest load. A failing server is not offered the multiplier and the answer says why. Load is read from the collections inside the window, so an as_of replay reads no load collected after as_of. Load hours whose collections carry no sample interval are skipped and counted in an assumption. " +
         "The limit is 80% of today's CPUs. cpu.headroom.state, reached_at_utc and the sentence agree. reached_at_today: the projected weekly peak at today's queries is at or over the limit, and reached_at_utc is the first such hour at today's queries. reached_with_growth: the peak reaches the limit at reached_at_multiplier, within what the server offers, and reached_at_utc is the first hour over the limit at the multiplier applied, null while the multiplier applied is under reached_at_multiplier. not_reached and quiet carry no date. The sentence gives the date as MM-dd HH:mm UTC, and any peak it names is at the multiplier applied, the same as projected_weekly_peak_percent. A quiet server, whose outer band stays under half the limit at every multiplier offered on an answer that is not low confidence, gets one plain sentence and no hours. " +
         "today_use_percent is the highest hourly 95th percentile of the counted hours in the 24 hours before as_of, null with an assumption when there are none. " +
-        "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. storage and limits are null until their sections are read. " +
+        "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. storage and limits are null until their sections are read. " +
         "Status words: unavailable (no counted CPU hour in the window), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
         NpgsqlDataSource postgres,
@@ -72,9 +72,12 @@ public sealed class DarlingMcpHeadroomTools
         [Description("How a level step is treated: since_step, exclude or keep_both. Omit to use every week and flag low confidence.")] string? level_shift = null,
         [Description("Include every projected hour, not only each day's peak hour. Default false.")] bool include_hours = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Where the page of days, then hours, starts (default 0). A cut answer gives next_offset.")] int offset = 0,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
+        if (offset < 0)
+            return McpHelpers.Refusal("offset", $"Invalid offset value '{offset}'. Must be 0 or more: where the page of days, then hours, starts.");
         if (lookback_days < 1 || lookback_days > MaxLookbackDays)
             return McpHelpers.Refusal("lookback_days", $"Invalid lookback_days value '{lookback_days}'. Must be 1-{MaxLookbackDays}.");
         if (lookahead_days < 1 || lookahead_days > MaxLookaheadDays)
@@ -112,12 +115,13 @@ public sealed class DarlingMcpHeadroomTools
             var read = await DarlingHeadroomReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
-            if (read.CpuHours.Count == 0)
+            if (!read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes))
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
                 if (unmet is not null) return unmet;
-                return McpHelpers.Status("unavailable",
-                    $"No CPU sample in the {lookback_days}-day window ending {Format(windowEnd)}, so there is nothing to project from. The cpu_utilization collector has not run in it.");
+                return McpHelpers.Status("unavailable", read.CpuHours.Count == 0
+                    ? $"No CPU sample in the {lookback_days}-day window ending {Format(windowEnd)}, so there is nothing to project from. The cpu_utilization collector has not run in it."
+                    : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {lookback_days}-day window ending {Format(windowEnd)}: {read.CpuHours.Count} hours hold CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from."));
             }
 
             var projection = CpuHeadroomEngine.Project(new CpuProjectionRequest(
@@ -160,76 +164,104 @@ public sealed class DarlingMcpHeadroomTools
                     };
                 })
                 .ToList();
+            var hourNodes = include_hours ? projection.Hours.Select(HourNode).ToList() : null;
+
+            /* days[], then hours[] when include_hours is true, are one sequence cut to the response budget from offset. */
+            int daysTotal = days.Count;
+            int hoursTotal = hourNodes?.Count ?? 0;
+            int first = Math.Min(offset, daysTotal + hoursTotal);
+            int left = daysTotal + hoursTotal - first;
 
             var summary = projection.Summary;
             var headroom = summary.Headroom;
             var check = projection.Multiplier;
             var step = projection.LevelStep;
-            return JsonSerializer.Serialize(new
+            string Reply(int n)
             {
-                server = resolved.DisplayName,
-                database = string.IsNullOrWhiteSpace(database_name) ? null : database_name,
-                as_of = Format(windowEnd),
-                lookback_days,
-                lookahead_days,
-                cpu = new
+                int end = first + n;
+                int dayFrom = Math.Min(first, daysTotal);
+                int dayTo = Math.Min(end, daysTotal);
+                int hourFrom = Math.Max(first - daysTotal, 0);
+                int hourTo = Math.Max(end - daysTotal, 0);
+                bool cut = n < left;
+                return JsonSerializer.Serialize(new
                 {
-                    state = Snake(headroom.State.ToString()),
-                    sentence = headroom.Sentence,
-                    quiet_sentence = summary.QuietSentence,
-                    low_confidence = summary.LowConfidence,
-                    band_measured = band,
-                    today_use_percent = summary.TodayUse,
-                    today_cpu_count = projection.TodayCpuCount,
-                    cpu_count_source = read.CpuCountSource,
-                    limit = new { resource = summary.Limit.Resource, value = summary.Limit.Value, unit = summary.Limit.Unit, basis = summary.Limit.Basis },
-                    headroom = new
+                    server = resolved.DisplayName,
+                    database = string.IsNullOrWhiteSpace(database_name) ? null : database_name,
+                    as_of = Format(windowEnd),
+                    lookback_days,
+                    lookahead_days,
+                    cpu = new
                     {
                         state = Snake(headroom.State.ToString()),
-                        growth_unit = headroom.GrowthUnit,
-                        reached_at_multiplier = headroom.ReachedAtMultiplier,
-                        highest_multiplier_offered = headroom.HighestMultiplierOffered,
-                        reached_at_utc = Format(headroom.ReachedAtUtc),
                         sentence = headroom.Sentence,
+                        quiet_sentence = summary.QuietSentence,
+                        low_confidence = summary.LowConfidence,
+                        band_measured = band,
+                        today_use_percent = summary.TodayUse,
+                        today_cpu_count = projection.TodayCpuCount,
+                        cpu_count_source = read.CpuCountSource,
+                        limit = new { resource = summary.Limit.Resource, value = summary.Limit.Value, unit = summary.Limit.Unit, basis = summary.Limit.Basis },
+                        headroom = new
+                        {
+                            state = Snake(headroom.State.ToString()),
+                            growth_unit = headroom.GrowthUnit,
+                            reached_at_multiplier = headroom.ReachedAtMultiplier,
+                            highest_multiplier_offered = headroom.HighestMultiplierOffered,
+                            reached_at_utc = Format(headroom.ReachedAtUtc),
+                            sentence = headroom.Sentence,
+                        },
+                        queries_multiplier_requested = queries_multiplier,
+                        queries_multiplier_applied = projection.QueriesMultiplierApplied,
+                        projected_weekly_peak_percent = projection.ProjectedWeeklyPeak,
+                        lookback_weeks_used = projection.LookbackWeeksUsed,
+                        counted_hours = read.CpuHours.Count(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes),
+                        cpu_count_changes = projection.CpuCountChanges.Select(c => new { changed_at_utc = Format(c.ChangedAtUtc), from = c.From, to = c.To }),
+                        cpu_count_sentence = projection.CpuCountSentence,
+                        level_step = step is null ? null : new
+                        {
+                            start_utc = Format(step.StartUtc),
+                            end_utc = Format(step.EndUtc),
+                            level_outside = step.LevelOutside,
+                            level_inside = step.LevelInside,
+                            treatment = step.Treatment == LevelShiftChoice.Unresolved ? "unresolved" : Snake(step.Treatment.ToString()),
+                            sentence = step.Sentence,
+                            choices = new[] { "since_step", "exclude", "keep_both" },
+                        },
+                        multiplier_check = check is null ? null : new
+                        {
+                            passed = check.Passed,
+                            hours = check.Hours,
+                            slope = Math.Round(check.Slope, 4),
+                            in_sample_error = Math.Round(check.InSampleError, 2),
+                            busy_hour_error = Math.Round(check.BusyHourError, 2),
+                            highest_load = Math.Round(check.HighestLoad, 1),
+                            highest_multiplier = check.HighestMultiplier,
+                            sentence = check.Sentence,
+                        },
+                        assumptions,
+                        days_total = daysTotal,
+                        hours_total = include_hours ? hoursTotal : (int?)null,
+                        days = days.Skip(dayFrom).Take(dayTo - dayFrom).ToList(),
+                        hours = hourNodes?.Skip(hourFrom).Take(hourTo - hourFrom).ToList(),
                     },
-                    queries_multiplier_requested = queries_multiplier,
-                    queries_multiplier_applied = projection.QueriesMultiplierApplied,
-                    projected_weekly_peak_percent = projection.ProjectedWeeklyPeak,
-                    lookback_weeks_used = projection.LookbackWeeksUsed,
-                    counted_hours = read.CpuHours.Count(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes),
-                    cpu_count_changes = projection.CpuCountChanges.Select(c => new { changed_at_utc = Format(c.ChangedAtUtc), from = c.From, to = c.To }),
-                    cpu_count_sentence = projection.CpuCountSentence,
-                    level_step = step is null ? null : new
-                    {
-                        start_utc = Format(step.StartUtc),
-                        end_utc = Format(step.EndUtc),
-                        level_outside = step.LevelOutside,
-                        level_inside = step.LevelInside,
-                        treatment = step.Treatment == LevelShiftChoice.Unresolved ? "unresolved" : Snake(step.Treatment.ToString()),
-                        sentence = step.Sentence,
-                        choices = new[] { "since_step", "exclude", "keep_both" },
-                    },
-                    multiplier_check = check is null ? null : new
-                    {
-                        passed = check.Passed,
-                        hours = check.Hours,
-                        slope = Math.Round(check.Slope, 4),
-                        in_sample_error = Math.Round(check.InSampleError, 2),
-                        busy_hour_error = Math.Round(check.BusyHourError, 2),
-                        highest_load = Math.Round(check.HighestLoad, 1),
-                        highest_multiplier = check.HighestMultiplier,
-                        sentence = check.Sentence,
-                    },
-                    assumptions,
-                    days,
-                    hours = include_hours ? projection.Hours.Select(HourNode).ToList() : null,
-                },
-                storage = (object?)null,
-                storage_note = "Storage headroom is not read yet.",
-                limits = (object?)null,
-                limits_note = "Memory, IO and worker thread limits are not read yet.",
-                note = "A projection, not a forecast of plan changes. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour, and include_hours true adds every hour. Band fields are null when band_measured is false.",
-            }, McpHelpers.JsonOptions);
+                    storage = (object?)null,
+                    storage_note = "Storage headroom is not read yet.",
+                    limits = (object?)null,
+                    limits_note = "Memory, IO and worker thread limits are not read yet.",
+                    offset = first,
+                    truncated = cut,
+                    next_offset = cut ? end : (int?)null,
+                    budget_note = cut
+                        ? McpResponseBudget.PageCutNote(left, n, "days by date, then hours by hour", "days and hours",
+                            string.Create(CultureInfo.InvariantCulture,
+                                $"Call get_headroom_projection with the same arguments, as_of {Format(windowEnd)} and offset {end} to read the rest."))
+                        : null,
+                    note = "A projection, not a forecast of plan changes. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour, and include_hours true adds every hour. Band fields are null when band_measured is false.",
+                }, McpHelpers.JsonOptions);
+            }
+
+            return McpResponseBudget.FitPrefix(left, Reply).Json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

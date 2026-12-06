@@ -39,24 +39,33 @@ public sealed record HeadroomCpuRead(
 
 /// <summary>
 /// The store read behind <c>get_headroom_projection</c> (#10524): one server's minute CPU aggregated to hours in the store, its CPU
-/// count samples and its hourly Batch Requests/sec, inside [start, end). Raw tables only, so the read needs no rollup.
+/// count samples and its hourly Batch Requests/sec, inside [start, end). CPU and CPU counts come from the raw tables. Batch
+/// Requests/sec comes from the per-collection <c>perfmon_interval_baseline</c> view (a continuous aggregate on TimescaleDB, a plain
+/// view without it), and a store without that view answers with no load source.
+/// <para>A window that does not start on the hour has a partial first and last hour: each holds only the samples inside
+/// [start, end), and counts, like every hour, only when 30 distinct minutes of it were sampled.</para>
 /// </summary>
 public static class DarlingHeadroomReader
 {
-    /// <summary>Hourly CPU: the sampled minutes in each hour of collection_time, their mean and their continuous 95th percentile
-    /// (percentile_cont, the same as <see cref="CpuHourSample.FromMinutes"/>).</summary>
+    /// <summary>Hourly CPU by sample time (<c>sample_time_utc</c>, else <c>collection_time</c> on rows written before that column):
+    /// the distinct sampled minutes in each hour, their mean and their continuous 95th percentile (percentile_cont, the same as
+    /// <see cref="CpuHourSample.FromMinutes"/>). A ring-buffer catch-up collection lands its minutes in the hours they were sampled,
+    /// and Azure SQL Database's 15 second rows count once per minute. Only rows collected before the window end are read, and the
+    /// collection_time floor two hours under the start keeps the read on the window's chunks.</summary>
     internal const string CpuHoursSql = @"
 SELECT
-    date_trunc('hour', u.collection_time) AS hour_utc,
-    count(*)::integer AS sampled_minutes,
+    date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time)) AS hour_utc,
+    count(DISTINCT date_trunc('minute', coalesce(u.sample_time_utc, u.collection_time)))::integer AS sampled_minutes,
     avg(u.sqlserver_cpu_utilization)::double precision AS mean_percent,
     percentile_cont(0.95) WITHIN GROUP (ORDER BY u.sqlserver_cpu_utilization)::double precision AS p95_percent
 FROM collect.cpu_utilization_stats AS u
 WHERE u.server_id = $1
-AND   u.collection_time >= $2
+AND   u.collection_time >= $2 - interval '2 hours'
 AND   u.collection_time < $3
+AND   coalesce(u.sample_time_utc, u.collection_time) >= $2
+AND   coalesce(u.sample_time_utc, u.collection_time) < $3
 AND   u.sqlserver_cpu_utilization IS NOT NULL
-GROUP BY date_trunc('hour', u.collection_time)
+GROUP BY date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time))
 ORDER BY hour_utc";
 
     /// <summary>One CPU count per collection: a collection written before #5710 can be split over several rows, so the highest of
@@ -73,21 +82,33 @@ AND   s.cpu_count > 0
 GROUP BY s.collection_time
 ORDER BY s.collection_time";
 
-    /// <summary>The server's newest properties capture before the window end: the engine edition and the vCores the count rule
-    /// needs.</summary>
+    /// <summary>The server's newest properties capture before the window end: the engine edition the count rule needs.</summary>
     internal const string PropertiesSql = @"
 SELECT
-    p.engine_edition,
-    p.cpu_count,
-    p.vcore_count
+    p.engine_edition
 FROM collect.server_properties AS p
 WHERE p.server_id = $1
 AND   p.collection_time < $2
 ORDER BY p.collection_time DESC
 LIMIT 1";
 
+    /// <summary>The vCore series of an Azure SQL Database: every properties capture inside [start, end) and the newest one before
+    /// start, oldest first, so a vCore scale inside the window is a count change.</summary>
+    internal const string VcoreSeriesSql = @"
+SELECT
+    p.collection_time,
+    p.vcore_count
+FROM collect.server_properties AS p
+WHERE p.server_id = $1
+AND   p.collection_time >= coalesce(
+          (SELECT max(p2.collection_time) FROM collect.server_properties AS p2 WHERE p2.server_id = $1 AND p2.collection_time < $2),
+          $2)
+AND   p.collection_time < $3
+ORDER BY p.collection_time";
+
     /// <summary>Hourly Batch Requests/sec from the per-collection baseline: the hour's summed delta over its summed sample
-    /// interval. A collection with no interval is left out of the rate and counted.</summary>
+    /// interval, over the collections inside [start, end). The bucket bounds keep the read on the window's chunks. A collection
+    /// with no interval is left out of the rate and counted.</summary>
     internal const string LoadHoursSql = @"
 SELECT
     b.bucket AS hour_utc,
@@ -96,8 +117,10 @@ SELECT
     (count(*) FILTER (WHERE b.sample_interval_seconds IS NULL))::integer AS without_interval
 FROM collect.perfmon_interval_baseline AS b
 WHERE b.server_id = $1
-AND   b.bucket >= $2
+AND   b.bucket >= date_trunc('hour', $2)
 AND   b.bucket < $3
+AND   b.collection_time >= $2
+AND   b.collection_time < $3
 GROUP BY b.bucket
 ORDER BY b.bucket";
 
@@ -132,7 +155,6 @@ ORDER BY b.bucket";
         }
 
         int? engineEdition = null;
-        int? vcoreCount = null;
         await using (var command = postgres.CreateCommand(PropertiesSql))
         {
             command.CommandTimeout = commandTimeoutSeconds;
@@ -142,11 +164,21 @@ ORDER BY b.bucket";
             if (await reader.ReadAsync(cancellationToken))
             {
                 engineEdition = reader.IsDBNull(0) ? null : reader.GetInt32(0);
-                vcoreCount = reader.IsDBNull(2) ? null : reader.GetInt32(2);
             }
         }
 
-        var (counts, source) = ApplyCountRule(samples, engineEdition, vcoreCount);
+        var vcores = new List<(DateTime At, int? Vcores)>();
+        if (ServerHardwareScope.HardwareIsTheHosts(engineEdition))
+        {
+            await using var command = Command(postgres, VcoreSeriesSql, serverId, start, end, commandTimeoutSeconds);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                vcores.Add((DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.IsDBNull(1) ? null : reader.GetInt32(1)));
+            }
+        }
+
+        var (counts, source) = ApplyCountRule(samples, engineEdition, vcores);
 
         var load = new List<LoadHourSample>();
         int withoutInterval = 0;
@@ -175,23 +207,63 @@ ORDER BY b.bucket";
 
     /// <summary>
     /// The CPU count rule, CpuAttribution's (<see cref="ServerHardwareScope.OwnCpuCount"/>): the stored cpu_count, except on an Azure
-    /// SQL Database, where the count is its vcore_count and a DTU-model objective or an elastic pool has none.
+    /// SQL Database, where the count is its vcore_count and a DTU-model objective or an elastic pool has none. On an Azure SQL
+    /// Database each count sample takes the vCores of the newest properties capture at or before it (the oldest capture before the
+    /// first one), so a vCore scale is a count change. When no count sample is left, each capture with vCores is a sample itself.
     /// </summary>
+    /// <param name="samples">The cpu_scheduler_stats counts, one per collection.</param>
+    /// <param name="engineEdition">The engine edition of the newest properties capture.</param>
+    /// <param name="vcores">The properties captures' vCores, oldest first (empty off an Azure SQL Database).</param>
     public static (IReadOnlyList<CpuCountSample> Counts, string? Source) ApplyCountRule(
-        IReadOnlyList<(DateTime At, int Count)> samples, int? engineEdition, int? vcoreCount)
+        IReadOnlyList<(DateTime At, int Count)> samples, int? engineEdition, IReadOnlyList<(DateTime At, int? Vcores)> vcores)
     {
         ArgumentNullException.ThrowIfNull(samples);
+        ArgumentNullException.ThrowIfNull(vcores);
         var counts = new List<CpuCountSample>(samples.Count);
         foreach (var (at, count) in samples)
         {
-            if (ServerHardwareScope.OwnCpuCount(engineEdition, count, vcoreCount) is int own && own > 0)
+            if (ServerHardwareScope.OwnCpuCount(engineEdition, count, VcoresAt(vcores, at)) is int own && own > 0)
             {
                 counts.Add(new CpuCountSample(at, own));
             }
         }
 
-        string? source = counts.Count == 0 ? null : ServerHardwareScope.HardwareIsTheHosts(engineEdition) ? "vcore_count" : "cpu_count";
+        bool hosted = ServerHardwareScope.HardwareIsTheHosts(engineEdition);
+        if (counts.Count == 0 && hosted)
+        {
+            foreach (var (at, v) in vcores)
+            {
+                if (v is int own && own > 0)
+                {
+                    counts.Add(new CpuCountSample(at, own));
+                }
+            }
+        }
+
+        string? source = counts.Count == 0 ? null : hosted ? "vcore_count" : "cpu_count";
         return (counts, source);
+    }
+
+    /// <summary>The vCores of the newest capture at or before <paramref name="at"/>, else the oldest capture's, else null.</summary>
+    private static int? VcoresAt(IReadOnlyList<(DateTime At, int? Vcores)> vcores, DateTime at)
+    {
+        if (vcores.Count == 0)
+        {
+            return null;
+        }
+
+        var found = vcores[0].Vcores;
+        foreach (var (captured, v) in vcores)
+        {
+            if (captured > at)
+            {
+                break;
+            }
+
+            found = v;
+        }
+
+        return found;
     }
 
     private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, int timeoutSeconds)
