@@ -297,7 +297,10 @@ public sealed class LegacyQueryStoreFreezeHealTests
 
             var intact = await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct);
             var log = new CapturingTestLogger();
-            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, log, Reached.AddDays(1), ct));
+
+            /* #10581: the first heal pass of a boundary the marker does not name writes the boundary day (day 15) from the legacy daily, so
+               it reads Healed, and the corrected daily is unchanged because day 15 held what the legacy daily holds. */
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, log, Reached.AddDays(1), ct));
             Assert.Equal(intact, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct));
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
 
@@ -439,6 +442,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             }
 
             await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+            /* #10581: the marker already names day 15 as written from the legacy daily, so only the cut's own effect is under test. */
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BoundaryRewritten = day15 }, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
             Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
             Assert.Equal(
@@ -572,9 +578,11 @@ public sealed class LegacyQueryStoreFreezeHealTests
     public Task AnIntactBoundaryDayACancelledCutOwes_KeepsItsCorrectedTotals_WhenTheNextPassCuts()
         => RunLiveAsync("cancelled cut, next pass cuts", async (connection, connectionString, ct) =>
         {
-            var (corrected15, _) = await OweIntactDay15Async(connection, connectionString, ct);
+            var (corrected15, owing) = await OweIntactDay15Async(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
 
+            /* #10581: the marker already names day 15 as written from the legacy daily, so the digest compare alone decides. */
+            await WriteMarkerAsync(connection, owing with { BoundaryRewritten = day15 }, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
             Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
             Assert.Equal(
@@ -595,13 +603,14 @@ public sealed class LegacyQueryStoreFreezeHealTests
         {
             var (corrected15, owing) = await OweIntactDay15Async(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
-            await WriteMarkerAsync(connection, owing with { BoundaryRewrite = null, BoundaryDigest = null, BoundaryMaterialization = null }, ct);
+            /* #10581: the marker names day 15 as written from the legacy daily, so no pass rewrites it for being unnamed. */
+            await WriteMarkerAsync(connection, owing with { BoundaryRewrite = null, BoundaryDigest = null, BoundaryMaterialization = null, BoundaryRewritten = day15 }, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
             Assert.Equal(
                 await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), day15, ct),
                 await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), day15, ct));
 
-            await WriteMarkerAsync(connection, owing, ct);
+            await WriteMarkerAsync(connection, owing with { BoundaryRewritten = day15 }, ct);
             var outcome = await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
             Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, outcome);
