@@ -4045,7 +4045,11 @@ function Get-CimInstance {
     /// that owner and says what to do. An elevated token can always take Administrators, so the refusal is made through
     /// Set-DarlingInstallDefaultOwner's owner parameter, which the install never passes: BUILTIN\Users is a group every
     /// token holds but may not assign as an owner, so Windows refuses it the way it refuses Administrators on a token that
-    /// is not elevated. The root is then made by the user's token directly under the drive root, as from an SSH logon.
+    /// is not elevated. The root is then made by the user's token, as from an SSH logon, under a parent the probe builds with
+    /// the stock Windows Server drive-root ACL: CREATOR OWNER Full, inherit-only, which hands the root's maker a Full Control
+    /// grant, and BUILTIN\Users' create rights, which come back when the lock resets the root. The parent is built rather than
+    /// taken from the drive root because a drive root without that CREATOR OWNER entry (a CI runner's) gives the root no
+    /// grant to its maker, and the lock then rightly finds nothing open and does not stop.
     /// </summary>
     // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
     [Trait("Platform", "Windows")]
@@ -4062,16 +4066,29 @@ function Get-CimInstance {
             'elevated=' + $elevated
             if (-not $elevated) { return }
             'me=' + $me.Value
-            'probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
-            $change = Set-DarlingInstallDefaultOwner (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545'))
-            $problem = $change.Problem
-            'problem=' + $problem
-            'previous=' + $(if ($change.Previous) { $change.Previous.Value } else { '' })
-            'ownerAfter=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
-            $root = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ('pm10562-stop-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            $drive = [IO.Path]::GetPathRoot([Environment]::SystemDirectory)
+            'driveRootAcl=' + (Get-Acl -LiteralPath $drive).Sddl
+            # The parent, made while the default owner is Administrators: the stock Windows Server drive-root ACL, protected.
+            $parent = Join-Path $drive ('pm10562-parent-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            $root = Join-Path $parent ('pm10562-stop-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
             'root=' + (Split-Path -Leaf $root)
             try {
+                New-Item -ItemType Directory -Path $parent | Out-Null
+                $null = & icacls.exe $parent /grant '*S-1-5-18:(OI)(CI)F' /grant '*S-1-5-32-544:(OI)(CI)F' /grant '*S-1-5-32-545:(OI)(CI)RX' /grant '*S-1-5-32-545:(CI)(AD)' /grant '*S-1-5-32-545:(CI)(IO)(WD)' /grant '*S-1-3-0:(OI)(CI)(IO)F'
+                'parentGrant=' + $LASTEXITCODE
+                $null = & icacls.exe $parent /inheritance:r
+                'parentProtect=' + $LASTEXITCODE
+                'parentAcl=' + (Get-Acl -LiteralPath $parent).Sddl
+                'probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
+                $change = Set-DarlingInstallDefaultOwner (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545'))
+                $problem = $change.Problem
+                'problem=' + $problem
+                'previous=' + $(if ($change.Previous) { $change.Previous.Value } else { '' })
+                'ownerAfter=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
                 New-Item -ItemType Directory -Path "$root\pg-runtime\pgsql\bin" -Force | Out-Null
+                $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+                $makerGrants = @((Get-Acl -LiteralPath $root).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -eq $me -and (($_.FileSystemRights -band $full) -eq $full) })
+                'rootMakerGrant=' + ($makerGrants.Count -gt 0)
                 Set-Content -LiteralPath "$root\svc.exe" -Value 'x'
                 $configPath = Join-Path $root 'darling.json'
                 $script:stopMessage = $null
@@ -4084,6 +4101,8 @@ function Get-CimInstance {
                     Remove-Item -LiteralPath $root -Recurse -Force
                 }
                 'left=' + (Test-Path -LiteralPath $root)
+                if (Test-Path -LiteralPath $parent) { Remove-Item -LiteralPath $parent -Recurse -Force }
+                'parentLeft=' + (Test-Path -LiteralPath $parent)
             }
             """);
 
@@ -4096,6 +4115,9 @@ function Get-CimInstance {
         }
 
         var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        /* The parent carries the shape the stop needs, so the root the user's token makes holds a Full Control grant to it. */
+        Assert.True(answers.Contains("parentGrant=0") && answers.Contains("parentProtect=0"), "the probe could not build its parent folder's ACL: " + all);
+        Assert.True(answers.Contains("rootMakerGrant=True"), "the root the user's token made carries no Full Control grant to it, so the lock has nothing to find: " + all);
         Assert.Contains("probeOwnerSet=0", answers);
         /* A refused change replaces nothing, so there is nothing to put back. */
         Assert.Contains("previous=", answers);
@@ -4111,6 +4133,7 @@ function Get-CimInstance {
         Assert.Contains("Run this script from an elevated PowerShell console (Run as administrator)", stop!);
         Assert.Contains("extract the zip again from an elevated PowerShell console, then run this script there", stop!);
         Assert.Contains("left=False", answers);
+        Assert.Contains("parentLeft=False", answers);
     }
 
     /// <summary>
