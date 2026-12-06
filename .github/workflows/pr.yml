@@ -401,13 +401,14 @@ jobs:
       # #10542: every test leg waits for this build, so it runs no analyzers (RunAnalyzers=false skips the analyzers and still
       # runs the source generators). Warnings stay errors here. The analyzer job below builds the same project with the
       # analyzers on, beside the legs, and the verdict job fails `CI result` when it fails.
+      # #10599: -graph (MSBuild static graph) measured about 24 s faster for this build on these runners (trial runs 47653147809 and 47656325321).
       - name: Build Darling.Tests
         if: steps.go.outputs.go == 'true'
         shell: bash
         run: |
           set -euo pipefail
 
-          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -p:RunAnalyzers=false
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false
 
       # #5320, #8756: the statement filter release gate, before the tag. StatementCensus_PendingEntries_BlockARelease fails
       # while any statement-column census entry or watched writer is pending, in every normal Darling test run, so a pull
@@ -586,7 +587,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore -p:RunAnalyzers=false
+          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false
 
       # Where this lite build was made and from what, for the legs' check (each build job writes its own file, so a fetch that lacks one fails). No dot-prefix (upload-artifact skips hidden files).
       - name: Record where the lite build was made
@@ -700,7 +701,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          dotnet build "${PROJECT}" -c Release --no-restore
+          dotnet build "${PROJECT}" -c Release --no-restore -graph
 
   # #10053: the WPF smoke harness restore used to ride in the Lite.Tests build job, behind the plan job's harness_restore answer.
   # The build jobs now start with the plan job and decide without the plan's areas, which that answer reads, so the restore is
