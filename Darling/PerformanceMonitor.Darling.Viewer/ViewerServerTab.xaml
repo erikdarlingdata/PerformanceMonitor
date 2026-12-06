@@ -1828,7 +1828,9 @@
                                         <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="QueryTextSample" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Query Text" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryTextSample}" TextWrapping="Wrap" MaxHeight="90" Margin="5,2" ToolTip="{Binding QueryTextSample}"/>
+                                                <!-- #10504: one trimmed line, like the other Query Text columns. The sample keeps the batch's own line breaks, and a wrapped cell made every row several lines tall. -->
+                                                <TextBlock Text="{Binding QueryTextSample, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                           ToolTip="{Binding QueryTextSample}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
