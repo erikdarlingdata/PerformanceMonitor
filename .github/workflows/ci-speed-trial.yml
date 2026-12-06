@@ -108,17 +108,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: B0, rep: 2, extra: '', perf: 'false', devdrive: 'false', nosetup: 'false' }
-          - { v: B1, rep: 1, extra: '-clp:PerformanceSummary "-flp:logfile=msbuild-perf.log;verbosity=normal;PerformanceSummary"', perf: 'true', devdrive: 'false', nosetup: 'false' }
-          - { v: B1, rep: 2, extra: '-clp:PerformanceSummary "-flp:logfile=msbuild-perf.log;verbosity=normal;PerformanceSummary"', perf: 'true', devdrive: 'false', nosetup: 'false' }
-          - { v: B2, rep: 1, extra: '-p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'false', nosetup: 'false' }
-          - { v: B2, rep: 2, extra: '-p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'false', nosetup: 'false' }
           - { v: B3, rep: 1, extra: '', perf: 'false', devdrive: 'true', nosetup: 'false' }
           - { v: B3, rep: 2, extra: '', perf: 'false', devdrive: 'true', nosetup: 'false' }
-          - { v: B4, rep: 1, extra: '', perf: 'false', devdrive: 'false', nosetup: 'true' }
-          - { v: B4, rep: 2, extra: '', perf: 'false', devdrive: 'false', nosetup: 'true' }
-          - { v: B5, rep: 1, extra: '-graph', perf: 'false', devdrive: 'false', nosetup: 'false' }
-          - { v: B5, rep: 2, extra: '-graph', perf: 'false', devdrive: 'false', nosetup: 'false' }
           - { v: B6, rep: 1, extra: '-graph -p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'true', nosetup: 'false' }
           - { v: B6, rep: 2, extra: '-graph -p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'true', nosetup: 'false' }
     steps:
@@ -167,6 +158,10 @@ jobs:
           if (-not (Test-Path $env:MOUNT_AT)) { New-Item -ItemType Directory -Path $env:MOUNT_AT | Out-Null }
           Write-Host "Workspace entries before mount: $(@(Get-ChildItem -Force $env:MOUNT_AT).Count)"
           Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AccessPath $env:MOUNT_AT
+          # A ReFS root holds an undeletable 'System Volume Information', and checkout empties a workspace that is not a git repo.
+          # An existing repo with the right origin url is reused, with clean: false below.
+          git init -q $env:MOUNT_AT
+          git -C $env:MOUNT_AT remote add origin https://github.com/${{ github.repository }}
           Get-Volume -DriveLetter $letter | Format-List DriveLetter, FileSystem, FileSystemLabel, Size, SizeRemaining
           fsutil devdrv query $env:MOUNT_AT
           fsutil volume diskfree $env:MOUNT_AT
@@ -175,6 +170,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
+          clean: ${{ matrix.devdrive != 'true' }}
 
       # NuGet's package folder on the Dev Drive too, inside the workspace mount. setup-dotnet's cache follows NUGET_PACKAGES.
       - name: Put the NuGet package folder on the Dev Drive
@@ -266,11 +262,6 @@ jobs:
       matrix:
         include:
           - { v: L4, rep: 1, threads: '', devdrive: 'false' }
-          - { v: L4, rep: 2, threads: '', devdrive: 'false' }
-          - { v: L6, rep: 1, threads: '6', devdrive: 'false' }
-          - { v: L6, rep: 2, threads: '6', devdrive: 'false' }
-          - { v: L8, rep: 1, threads: '8', devdrive: 'false' }
-          - { v: L8, rep: 2, threads: '8', devdrive: 'false' }
           - { v: L4D, rep: 1, threads: '', devdrive: 'true' }
           - { v: L4D, rep: 2, threads: '', devdrive: 'true' }
     steps:
@@ -312,11 +303,15 @@ jobs:
           }
           if (-not (Test-Path $env:MOUNT_AT)) { New-Item -ItemType Directory -Path $env:MOUNT_AT | Out-Null }
           Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AccessPath $env:MOUNT_AT
+          git init -q $env:MOUNT_AT
+          git -C $env:MOUNT_AT remote add origin https://github.com/${{ github.repository }}
           Get-Volume -DriveLetter $letter | Format-List DriveLetter, FileSystem, Size, SizeRemaining
           fsutil devdrv query $env:MOUNT_AT
           Write-Host "Dev Drive mounted at $env:MOUNT_AT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          clean: ${{ matrix.devdrive != 'true' }}
 
       - name: Fetch the build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
