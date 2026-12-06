@@ -1012,24 +1012,27 @@ def scripts_run(files, map_=None, error="", cat=sc_cat, event="pull_request", dr
         return cp.plan(event, "dev", "feature/x", [], files, rules, cat, draft=draft)
 
 
+# #10578: a plan that runs the script tests owes leg 1 their seconds (SCRIPT_TESTS_SECONDS), so the one stand-in class of 248 s (D1, alone
+# in its collection) no longer fits a leg of 300 test seconds beside them: the class legs of every scripts plan below are one more than the
+# 1 a plan without script tests gets, and the self-test leg is counted on top of them.
 sc_map = make_map()
 sc_map["text_patterns"] = {"D3": [SAMPLE], "L2": [SAMPLE]}      # the classes that read the sample document as text
 r = scripts_run([SCRIPT])
 check("scripts: a script is its own area, not every area", (r.get("areas", ""), r.get("darling_scope", ""), r.get("lite_scope", "")), ("classes", "classes", "classes"))
 check("scripts: the Guard classes of both suites", (r.get("darling_classes", ""), r.get("lite_classes", "")), ("D1", "LG"))
 check("scripts: the build runs, the script tests run", (r.get("build", ""), r.get("script_tests", "")), ("true", "true"))
-check("scripts: no self-test leg for a script that decides no selection", (r.get("self_test_darling", ""), r.get("self_test_lite", ""), r.get("self_test_note", ""), r.get("legs", "")), ("", "", "", "1"))
+check("scripts: no self-test leg for a script that decides no selection", (r.get("self_test_darling", ""), r.get("self_test_lite", ""), r.get("self_test_note", ""), r.get("legs", "")), ("", "", "", "2"))
 check("scripts: the why line names the rule", "CI scripts only: script tests, build, Guard and the classes that read them." in r.get("why", ""), True)
 r = scripts_run([TRIGGER], sc_map)
-check("scripts: a selection script adds the self-test leg, the last one", (r.get("legs", ""), r.get("legs_json", "")), ("2", "[1,2]"))
+check("scripts: a selection script adds the self-test leg, the last one", (r.get("legs", ""), r.get("legs_json", "")), ("3", "[1,2,3]"))
 check("scripts: the self-test classes are the map's for the sample", (r.get("self_test_darling", ""), r.get("self_test_lite", "")), ("D3", "L2"))
 check("scripts: the main classes are still the Guard classes", (r.get("darling_classes", ""), r.get("lite_classes", "")), ("D1", "LG"))
 check("scripts: the why line names the rule with the map-selected leg",
       "CI scripts only: script tests, build, Guard, the classes that read them, and one map-selected leg." in r.get("why", ""), True)
 check("scripts: the note names the sample and the map's age", (SAMPLE in r.get("self_test_note", ""), "6.0 hours old" in r.get("self_test_note", "")), (True, True))
 check("scripts: a script of the run itself is a trigger too",
-      [scripts_run([".github/scripts/" + n], sc_map).get("legs", "") for n in ("ci-plan.py", "run-ci-leg.ps1", "test-map.py", "ci-map-replay.py")], ["2"] * 4)
-check("scripts: a test file is no trigger", scripts_run([".github/scripts/tests/ci-plan-test.py"], sc_map).get("legs", ""), "1")
+      [scripts_run([".github/scripts/" + n], sc_map).get("legs", "") for n in ("ci-plan.py", "run-ci-leg.ps1", "test-map.py", "ci-map-replay.py")], ["3"] * 4)
+check("scripts: a test file is no trigger", scripts_run([".github/scripts/tests/ci-plan-test.py"], sc_map).get("legs", ""), "2")
 check("scripts: documentation beside the script", scripts_run(["README.md", TRIGGER], sc_map).get("areas", ""), "classes")
 check("scripts: a draft gets the same plan", scripts_run([TRIGGER], sc_map, draft=True).get("self_test_darling", ""), "D3")
 # #10405: the MCP read timer is a tool outside .github/scripts whose test is a Python test, so a change to it runs the script tests.
@@ -1096,7 +1099,7 @@ for label, kw, word in (("a missing map", {"map_": None, "error": "no nightly ru
                         ("an old map", {"map_": make_map(built="2026-11-03T11:00:00Z")}, "older than 2 days"),
                         ("a broken map", {"map_": {"schema": 1, "files": 5, "classes": 7}}, "map")):
     r = scripts_run([TRIGGER], **kw)
-    check(f"scripts: {label} runs the Guard classes in the last leg", (r.get("self_test_darling", ""), r.get("self_test_lite", ""), r.get("legs", "")), ("D1", "LG", "2"))
+    check(f"scripts: {label} runs the Guard classes in the last leg", (r.get("self_test_darling", ""), r.get("self_test_lite", ""), r.get("legs", "")), ("D1", "LG", "3"))
     check(f"scripts: {label}: the note says why", ("instead of a map-selected list" in r.get("self_test_note", ""), word in r.get("self_test_note", "")), (True, True))
 no_hit = make_map()
 no_hit["text_patterns"] = {}
