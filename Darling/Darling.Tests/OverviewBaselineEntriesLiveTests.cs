@@ -156,6 +156,66 @@ public sealed class OverviewBaselineEntriesLiveTests
     }
 
     /// <summary>
+    /// #10521: the first entry's compute ends the writer's store session and the store stops taking logins for the writer's role, so the
+    /// reopen fails too. The tick ends there: the entry that broke the connection is failed and the three behind it are deferred, not run on pool
+    /// connections to fail one by one. Once the store takes connections again, the next tick writes all four.
+    /// </summary>
+    [Fact]
+    public async Task AFailedReopen_EndsTheTick_AndTheRestAreDeferredNotFailed()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        await SeedAsync(connection, ServerA, Now, ct);
+        await SeedAsync(connection, ServerB, Now, ct);
+
+        /* The writer logs in as its own role, so the store can refuse that role alone (NOLOGIN) while the compute's connection, the
+           test's and the other sessions go on. Roles are cluster-wide, so the role is dropped in the finally. */
+        var role = "ob_reopen_" + Guid.NewGuid().ToString("N")[..12];
+        await ExecAsync(connection, ct, $"CREATE ROLE {role} LOGIN PASSWORD 'p' IN ROLE pg_read_all_data, pg_write_all_data");
+        try
+        {
+            await using var writerSource = NpgsqlDataSource.Create(
+                new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+                {
+                    ApplicationName = StoreSessionNames.ServicePrefix, Username = role, Password = "p",
+                }.ConnectionString);
+            await using var computeSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var provider = new PgBaselineProvider(computeSource);
+            var calls = 0;
+            var terminated = -1L;
+            async Task<PgBaselineProvider.CachedBaseline?> BreakingFirstAndRefusing(int serverId, string metric, DateTime at, CancellationToken token)
+            {
+                var entry = await provider.ComputeEntryToStoreAsync(serverId, metric, at, token);
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    await ExecAsync(connection, token, $"ALTER ROLE {role} NOLOGIN");
+                    terminated = await ScalarAsync(connection, token,
+                        "SELECT count(*) FILTER (WHERE pg_terminate_backend(pid, 10000)) FROM pg_stat_activity " +
+                        "WHERE datname = current_database() AND application_name = $1", StoreSessionNames.OverviewBaselines);
+                }
+
+                return entry;
+            }
+
+            var broken = await TickAsync(writerSource, BreakingFirstAndRefusing, Now, TimeProvider.System, ct);
+            Assert.Equal(1L, terminated);
+            Assert.Equal(new OverviewBaselineWriter.TickResult(true, 0, 0, 1, 3), broken);
+            Assert.Equal(0L, await EntryCountAsync(connection, KeyDay, ct));
+
+            await ExecAsync(connection, ct, $"ALTER ROLE {role} LOGIN");
+            var next = await TickAsync(writerSource, provider.ComputeEntryToStoreAsync, Now.AddHours(1), TimeProvider.System, ct);
+            Assert.Equal(new OverviewBaselineWriter.TickResult(true, 4, 0, 0, 0), next);
+            Assert.Equal(4L, await EntryCountAsync(connection, KeyDay, ct));
+        }
+        finally
+        {
+            await ExecAsync(connection, CancellationToken.None, $"DROP ROLE IF EXISTS {role}");
+        }
+    }
+
+    /// <summary>
     /// The Viewer's band from the stored entry is the band the compute draws. With the raw rows deleted the compute has nothing left to
     /// read, and the Viewer still draws the same band: it read the entry.
     /// </summary>

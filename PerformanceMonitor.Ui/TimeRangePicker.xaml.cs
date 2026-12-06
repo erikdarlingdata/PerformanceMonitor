@@ -270,21 +270,24 @@ public partial class TimeRangePicker : UserControl
             return;
         }
 
-        ButtonText.Text = ButtonLabel(range!);
-        ResolvedText.Text = range!.StartText + " - " + range.EndText + " (" + range.ZoneText + ")";
+        /* #10559: the times a person reads follow this machine's date and time format (CultureInfo.CurrentCulture). */
+        var culture = CultureInfo.CurrentCulture;
+        ButtonText.Text = ButtonLabel(range!, culture);
+        ResolvedText.Text = range!.DisplayRange(culture);
         var notes = NotesFor(range);
         NoteText.Text = notes;
         NoteText.Visibility = notes.Length == 0 || _compact ? Visibility.Collapsed : Visibility.Visible;
-        PickerButton.ToolTip = notes.Length == 0 ? range.Label : range.Label + "\n" + notes;
+        var label = range.DisplayLabel(culture);
+        PickerButton.ToolTip = notes.Length == 0 ? label : label + "\n" + notes;
         UpdateSelectionMarks();
     }
 
     private DateTime NowUtc => TimeRangeSpec.Naive(NowProvider?.Invoke() ?? DateTime.UtcNow);
 
-    private static string ButtonLabel(ResolvedTimeRange range) => range.Spec.Kind switch
+    private static string ButtonLabel(ResolvedTimeRange range, CultureInfo culture) => range.Spec.Kind switch
     {
         TimeRangeKind.Fixed => "Custom (" + range.Length + ")",
-        TimeRangeKind.Since => "Since " + range.StartText,
+        TimeRangeKind.Since => "Since " + range.DisplayStart(culture),
         _ => range.Spec.Name
     };
 
@@ -549,7 +552,8 @@ public partial class TimeRangePicker : UserControl
         if (_typed.Ok)
         {
             var notes = NotesFor(_typed.Range!);
-            EchoText.Text = notes.Length == 0 ? _typed.Echo : _typed.Echo + "\n" + notes;
+            var echo = _typed.Range!.DisplayLabel(CultureInfo.CurrentCulture);
+            EchoText.Text = notes.Length == 0 ? echo : echo + "\n" + notes;
             EchoText.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
             ApplyButton.IsEnabled = true;
         }
@@ -572,6 +576,7 @@ public partial class TimeRangePicker : UserControl
         var last = PickCalendar.SelectedDates.Max();
         var thisYear = DisplayZone.ToDisplay(NowUtc, Zone).Year;
         var showYear = first.Year != thisYear || last.Year != thisYear;
+        /* The text box is read back by TimeRangeParser, whose grammar takes English month names: this text stays invariant. */
         var format = showYear ? "MMM d, yyyy" : "MMM d";
         var text = first == last
             ? first.ToString(format, CultureInfo.InvariantCulture)

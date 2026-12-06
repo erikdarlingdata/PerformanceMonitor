@@ -1081,6 +1081,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             var requestId = (await setup.Requests.OpenOrJoinAsync(
                 Alert(InvestigationFamily.Resources, metric, AlertAt), ct)).RequestId!.Value;
             await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await PlantRunAsync(setup.Connection, ct, "query_snapshots", WindowEnd.AddSeconds(5));
             await setup.Capture.CaptureOnceAsync(ct);
 
             var row = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "tempdb"));
@@ -1188,6 +1189,148 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         Assert.Equal(20, row["timeline"]!.AsArray().Count);
     }
 
+    /// <summary>#10519: a tempdb section frozen with <c>query_snapshots</c> not run gets <c>collectors_not_run</c> from
+    /// <c>Fit</c>, and those bytes count against the cap. <c>FitTempDbRow</c> is told the same list, so a row it fits within the
+    /// key's own bytes of the cap loses an entry instead of being dropped whole by <c>Fit</c>. The sweep walks the query size
+    /// through one whole trim step, and asserts it reaches rows that fit only without the key.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenCollectorsNotRunIsAdded_KeepsTheRowOneEntryShorterInsteadOfDroppingIt()
+    {
+        var notRun = new List<string> { "query_snapshots" };
+        var timeline = TempDbTimelineRows(20, 0);
+        var holders = TempDbHolderRows();
+        var keyBytes = InvestigationEvidenceCapture.StoredBytes(InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject>(), null, notRun))
+            - InvestigationEvidenceCapture.StoredBytes(InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject>()));
+        var nearCap = 0;
+        for (var textChars = 3600; textChars < 4000; textChars++)
+        {
+            var queries = TempDbQueryRows(10, textChars);
+            var withoutKey = InvestigationEvidenceCapture.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries);
+            var withoutKeyBytes = InvestigationEvidenceCapture.StoredBytes(
+                InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { withoutKey }));
+            if (withoutKeyBytes > InvestigationEvidenceCapture.MaxSectionBytes - keyBytes)
+                nearCap++;
+
+            var fitted = InvestigationEvidenceCapture.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries, notRun);
+            var stored = InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted }, null, notRun);
+            Assert.True(InvestigationEvidenceCapture.StoredBytes(stored) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            var content = JsonNode.Parse(stored)!.AsObject();
+            Assert.Single(content["rows"]!.AsArray());
+            Assert.Null(content["rows_dropped"]);
+            Assert.Equal("query_snapshots", Assert.Single(content["collectors_not_run"]!.AsArray())!.GetValue<string>());
+        }
+
+        Assert.True(nearCap > 0, "the sweep never reached a row that fits only without collectors_not_run");
+    }
+
+    /// <summary>#10519: the tempdb section reads two collectors' tables, so a <c>tempdb_stats</c> run past the window end does not
+    /// freeze it while <c>query_snapshots</c> has not run past it: the last tempdb-heavy queries would be missing for good.</summary>
+    [Fact]
+    public async Task ATempDbSection_StaysPending_UntilQuerySnapshotsHasAlsoRunPastTheWindowEnd()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), 4096, 1024, 1024, 870, 85.0,
+                "NOTHING", "NOTHING", null, null, null, null, null);
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72,
+                "etl_writer", "etl-batch-host", "BulkLoader", 1800.0, 620.0, "INSERT INTO #stage SELECT 1");
+
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            Assert.Equal("pending", Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb").State);
+
+            await PlantRunAsync(setup.Connection, ct, "query_snapshots", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
+            Assert.Equal("ready", section.State);
+            Assert.Single(Rows(new[] { section }, "tempdb")[0]["active_queries"]!.AsArray());
+            Assert.Null(JsonNode.Parse(section.ContentJson!)!["collectors_not_run"]);
+        });
+    }
+
+    /// <summary>#10519: a <c>query_snapshots</c> that never runs (disabled) does not leave the tempdb section pending for good, or
+    /// turn it <c>not_collected</c> while <c>tempdb_stats</c> has data: once the grace is over it freezes with what ran.</summary>
+    [Fact]
+    public async Task ATempDbSection_WithQuerySnapshotsNeverRunning_FreezesWithTheTimeline_OnceItsGraceIsOver()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), 4096, 1024, 1024, 870, 85.0,
+                "NOTHING", "NOTHING", null, null, null, null, null);
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+            Assert.Equal("pending", Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb").State);
+
+            setup.Clock.Advance(InvestigationEvidenceCapture.PendingGrace + TimeSpan.FromMinutes(1));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
+            Assert.Equal("ready", section.State);
+            var row = Assert.Single(Rows(new[] { section }, "tempdb"));
+            Assert.Single(row["timeline"]!.AsArray());
+            Assert.Empty(row["active_queries"]!.AsArray());
+            /* The empty active_queries is for a collector that never ran, not a true "nothing found": the section says so. */
+            var notRun = JsonNode.Parse(section.ContentJson!)!["collectors_not_run"]!.AsArray();
+            Assert.Equal("query_snapshots", Assert.Single(notRun)!.GetValue<string>());
+        });
+    }
+
+    /// <summary>#10519: <c>query_snapshots</c> ran past the window end but <c>tempdb_stats</c> never did. The section's own collector
+    /// is the missing one, so frozen it would read as an all-clear (an empty timeline, #3553): after the grace it is
+    /// <c>not_collected</c>, as it was before the section took a second collector.</summary>
+    [Fact]
+    public async Task ATempDbSection_WithOnlyQuerySnapshotsRun_IsNotCollected_OnceItsGraceIsOver()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72,
+                "etl_writer", "etl-batch-host", "BulkLoader", 1800.0, 620.0, "INSERT INTO #stage SELECT 1");
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "query_snapshots", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+            Assert.Equal("pending", Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb").State);
+
+            setup.Clock.Advance(InvestigationEvidenceCapture.PendingGrace + TimeSpan.FromMinutes(1));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
+            Assert.Equal("not_collected", section.State);
+            Assert.Null(section.ContentJson);
+        });
+    }
+
+    /// <summary>#10519: the grace of a section on two collectors follows the slower one. <c>query_snapshots</c> every 30 minutes gives
+    /// the tempdb section sixty, so with <c>query_snapshots</c> not yet run it is still pending after the base grace, and frozen
+    /// only once the longer one is over.</summary>
+    [Fact]
+    public async Task ATempDbSection_WaitsForTheSlowerCollectorsGrace()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), 4096, 1024, 1024, 870, 85.0,
+                "NOTHING", "NOTHING", null, null, null, null, null);
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            Assert.Equal(TimeSpan.FromMinutes(60), setup.Capture.GraceFor("tempdb", ServerId));
+
+            setup.Clock.Advance(InvestigationEvidenceCapture.PendingGrace + TimeSpan.FromMinutes(1));
+            await setup.Capture.CaptureOnceAsync(ct);
+            Assert.Equal("pending", Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb").State);
+
+            setup.Clock.Advance(TimeSpan.FromMinutes(40));
+            await setup.Capture.CaptureOnceAsync(ct);
+            Assert.Equal("ready", Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb").State);
+        }, intervalMinutes: (collector, _) => collector == "query_snapshots" ? 30 : 5);
+    }
+
     /// <summary>#10367: ten active queries whose host names the statement filter replaces (a long value that names a password)
     /// are over the cap as read and well under it once scrubbed. The capture scrubs before it fits, so every query stays and
     /// nothing is cut. Fitting the unscrubbed row first would drop queries the stored section could have held.</summary>
@@ -1206,6 +1349,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             var requestId = (await setup.Requests.OpenOrJoinAsync(
                 Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
             await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await PlantRunAsync(setup.Connection, ct, "query_snapshots", WindowEnd.AddSeconds(5));
             await setup.Capture.CaptureOnceAsync(ct);
 
             var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
@@ -1352,6 +1496,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             var requestId = (await setup.Requests.OpenOrJoinAsync(
                 Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
             await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await PlantRunAsync(setup.Connection, ct, "query_snapshots", WindowEnd.AddSeconds(5));
             await setup.Capture.CaptureOnceAsync(ct);
 
             var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
@@ -1419,7 +1564,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
        runner cannot spend the 1.5 second read budget and have the filter withhold a graph, report or plan whole under a test
        that asserts what the row keeps. A test of the withheld path hands in a budget that is already spent. */
     private static async Task RunAsync(
-        Func<Setup, CancellationToken, Task> body, TimeSpan? sectionDeadline = null, Func<SensitiveStatements.JudgeBudget>? judgeBudget = null)
+        Func<Setup, CancellationToken, Task> body, TimeSpan? sectionDeadline = null, Func<SensitiveStatements.JudgeBudget>? judgeBudget = null,
+        Func<string, int, int>? intervalMinutes = null)
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -1435,7 +1581,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var clock = new TestClock();
         var requests = new InvestigationRequestStore(dataSource, 30, () => clock.Now);
-        var capture = new InvestigationEvidenceCapture(dataSource, requests, NullLogger.Instance, () => clock.Now, (_, _) => 5, sectionDeadline, judgeBudget ?? FrozenClockBudget.Create);
+        var capture = new InvestigationEvidenceCapture(dataSource, requests, NullLogger.Instance, () => clock.Now, intervalMinutes ?? ((_, _) => 5), sectionDeadline, judgeBudget ?? FrozenClockBudget.Create);
         await body(new Setup(dataSource, connection, requests, capture, clock), ct);
     }
 }

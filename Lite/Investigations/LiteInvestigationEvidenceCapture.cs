@@ -120,20 +120,23 @@ public sealed class LiteInvestigationEvidenceCapture
         return map;
     }
 
-    /// <summary>The collector (<c>collection_log.collector_name</c>) that feeds each section.</summary>
-    public static readonly IReadOnlyDictionary<string, string> SectionCollectors = new Dictionary<string, string>(StringComparer.Ordinal)
+    /// <summary>The collectors (<c>collection_log.collector_name</c>) that feed each section. A section is ready when EVERY
+    /// collector it names has a run past the window end. <c>tempdb</c> reads <c>tempdb_stats</c> and <c>query_snapshots</c>, so it
+    /// must not freeze on the first alone (#10519). Once its grace is over it freezes with the collectors that did run, so a
+    /// disabled one never holds it pending for good.</summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SectionCollectors = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
     {
-        ["top_statements"] = "query_stats",
-        ["active_requests"] = "query_snapshots",
-        ["query_store"] = "query_store_health",
-        ["jobs"] = "running_jobs",
-        ["waits"] = "wait_stats",
-        ["deadlocks"] = "deadlocks",
-        ["blocking_chains"] = "blocked_process_report",
-        ["head_blocker"] = "blocked_process_report",
-        ["regression_targets"] = "query_store",
-        ["client_timeouts"] = AttentionWindowSql.CollectorName,
-        ["tempdb"] = "tempdb_stats",
+        ["top_statements"] = new[] { "query_stats" },
+        ["active_requests"] = new[] { "query_snapshots" },
+        ["query_store"] = new[] { "query_store_health" },
+        ["jobs"] = new[] { "running_jobs" },
+        ["waits"] = new[] { "wait_stats" },
+        ["deadlocks"] = new[] { "deadlocks" },
+        ["blocking_chains"] = new[] { "blocked_process_report" },
+        ["head_blocker"] = new[] { "blocked_process_report" },
+        ["regression_targets"] = new[] { "query_store" },
+        ["client_timeouts"] = new[] { AttentionWindowSql.CollectorName },
+        ["tempdb"] = new[] { "tempdb_stats", "query_snapshots" },
     };
 
     internal const string CollectorRunsSql = @"
@@ -423,7 +426,8 @@ ORDER BY collection_time DESC";
     /// <summary>How long after the request opened a section may wait for its collector's run before it is <c>not_collected</c>.</summary>
     public TimeSpan GraceFor(string section, int serverId)
     {
-        var interval = TimeSpan.FromMinutes(_collectorIntervalMinutes(SectionCollectors[section], serverId));
+        /* #10519: a section on several collectors waits for the slowest of them. */
+        var interval = TimeSpan.FromMinutes(SectionCollectors[section].Max(collector => _collectorIntervalMinutes(collector, serverId)));
         var slow = TimeSpan.FromTicks(interval.Ticks * SlowCollectorGraceMultiplier);
         var grace = slow > PendingGrace ? slow : PendingGrace;
         return grace > CaptureHorizon ? CaptureHorizon : grace;
@@ -493,12 +497,18 @@ ORDER BY collection_time DESC";
                     runsByWindowEnd[to] = ran;
                 }
 
-                if (ran.Contains(SectionCollectors[section]))
+                /* #10519: every collector the section names must have run past the window end. Once the grace is over, a section
+                   freezes on its own collector (the first) alone and names the collectors that did not run (collectors_not_run), so a
+                   disabled one reads as unavailable rather than as "nothing found". With the own collector missing the section is
+                   not_collected, as an empty frozen section would read as an all-clear (#3553). */
+                var collectors = SectionCollectors[section];
+                var notRun = collectors.Where(collector => !ran.Contains(collector)).ToList();
+                if (notRun.Count == 0 || (over && ran.Contains(collectors[0])))
                 {
-                    var rows = await ReadSectionAsync(section, request, from, to, readToken);
+                    var rows = await ReadSectionAsync(section, request, from, to, notRun, readToken);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
                     writes.Add(new LiteEvidenceWrite(section, "ready", rows.ReportXml is null
-                        ? Fit(from, to, scrubbed, rows.DatabasesDropped)
+                        ? Fit(from, to, scrubbed, rows.DatabasesDropped, notRun)
                         : FitReportXml(from, to, scrubbed, rows.ReportXml)));
                 }
                 else
@@ -596,7 +606,7 @@ ORDER BY collection_time DESC";
         }, [new ArchiveWindow("collection_log", "collection_time", since)], cancellationToken);
 
     private async Task<SectionRead> ReadSectionAsync(
-        string section, LiteEvidenceCandidate request, DateTime from, DateTime to, CancellationToken cancellationToken) =>
+        string section, LiteEvidenceCandidate request, DateTime from, DateTime to, IReadOnlyList<string> collectorsNotRun, CancellationToken cancellationToken) =>
         section switch
         {
             "top_statements" => new SectionRead(await ReadTopStatementsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
@@ -609,7 +619,7 @@ ORDER BY collection_time DESC";
             "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
-            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken, collectorsNotRun).ConfigureAwait(false)),
             _ => new SectionRead(new List<JsonObject>()),
         };
 
@@ -1066,8 +1076,10 @@ ORDER BY collection_time DESC";
     /// when rows had to go, <c>rows_dropped</c>. Rows come off the tail (the lowest-ranked) until it fits. A section with no rows
     /// is a true "nothing found": an empty list. <paramref name="databasesDropped"/> (the <c>query_store</c> section's count of
     /// databases the cap left out) is written as <c>databases_dropped</c>, 0 included, when the section has one.
+    /// <paramref name="collectorsNotRun"/> (a section frozen past its grace with one of its collectors never run) is written as
+    /// <c>collectors_not_run</c> when it is not empty (#10519).
     /// </summary>
-    internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null)
+    internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
     {
         var dropped = 0;
         while (true)
@@ -1085,6 +1097,10 @@ ORDER BY collection_time DESC";
                 content["rows_dropped"] = dropped;
             if (databasesDropped is not null)
                 content["databases_dropped"] = databasesDropped;
+            /* #10519: a section frozen with a collector that never ran past the window end names it, so its empty list for that
+               collector's part is not read as "nothing found". Left out when every collector ran. */
+            if (collectorsNotRun is { Count: > 0 })
+                content["collectors_not_run"] = new JsonArray(collectorsNotRun.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
             var json = content.ToJsonString();
             if (StoredBytes(json) <= MaxSectionBytes || dropped >= rows.Count)
                 return json;
@@ -1338,7 +1354,8 @@ ORDER BY collection_time DESC";
     /// <c>tempdb_stats</c>, distinct historical log holders in the window (gated by #9247), and active tempdb-using
     /// queries from <c>query_snapshots</c>. One summary row; an empty list when none of the three reads found any rows.
     /// </summary>
-    private Task<List<JsonObject>> ReadTempDbAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
+    private Task<List<JsonObject>> ReadTempDbAsync(
+        int serverId, DateTime from, DateTime to, CancellationToken cancellationToken, IReadOnlyList<string>? collectorsNotRun = null) =>
         WithConnectionAsync(async (connection, plan) =>
         {
             var tempdb = plan.SourceFor("tempdb_stats");
@@ -1477,7 +1494,7 @@ LIMIT 10";
             holders = ScrubRows(holders, cancellationToken);
             queries = ScrubRows(queries, cancellationToken);
 
-            return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries) };
+            return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries, collectorsNotRun) };
         }, [new ArchiveWindow("tempdb_stats", "collection_time", from), new ArchiveWindow("query_snapshots", "collection_time", from)], cancellationToken);
 
     /// <summary>Formats a server-local wall-clock timestamp (e.g. <c>query_snapshots.tran_start_time</c>) as naive ISO
@@ -1492,9 +1509,12 @@ LIMIT 10";
 
     /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c> if the
     /// envelope would otherwise exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or
-    /// <c>timeline_dropped</c> (#10367).</summary>
+    /// <c>timeline_dropped</c> (#10367). <paramref name="collectorsNotRun"/> is the list <see cref="Fit"/> writes as
+    /// <c>collectors_not_run</c> around this row: the fit check counts that key's bytes too, so <see cref="Fit"/> never has
+    /// to drop the only row for them (#10519).</summary>
     internal static JsonObject FitTempDbRow(
-        DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries)
+        DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries,
+        IReadOnlyList<string>? collectorsNotRun = null)
     {
         var row = new JsonObject
         {
@@ -1503,12 +1523,20 @@ LIMIT 10";
             ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
         };
 
-        bool Fits() => StoredBytes(new JsonObject
+        bool Fits()
         {
-            ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-            ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-            ["rows"] = new JsonArray(row.DeepClone()),
-        }.ToJsonString()) <= MaxSectionBytes;
+            var envelope = new JsonObject
+            {
+                ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+                ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+                ["rows"] = new JsonArray(row.DeepClone()),
+            };
+            /* #10519: Fit adds collectors_not_run around the one row, so the bytes measured here carry it too, built the
+               same way. Without it a row within those bytes of the cap passed here and Fit then dropped the whole row. */
+            if (collectorsNotRun is { Count: > 0 })
+                envelope["collectors_not_run"] = new JsonArray(collectorsNotRun.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+            return StoredBytes(envelope.ToJsonString()) <= MaxSectionBytes;
+        }
 
         /* #10367: a cut says how many rows it took, the way deadlocks' objects_dropped does, and the count is set before
            each fit check so its own bytes count against the cap. Left out when nothing was cut. */

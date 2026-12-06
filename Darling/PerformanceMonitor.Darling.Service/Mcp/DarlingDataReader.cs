@@ -2945,7 +2945,7 @@ internal static partial class DarlingDataReader
            the rollup sums the same deltas under the same interval filter. A winner that holds two object types (the rollup ranks
            without object_type) reads the raw statement instead, so the page is the raw page. */
         var mid = tier == RetentionTier.Raw ? PlanProceduresHourlyMid(rollups, coverage, ranking, startUtc, endUtc) : null;
-        if (mid is not null && await ProceduresMidHasNoHoleAsync(postgres, mid, cancellationToken))
+        if (mid is not null && await ProceduresMidHasNoHoleAsync(postgres, serverId, mid, cancellationToken))
         {
             var (chosenSql, seekFrom) = await ChooseProceduresMidSqlAsync(postgres, ranking, mid, DateTime.UtcNow, cancellationToken);
             var midSql = QueryTagReadJoin.Apply(chosenSql, serverId, tags);
@@ -3033,10 +3033,11 @@ internal static partial class DarlingDataReader
             : null;
     }
 
-    /// <summary>#9147: true when every whole hour of the mid that raw holds rows for has a rollup bucket: the repair pass's own hole
-    /// scan, as the fleet summary's daily mid checks its days (#8570). A hole (a refresh that never ran over an hour raw holds)
-    /// would drop that hour's work, so the read takes raw instead.</summary>
-    private static async Task<bool> ProceduresMidHasNoHoleAsync(NpgsqlDataSource postgres, HourlyMid mid, CancellationToken cancellationToken)
+    /// <summary>#9147: true when every whole hour of the mid where raw holds rows of this server has rollup rows of this server. A hole
+    /// (a refresh that never ran over an hour raw holds, or a materialization lost for this server) would drop that hour's work, so
+    /// the read takes raw instead. #10563: the check is bound to the server the read ranks (<see cref="TimescaleSupport.ServerHoleFreeThroughAsync"/>):
+    /// the store-wide scan reads every server's rows of each hour through the (server_id, collection_time) index.</summary>
+    private static async Task<bool> ProceduresMidHasNoHoleAsync(NpgsqlDataSource postgres, int serverId, HourlyMid mid, CancellationToken cancellationToken)
     {
         var targets = TimescaleSupport.RollupCoverageProbeTargets.Where(t => string.Equals(t.View, mid.View, StringComparison.Ordinal)).ToArray();
         if (targets.Length != 1)
@@ -3045,8 +3046,8 @@ internal static partial class DarlingDataReader
         }
 
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        return await TimescaleSupport.HoleFreeThroughAsync(
-            connection, targets[0],("collect", mid.View), mid.MidStart, mid.MidEnd, Array.Empty<(DateTime Start, DateTime End)>(), cancellationToken);
+        return await TimescaleSupport.ServerHoleFreeThroughAsync(
+            connection, targets[0], ("collect", mid.View), serverId, mid.MidStart, mid.MidEnd, cancellationToken);
     }
 
     /// <summary>Runs a top-procedures statement (<see cref="TopProceduresSql"/>, or the mid route's) and reads its rows. The mid's
