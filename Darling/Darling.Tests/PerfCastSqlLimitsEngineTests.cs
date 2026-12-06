@@ -1149,4 +1149,52 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Equal(3 * Tb, top.Limit.Value);
         Assert.False(top.Crossed);
     }
+
+    [Fact]
+    public void ACoreNeedAHairOverAWholeNumberIsNotRoundedUpPastTheEditionCap()
+    {
+        // 40% of 24 CPUs at 2.5x queries is 24 CPUs, and the doubles multiply to 24.000000000000004: a bare ceiling reads 25.
+        var need = 0.4 * 24 * 2.5;
+        Assert.True(need > 24d);
+
+        var physical = SqlLimitsEngine.Evaluate(Request(
+            Box(16, "Standard Edition (64-bit)"), cpuCount: 24, multiplier: 2.5, coresNeeded: need, sockets: 2, coresPerSocket: 12));
+        var cores = Assert.Single(physical.Findings, f => f.Subject == "cores needed");
+        Assert.False(cores.Crossed);
+        Assert.Equal(24, cores.Used);
+        Assert.Equal("At 2.5x queries, CPU needs 24 cores, within the 24 this edition can use.", cores.Sentence);
+
+        // 12 cores and 24 logical CPUs: the need splits to 12.000000000000002 cores.
+        var split = SqlLimitsEngine.Evaluate(Request(
+            Box(16, "Standard Edition (64-bit)"), cpuCount: 24, multiplier: 2.5, coresNeeded: need, sockets: 2, coresPerSocket: 6));
+        var half = Assert.Single(split.Findings, f => f.Subject == "cores needed");
+        Assert.False(half.Crossed);
+        Assert.Equal(12, half.Used);
+        Assert.Equal(
+            "At 2.5x queries, CPU needs 24 logical CPUs, which is 12 cores on this server, within the 24 cores on a physical host and the 24 logical CPUs in a virtual machine this edition can use.",
+            half.Sentence);
+        Assert.DoesNotContain(split.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+
+        // No socket and core count: the need is read in logical CPUs alone.
+        var logical = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 24, multiplier: 2.5, coresNeeded: need));
+        var cpus = Assert.Single(logical.Findings, f => f.Subject == "cores needed");
+        Assert.Equal(24, cpus.Used);
+        Assert.Equal("At 2.5x queries, CPU needs 24 cores, within the 24 this edition can use.", cpus.Sentence);
+        Assert.DoesNotContain(logical.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+    }
+
+    [Fact]
+    public void AVcoreNeedAHairOverAWholeNumberIsNotRoundedUpPastTheTierCap()
+    {
+        // 80% of 96 vCores at 2.5x queries is 192 vCores, and the doubles multiply to 192.00000000000003: a bare ceiling reads 193.
+        var need = 0.8 * 96 * 2.5;
+        Assert.True(need > 192d);
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("Hyperscale", "HS_PRMS_128"), multiplier: 2.5, coresNeeded: need));
+        var vcores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(192, vcores.Limit.Value);
+        Assert.False(vcores.Crossed);
+        Assert.Equal(192, vcores.Used);
+        Assert.Equal("At 2.5x queries, CPU needs 192 vCores, within the 192 that is the most this tier allows on scale-up.", vcores.Sentence);
+    }
 }

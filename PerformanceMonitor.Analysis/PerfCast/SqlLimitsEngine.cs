@@ -193,8 +193,7 @@ public static class SqlLimitsEngine
             "Worker threads scale with the queries multiplier along a straight line. No lab window has scored that yet, so the worker thread limit is labeled untested."));
 
         var used = peak * applied;
-        // The product carries binary rounding noise (800 x 1.1 is 880.0000000000001), which a bare ceiling would show as 881.
-        var shown = Math.Ceiling(Math.Round(used, 6));
+        var shown = CeilingOf(used);
         string sentence;
         if (crossing.Count == 0)
         {
@@ -428,7 +427,7 @@ public static class SqlLimitsEngine
             // An Azure tier's cap and the need are both in vCores.
             if (r.CoresNeeded is { } vcores)
             {
-                var neededVcores = Math.Ceiling(vcores);
+                var neededVcores = CeilingOf(vcores);
                 var over = neededVcores > coreCap;
                 findings.Add(new(
                     SqlLimitKind.EditionCores,
@@ -541,13 +540,13 @@ public static class SqlLimitsEngine
         }
 
         // The need is in logical CPUs, as cpu_count counts them.
-        var neededCpus = Math.Ceiling(needed);
+        var neededCpus = CeilingOf(needed);
         double used;
         bool crossed;
         string text;
         if (cores is { } pc && logical is { } lc && lc >= pc)
         {
-            var neededCores = Math.Ceiling(needed * pc / lc);
+            var neededCores = CeilingOf(needed * pc / lc);
             var physicalOver = neededCores > physicalCap;
             var virtualOver = neededCpus > virtualCap;
             used = neededCores;
@@ -712,6 +711,13 @@ public static class SqlLimitsEngine
             ? $"{listed} and {(names.Count - Shown).ToString("N0", Inv)} more"
             : listed;
     }
+
+    /// <summary>
+    /// The whole count at or above a computed one. A product of doubles can land a hair over a whole number (800 x 1.1 is
+    /// 880.0000000000001, 0.4 x 24 x 2.5 is 24.000000000000004), and a bare ceiling would show one more and could cross a cap
+    /// the true count only meets, so the count is rounded to 6 decimals first.
+    /// </summary>
+    private static double CeilingOf(double x) => Math.Ceiling(Math.Round(x, 6));
 
     private static string Count(int n, string unit) => n.ToString("N0", Inv) + " " + unit + (n == 1 ? string.Empty : "s");
 
