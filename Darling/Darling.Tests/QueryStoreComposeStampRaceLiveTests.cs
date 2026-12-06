@@ -72,7 +72,13 @@ public sealed class QueryStoreComposeStampRaceLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: ThisHour().AddHours(1));
+        /* The store's clock decides the guard margin, so an attempt that crosses the top of the hour runs once more (#10575). */
+        await RunAcrossAnHourTurnAsync(thisHour => AnOpenWritingTransactionThatBeganInsideTheMarginWindow_DefersTheHour_AndTheHourBuildsAfterItCommitsAttemptAsync(thisHour, ct));
+    }
+
+    private static async Task AnOpenWritingTransactionThatBeganInsideTheMarginWindow_DefersTheHour_AndTheHourBuildsAfterItCommitsAttemptAsync(DateTime thisHour, CancellationToken ct)
+    {
+        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: thisHour.AddHours(1));
         var bodySucceeded = false;
         try
         {

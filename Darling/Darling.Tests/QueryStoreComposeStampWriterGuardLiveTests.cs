@@ -84,7 +84,13 @@ public sealed class QueryStoreComposeStampWriterGuardLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: ThisHour().AddHours(1));
+        /* The store's clock decides the guard margin, so an attempt that crosses the top of the hour runs once more (#10575). */
+        await RunAcrossAnHourTurnAsync(thisHour => AWriteStraightIntoAPartition_AndAWriterWhoseStartTimeIsNotReadable_StillDeferTheHourAttemptAsync(thisHour, ct));
+    }
+
+    private static async Task AWriteStraightIntoAPartition_AndAWriterWhoseStartTimeIsNotReadable_StillDeferTheHourAttemptAsync(DateTime thisHour, CancellationToken ct)
+    {
+        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: thisHour.AddHours(1));
         var bodySucceeded = false;
         try
         {
@@ -206,7 +212,13 @@ public sealed class QueryStoreComposeStampWriterGuardLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: ThisHour().AddHours(1));
+        /* The store's clock decides the guard margin, so an attempt that crosses the top of the hour runs once more (#10575). */
+        await RunAcrossAnHourTurnAsync(thisHour => WithAWideTableWriterOpen_TheOldestNeverBuiltHoursStillBuildInTheSameTick_AndTheWarningNamesTheWriterWithoutItsQueryAttemptAsync(thisHour, ct));
+    }
+
+    private static async Task WithAWideTableWriterOpen_TheOldestNeverBuiltHoursStillBuildInTheSameTick_AndTheWarningNamesTheWriterWithoutItsQueryAttemptAsync(DateTime thisHour, CancellationToken ct)
+    {
+        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: thisHour.AddHours(1));
         var bodySucceeded = false;
         try
         {

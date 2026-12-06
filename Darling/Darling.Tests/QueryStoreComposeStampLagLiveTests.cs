@@ -27,8 +27,13 @@ public sealed class QueryStoreComposeStampLagLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
+        /* The row trigger reads the store's own clock, so an attempt that crosses the top of the hour sees its "own hour" row as late (#10575). */
+        await RunAcrossAnHourTurnAsync(thisHour => ARowWrittenAfterItsHourEndedAttemptAsync(thisHour, ct));
+    }
+
+    private static async Task ARowWrittenAfterItsHourEndedAttemptAsync(DateTime thisHour, CancellationToken ct)
+    {
         /* The seed ends one hour later than the default, so it holds rows of the store's current hour (the writer's own hour). */
-        var thisHour = ThisHour();
         var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, at: thisHour.AddHours(1));
         var bodySucceeded = false;
         try

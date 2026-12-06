@@ -44,6 +44,29 @@ internal static class ComposeStampLiveSupport
         return new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
     }
 
+    /// <summary>
+    /// #10575: runs <paramref name="attempt"/> with the hour it started in, and runs it once more when it fails and the hour has turned since. The
+    /// store's row trigger and the writer guard decide with the store's own clock, so a test that writes "into the current hour" and expects the
+    /// row unmarked (or a writer to hold the hour back) fails when the clock passes the top of the hour mid-test. A failure with no turn is
+    /// rethrown at once, and a second failure is not retried: the second attempt starts just after the turn and has nearly an hour. Each attempt
+    /// arranges its own scratch store and cleans it up. <paramref name="hourSource"/> is the seam the proof test drives; the default is <see cref="ThisHour"/>.
+    /// </summary>
+    internal static async Task RunAcrossAnHourTurnAsync(Func<DateTime, Task> attempt, Func<DateTime>? hourSource = null)
+    {
+        var read = hourSource ?? ThisHour;
+        var started = read();
+        try
+        {
+            await attempt(started);
+            return;
+        }
+        catch when (read() != started)
+        {
+        }
+
+        await attempt(read());
+    }
+
     internal static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
