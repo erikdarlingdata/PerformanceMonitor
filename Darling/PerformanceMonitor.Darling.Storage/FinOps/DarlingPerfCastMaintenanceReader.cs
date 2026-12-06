@@ -157,9 +157,12 @@ SELECT count(*) FROM unread";
     /// <summary>
     /// Whether the server has any job history in the lookback, and whether it ran an Agent backup job in the window. A job
     /// is a backup job when a step's collected text (the step message) holds <c>BACKUP DATABASE</c> or <c>BACKUP LOG</c>.
-    /// A job with no step text is judged by name: a job, step or category name with "backup" in it. So a job named for
-    /// backup cleanup whose steps report other work is not a backup job. Case-insensitive. $1 server_id, $2 and $3 the
-    /// window on the server's local clock, $4 the <c>collection_time</c> floor.
+    /// It is also one when its job name, a step name or its category holds "backup" or "back up", and neither its job
+    /// name nor any step name holds purge, cleanup, clean up, delete, history or remove. Agent writes a wrapper message
+    /// for every step (a sqlcmd step with an output file, a DTExec maintenance plan step), so most backup jobs never show
+    /// the BACKUP text and are found by name. A job named for backup history cleanup is not a backup job.
+    /// Case-insensitive. $1 server_id, $2 and $3 the window on the server's local clock, $4 the <c>collection_time</c>
+    /// floor.
     /// </summary>
     public const string AgentJobsSql = @"
 SELECT
@@ -178,8 +181,11 @@ SELECT
         AND   jh.run_datetime <= $3
         GROUP BY jh.job_id
         HAVING bool_or(jh.step_id > 0 AND (jh.message ILIKE '%BACKUP DATABASE%' OR jh.message ILIKE '%BACKUP LOG%'))
-        OR     (NOT bool_or(jh.step_id > 0 AND btrim(coalesce(jh.message, '')) <> '')
-                AND bool_or(jh.job_name ILIKE '%backup%' OR jh.step_name ILIKE '%backup%' OR jh.category_name ILIKE '%backup%'))
+        OR     (bool_or(jh.job_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
+                        OR jh.step_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
+                        OR jh.category_name ILIKE ANY (ARRAY['%backup%', '%back up%']))
+                AND NOT bool_or(coalesce(jh.job_name ILIKE ANY (ARRAY['%purge%', '%cleanup%', '%clean up%', '%delete%', '%history%', '%remove%']), false)
+                                OR coalesce(jh.step_name ILIKE ANY (ARRAY['%purge%', '%cleanup%', '%clean up%', '%delete%', '%history%', '%remove%']), false)))
     ) AS has_backup";
 
     /// <summary>Reads the tagged jobs' runs over the <paramref name="lookbackDays"/> days up to

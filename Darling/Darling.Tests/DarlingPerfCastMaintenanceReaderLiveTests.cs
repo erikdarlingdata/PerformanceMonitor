@@ -27,7 +27,8 @@ namespace Darling.Tests;
 /// (tempdb, a log file, a collection with a failed used-space probe). A second server runs an Agent backup job. A
 /// second test reads runs on both sides of a daylight-saving change, through a stored zone id and through offsets
 /// alone, with a size total missing, the lookback edge, backup jobs judged by step text and a server with no job
-/// history. The as-of instant is fixed, so nothing reads the clock.</summary>
+/// history. A third test judges one Agent job at a time as a backup job or not, by step text or by name. The as-of instant
+/// is fixed, so nothing reads the clock.</summary>
 public sealed class DarlingPerfCastMaintenanceReaderLiveTests
 {
     private const string ServerName = "darling-perfcast-maint-a";
@@ -211,6 +212,46 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         Assert.DoesNotContain(MaintenanceWindowProjection.BackupsOutsideAgentAssumption, noneResult.Assumptions);
     }
 
+    private const string BackupServerName = "darling-perfcast-maint-f";
+    private static readonly int BackupServerId = ServerIdHelper.GetDeterministicHashCode(BackupServerName);
+
+    /// <summary>One job on a server, its outcome row and one step row with the step text Agent stores. A backup job that
+    /// writes its output to a file (sqlcmd -o) or runs as a maintenance plan (DTExec) stores only a wrapper message, so it
+    /// is found by name. A job named for backup history cleanup is not a backup job, by name or step name. A job whose
+    /// step text reports a BACKUP DATABASE is one, whatever its name.</summary>
+    [Theory]
+    [InlineData("DatabaseBackup - USER_DATABASES - FULL", "DatabaseBackup - USER_DATABASES - FULL", "Executed as user: X. The step succeeded.", true)]
+    [InlineData("Nightly Backups.Subplan_1", "Subplan_1",
+        "Executed as user: X. Microsoft (R) SQL Server Execute Package Utility. Started: 1:00:00 AM. DTExec: The package execution returned DTSER_SUCCESS (0). The step succeeded.", true)]
+    [InlineData("Purge backup history", "Purge backup history", "Executed as user: X. The step succeeded.", false)]
+    [InlineData("sp_delete_backuphistory", "sp_delete_backuphistory", "Executed as user: X. The step succeeded.", false)]
+    [InlineData("Nightly safety copy", "step one",
+        "Processed 100 pages for database, file 1 on file 1. BACKUP DATABASE successfully processed 100 pages in 0.1 seconds.", true)]
+    public async Task AgentBackupJob_IsFoundByStepTextOrByName_AndHistoryCleanupIsNot(string jobName, string stepName, string stepText, bool isBackup)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast maintenance read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, BackupServerId, BackupServerName, ct);
+            var start = LocalDay(-1).AddHours(2);
+            await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 0, start, 1, 60L, message: "The job succeeded.");
+            await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 1, start, 1, 60L, message: stepText, stepName: stepName);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var read = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, BackupServerId, [IndexJob], AsOf, 14, 30, ct);
+
+        Assert.True(read.JobHistoryCollected);
+        Assert.Equal(isBackup, read.HasAgentBackupJob);
+    }
+
     private static async Task SeedDstAsync(NpgsqlConnection c, CancellationToken ct)
     {
         await DarlingMcpTestData.RegisterServerAsync(c, ZoneServerId, ZoneServerName, ct);
@@ -310,7 +351,7 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
     private static long InstanceOf(DateTime at) => (long)(at - LocalDay(-30)).TotalHours;
 
     private static Task SeedRun(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, string job, int stepId,
-        DateTime startLocal, int status, long seconds, long? instanceId = null, string? message = null) =>
+        DateTime startLocal, int status, long seconds, long? instanceId = null, string? message = null, string? stepName = null) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
                                        job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
@@ -318,7 +359,7 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
               VALUES ($1, $2, $3, $4, $5, $6, $7, true, 'Database Maintenance', $8, $9, $10, $11, $12, $13, 0, $14)",
             IdBase + Interlocked.Increment(ref _nextId), DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified), serverId, serverName,
             (instanceId ?? InstanceOf(startLocal)) * 10 + stepId, "job-" + job, job, stepId,
-            stepId == 0 ? "(Job outcome)" : "step one", status, status == 0 ? "Failed" : "Succeeded", startLocal, seconds,
+            stepName ?? (stepId == 0 ? "(Job outcome)" : "step one"), status, status == 0 ? "Failed" : "Succeeded", startLocal, seconds,
             (object?)message ?? DBNull.Value);
 
     private static Task SeedFile(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, DateTime at, string database,
