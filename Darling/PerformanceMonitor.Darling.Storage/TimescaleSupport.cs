@@ -15833,16 +15833,38 @@ END $$;";
                 "not an off-grid continuous aggregate — it is not in OffGridAggregates; the registry aggregates take their width from #3620's EnsureMaterializationChunkIntervalAsync");
         }
 
+        var width = OffGridMaterializationChunkIntervalSpanFor(view);
         return $@"SELECT set_chunk_time_interval(
     format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)::regclass,
-    INTERVAL '{MaterializationChunkInterval}')
+    INTERVAL '{WholeDaysInterval(width)}')
 FROM timescaledb_information.continuous_aggregates AS ca
 JOIN timescaledb_information.dimensions AS d
   ON  d.hypertable_schema = ca.materialization_hypertable_schema
   AND d.hypertable_name = ca.materialization_hypertable_name
   AND d.dimension_type = 'Time'
 WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'
-AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)MaterializationChunkIntervalSpan.TotalSeconds}";
+AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}";
+    }
+
+    /// <summary>
+    /// The materialization chunk width an off-grid aggregate is held at. One raw chunk
+    /// (<see cref="MaterializationChunkIntervalSpan"/>) for every off-grid aggregate except the two hourly CPU rollups,
+    /// which take <see cref="CpuHourlyRollup.MaterializationChunkDays"/> days.
+    ///
+    /// <para><b>Why the CPU rollups are wider (#10585).</b> The one-day width (#3893) exists so a short horizon is not
+    /// held for ten extra days. The CPU rollups keep 396 days, so at one day each held about 396 uncompressed chunks with three
+    /// indexes apiece, and a 13 month read planned and opened every one of them. At 30 days a 13 month read opens about 14
+    /// chunks. <c>drop_chunks</c> removes a chunk only once its whole range is past the horizon, so a 30 day chunk holds data
+    /// up to 426 days against the 396 day horizon. That over-hold is small next to the horizon, unlike the 8 day
+    /// horizon #3893 was about.</para>
+    /// </summary>
+    public static TimeSpan OffGridMaterializationChunkIntervalSpanFor(string view)
+    {
+        var dot = view.LastIndexOf('.');
+        var bare = dot >= 0 ? view[(dot + 1)..] : view;
+        return bare == CpuHourlyRollup.SqlServerView || bare == CpuHourlyRollup.PostgresView
+            ? TimeSpan.FromDays(CpuHourlyRollup.MaterializationChunkDays)
+            : MaterializationChunkIntervalSpan;
     }
 
     /// <summary>The V23 non-catalog hypertable: the per-run observability log. Bare name — the connection's
