@@ -4228,6 +4228,9 @@ END $$;";
            that holds rows (milliseconds, see the census). An older build never reads the rollups, and its ensure sweep leaves them with the
            policy and retention this build gave them. */
         new Migration(CpuHourlyRollup.Version, "cpu-hourly-rollup", CpuHourlyRollup.MigrationSql),
+        /* V338 (#10531): the saved PerfCast projections (inputs, hourly band, per-hour consumers, per-limit headroom) and the marks of resolved.
+           New empty tables, so no row moves. An older build never reads them. */
+        new Migration(PerfCastSavedProjectionStore.Version, "perfcast-saved-projections", PerfCastSavedProjectionStore.MigrationSql),
     };
 
     /// <summary>
