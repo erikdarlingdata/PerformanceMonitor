@@ -1647,6 +1647,12 @@ def _diff_sources(diff_text: str) -> "dict[str, str]":
     return out
 
 
+class _ChangedNames(set):
+    """The names compiled_names() returns, and the changed shared files they come from (#10608): a name declared in one of
+    those files belongs to the type there, not to a same-named const of another type."""
+    files: "set[str]" = frozenset()
+
+
 def compiled_names(shared: list[str], diff_text: "str | None") -> "set[str]":
     """The names of the consts and enums a shared-project diff declares, changes or removes on a `+` or `-` line, and of the
     enum whose body a hunk sits in (its header names it), in the `.cs` files of `shared` (#10543). Every name of a
@@ -1691,7 +1697,9 @@ def compiled_names(shared: list[str], diff_text: "str | None") -> "set[str]":
                 for first, last, in_const in _const_spans(sources[path]):
                     if any(lo <= last and hi >= first for lo, hi in ranges):
                         names.update(in_const)
-    return {n for n in names if n}
+    out = _ChangedNames(n for n in names if n)
+    out.files = wanted
+    return out
 
 
 # A const or a static readonly field and its initializer: the value of `const int A = B / 2, C = 3;` is what a changed `B` moves.
@@ -1863,23 +1871,27 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     # 45 test files hold) is no reader. `homes` is each const name's declaring types, learned from the product files that hold a
     # name, the test files with no class and every test file that joins below. A name with no type found (a removed const, an enum)
     # stays a bare word, as does a name that is also an enum's name.
+    home_files = getattr(names, "files", frozenset())
     homes: "dict[str, set[str]]" = {}
+    pinned: "dict[str, set[str]]" = {}
     loose: "set[str]" = set()
     enum_names: "set[str]" = set()
 
-    def learn(text: str) -> None:
+    def learn(text: str, rel: "str | None" = None) -> None:
         if not _HOME_WORDS.search(text):
             return
         found, enums = _const_homes(text)
         for nm, owner in found:
             if owner:
                 homes.setdefault(nm, set()).add(owner)
+                if rel in home_files:
+                    pinned.setdefault(nm, set()).add(owner)
             else:
                 loose.add(nm)
         enum_names.update(enums)
 
     def split(ns: "set[str]") -> "tuple[set[str], dict[str, set[str]]]":
-        qual = {n: homes[n] for n in ns if n in homes and n not in loose and n not in enum_names}
+        qual = {n: pinned.get(n) or homes[n] for n in ns if n in homes and n not in loose and n not in enum_names}
         return ns - qual.keys(), qual
 
     def reads(text: str, bare: "set[str]", qual: "dict[str, set[str]]") -> bool:
@@ -1890,8 +1902,8 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     hits = [(rel, text) for rel, text in product.items() if pattern.search(text)]
     for text in classless:
         learn(text)
-    for _rel, text in hits:
-        learn(text)
+    for rel, text in hits:
+        learn(text, rel)
     bare_names, qual_names = split(names)
     out["files"] = [rel for rel, text in hits if reads(text, bare_names, qual_names)]
     # A test-project file that names a value, or a helper class an earlier one declared, joins whether or not it also holds tests

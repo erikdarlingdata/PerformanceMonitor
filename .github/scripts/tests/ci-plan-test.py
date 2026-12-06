@@ -860,6 +860,8 @@ with tempfile.TemporaryDirectory() as groot:
     put("Lite/User.cs", "class User { int y = Foo.Shown; }\n")
     put("Lite/Words.cs", "class Words { int Shown = 1; }\n")
     put("Lite/Status.cs", "public enum Status { Shown, Hidden }\n")
+    put("Lite/Alert.cs", "public class AlertStatus { public const int Shown = 1; }\n")
+    put("Lite.Tests/AlertTests.cs", "class AlertTests { [Fact] public void T() { var s = AlertStatus.Shown; } }\n")
     put("Lite.Tests/StatusTests.cs", "class StatusTests { [Fact] public void T() { var s = Status.Hidden; } }\n")
     run_git("init", "-q")
     run_git("add", "-A")
