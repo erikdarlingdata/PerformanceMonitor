@@ -21,7 +21,9 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// </summary>
 public sealed record CpuHourSample(DateTime HourUtc, int SampledMinutes, double MeanPercent, double P95Percent)
 {
-    /// <summary>Aggregates minute samples into hours, one row per UTC hour that holds a sample.</summary>
+    /// <summary>Aggregates samples into hours, one row per UTC hour that holds a sample. Its sampled minutes are the distinct
+    /// minutes sampled, as the store reader counts them, so rows finer than a minute (Azure SQL Database's 15 second rows)
+    /// count once per minute. The mean and 95th percentile are over every sample.</summary>
     public static IReadOnlyList<CpuHourSample> FromMinutes(IEnumerable<(DateTime SampleTimeUtc, double CpuPercent)> minutes)
     {
         ArgumentNullException.ThrowIfNull(minutes);
@@ -31,7 +33,8 @@ public sealed record CpuHourSample(DateTime HourUtc, int SampledMinutes, double 
             .Select(g =>
             {
                 var values = g.Select(m => m.CpuPercent).OrderBy(v => v).ToArray();
-                return new CpuHourSample(g.Key, values.Length, values.Average(), CpuHeadroomEngine.PercentileSorted(values, 0.95));
+                int sampledMinutes = g.Select(m => m.SampleTimeUtc.Ticks / TimeSpan.TicksPerMinute).Distinct().Count();
+                return new CpuHourSample(g.Key, sampledMinutes, values.Average(), CpuHeadroomEngine.PercentileSorted(values, 0.95));
             })
             .ToList();
     }
@@ -82,8 +85,7 @@ public sealed record CpuProjectionHour(
     double Lower80,
     double Upper80,
     double Lower95,
-    double Upper95,
-    bool BeyondMeasuredLoad);
+    double Upper95);
 
 /// <summary>A CPU count change inside the lookback (#10524).</summary>
 public sealed record CpuCountChange(DateTime ChangedAtUtc, int From, int To);

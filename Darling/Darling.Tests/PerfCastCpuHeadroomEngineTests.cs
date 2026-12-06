@@ -295,6 +295,29 @@ public sealed class PerfCastCpuHeadroomEngineTests
         }
     }
 
+    [Fact]
+    public void SinceStepOnAnEndedEventRefitsFromItsEnd()
+    {
+        // A 30 point event from day 14 to day 21 that the level came back from. since_step refits from the event's end, so
+        // the projection is the level after it, not the median of the event week and the week after (15 points over).
+        DateTime from = LookbackStart.AddDays(14);
+        DateTime to = LookbackStart.AddDays(21);
+        var cpu = Cpu((h, i) => Pattern(h) + Noise(i) + (h >= from && h < to ? 30.0 : 0.0));
+
+        var since = Project(cpu, choice: LevelShiftChoice.SinceStep);
+
+        Assert.NotNull(since.LevelStep);
+        Assert.Equal(to, since.LevelStep!.EndUtc);
+        Assert.EndsWith("The step has ended, so the projection is refit from its end (since_step).", since.LevelStep.Sentence, StringComparison.Ordinal);
+        Assert.Equal(1, since.LookbackWeeksUsed);
+        // One week after the event is thin history: no band, low confidence.
+        Assert.True(since.Summary!.LowConfidence);
+        foreach (var hour in since.Hours)
+        {
+            Assert.InRange(hour.ProjectedP95, Pattern(hour.HourUtc) + P95Lift - 0.5, Pattern(hour.HourUtc) + P95Lift + 0.5);
+        }
+    }
+
     /// <summary>Batch requests by hour of day: 10/sec at midnight, 5 more each hour, 125/sec at 23:00.</summary>
     private static double Load(DateTime hour) => 10.0 + 5.0 * hour.Hour;
 
@@ -333,10 +356,37 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.InRange(result.ProjectedWeeklyPeak, 69.5, 70.5);
         Assert.Contains(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"is {result.ProjectedWeeklyPeak:0.#}% at 1.2x queries"), result.Summary.Headroom.Sentence, StringComparison.Ordinal);
 
-        // At the 1.2x cap the 23:00 hour asks exactly the 150/sec shown, so no hour is beyond measured load.
+        // At the 1.2x cap the 23:00 hour asks exactly the 150/sec shown, and an assumption says the multiplier stops there.
         var late = result.Hours.First(h => h.HourUtc.Hour == 23);
-        Assert.All(result.Hours, h => Assert.False(h.BeyondMeasuredLoad));
+        var measured = Assert.Single(result.Summary.Assumptions, a => a.Key == "measured_load_only");
+        Assert.Equal("The queries multiplier stops at the highest load the server has shown (150 batch requests/sec), so no hour is projected past measured load.", measured.Sentence);
         Assert.InRange(late.ProjectedP95, 70.0 - 1, 70.0 + 1);
+    }
+
+    [Fact]
+    public void ReachJustPastTheAppliedMultiplierRoundsUpSoNoDateIsMissing()
+    {
+        // 14.8 + 0.4 x load, with one 160/sec hour, so up to 1.28x is offered. The 23:00 peak is 14.8 + 0.4 x 125 + 5 = 69.8%,
+        // so 80% is reached at 1 + 10.2 / 50 = 1.204x. At the 1.2x asked the peak is 79.8%, under the limit, so the reach
+        // is 1.21x (rounded up, never down to 1.2x) and no hour is over the limit.
+        double SpikeTo160(DateTime h) => h == SpikeHour ? 160.0 : Load(h);
+        var load = LookbackHours().Select(h => new LoadHourSample(h.Hour, SpikeTo160(h.Hour))).ToList();
+        var cpu = Cpu((h, i) => 14.8 + 0.4 * SpikeTo160(h));
+
+        var result = Project(cpu, load: load, multiplier: 1.2);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.Equal(1.28, result.Multiplier.HighestMultiplier);
+        Assert.Equal(1.2, result.QueriesMultiplierApplied);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, result.Summary!.Headroom.State);
+        Assert.Equal(1.21, result.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Null(result.Summary.Headroom.ReachedAtUtc);
+        Assert.Contains("reaches the 80% limit at 1.21x queries. It is 79.8% at 1.2x queries.", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+
+        // At the reach given, the limit is reached, so the first hour over is given.
+        var atReach = Project(cpu, load: load, multiplier: 1.21);
+        Assert.Equal(1.21, atReach.Summary!.Headroom.ReachedAtMultiplier);
+        Assert.NotNull(atReach.Summary.Headroom.ReachedAtUtc);
     }
 
     [Fact]
@@ -427,7 +477,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(1.0, result.QueriesMultiplierApplied);
         Assert.Equal(1.0, result.Summary!.Headroom.HighestMultiplierOffered);
         Assert.Contains(result.Summary.Assumptions, a => a.Key == "queries_multiplier_ignored");
-        Assert.All(result.Hours, h => Assert.False(h.BeyondMeasuredLoad));
+        Assert.DoesNotContain(result.Summary.Assumptions, a => a.Key == "measured_load_only");
     }
 
     [Fact]
@@ -465,6 +515,55 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(40, only.SampledMinutes);
         Assert.Equal(19.5, only.MeanPercent, 6);
         Assert.Equal(37.05, only.P95Percent, 6);
+    }
+
+    [Fact]
+    public void FifteenSecondRowsFromMinutesCountOncePerMinute()
+    {
+        // 160 rows 15 seconds apart are 40 distinct minutes, as the store reader counts them, so 20 minutes of them
+        // (80 rows) is not a counted hour.
+        DateTime hour = AsOf.AddHours(-1);
+        var rows = Enumerable.Range(0, 160).Select(i => (hour.AddSeconds(15 * i), 10.0 + i % 4)).ToList();
+
+        var only = Assert.Single(CpuHourSample.FromMinutes(rows));
+        Assert.Equal(40, only.SampledMinutes);
+        Assert.Equal(11.5, only.MeanPercent, 6);
+
+        var short20 = Assert.Single(CpuHourSample.FromMinutes(rows.Take(80)));
+        Assert.Equal(20, short20.SampledMinutes);
+    }
+
+    [Fact]
+    public void HistoryThatStoppedTwelveDaysBeforeAsOfIsLowConfidenceAndNotQuiet()
+    {
+        // A flat 10% server whose collector stopped 12 days before as_of: 16 covered days in 3 weeks, so the band is measured,
+        // but the history is stale, so the answer is low confidence and makes no quiet claim.
+        DateTime stopped = AsOf.AddDays(-12);
+        var cpu = Cpu((h, i) => 10.0).Where(h => h.HourUtc < stopped).ToList();
+
+        var result = Project(cpu);
+
+        Assert.True(result.BandMeasured);
+        Assert.True(result.Summary!.LowConfidence);
+        Assert.Null(result.Summary.QuietSentence);
+        Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
+        Assert.NotEmpty(result.Hours);
+        var stale = Assert.Single(result.Summary.Assumptions, a => a.Key == "stale_history");
+        Assert.Equal("The last counted CPU hour ends 12 days before the as-of time, more than 1 day, so the projection is low confidence.", stale.Sentence);
+
+        // History that ends at as_of is not stale.
+        var fresh = Project(Cpu((h, i) => 10.0));
+        Assert.DoesNotContain(fresh.Summary!.Assumptions, a => a.Key == "stale_history");
+        Assert.Equal(PerfCastHeadroomState.Quiet, fresh.Summary.Headroom.State);
+    }
+
+    [Fact]
+    public void UtcHoursAssumptionSaysADaylightSavingChangeCanFlattenADailyPeak()
+    {
+        var result = Project(Cpu((h, i) => Pattern(h) + Noise(i)));
+
+        var utc = Assert.Single(result.Summary!.Assumptions, a => a.Key == "utc_hours");
+        Assert.Equal("Hours are UTC. A daylight saving change inside the lookback moves local-time peaks by an hour, so it can flatten a daily peak by up to half its height.", utc.Sentence);
     }
 
     [Fact]

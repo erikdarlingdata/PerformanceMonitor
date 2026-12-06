@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
 /// The PerfCast CPU headroom projection (#10524, part of #10523). Pure: hourly CPU, CPU counts and hourly load in, the
-/// projection out, with no store access, so Darling and Lite feed it the same way.
+/// projection out, with no store access. Only Darling feeds it, from its store reader: PerfCast is a Darling feature.
 /// <list type="bullet">
 /// <item>CPU is cores used: each hour's CPU percent times that hour's CPU count, shown as a percent of the CPU count in
 /// the lookback's last hour. A CPU count change is applied and stated, never read as a workload change.</item>
@@ -27,7 +27,9 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// <see cref="StepMinimumPoints"/> points and <see cref="StepMinimumFraction"/> of the rest's level.</item>
 /// <item>The queries multiplier is offered only where CPU fitted against load on the quieter 80% of hours predicts the
 /// busiest 20% within <see cref="BusyErrorRatioLimit"/> times its in-sample error, and only up to the highest load
-/// shown.</item>
+/// shown. No hour is projected past measured load.</item>
+/// <item>History whose last counted hour ends more than <see cref="StaleHistoryDays"/> before the as-of time is low
+/// confidence.</item>
 /// </list>
 /// </summary>
 public static class CpuHeadroomEngine
@@ -76,6 +78,10 @@ public static class CpuHeadroomEngine
     /// <summary>History used is thin, with no band, when its counted hours fall in fewer than this many of the 24 UTC hours
     /// of the day, so hours never observed are not projected with a confident band from the other hours.</summary>
     public const int ThinHoursOfDay = 20;
+
+    /// <summary>History is stale, and the projection low confidence, when its last counted hour ends more than this many
+    /// days before the as-of time (a collector that stopped).</summary>
+    public const double StaleHistoryDays = 1.0;
 
     private const int HoursPerWeek = 168;
 
@@ -148,7 +154,7 @@ public static class CpuHeadroomEngine
         var assumptions = new List<PerfCastAssumption>
         {
             new("counted_hours", string.Create(CultureInfo.InvariantCulture, $"An hour counts when at least {MinimumSampledMinutes} of its minutes were sampled.")),
-            new("utc_hours", "Hours are UTC. A daylight saving change inside the lookback moves local-time peaks by an hour."),
+            new("utc_hours", "Hours are UTC. A daylight saving change inside the lookback moves local-time peaks by an hour, so it can flatten a daily peak by up to half its height."),
             todayCount is int c
                 ? new PerfCastAssumption("cores_used", string.Create(CultureInfo.InvariantCulture, $"CPU is cores used, each hour's CPU percent times that hour's CPU count, shown as a percent of today's {c} CPUs."))
                 : new PerfCastAssumption("cores_used", "No CPU count was collected, so CPU percent is used as it was sampled."),
@@ -166,6 +172,18 @@ public static class CpuHeadroomEngine
         IReadOnlyList<ScaledHour>? keepBothOutside = null;
         bool lowConfidence = false;
         CpuLevelStep? levelStep = null;
+
+        // Stale history: the last counted hour ends well before the as-of time (a collector that stopped), so the projection
+        // repeats a level the server may have left, and it is low confidence with no quiet claim.
+        double staleDays = (asOf - lookbackEnd).TotalDays;
+        if (staleDays > StaleHistoryDays)
+        {
+            lowConfidence = true;
+            assumptions.Add(new("stale_history", string.Create(
+                CultureInfo.InvariantCulture,
+                $"The last counted CPU hour ends {staleDays:0.#} days before the as-of time, more than {StaleHistoryDays:0.#} day, so the projection is low confidence.")));
+        }
+
         if (step is not null)
         {
             DateTime stepEnd = step.Value.End ?? lookbackEnd;
@@ -173,7 +191,10 @@ public static class CpuHeadroomEngine
             switch (choice)
             {
                 case LevelShiftChoice.SinceStep:
-                    used = hours.Where(h => h.HourUtc >= step.Value.Start).ToList();
+                    // A step that has ended is an event the level came back from, so the refit starts at its end and
+                    // uses the level after it, not a mix of the event's level and the level after.
+                    DateTime refitFrom = step.Value.End ?? step.Value.Start;
+                    used = hours.Where(h => h.HourUtc >= refitFrom).ToList();
                     break;
                 case LevelShiftChoice.Exclude:
                     used = hours.Where(h => !InWindow(h)).ToList();
@@ -192,7 +213,9 @@ public static class CpuHeadroomEngine
                 : string.Create(CultureInfo.InvariantCulture, $"from {step.Value.Start:MM-dd} to the end of the lookback");
             string treated = choice switch
             {
-                LevelShiftChoice.SinceStep => "The projection is refit from the step's start (since_step).",
+                LevelShiftChoice.SinceStep => step.Value.End is null
+                    ? "The projection is refit from the step's start (since_step)."
+                    : "The step has ended, so the projection is refit from its end (since_step).",
                 LevelShiftChoice.Exclude => "The step's window is left out (exclude).",
                 LevelShiftChoice.KeepBoth => "Every week is used and the band covers both levels (keep_both).",
                 _ => "Every week is used and the projection is low confidence until a choice is passed: since_step, exclude or keep_both.",
@@ -293,7 +316,7 @@ public static class CpuHeadroomEngine
 
         if (check.Passed)
         {
-            assumptions.Add(new("beyond_measured_load", string.Create(CultureInfo.InvariantCulture, $"Past the highest load the server has shown ({check.HighestLoad:0.#} batch requests/sec) an hour is labeled beyond measured load, and its band widens by the asked load over that highest load.")));
+            assumptions.Add(new("measured_load_only", string.Create(CultureInfo.InvariantCulture, $"The queries multiplier stops at the highest load the server has shown ({check.HighestLoad:0.#} batch requests/sec), so no hour is projected past measured load.")));
         }
 
         // The projected hours.
@@ -322,28 +345,18 @@ public static class CpuHeadroomEngine
                 hi95 = Math.Max(hi95, Math.Max(a, b));
             }
 
-            bool beyond = false;
             if (check.Passed && m != 1.0)
             {
-                // The 95th percentile moves along its own slope against load and the mean along the mean's.
+                // The 95th percentile and its band move along its own slope against load and the mean along the mean's.
+                // The multiplier is clamped to the highest load shown, so no hour asks past measured load.
                 double load = loadModel.Predict(hour);
                 double delta = P95Shift(hour, m);
-                double meanDelta = check.Slope * (m - 1.0) * load;
-                double asked = m * load;
-                double stretch = 1.0;
-                if (check.HighestLoad > 0 && asked > check.HighestLoad * (1.0 + 1e-9))
-                {
-                    beyond = true;
-                    stretch = asked / check.HighestLoad;
-                }
-
-                double center = p95 + delta;
-                lo95 = center - (p95 - lo95) * stretch;
-                lo80 = center - (p95 - lo80) * stretch;
-                hi80 = center + (hi80 - p95) * stretch;
-                hi95 = center + (hi95 - p95) * stretch;
-                p95 = center;
-                mean += meanDelta;
+                lo95 += delta;
+                lo80 += delta;
+                hi80 += delta;
+                hi95 += delta;
+                p95 += delta;
+                mean += check.Slope * (m - 1.0) * load;
             }
 
             // An hour's mean never exceeds its 95th percentile. The two move along separate slopes, so at a multiplier the
@@ -358,8 +371,7 @@ public static class CpuHeadroomEngine
                 Round(Math.Max(0, lo80)),
                 Round(Math.Max(0, hi80)),
                 Round(Math.Max(0, lo95)),
-                Round(Math.Max(0, hi95)),
-                beyond);
+                Round(Math.Max(0, hi95)));
         }
 
         // The unrounded move of the hourly 95th percentile at multiplier m.
@@ -428,9 +440,10 @@ public static class CpuHeadroomEngine
 
             if (best <= highestOffered)
             {
-                // The peak is under the limit at 1x, so the reach is over 1x: rounding never answers 1.0x, which means
-                // ReachedAtToday.
-                double reach = Math.Max(1.01, Math.Round(best, 2));
+                // The peak is under the limit at 1x, so the reach is over 1x: it never answers 1.0x, which means
+                // ReachedAtToday. It rounds up, so the multiplier given reaches the limit, and it never passes the highest
+                // offered, which is floored to the hundredth.
+                double reach = Math.Max(1.01, Math.Ceiling(best * 100 - 1e-9) / 100);
                 reachedAt = reach;
                 reachedAtUtc = FirstHourOver(multiplier);
                 headroomSentence = reachedAtUtc is DateTime r
@@ -654,12 +667,7 @@ public static class CpuHeadroomEngine
                     continue;
                 }
 
-                if ((a > 0 && NearChange(days[a].Day)) || (b < count && NearChange(days[b].Day)))
-                {
-                    continue;
-                }
-
-                if (a == 0 && b == count)
+                if (NearChange(days[a].Day) || (b < count && NearChange(days[b].Day)))
                 {
                     continue;
                 }

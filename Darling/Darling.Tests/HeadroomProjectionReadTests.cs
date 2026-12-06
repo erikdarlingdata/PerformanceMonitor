@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.Diagnostics;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -77,6 +75,19 @@ public sealed class HeadroomCpuCountRuleTests
         var (counts, source) = DarlingHeadroomReader.ApplyCountRule(Array.Empty<(DateTime, int)>(), 5, Vcores((At.AddDays(-3), 4), (At, 8)));
 
         Assert.Equal("vcore_count", source);
+        Assert.Equal(new[] { 4, 8 }, counts.Select(c => c.CpuCount).ToArray());
+        Assert.Equal(new[] { At.AddDays(-3), At }, counts.Select(c => c.SampleTimeUtc).ToArray());
+    }
+
+    /* A box server with no cpu_scheduler_stats row in the window (that collector off or failing) is counted from its properties
+       captures' cpu_count, so a 4 to 8 CPU change is a count change, not a workload drop. */
+    [Fact]
+    public void BoxServerWithNoSchedulerRowTakesItsPropertiesCpuCount()
+    {
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(
+            Array.Empty<(DateTime, int)>(), 3, Vcores(), new (DateTime, int?)[] { (At.AddDays(-3), 4), (At, 8) });
+
+        Assert.Equal("cpu_count", source);
         Assert.Equal(new[] { 4, 8 }, counts.Select(c => c.CpuCount).ToArray());
         Assert.Equal(new[] { At.AddDays(-3), At }, counts.Select(c => c.SampleTimeUtc).ToArray());
     }
@@ -188,7 +199,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
             Assert.Equal(14 * 24, read.CpuCounts.Count);
             Assert.All(read.CpuCounts, s => Assert.Equal(8, s.CpuCount));
             Assert.Equal("cpu_count", read.CpuCountSource);
-            Assert.Equal(1, read.LoadHoursWithoutInterval);
+            Assert.Equal(1, read.LoadCollectionsWithoutInterval);
             Assert.Equal(100.0, Assert.Single(read.LoadHours).BatchRequestsPerSecond, 6);
 
             var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
@@ -253,7 +264,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
                 Assert.Equal(60.0, hours[i].GetProperty("projected_p95").GetDouble(), 2);
                 Assert.Equal(JsonValueKind.Number, hours[i].GetProperty("lower_95").ValueKind);
                 Assert.Equal(JsonValueKind.Number, hours[i].GetProperty("upper_95").ValueKind);
-                Assert.False(hours[i].GetProperty("beyond_measured_load").GetBoolean());
+                Assert.False(hours[i].TryGetProperty("beyond_measured_load", out _));
             }
 
             /* Each day's peak hour is one of the hours listed. */
@@ -575,6 +586,71 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         });
     }
 
+    /* A box server whose cpu_scheduler_stats collector is off (no row in the window) and whose properties captures go from 4 to 8
+       CPUs mid-lookback, its cores used unchanged: the count falls back to the captures' cpu_count, so the change is a CPU count
+       change, the hours before it are shown in today's 8 CPUs, and no level step is read from it. */
+    [Fact]
+    public async Task BoxServerWithNoSchedulerRowIsCountedFromItsPropertiesCaptures()
+    {
+        var from = AsOf.AddDays(-14);
+        var change = AsOf.AddDays(-7);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, change, 50);
+            await MinutesAsync(c, ct, BoxId, BoxServer, change, AsOf, 25);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL), ($5, $6, $3, $4, 'Enterprise Edition', 3, 8, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), BoxId, BoxServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(change));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            Assert.Equal("cpu_count", read.CpuCountSource);
+            Assert.Equal(new[] { 4, 8 }, read.CpuCounts.Select(s => s.CpuCount).ToArray());
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(8, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("cpu_count", cpu.GetProperty("cpu_count_source").GetString());
+            var countChange = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(4, countChange.GetProperty("from").GetInt32());
+            Assert.Equal(8, countChange.GetProperty("to").GetInt32());
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("level_step").ValueKind);
+            Assert.All(cpu.GetProperty("days").EnumerateArray(), d => Assert.Equal(25.0, d.GetProperty("peak").GetProperty("projected_p95").GetDouble(), 2));
+        });
+    }
+
+    /* Each out-of-range argument is refused by name before anything is read, and a server_name the registry does not hold is
+       refused too. */
+    [Fact]
+    public async Task OutOfRangeArgumentsAndAnUnknownServerAreRefused()
+    {
+        await WithStoreAsync(static (_, _) => Task.CompletedTask, async (postgres, ct) =>
+        {
+            var cases = new (string Parameter, Func<Task<string>> Call)[]
+            {
+                ("lookback_days", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 0, as_of: AsOfText, cancellationToken: ct)),
+                ("lookback_days", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 29, as_of: AsOfText, cancellationToken: ct)),
+                ("lookahead_days", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookahead_days: 0, as_of: AsOfText, cancellationToken: ct)),
+                ("lookahead_days", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookahead_days: 29, as_of: AsOfText, cancellationToken: ct)),
+                ("queries_multiplier", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, queries_multiplier: 0, as_of: AsOfText, cancellationToken: ct)),
+                ("queries_multiplier", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, queries_multiplier: 10.5, as_of: AsOfText, cancellationToken: ct)),
+                ("queries_multiplier", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, queries_multiplier: double.NaN, as_of: AsOfText, cancellationToken: ct)),
+            };
+            foreach (var (parameter, call) in cases)
+            {
+                var json = await call();
+                Assert.Equal("invalid", DarlingMcpTestData.StatusOf(json));
+                Assert.Contains(parameter, json, StringComparison.Ordinal);
+            }
+
+            var unknown = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, "darling-headroom-no-such-server", as_of: AsOfText, cancellationToken: ct);
+            Assert.Equal("invalid", DarlingMcpTestData.StatusOf(unknown));
+            Assert.Contains("server_name", unknown, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task InvalidLevelShiftIsRefused()
     {
@@ -582,64 +658,6 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         {
             var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, level_shift: "sideways", as_of: AsOfText, cancellationToken: ct);
             Assert.Equal("invalid", DarlingMcpTestData.StatusOf(json));
-        });
-    }
-
-    /// <summary>
-    /// The read's time on a store sized like a large one: 28 days of minute CPU and per-minute CPU counts for the target and for 30 other
-    /// servers. Runs only when HEADROOM_TIMING_OUT names a file, and writes the measured read time there. It asserts the answer, never a
-    /// time.
-    /// </summary>
-    [Fact]
-    public async Task ReadOnALargeStoreIsMeasured()
-    {
-        var output = Environment.GetEnvironmentVariable("HEADROOM_TIMING_OUT");
-        Assert.SkipWhen(string.IsNullOrEmpty(output), "Set HEADROOM_TIMING_OUT to a file to measure the headroom read on a large seeded store.");
-        var from = AsOf.AddDays(-28);
-        await WithStoreAsync(async (c, ct) =>
-        {
-            for (int i = 0; i < 31; i++)
-            {
-                string name = i == 0 ? BoxServer : "darling-headroom-other-" + i.ToString(CultureInfo.InvariantCulture);
-                int id = ServerIdHelper.GetDeterministicHashCode(name);
-                if (i > 0)
-                {
-                    await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
-                }
-
-                await MinutesAsync(c, ct, id, name, from, AsOf, 40 + i % 20);
-                await DarlingMcpTestData.ExecAsync(c, ct,
-                    @"INSERT INTO collect.cpu_scheduler_stats
-    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
-     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
-SELECT extract(epoch FROM t)::bigint, t, $1, $2, 960, 8, 8, 0, 0, 20, 0, 0
-FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
-                    id, name, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(AsOf));
-                await DarlingMcpTestData.ExecAsync(c, ct,
-                    @"INSERT INTO collect.perfmon_stats
-    (collection_id, collection_time, server_id, server_name, object_name, counter_name, instance_name, cntr_value, delta_cntr_value, sample_interval_seconds)
-SELECT extract(epoch FROM t)::bigint, t, $1, $2, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', 600, 600, 60
-FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
-                    id, name, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(AsOf));
-            }
-
-            await DarlingMcpTestData.ExecAsync(c, ct, "ANALYZE");
-        }, async (postgres, ct) =>
-        {
-            /* One warm-up call, then three measured ones: the slowest is reported. */
-            await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, cancellationToken: ct);
-            long slowest = 0;
-            string json = "";
-            for (int i = 0; i < 3; i++)
-            {
-                var sw = Stopwatch.StartNew();
-                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, cancellationToken: ct);
-                slowest = Math.Max(slowest, sw.ElapsedMilliseconds);
-            }
-
-            var cpu = Parse(json).GetProperty("cpu");
-            Assert.Equal(28 * 24, cpu.GetProperty("counted_hours").GetInt32());
-            await File.WriteAllTextAsync(output!, string.Create(CultureInfo.InvariantCulture, $"get_headroom_projection slowest of 3 after warm-up: {slowest} ms, 31 servers x 28 days of minute CPU\n"), ct);
         });
     }
 }

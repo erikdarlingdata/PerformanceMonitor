@@ -21,11 +21,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// What the PerfCast CPU projection reads for one server (#10524): hourly CPU from the minute samples, the CPU count samples under
 /// the CpuAttribution count rule, and hourly Batch Requests/sec.
 /// <list type="bullet">
-/// <item><see cref="CpuCountSource"/> is "cpu_count" (cpu_scheduler_stats, one value per collection), "vcore_count" (an Azure SQL
-/// Database, where the stored cpu_count is the schedulers it can see and its service objective's vCores are what it is given), or
-/// null when no count applies (a DTU-model objective or an elastic pool on an Azure SQL Database, or no count collected).</item>
-/// <item><see cref="LoadHoursWithoutInterval"/> counts the hourly load rows skipped because a collection in them carries no sample
-/// interval (rows written before the interval column).</item>
+/// <item><see cref="CpuCountSource"/> is "cpu_count" (cpu_scheduler_stats, one value per collection, else the server_properties
+/// cpu_count captures when the window has no cpu_scheduler_stats row), "vcore_count" (an Azure SQL Database, where the stored
+/// cpu_count is the schedulers it can see and its service objective's vCores are what it is given), or null when no count applies
+/// (a DTU-model objective or an elastic pool on an Azure SQL Database, or no count collected).</item>
+/// <item><see cref="LoadCollectionsWithoutInterval"/> counts the load collections left out of Batch Requests/sec because they carry
+/// no sample interval (rows written before the interval column).</item>
 /// </list>
 /// </summary>
 public sealed record HeadroomCpuRead(
@@ -34,7 +35,7 @@ public sealed record HeadroomCpuRead(
     IReadOnlyList<LoadHourSample> LoadHours,
     string? CpuCountSource,
     int? EngineEdition,
-    int LoadHoursWithoutInterval,
+    int LoadCollectionsWithoutInterval,
     bool LoadSourceMissing);
 
 /// <summary>
@@ -92,12 +93,13 @@ AND   p.collection_time < $2
 ORDER BY p.collection_time DESC
 LIMIT 1";
 
-    /// <summary>The vCore series of an Azure SQL Database: every properties capture inside [start, end) and the newest one before
-    /// start, oldest first, so a vCore scale inside the window is a count change.</summary>
-    internal const string VcoreSeriesSql = @"
+    /// <summary>The properties series: every capture inside [start, end) and the newest one before start, oldest first, with its
+    /// vCores and its cpu_count, so a vCore scale or a CPU count change inside the window is a count change.</summary>
+    internal const string PropertiesSeriesSql = @"
 SELECT
     p.collection_time,
-    p.vcore_count
+    p.vcore_count,
+    p.cpu_count::integer AS cpu_count
 FROM collect.server_properties AS p
 WHERE p.server_id = $1
 AND   p.collection_time >= coalesce(
@@ -167,18 +169,27 @@ ORDER BY b.bucket";
             }
         }
 
+        /* The properties series feeds the count on every engine: the vCores on an Azure SQL Database, and the cpu_count captures when
+           the window holds no cpu_scheduler_stats row (that collector off or failing), so a CPU count change still reads as one. */
         var vcores = new List<(DateTime At, int? Vcores)>();
-        if (ServerHardwareScope.HardwareIsTheHosts(engineEdition))
+        var propertyCounts = new List<(DateTime At, int? CpuCount)>();
+        bool hostedServer = ServerHardwareScope.HardwareIsTheHosts(engineEdition);
+        await using (var command = Command(postgres, PropertiesSeriesSql, serverId, start, end, commandTimeoutSeconds))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            await using var command = Command(postgres, VcoreSeriesSql, serverId, start, end, commandTimeoutSeconds);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                vcores.Add((DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.IsDBNull(1) ? null : reader.GetInt32(1)));
+                var at = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+                if (hostedServer)
+                {
+                    vcores.Add((at, reader.IsDBNull(1) ? null : reader.GetInt32(1)));
+                }
+
+                propertyCounts.Add((at, reader.IsDBNull(2) ? null : reader.GetInt32(2)));
             }
         }
 
-        var (counts, source) = ApplyCountRule(samples, engineEdition, vcores);
+        var (counts, source) = ApplyCountRule(samples, engineEdition, vcores, propertyCounts);
 
         var load = new List<LoadHourSample>();
         int withoutInterval = 0;
@@ -209,13 +220,17 @@ ORDER BY b.bucket";
     /// The CPU count rule, CpuAttribution's (<see cref="ServerHardwareScope.OwnCpuCount"/>): the stored cpu_count, except on an Azure
     /// SQL Database, where the count is its vcore_count and a DTU-model objective or an elastic pool has none. On an Azure SQL
     /// Database each count sample takes the vCores of the newest properties capture at or before it (the oldest capture before the
-    /// first one), so a vCore scale is a count change. When no count sample is left, each capture with vCores is a sample itself.
+    /// first one), so a vCore scale is a count change. When no count sample is left, each capture is a sample itself: its vCores on
+    /// an Azure SQL Database, its cpu_count on every other engine.
     /// </summary>
     /// <param name="samples">The cpu_scheduler_stats counts, one per collection.</param>
     /// <param name="engineEdition">The engine edition of the newest properties capture.</param>
     /// <param name="vcores">The properties captures' vCores, oldest first (empty off an Azure SQL Database).</param>
+    /// <param name="propertyCounts">The properties captures' cpu_count, oldest first, used off an Azure SQL Database when no
+    /// cpu_scheduler_stats count is left.</param>
     public static (IReadOnlyList<CpuCountSample> Counts, string? Source) ApplyCountRule(
-        IReadOnlyList<(DateTime At, int Count)> samples, int? engineEdition, IReadOnlyList<(DateTime At, int? Vcores)> vcores)
+        IReadOnlyList<(DateTime At, int Count)> samples, int? engineEdition, IReadOnlyList<(DateTime At, int? Vcores)> vcores,
+        IReadOnlyList<(DateTime At, int? CpuCount)>? propertyCounts = null)
     {
         ArgumentNullException.ThrowIfNull(samples);
         ArgumentNullException.ThrowIfNull(vcores);
@@ -234,6 +249,16 @@ ORDER BY b.bucket";
             foreach (var (at, v) in vcores)
             {
                 if (v is int own && own > 0)
+                {
+                    counts.Add(new CpuCountSample(at, own));
+                }
+            }
+        }
+        else if (counts.Count == 0 && propertyCounts is not null)
+        {
+            foreach (var (at, n) in propertyCounts)
+            {
+                if (n is int own && own > 0)
                 {
                     counts.Add(new CpuCountSample(at, own));
                 }
