@@ -167,7 +167,7 @@ public static class CpuHeadroomEngine
                 ? new PerfCastAssumption("utc_hours", "Hours are UTC, because no UTC offset was captured for the server. A daylight saving change inside the lookback moves local-time peaks by an hour, so it can flatten a daily peak by up to half its height.")
                 : clock.ZoneResolved
                     ? new PerfCastAssumption("local_hours", "Hours are the server's local clock: each hour takes the UTC offset its time zone has at that hour, so a daylight saving change inside the lookback or the lookahead keeps a daily peak in its local hour.")
-                    : new PerfCastAssumption("local_hours", "Hours are the server's local clock: each hour takes the UTC offset of the clock capture in effect at it. The server's time zone is not resolvable here, so an offset change after the newest capture is not projected, and a change between two captures is applied from the later one."),
+                    : new PerfCastAssumption("local_hours", "Hours are the server's local clock: each hour takes the UTC offset of the clock capture in effect at it. The newest capture names no time zone that resolves here to its captured offset, so an offset change after the newest capture is not projected, and a change between two captures is applied from the later one."),
             todayCount is int c
                 ? new PerfCastAssumption("cores_used", string.Create(CultureInfo.InvariantCulture, $"CPU is cores used, each hour's CPU percent times that hour's CPU count, shown as a percent of today's {c} CPUs."))
                 : new PerfCastAssumption("cores_used", "No CPU count was collected, so CPU percent is used as it was sampled."),
@@ -1047,15 +1047,12 @@ public static class CpuHeadroomEngine
 
         private static TimeZoneInfo? FindZone(string id)
         {
+            // The id is collected text, so any id this host cannot load leaves the captured offsets to stand.
             try
             {
                 return TimeZoneInfo.FindSystemTimeZoneById(id);
             }
-            catch (TimeZoneNotFoundException)
-            {
-                return null;
-            }
-            catch (InvalidTimeZoneException)
+            catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException or System.Security.SecurityException)
             {
                 return null;
             }
