@@ -677,6 +677,41 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         });
     }
 
+    /* A box server whose cpu_scheduler_stats collector stopped before the window, its last row (4 CPUs) still stored, and whose
+       properties captures inside the window go from 4 to 8 CPUs: the window holds no scheduler row of its own, so the old row is
+       not carried, the captures are the count, and the resize is a count change to today's 8. */
+    [Fact]
+    public async Task SchedulerRowOnlyBeforeTheWindowLeavesTheCountToThePropertiesCaptures()
+    {
+        var from = AsOf.AddDays(-14);
+        var change = AsOf.AddDays(-7);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, change, 50);
+            await MinutesAsync(c, ct, BoxId, BoxServer, change, AsOf, 25);
+            await CountsAsync(c, ct, BoxId, BoxServer, AsOf.AddDays(-20), AsOf.AddDays(-20).AddHours(1), 4);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL), ($5, $6, $3, $4, 'Enterprise Edition', 3, 8, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-13)), BoxId, BoxServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(change));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            Assert.Equal("server_properties", read.CpuCountSource);
+            Assert.Equal(new[] { AsOf.AddDays(-13), change }, read.CpuCounts.Select(s => s.SampleTimeUtc).ToArray());
+            Assert.Equal(new[] { 4, 8 }, read.CpuCounts.Select(s => s.CpuCount).ToArray());
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(8, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("server_properties", cpu.GetProperty("cpu_count_source").GetString());
+            var countChange = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(4, countChange.GetProperty("from").GetInt32());
+            Assert.Equal(8, countChange.GetProperty("to").GetInt32());
+        });
+    }
+
     /* An Azure SQL Database on 8 vCores that switches to a DTU-model objective mid-lookback, its scheduler rows still collected:
        the newest capture names no vCores, so no count applies and the answer says why, as for a database that never had vCores. */
     [Fact]

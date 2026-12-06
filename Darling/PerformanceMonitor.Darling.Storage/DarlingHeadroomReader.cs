@@ -70,8 +70,10 @@ AND   u.sqlserver_cpu_utilization IS NOT NULL
 GROUP BY date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time))
 ORDER BY hour_utc";
 
-    /// <summary>One CPU count per collection, every collection inside [start, end) and the newest one before start, so the hours
-    /// before the window's first collection carry the count the server had going in. A collection written before #5710 can be
+    /// <summary>One CPU count per collection, every collection inside [start, end) and the newest one before start. The newest one
+    /// before start is carried only when the window holds a collection of its own (<see cref="ReadAsync"/> drops it otherwise), so
+    /// the hours before the window's first collection carry the count the server had going in, and a window with no collection
+    /// (that collector off or failing) is counted from the server_properties captures. A collection written before #5710 can be
     /// split over several rows, so the highest of them stands for it.</summary>
     internal const string CpuCountsSql = @"
 SELECT
@@ -160,6 +162,13 @@ ORDER BY b.bucket";
             }
         }
 
+        /* The collection before start carries its count in only for a window that holds a collection of its own. With none inside
+           [start, end) the collector was off or failing, so its last count is stale and the server_properties captures are the count. */
+        if (!samples.Exists(s => s.At >= start))
+        {
+            samples.Clear();
+        }
+
         int? engineEdition = null;
         await using (var command = postgres.CreateCommand(PropertiesSql))
         {
@@ -228,7 +237,7 @@ ORDER BY b.bucket";
     /// applies. On every other engine the cpu_scheduler_stats counts are the samples, and when none is left the properties
     /// captures' cpu_count are.
     /// </summary>
-    /// <param name="samples">The cpu_scheduler_stats counts, one per collection.</param>
+    /// <param name="samples">The cpu_scheduler_stats counts, one per collection, empty when the window holds no collection.</param>
     /// <param name="engineEdition">The engine edition of the newest properties capture.</param>
     /// <param name="vcores">The properties captures' vCores, oldest first (empty off an Azure SQL Database).</param>
     /// <param name="propertyCounts">The properties captures' cpu_count, oldest first, used off an Azure SQL Database when no
