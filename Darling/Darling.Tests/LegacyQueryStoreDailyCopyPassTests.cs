@@ -669,4 +669,100 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
             Assert.Equal(oldest, again.HealedFloor);
             Assert.Equal(Reached.Date, again.HealedDay);
         });
+
+    /// <summary>
+    /// #10560: a budget too short for one day of rows (it runs out inside any batch that inserts more than 2 rows, before the commit)
+    /// halves the batch to 1 day and then doubles the slice count, so the copy still moves forward a server range at a time and becomes
+    /// whole. Each pass that runs out is a failed pass that leaves the corrected daily below F as it was (the batch rolled back whole).
+    /// The error is logged from the third such pass and never again once a pass commits a slice, and the failure count is 0 at the end.
+    /// The sliced copy below F holds exactly the legacy daily's rows, which is what a whole-day copy writes.
+    /// </summary>
+    [Fact]
+    public Task ADayLargerThanTheBudget_IsCopiedInServerSlices_AndTheCopyBecomesWhole()
+        => RunLiveAsync("copy slices", async (connection, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            var floor = D0.AddDays(13);
+            var legacyBelow = await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), floor, ct);
+            Assert.Equal(25L, legacyBelow.Rows);
+
+            var errorsSeen = false;
+            var committedOnce = false;
+            var passes = 0;
+            QueryStoreDailyCopyOutcome outcome;
+            do
+            {
+                passes++;
+                Assert.True(passes <= 20, "the copy did not become whole in 20 passes");
+                var before = await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct);
+                var failuresBefore = await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct);
+                var log = new CapturingTestLogger();
+                using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    outcome = await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                        connection, log, Reached, copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: rows =>
+                        {
+                            if (rows > 2)
+                            {
+                                copyBudget.Cancel();
+                            }
+                        });
+                }
+
+                var failures = await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct);
+                if (failures > failuresBefore)
+                {
+                    Assert.False(committedOnce, "a pass ran out of the budget after the slices fit");
+                    Assert.Equal(before, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct));
+                    errorsSeen |= log.Joined.Contains("failed 3 passes in a row: budget", StringComparison.Ordinal);
+                }
+                else
+                {
+                    committedOnce = true;
+                    Assert.Equal(0, failures);
+                    Assert.DoesNotContain("passes in a row", log.Joined, StringComparison.Ordinal);
+                }
+            }
+            while (outcome != QueryStoreDailyCopyOutcome.Done);
+
+            Assert.True(errorsSeen, "the error was not logged while the batch outran the budget");
+            Assert.True(committedOnce);
+            var marker = await MarkerAsync(connection, ct);
+            Assert.True(marker!.IsDone);
+            Assert.Equal(1, marker.BatchDays);
+            Assert.True(marker.Slices > 1, "the day was never sliced");
+            Assert.Null(marker.SliceDay);
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.Equal(legacyBelow, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct));
+        });
+
+    /// <summary>
+    /// #10560: the same span copied in whole days and in server slices gives the same rows: below F both hold exactly the legacy
+    /// daily's rows, the partial first day included. The marker is set to the batch shape before the first batch.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(64)]
+    public Task SlicedAndWholeDayCopies_WriteTheSameRows(int slices)
+        => RunLiveAsync("copy slices equal whole days", async (connection, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            var floor = D0.AddDays(13);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
+            await using (var shape = new NpgsqlCommand(
+                "UPDATE collect.collector_state SET state_value = replace(state_value, 'batch=30', 'batch=1') || $2 WHERE server_id = 0 AND collector_name = $1 AND state_key = $3",
+                connection))
+            {
+                shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+                shape.Parameters.AddWithValue(slices > 1 ? $";slices={slices}" : string.Empty);
+                shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+                Assert.Equal(1, await shape.ExecuteNonQueryAsync(ct));
+            }
+
+            Assert.Equal(slices, (await MarkerAsync(connection, ct))!.Slices);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(slices, (await MarkerAsync(connection, ct))!.Slices);
+            Assert.Equal(await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), floor, ct), await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct));
+        });
 }
