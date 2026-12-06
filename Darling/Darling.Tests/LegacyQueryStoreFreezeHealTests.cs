@@ -380,6 +380,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
 
             await DamageDay15Async(connection, day15, ct);
             var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
@@ -422,6 +423,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
             Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
 
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
@@ -432,6 +434,37 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
             Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
         });
+
+    /// <summary>
+    /// #10581: a store whose whole first copy ran on this build has no older-build cut to repair, so its first heal on the frozen store
+    /// leaves an intact boundary day as it is. Day 15's 06:30 interval is seen twice (the legacy daily counts its executions twice, the
+    /// corrected daily once, the same row count). The copy completes, the store freezes, the source and the raw table lose their rows
+    /// below day 15 05:00, and the first heal pass must keep day 15's corrected rows. The completing commit names the marker's floor.
+    /// </summary>
+    [Fact]
+    public Task AFirstCopyThatRanOnThisBuild_LeavesAnIntactBoundaryDay_OnItsFirstHeal()
+        => RunLiveAsync("first copy on this build keeps boundary day", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(1L, corrected15.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), corrected15);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>Removes the boundary_done key from the marker: the marker an older build wrote, whose copy was done without it.</summary>
+    private static async Task StripBoundaryDoneAsync(NpgsqlConnection connection, CancellationToken ct)
+        => await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BoundaryRewritten = null }, ct);
 
     /// <summary>Lowers the executions of the corrected daily's <paramref name="day"/> by one: the same rows with smaller sums.</summary>
     private static async Task DamageDay15Async(NpgsqlConnection connection, DateTime day, CancellationToken ct)
