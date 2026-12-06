@@ -298,7 +298,7 @@ public sealed class PerfCastSavedProjectionLiveTests
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "storage:log", T0.AddDays(3), 30, ct);
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "storage:data", T0.AddDays(8), 30, ct);
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "storage:data", T0.AddDays(5), 30, ct);
-            Assert.Equal(T0.AddDays(8), (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "storage:data", 30, ct))!.LastCheckedAt);
+            Assert.Equal<DateTime?>(T0.AddDays(8), (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "storage:data", 30, ct))!.LastCheckedAt);
             var summary = await SummaryAsync();
             Assert.Equal(1, summary.GetProperty("confirmed_by_data").GetInt32());
             Assert.Equal(2, summary.GetProperty("not_confirmed_yet").GetInt32());
@@ -412,7 +412,8 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal("invalid", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
                 postgres, Both, "cpu:crossed", "known batch job", T0.AddDays(8), NullLogger.Instance, ct)).GetProperty("status").GetString());
             var mark = await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "cpu:crossed", 30, ct);
-            Assert.Null(mark!.DismissedAgainAt);
+            Assert.NotNull(mark);
+            Assert.Null(mark.DismissedAgainAt);
             Assert.Equal(PerfCastMarkState.CameBack, mark.StateAt(T0.AddDays(8)));
             Assert.Equal(1L, await CountMarksAsync(postgres, ct));
         });
@@ -438,7 +439,8 @@ public sealed class PerfCastSavedProjectionLiveTests
             await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:crossed", T0.AddDays(8), 30, ct);
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:crossed", T0.AddDays(8), 30, ct);
             var untouched = await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, OtherServerId, "cpu:crossed", 30, ct);
-            Assert.Null(untouched!.LastSeenAt);
+            Assert.NotNull(untouched);
+            Assert.Null(untouched.LastSeenAt);
             Assert.Null(untouched.LastCheckedAt);
             Assert.Null(await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "cpu:crossed", 30, ct));
 
@@ -447,7 +449,8 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal("unchanged", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
                 postgres, Server, "cpu:crossed", "known batch job", T0.AddDays(8), NullLogger.Instance, ct)).GetProperty("status").GetString());
             var stillBack = await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, OtherServerId, "cpu:crossed", 30, ct);
-            Assert.Null(stillBack!.DismissedAgainAt);
+            Assert.NotNull(stillBack);
+            Assert.Null(stillBack.DismissedAgainAt);
             Assert.Equal(PerfCastMarkState.CameBack, stillBack.StateAt(T0.AddDays(8)));
             Assert.Equal("unchanged", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
                 postgres, OtherServer, "cpu:crossed", "again", T0.AddDays(8), NullLogger.Instance, ct)).GetProperty("status").GetString());
