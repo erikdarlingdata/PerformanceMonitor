@@ -3893,6 +3893,210 @@ function Get-CimInstance {
     }
 
     /// <summary>
+    /// The probe half of #10562: <see cref="ProbeAdministratorsDefaultOwner"/> defines the token call, and
+    /// <c>Set-ProbeDefaultOwner</c> states any SID with it, so a probe can stand in for an SSH or Git Bash session (the user
+    /// as default owner) whatever launched it, and for an elevated PowerShell console (Administrators).
+    /// </summary>
+    private const string ProbeDefaultOwnerSetter = """
+        function Set-ProbeDefaultOwner([System.Security.Principal.SecurityIdentifier]$sid) {
+            $bytes = New-Object byte[] $sid.BinaryLength
+            $sid.GetBinaryForm($bytes, 0)
+            return [Pm9898.DefaultOwner]::SetOwner($bytes)
+        }
+        """;
+
+    /// <summary>The install functions a #10562 probe runs: the default-owner step, the lock, the 1b2 wrapper and the pre-lock walk.</summary>
+    private static void AppendInstallDefaultOwnerProbe(StringBuilder probe)
+    {
+        probe.AppendLine(ExtractFunction(InstallScript, "Get-UntrustedWriteGrantees"));
+        AppendPathHelpers(probe, InstallScript);
+        AppendServiceWrittenList(probe, InstallScript);
+        foreach (var name in new[] { "Resolve-DarlingServiceAccountSid", "Get-LocalAdministratorsDirectMemberSids", "Get-DarlingPreLockTrustedSids", "Get-DarlingServiceSids", "Get-DarlingExtraServiceWriteDirectories", "Lock-DarlingInstallTree", "Set-DarlingInstallDefaultOwner", "Invoke-InstallTreeLock" })
+        {
+            probe.AppendLine(ExtractFunction(InstallScript, name));
+        }
+        probe.AppendLine("$ErrorActionPreference = 'Stop'");
+        probe.AppendLine(ProbeAdministratorsDefaultOwner);
+        probe.AppendLine(ProbeDefaultOwnerSetter);
+    }
+
+    /// <summary>
+    /// #10562, executed as shipped. A folder made directly under the system drive root gets a Full Control grant to its
+    /// maker's default owner from the drive root's CREATOR OWNER entry, and so does every folder made under the locked
+    /// root, which keeps that entry. From an SSH logon or Git Bash the default owner is the user, whom the lock does not
+    /// trust: it resets the root to inherit the drive root again, BUILTIN\Users's create rights come back, and step 1b2
+    /// stops. Set-DarlingInstallDefaultOwner runs before the install makes anything, so the same install from a token
+    /// whose default owner is the user locks with no open path and the same pre-lock counts as one from an elevated
+    /// PowerShell console, and an Administrators token is left as it is. The control case runs the same install from the
+    /// user's token without the step and must still be reported open, so the probe is known to reproduce the session.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void TheInstallDefaultOwner_LocksAFolderUnderTheDriveRoot_FromAUserOwnedToken_AsFromAnElevatedConsole()
+    {
+        var probe = new StringBuilder();
+        AppendInstallDefaultOwnerProbe(probe);
+        probe.AppendLine("""
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+            'elevated=' + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'me=' + $me.Value
+            function Invoke-ProbeInstall([string]$case, [bool]$runStep) {
+                $root = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ("pm10562-$case-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+                "$case.root=" + (Split-Path -Leaf $root)
+                try {
+                    "$case.ownerBefore=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                    if ($runStep) { "$case.problem=" + (Set-DarlingInstallDefaultOwner) }
+                    "$case.ownerAfter=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                    New-Item -ItemType Directory -Path "$root\pg-runtime\pgsql\bin" -Force | Out-Null
+                    Set-Content -LiteralPath "$root\pg-runtime\pgsql\bin\postgres.exe" -Value 'x'
+                    Set-Content -LiteralPath "$root\svc.exe" -Value 'x'
+                    # 1b2 on a fresh install (no account yet), then 4b2 once the service exists.
+                    @(Lock-DarlingInstallTree $root '') | ForEach-Object { "$case.open1b2:" + $_.Substring($root.Length) }
+                    @(Lock-DarlingInstallTree $root 'NT AUTHORITY\LOCAL SERVICE') | ForEach-Object { "$case.open4b2:" + $_.Substring($root.Length) }
+                    $trusted = Get-DarlingPreLockTrustedSids
+                    "$case.withoutAccountCount=" + @(Get-UntrustedWriteGrantees $root $trusted -Recurse).Count
+                    "$case.rootOnlyWithoutAccountCount=" + @(Get-UntrustedWriteGrantees $root $trusted).Count
+                    "$case.withAccountCount=" + @(Get-UntrustedWriteGrantees $root $trusted -Recurse -ServiceSids @(Get-DarlingServiceSids 'NT AUTHORITY\LOCAL SERVICE' $null)).Count
+                    if (Test-Path -LiteralPath "$root\pg-runtime-prev") {
+                        "$case.prevOwner=" + (Get-Acl -LiteralPath "$root\pg-runtime-prev").GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                    }
+                }
+                finally {
+                    if (Test-Path -LiteralPath $root) {
+                        & icacls.exe $root /reset /T /C /Q 2>&1 | Out-Null
+                        Remove-Item -LiteralPath $root -Recurse -Force
+                    }
+                    "$case.left=" + (Test-Path -LiteralPath $root)
+                }
+            }
+            # An elevated PowerShell console: Administrators is already the default owner.
+            'admins.probeOwnerSet=' + (Set-ProbeDefaultOwner $admins)
+            Invoke-ProbeInstall 'admins' $true
+            # An SSH logon or Git Bash: the user is the default owner.
+            'user.probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
+            Invoke-ProbeInstall 'user' $true
+            'control.probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
+            Invoke-ProbeInstall 'control' $false
+            """);
+
+        var answers = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join(" | ", answers);
+        if (!answers.Contains("elevated=True"))
+        {
+            Assert.Skip("only an elevated token can take Administrators as its default owner, which the install requires: " + all);
+            return;
+        }
+
+        var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        Assert.Contains("defaultOwnerSet=0", answers);
+        foreach (var setup in new[] { "admins.probeOwnerSet=0", "user.probeOwnerSet=0", "control.probeOwnerSet=0" })
+        {
+            Assert.True(answers.Contains(setup), $"the probe could not state its own default owner ({setup}): {all}");
+        }
+
+        /* An elevated console's token is left as it is. */
+        Assert.Contains("admins.ownerBefore=S-1-5-32-544", answers);
+        Assert.Contains("admins.problem=", answers);
+        Assert.Contains("admins.ownerAfter=S-1-5-32-544", answers);
+
+        /* The user's token takes Administrators, and what the lock then makes is owned by Administrators. */
+        Assert.Contains("user.ownerBefore=" + me, answers);
+        Assert.Contains("user.problem=", answers);
+        Assert.Contains("user.ownerAfter=S-1-5-32-544", answers);
+        Assert.Contains("user.prevOwner=S-1-5-32-544", answers);
+
+        /* Both lock with nothing open, and the pre-lock walk counts the same as an elevated console's. */
+        Assert.True(!answers.Exists(a => a.StartsWith("admins.open", StringComparison.Ordinal)), "an install from an elevated console must lock with nothing open: " + all);
+        Assert.True(!answers.Exists(a => a.StartsWith("user.open", StringComparison.Ordinal)), "an install from a token whose default owner is the user must lock with nothing open once the install sets Administrators: " + all);
+        foreach (var count in new[] { "withoutAccountCount=", "rootOnlyWithoutAccountCount=", "withAccountCount=" })
+        {
+            var admins = answers.Find(a => a.StartsWith("admins." + count, StringComparison.Ordinal));
+            var user = answers.Find(a => a.StartsWith("user." + count, StringComparison.Ordinal));
+            Assert.True(admins is not null && user is not null && admins.Substring("admins.".Length) == user.Substring("user.".Length), $"{count} differs between the two sessions: {all}");
+        }
+        Assert.Contains("admins.rootOnlyWithoutAccountCount=0", answers);
+        Assert.Contains("admins.withAccountCount=0", answers);
+
+        /* The control: the same install from the user's token without the step is still reported open. */
+        Assert.Contains("control.ownerAfter=" + me, answers);
+        Assert.True(answers.Exists(a => a.StartsWith("control.open1b2:", StringComparison.Ordinal)), "the probe no longer reproduces a user-owned session, so the cases above prove nothing: " + all);
+
+        foreach (var left in new[] { "admins.left=False", "user.left=False", "control.left=False" })
+        {
+            Assert.True(answers.Contains(left), $"a probe root was left behind ({left}): {all}");
+        }
+    }
+
+    /// <summary>
+    /// #10562: a token that cannot take Administrators as its default owner keeps its own, and step 1b2's stop names
+    /// that owner and says what to do. An elevated token can always take Administrators, so the refusal is made through
+    /// Set-DarlingInstallDefaultOwner's owner parameter, which the install never passes: BUILTIN\Users is a group every
+    /// token holds but may not assign as an owner, so Windows refuses it the way it refuses Administrators on a token that
+    /// is not elevated. The root is then made by the user's token directly under the drive root, as from an SSH logon.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void TheInstallTreeLockStop_NamesTheDefaultOwner_WhenTheTokenCannotTakeAdministrators()
+    {
+        var probe = new StringBuilder();
+        AppendInstallDefaultOwnerProbe(probe);
+        probe.AppendLine("""
+            function Fail([string]$message) { $script:stopMessage = $message }
+            $serviceName = 'PerformanceMonitor Darling'
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            'elevated=' + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'me=' + $me.Value
+            'probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
+            $problem = Set-DarlingInstallDefaultOwner (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545'))
+            'problem=' + $problem
+            'ownerAfter=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+            $root = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ('pm10562-stop-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            'root=' + (Split-Path -Leaf $root)
+            try {
+                New-Item -ItemType Directory -Path "$root\pg-runtime\pgsql\bin" -Force | Out-Null
+                Set-Content -LiteralPath "$root\svc.exe" -Value 'x'
+                $configPath = Join-Path $root 'darling.json'
+                $script:stopMessage = $null
+                Invoke-InstallTreeLock '' -StopOnOpen -ownerProblem $problem
+                'stop=' + $script:stopMessage
+            }
+            finally {
+                if (Test-Path -LiteralPath $root) {
+                    & icacls.exe $root /reset /T /C /Q 2>&1 | Out-Null
+                    Remove-Item -LiteralPath $root -Recurse -Force
+                }
+                'left=' + (Test-Path -LiteralPath $root)
+            }
+            """);
+
+        var answers = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join(" | ", answers);
+        if (!answers.Contains("elevated=True"))
+        {
+            Assert.Skip("the probe states the user as its default owner, which needs the same elevated token the install requires: " + all);
+            return;
+        }
+
+        var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        Assert.Contains("probeOwnerSet=0", answers);
+        Assert.Contains("ownerAfter=" + me, answers);
+
+        var problem = answers.Find(a => a.StartsWith("problem=", StringComparison.Ordinal));
+        Assert.True(problem is not null && problem.Contains($"({me})", StringComparison.Ordinal) && problem.Contains("Windows refused the change, error ", StringComparison.Ordinal), "the refusal must name the default owner found and why it was kept: " + all);
+
+        var stop = answers.Find(a => a.StartsWith("stop=", StringComparison.Ordinal));
+        Assert.True(stop is not null && stop.StartsWith("stop=Stopped before running anything from a folder ordinary users can still change.", StringComparison.Ordinal), "step 1b2 must stop on the open root: " + all);
+        Assert.Contains("This session's default owner is ", stop!);
+        Assert.Contains($"({me})", stop!);
+        Assert.Contains("Run this script from an elevated PowerShell console (Run as administrator)", stop!);
+        Assert.Contains("extract the zip into a folder that is not directly under a drive root", stop!);
+        Assert.Contains("left=False", answers);
+    }
+
+    /// <summary>
     /// #4034, executed as shipped against a real tree. A folder created directly under the system drive root
     /// inherits "Authenticated Users: Modify" from it (the documented install location's hole). After the lock the
     /// root must be protected and grant ordinary users read and execute only, the service account Modify (it

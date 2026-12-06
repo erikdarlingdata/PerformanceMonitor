@@ -1816,12 +1816,72 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     return $open
 }
 
+# Who owns what this install makes (#10562). A folder or file a process makes is owned by its token's default owner, and one made
+# under a parent that carries CREATOR OWNER (a drive root, C:\Program Files, and the install folder once the lock has made that
+# entry its own) also gets a Full Control grant to that owner. An elevated PowerShell console's default owner is Administrators. An
+# SSH logon's or Git Bash's is the user, elevated or not, and Lock-DarlingInstallTree trusts no user: a folder that account owns or
+# was granted is reset or reported open, and 1b2 stops. So before this script makes anything under the install folder, this makes
+# Administrators the default owner of this process's own token (SetTokenInformation, TokenOwner). Nothing outside this process
+# changes, and the programs this script starts inherit it. The lock is unchanged and trusts no new account: what this process makes
+# is owned by Administrators, whom the lock already trusts. A token whose default owner is already SYSTEM or Administrators is left
+# as it is. Windows takes the change only for a SID the token may assign as an owner, which for Administrators means an elevated
+# token. Returns $null when what this process makes from here on is owned by SYSTEM or Administrators, otherwise the sentence 1b2's
+# stop adds: the default owner found, why it was not changed, and what to do. $owner is the SID to set. The install never passes it.
+function Set-DarlingInstallDefaultOwner([System.Security.Principal.SecurityIdentifier]$owner = (New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null))) {
+    $wk = [System.Security.Principal.WellKnownSidType]
+    $kept = @(
+        (New-Object System.Security.Principal.SecurityIdentifier($wk::LocalSystemSid, $null)),
+        (New-Object System.Security.Principal.SecurityIdentifier($wk::BuiltinAdministratorsSid, $null)))
+    $found = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
+    if ($kept -contains $found) { return $null }
+    $why = $null
+    try {
+        if (-not ('DarlingNativeDefaultOwner' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DarlingNativeDefaultOwner {
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // TOKEN_QUERY | TOKEN_ADJUST_DEFAULT on this process's own token. TokenOwner (4) takes a TOKEN_OWNER, one pointer to the SID,
+    // here placed right after it in the same block. Returns 0, or the Win32 error.
+    public static int SetOwner(byte[] sid) {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x88, out token)) { return Marshal.GetLastWin32Error(); }
+        IntPtr block = Marshal.AllocHGlobal(IntPtr.Size + sid.Length);
+        try {
+            Marshal.Copy(sid, 0, block + IntPtr.Size, sid.Length);
+            Marshal.WriteIntPtr(block, block + IntPtr.Size);
+            return SetTokenInformation(token, 4, block, IntPtr.Size) ? 0 : Marshal.GetLastWin32Error();
+        }
+        finally { Marshal.FreeHGlobal(block); CloseHandle(token); }
+    }
+}
+'@
+        }
+        $bytes = New-Object byte[] $owner.BinaryLength
+        $owner.GetBinaryForm($bytes, 0)
+        $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
+        if ($result -ne 0) { $why = "Windows refused the change, error $result" }
+    }
+    catch { $why = $_.Exception.Message }
+    $now = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
+    if ($null -eq $why -and $kept -contains $now) { return $null }
+    if ($null -eq $why) { $why = "the default owner is $($now.Value) after the change" }
+    $name = try { $found.Translate([System.Security.Principal.NTAccount]).Value } catch { $found.Value }
+    $ownerName = try { $owner.Translate([System.Security.Principal.NTAccount]).Value } catch { $owner.Value }
+    return "This session's default owner is $name ($($found.Value)), so every folder and file this install makes is owned by that account, and the install could not make $ownerName the default owner instead ($why). The lock trusts no user account, so what that account owns or was granted reads as open. Run this script from an elevated PowerShell console (Run as administrator), whose default owner is Administrators, or extract the zip into a folder that is not directly under a drive root, such as C:\Program Files\PerformanceMonitorDarling."
+}
+
 # Runs Lock-DarlingInstallTree for this script (steps 1b2 and 4b2) and says what it found, with the by-hand fix.
 # -StopOnOpen (1b2) then stops the install: everything after it runs the service exe, elevated, from this
 # folder, and stopping costs nothing yet, the same argument 1b makes. At 4b2 the service already exists, so a
 # failure warns loudly instead of leaving a half-made install. With no account yet the grant line names the
-# virtual account the service is about to get.
-function Invoke-InstallTreeLock([string]$account, [switch]$StopOnOpen) {
+# virtual account the service is about to get. $ownerProblem is what Set-DarlingInstallDefaultOwner returned at 1b2, and the stop
+# carries it.
+function Invoke-InstallTreeLock([string]$account, [switch]$StopOnOpen, [string]$ownerProblem = '') {
     $open = @()
     try {
         $open = @(Lock-DarlingInstallTree $root $account (Get-DarlingExtraServiceWriteDirectories $root $configPath))
@@ -1854,7 +1914,9 @@ function Invoke-InstallTreeLock([string]$account, [switch]$StopOnOpen) {
     Write-Host '  *S-1-5-32-544 /L, then icacls "<path>" /reset /C. Remove any junction or link it names.' -ForegroundColor Red
     Write-Host ''
     if ($StopOnOpen) {
-        Fail 'Stopped before running anything from a folder ordinary users can still change. Fix the paths above, or extract the zip into a fresh folder, then re-run this script.'
+        $stop = 'Stopped before running anything from a folder ordinary users can still change. Fix the paths above, or extract the zip into a fresh folder, then re-run this script.'
+        if ($ownerProblem) { $stop += " $ownerProblem" }
+        Fail $stop
     }
 }
 
@@ -2251,7 +2313,10 @@ if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
     if ($lockAccount -eq 'LocalSystem') { $lockAccount = 'NT AUTHORITY\SYSTEM' }
     else { $lockAccount = $lockAccount -replace '^\.\\', "$env:COMPUTERNAME\" }
 }
-Invoke-InstallTreeLock $lockAccount -StopOnOpen
+# The first step that makes anything under the install folder is the lock below (it makes the runtime folders the service writes),
+# so the default owner is set here, ahead of it (#10562). It stays set to the end: nothing later needs the old owner.
+$defaultOwnerProblem = Set-DarlingInstallDefaultOwner
+Invoke-InstallTreeLock $lockAccount -StopOnOpen -ownerProblem $defaultOwnerProblem
 
 # A first install needs no hand-edited darling.json (#6468). The service starts with no monitored servers, so a
 # missing darling.json is answered with a minimal one (the bundled store only) and the install carries on. The
