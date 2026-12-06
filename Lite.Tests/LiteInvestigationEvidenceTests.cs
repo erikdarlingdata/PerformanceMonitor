@@ -60,8 +60,8 @@ public sealed class LiteInvestigationEvidenceTests : IDisposable
     /* #9873: the capture's statement filter runs on a budget whose clock never moves unless a test hands in another, so a loaded runner
        cannot spend the 1.5 second read budget and have the filter withhold a graph, report or plan whole under a test that asserts what
        the row keeps. A test of the withheld path hands in a budget that is already spent. */
-    private LiteInvestigationEvidenceCapture Capture(Func<SensitiveStatements.JudgeBudget>? judgeBudget = null) =>
-        new(_db, _store, null, () => _now, null, null, judgeBudget ?? FrozenClockBudget);
+    private LiteInvestigationEvidenceCapture Capture(Func<SensitiveStatements.JudgeBudget>? judgeBudget = null, Func<string, int, int>? intervalMinutes = null) =>
+        new(_db, _store, null, () => _now, intervalMinutes, null, judgeBudget ?? FrozenClockBudget);
 
     private static SensitiveStatements.JudgeBudget FrozenClockBudget() =>
         new(SensitiveStatements.ReadBudget, judge: null, clock: static () => TimeSpan.Zero);
@@ -1016,6 +1016,7 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         Assert.Equal("ready", section.State);
         var row = Assert.Single(JsonNode.Parse(section.ContentJson!)!["rows"]!.AsArray())!.AsObject();
         Assert.Single(row["active_queries"]!.AsArray());
+        Assert.Null(JsonNode.Parse(section.ContentJson!)!["collectors_not_run"]);
     }
 
     /// <summary>#10519: a <c>query_snapshots</c> that never runs does not leave the tempdb section pending for good, or turn it
@@ -1035,6 +1036,46 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         Assert.Equal("ready", section.State);
         var row = Assert.Single(JsonNode.Parse(section.ContentJson!)!["rows"]!.AsArray())!.AsObject();
         Assert.Single(row["timeline"]!.AsArray());
+        /* The active_queries for a collector that never ran are not a true "nothing found": the section says so. */
+        var notRun = JsonNode.Parse(section.ContentJson!)!["collectors_not_run"]!.AsArray();
+        Assert.Equal("query_snapshots", Assert.Single(notRun)!.GetValue<string>());
+    }
+
+    /// <summary>#10519: <c>query_snapshots</c> ran past the window end but <c>tempdb_stats</c> never did. The section's own collector
+    /// is the missing one, so frozen it would read as an all-clear (#3553): after the grace it is <c>not_collected</c>.</summary>
+    [Fact]
+    public async Task ATempDbSection_WithOnlyQuerySnapshotsRun_IsNotCollected_OnceItsGraceIsOver()
+    {
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        PlantTempDbFixture("query_snapshots", 9900);
+        await Capture().CaptureOnceAsync(Ct);
+        Assert.Equal("pending", Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb").State);
+
+        _now = T0.AddMinutes(21);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
+        Assert.Equal("not_collected", section.State);
+        Assert.Null(section.ContentJson);
+    }
+
+    /// <summary>#10519: the grace of a section on two collectors follows the slower one. <c>query_snapshots</c> every 30 minutes gives
+    /// the tempdb section sixty, so with <c>query_snapshots</c> not yet run it is still pending after the base grace.</summary>
+    [Fact]
+    public async Task ATempDbSection_WaitsForTheSlowerCollectorsGrace()
+    {
+        Func<string, int, int> interval = (collector, _) => collector == "query_snapshots" ? 30 : 5;
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        PlantTempDbFixture("tempdb_stats", 9950);
+        Assert.Equal(TimeSpan.FromMinutes(60), Capture(intervalMinutes: interval).GraceFor("tempdb", Server));
+
+        _now = T0.AddMinutes(21);
+        await Capture(intervalMinutes: interval).CaptureOnceAsync(Ct);
+        Assert.Equal("pending", Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb").State);
+
+        _now = T0.AddMinutes(61);
+        await Capture(intervalMinutes: interval).CaptureOnceAsync(Ct);
+        Assert.Equal("ready", Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb").State);
     }
 
     /// <summary>#10367: ten active queries whose host names the statement filter replaces (a long value that names a password)

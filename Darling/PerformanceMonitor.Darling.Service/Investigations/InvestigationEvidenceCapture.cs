@@ -459,15 +459,17 @@ LIMIT 10";
                 }
 
                 /* #10519: every collector the section names must have run past the window end. Once the grace is over, a section
-                   whose collectors ran in part freezes with the ones that did, and one where none ran is not_collected. */
+                   freezes on its own collector (the first) alone and names the collectors that did not run (collectors_not_run), so a
+                   disabled one reads as unavailable rather than as "nothing found". With the own collector missing the section is
+                   not_collected, as an empty frozen section would read as an all-clear (#3553). */
                 var collectors = SectionCollectors[section];
-                var ranCount = collectors.Count(ran.Contains);
-                if (ranCount == collectors.Count || (over && ranCount > 0))
+                var notRun = collectors.Where(collector => !ran.Contains(collector)).ToList();
+                if (notRun.Count == 0 || (over && ran.Contains(collectors[0])))
                 {
                     var rows = await ReadSectionAsync(section, request, from, to, readToken).ConfigureAwait(false);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
                     writes.Add(new InvestigationEvidenceWrite(section, "ready", rows.ReportXml is null
-                        ? Fit(from, to, scrubbed, rows.DatabasesDropped)
+                        ? Fit(from, to, scrubbed, rows.DatabasesDropped, notRun)
                         : FitReportXml(from, to, scrubbed, rows.ReportXml)));
                 }
                 else
@@ -767,8 +769,10 @@ GROUP BY database_name";
     /// when rows had to go, <c>rows_dropped</c>. Rows come off the tail (the lowest-ranked) until it fits. A section with no rows
     /// is a true "nothing found": an empty list. <paramref name="databasesDropped"/> (the <c>query_store</c> section's count of
     /// databases the cap left out) is written as <c>databases_dropped</c>, 0 included, when the section has one.
+    /// <paramref name="collectorsNotRun"/> (a section frozen past its grace with one of its collectors never run) is written as
+    /// <c>collectors_not_run</c> when it is not empty (#10519).
     /// </summary>
-    internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null)
+    internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
     {
         var dropped = 0;
         while (true)
@@ -786,6 +790,10 @@ GROUP BY database_name";
                 content["rows_dropped"] = dropped;
             if (databasesDropped is not null)
                 content["databases_dropped"] = databasesDropped;
+            /* #10519: a section frozen with a collector that never ran past the window end names it, so its empty list for that
+               collector's part is not read as "nothing found". Left out when every collector ran. */
+            if (collectorsNotRun is { Count: > 0 })
+                content["collectors_not_run"] = new JsonArray(collectorsNotRun.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
             var json = content.ToJsonString();
             if (StoredBytes(json) <= MaxSectionBytes || dropped >= rows.Count)
                 return json;
