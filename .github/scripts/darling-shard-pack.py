@@ -2,12 +2,18 @@
 """Duration-balanced shard assignment for the Darling PostgreSQL test matrix (#5669).
 
   darling-shard-pack.py pack    --classes FILE --shards N --shard K [--weights FILE]
+  darling-shard-pack.py pack-legs --shards N --shard K --darling-classes FILE [--darling-weights FILE --darling-parts FILE]
+                                  [--lite-classes FILE [--lite-weights FILE --lite-parts FILE]]
   darling-shard-pack.py refresh --timings DIR [DIR ...] --out FILE [--tests-dir DIR]
   darling-shard-pack.py collections --tests-dir DIR
   darling-shard-pack.py --self-test
 
 `collections` (#10541) prints the xunit collection of every test class under DIR that sits in a named one, and the names of
 the collections declared DisableParallelization = true. run-ci-leg.ps1 reads it to split a leg's slice into its processes.
+
+`pack-legs` (#10623) is what run-ci-leg.ps1 runs: it cuts the Darling and the Lite classes of a leg together, by the time the
+leg's processes take (max(main, P, Lite) + M) and not by one sum of weights per suite; see pack_legs. `pack` is still the cut of
+the shard scripts (run-darling-pg-shard.ps1, run-darling-linux-shard.sh).
 
 `pack` reads the discovered class list (one class per line), assigns every class to one of N shards, and prints the
 classes of shard K, one per line, after one comment line that starts with '#'. Every shard runs the same
@@ -65,6 +71,8 @@ MIN_WEIGHT = 0.001
 CHAIN_COLLECTION = "live-postgres"
 CHAIN_WEIGHT = 0.8
 PARALLEL_CONCURRENCY = 4.0
+# #10623: the Darling main process's wall over its summed weights (the weights already divide by PARALLEL_CONCURRENCY).
+MAIN_SCALE = 0.85
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 DEFAULT_WEIGHTS = os.path.join(HERE, "darling-shard-weights.json")
@@ -109,6 +117,75 @@ def pack(classes, shards, table):
         out[k].append(c)
         loads[k] += weight[c]
     return [sorted(shard) for shard in out], "duration", loads
+
+
+def _usable_weights(classes, table):
+    """(unique classes, {class: weight} or None when the table is unusable). The weight of a class the table does not know is
+    the mean of its kind, floored at MIN_WEIGHT, exactly as `pack` weighs it."""
+    unique = sorted(set(classes))
+    known = {c: table[c] for c in unique if c in table}
+    if not (unique and known and len(known) / len(unique) >= MIN_COVERAGE and sum(known.values()) > 0):
+        return unique, None
+    fill = _lite_pack().missing_class_weight(known)
+    return unique, {c: max(known[c] if c in known else fill(c), MIN_WEIGHT) for c in unique}
+
+
+def pack_legs(suites, shards):
+    """#10623: cuts the suites of a leg together, by the time a leg takes, not by one sum of weights.
+
+    run-ci-leg.ps1 runs a leg's slice as processes (#10541): the Darling classes in no sorted collection (`main`), the Darling
+    P collections (`P`) and the Lite slice run at once, then the M classes of both run alone. A leg takes about
+        max(MAIN_SCALE * darling_main, darling_P, lite) + M
+    where every term is a sum of table weights (wall seconds). The weight tables already divide a parallel class by
+    PARALLEL_CONCURRENCY, so MAIN_SCALE is what the table leaves: the measured main process wall over its summed weights
+    (median 0.86 over 36 legs of three dev runs). One sum counted the P classes as if they ran in series with the rest, and
+    the legs that held the most P ran shortest.
+
+    suites: [{name, classes, table, parts, merge_p}]. `parts` maps a class to 'main', 'P' or 'M' (a class it lacks is main).
+    merge_p: the suite runs its main and P classes in one process (Lite). Returns {name: (assignment, method, loads)}, the
+    assignment a list of shards of sorted classes. A suite with an unusable table is cut by the class-name hash, as `pack`
+    does, and takes no part in the balance. Every leg derives this from the same lists, so it is the same cut on every leg."""
+    out, items = {}, []
+    state = [dict() for _ in range(shards)]
+    for s in suites:
+        unique, weight = _usable_weights(s["classes"], s["table"])
+        if weight is None:
+            assign = [[] for _ in range(shards)]
+            for c in unique:
+                assign[hash_shard(c, shards)].append(c)
+            out[s["name"]] = (assign, "hash", [0.0] * shards)
+            continue
+        out[s["name"]] = ([[] for _ in range(shards)], "duration", [0.0] * shards)
+        scale = MAIN_SCALE if not s.get("merge_p") else 1.0
+        for c in unique:
+            part = s["parts"].get(c, "main")
+            lane = "m" if part == "M" else ("proc" if s.get("merge_p") else ("p" if part == "P" else "main"))
+            items.append((s["name"], c, lane, weight[c], weight[c] * (scale if lane in ("main", "proc") else 1.0)))
+    # Longest first by the seconds the class adds to its leg, as `pack` orders them, but the M classes last: each adds its whole
+    # weight to its leg, so they are the pieces that level the legs the concurrent classes left uneven (replay of three dev runs
+    # in #10623: the slowest leg 738 s against 760 s with one order).
+    items.sort(key=lambda it: (it[2] == "m", -it[4], it[0], it[1]))
+
+    def leg_time(st):
+        conc = max([v for (lane, v) in st.items() if lane[1] != "m"] or [0.0])
+        return conc + sum(v for lane, v in st.items() if lane[1] == "m")
+
+    for name, c, lane, w, eff in items:
+        key = (name, lane)
+        best = None
+        for i in range(shards):
+            st = state[i]
+            grown = dict(st)
+            grown[key] = grown.get(key, 0.0) + eff
+            now = leg_time(grown)
+            cand = (now, leg_time(st), grown[key], i)
+            if best is None or cand < best[0]:
+                best = (cand, i)
+        i = best[1]
+        state[i][key] = state[i].get(key, 0.0) + eff
+        out[name][0][i].append(c)
+        out[name][2][i] += w
+    return {n: ([sorted(sh) for sh in a], m, l) for n, (a, m, l) in out.items()}
 
 
 def reconcile(classes, assignment):
@@ -299,6 +376,47 @@ def main(argv):
         for c in out[shard]:
             print(c)
         return 0
+    if cmd == "pack-legs":
+        # #10623: `# <suite> method=... classes=... shard_loads=...` for each suite, then `<suite><TAB><class>` for every class
+        # of shard K. A suite is given by --<suite>-classes FILE with --<suite>-weights FILE and --<suite>-parts FILE (one
+        # `class<TAB>P|M` a line, a class it lacks runs in the main process).
+        shards, shard = int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
+        if shards < 1 or not 0 <= shard < shards:
+            print("pack-legs: --shards N --shard K (0 <= K < N) are required", file=sys.stderr)
+            return 2
+        suites, listed = [], {}
+        for name, merge_p, default_weights in (("darling", False, DEFAULT_WEIGHTS), ("lite", True, os.path.join(HERE, "lite-shard-weights.json"))):
+            classes_file = arg(args, f"--{name}-classes")
+            if not classes_file:
+                continue
+            with open(classes_file, encoding="utf-8") as f:
+                classes = [ln.strip() for ln in f if ln.strip()]
+            parts = {}
+            parts_file = arg(args, f"--{name}-parts")
+            if parts_file:
+                with open(parts_file, encoding="utf-8") as f:
+                    for ln in f:
+                        cls, _, part = ln.rstrip("\r\n").partition("\t")
+                        if cls and part in ("P", "M"):
+                            parts[cls] = part
+            table = without_missing_classes(load_table(arg(args, f"--{name}-weights", default_weights)))
+            suites.append({"name": name, "classes": classes, "table": table, "parts": parts, "merge_p": merge_p})
+            listed[name] = classes
+        if not suites:
+            print("pack-legs: --darling-classes FILE and/or --lite-classes FILE are required", file=sys.stderr)
+            return 2
+        result = pack_legs(suites, shards)
+        for s in suites:
+            assignment, method, loads = result[s["name"]]
+            problem = reconcile(listed[s["name"]], assignment)
+            if problem:
+                print(f"pack-legs: the {s['name']} assignment lost or repeated a class ({problem})", file=sys.stderr)
+                return 1
+            print(f"# {s['name']} method={method} classes={len(set(listed[s['name']]))} shard_loads={','.join(format(x, '.0f') for x in loads)}")
+        for s in suites:
+            for c in result[s["name"]][0][shard]:
+                print(f"{s['name']}\t{c}")
+        return 0
     if cmd == "collections":
         # #10541: `use<TAB>Class<TAB>collection` for every class in a named collection ('?' + the expression when the name
         # could not be resolved), then `serial<TAB>name` for every collection declared DisableParallelization = true.
@@ -404,6 +522,21 @@ def self_test():
         uses, unresolved = class_collections(tmp)
         assert uses == {"LitTests": {"lit"}, "HeldTests": {"held"}, "DerivedTests": {"held"}, "LostTests": {"?Missing.Name"}}, uses
         assert unresolved == {"Missing.Name"}, unresolved
+    # #10623 pack_legs: every class of every suite lands in exactly one leg, in any input order, and a suite with an unusable
+    # table is cut by the hash and stays out of the balance.
+    mains = {f"D.Main{i}": float(5 + i) for i in range(12)}
+    ps = {f"D.P{i}": 4.0 for i in range(4)}
+    ms = {"D.M0": 3.0, "D.M1": 2.0}
+    lites = {f"L.C{i}": 2.0 for i in range(6)}
+    dtab, kinds = {**mains, **ps, **ms}, {**{c: "P" for c in ps}, **{c: "M" for c in ms}}
+    ds = {"name": "darling", "classes": list(dtab), "table": dtab, "parts": kinds, "merge_p": False}
+    ls = {"name": "lite", "classes": list(lites), "table": lites, "parts": {}, "merge_p": True}
+    res = pack_legs([ds, ls], 3)
+    assert reconcile(ds["classes"], res["darling"][0]) == "" and reconcile(ls["classes"], res["lite"][0]) == "", res
+    rev = pack_legs([dict(ds, classes=list(reversed(ds["classes"]))), dict(ls, classes=list(reversed(ls["classes"])))], 3)
+    assert rev == res, "the same class sets must give the same legs in any order"
+    bad = pack_legs([dict(ds, table={}), ls], 3)
+    assert bad["darling"][1] == "hash" and bad["lite"][1] == "duration" and reconcile(ds["classes"], bad["darling"][0]) == ""
     print("darling-shard-pack self-test passed")
     return 0
 
