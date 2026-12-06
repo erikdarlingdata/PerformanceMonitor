@@ -1577,6 +1577,8 @@ public sealed class McpPayloadContractCensusTests
             "#8787: get_store_table_health's indexes section is capped at top, beside the tables section's own truncated — two bounds in one payload, the second spelled <bound>_truncated"),
         ("partition_index_coverage_truncated", ["DarlingMcpStoreTableHealthTools.cs"],
             "#8787: get_store_table_health's partition_index_coverage list is capped at top, a third bound beside the tables section's truncated and the indexes section's indexes_truncated, observed off the row count"),
+        ("marks_truncated", ["DarlingMcpPerfCastSavedTools.cs"],
+            "#10531: get_saved_perfcast_projections lists at most MaxMarksRead (500) PerfCast marks of resolved per server, newest activity first, beside marks_total, the server's whole mark count read with count(*) OVER (), so the cut is exact. The list answer and the one-projection answer both carry it. The marks are a bound of their own beside the projections, so the key is spelled <bound>_truncated"),
         ("databases_truncated", ["DarlingMcpFinOpsTools.IndexAnalysis.cs"],
             "get_finops index_analysis' per-database roll-up list is capped at MaxIndexAnalysisDatabases (13), beside the recommendation list's own truncated — two bounds in one payload, the second spelled <bound>_truncated"),
         ("points_truncated", ["DarlingMcpQueryStoreHistoryTools.cs"],

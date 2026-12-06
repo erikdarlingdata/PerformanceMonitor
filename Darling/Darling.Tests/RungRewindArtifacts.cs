@@ -1099,6 +1099,8 @@ END $$;"),
         new(335, "hasProcedurePlanLocator", "DROP TABLE IF EXISTS collect.procedure_plan_locator_state; DROP TABLE IF EXISTS collect.procedure_plan_locator;"),
         // V336 (#10154): the Identity Capacity exclusions table, the probe's newest sentinel. The rewind drops it, so a re-run of V336 creates it again, empty.
         new(336, "hasIdentityCapacityExclusions", "DROP TABLE IF EXISTS config.identity_capacity_exclusions;"),
+        // V337 (#10531): the saved PerfCast projections, their four child tables and the marks of resolved. The header table is the probe's newest sentinel. The rewind drops all five, so a re-run of V337 creates them again, empty.
+        new(337, "hasPerfCastSavedProjections", "DROP TABLE IF EXISTS config.perfcast_projection_hours; DROP TABLE IF EXISTS config.perfcast_projection_consumers; DROP TABLE IF EXISTS config.perfcast_projection_headroom; DROP TABLE IF EXISTS config.perfcast_saved_projections; DROP TABLE IF EXISTS config.perfcast_problem_marks;"),
     ];
 
     /// <summary>

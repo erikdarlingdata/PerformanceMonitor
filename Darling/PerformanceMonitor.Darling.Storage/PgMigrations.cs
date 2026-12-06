@@ -4220,6 +4220,9 @@ END $$;";
         /* V336 (#10154): config.identity_capacity_exclusions, the identity columns an operator excludes from Identity Capacity (one server or every
            server, the database by LIKE). A new empty table, so no row moves. An older build never reads it: see the rollback list. */
         new Migration(IdentityCapacityExclusionStore.Version, "identity-capacity-exclusions", IdentityCapacityExclusionStore.MigrationSql),
+        /* V337 (#10531): the saved PerfCast projections (inputs, hourly band, per-hour consumers, per-limit headroom) and the marks of resolved.
+           New empty tables, so no row moves. An older build never reads them. */
+        new Migration(PerfCastSavedProjectionStore.Version, "perfcast-saved-projections", PerfCastSavedProjectionStore.MigrationSql),
     };
 
     /// <summary>
