@@ -11,7 +11,6 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -37,8 +36,6 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpPerfCastSavedTools
 {
-    private static readonly Regex ProblemKeyShape = new("^[A-Za-z0-9._:/-]{1,200}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
     /// <summary>The most saved projections the list returns.</summary>
     internal const int MaxListed = 50;
 
@@ -206,13 +203,13 @@ public sealed class DarlingMcpPerfCastSavedTools
         "The projection still uses the data and keeps the problem's effect. PerfCast keeps checking with the rule that raised the problem, and when it is still in the data 7 days after the mark it comes back once, as marked resolved on MM-DD, still in the data since MM-DD. " +
         "dismiss_perfcast_problem with a reason then dismisses it for good. One mark per problem: marking a problem already marked changes nothing and answers the mark as it stands. " +
         "A reason is one line with no control characters. A dismissed mark stays dismissed while its problem is still seen, and goes once the problem has not been seen for a year. " +
-        "A key is kind or kind:detail, and a kind that is not one of " + PerfCastProblemKinds.Listed + " is refused. " +
+        "A key is kind:detail: a bare kind, an empty detail and a kind that is not one of " + PerfCastProblemKinds.Listed + " are refused. " +
         "remove_perfcast_problem_mark removes a mark made by mistake. " +
         "Writes only config.perfcast_problem_marks, one row. Answer: {status:\"marked\"|\"unchanged\", mark}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
     public static Task<string> MarkPerfCastProblemResolved(
         NpgsqlDataSource postgres,
         [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
-        [Description("The problem's key, kind or kind:detail, as the projection names it (e.g. cpu:crossed). 1-200 of A-Za-z0-9._:/-")] string problem_key,
+        [Description("The problem's key, kind:detail, as the projection names it (e.g. cpu:crossed). 1-200 of A-Za-z0-9._:/- and %XX")] string problem_key,
         [Description("Optional: why it is resolved, e.g. 'fixed', 'accepted risk' or 'known batch job'. At most 500 characters.")] string? reason = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
@@ -224,14 +221,19 @@ public sealed class DarlingMcpPerfCastSavedTools
         try
         {
             var key = problem_key?.Trim() ?? "";
-            if (!ProblemKeyShape.IsMatch(key))
+            if (!PerfCastProblemKinds.IsWellFormed(key))
             {
-                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be 1-200 of A-Za-z0-9._:/- as the projection names it. Nothing was changed.");
+                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be " + PerfCastProblemKinds.ShapeText + ", as the projection names it. Nothing was changed.");
             }
 
             if (!PerfCastProblemKinds.IsKnown(key))
             {
                 return DarlingMcpAlertTools.Outcome("invalid", PerfCastProblemKinds.RefusalOf(key));
+            }
+
+            if (!PerfCastProblemKinds.HasDetail(key))
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", PerfCastProblemKinds.NoDetailRefusalOf(key));
             }
 
             var why = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
@@ -293,9 +295,9 @@ public sealed class DarlingMcpPerfCastSavedTools
         try
         {
             var key = problem_key?.Trim() ?? "";
-            if (!ProblemKeyShape.IsMatch(key))
+            if (!PerfCastProblemKinds.IsWellFormed(key))
             {
-                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be 1-200 of A-Za-z0-9._:/- as the mark shows it. Nothing was changed.");
+                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be " + PerfCastProblemKinds.ShapeText + ", as the mark shows it. Nothing was changed.");
             }
 
             var why = reason?.Trim() ?? "";
@@ -375,9 +377,9 @@ public sealed class DarlingMcpPerfCastSavedTools
         {
             /* The key's kind is not checked here: a mark whose kind a later build no longer raises can still be removed. */
             var key = problem_key?.Trim() ?? "";
-            if (!ProblemKeyShape.IsMatch(key))
+            if (!PerfCastProblemKinds.IsWellFormed(key))
             {
-                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be 1-200 of A-Za-z0-9._:/- as the mark shows it. Nothing was changed.");
+                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be " + PerfCastProblemKinds.ShapeText + ", as the mark shows it. Nothing was changed.");
             }
 
             var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken, NameClash.Refuse);

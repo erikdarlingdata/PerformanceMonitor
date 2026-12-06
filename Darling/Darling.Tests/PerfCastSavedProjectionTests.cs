@@ -19,6 +19,7 @@ using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
+using Kinds = PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds;
 
 namespace Darling.Tests;
 
@@ -134,13 +135,13 @@ public sealed class PerfCastProblemMarkTests
     [Fact]
     public void AKeyOfAKnownKind_IsKnown_AndAnyOtherKindIsNot_AndTheRefusalNamesEveryKind()
     {
-        foreach (var key in new[] { "cpu:crossed", "storage:data", "worker_threads", "file_size:db1.log1", "database_size:instance", "edition_cores:needed",
-            "edition_memory", "databases_per_instance", "identity_column:db1.dbo.t.id", "maintenance:nightly-backup" })
+        foreach (var key in new[] { "cpu:crossed", "storage:data", "worker_threads:instance", "file_size:db1:log1", "database_size:instance", "edition_cores:needed",
+            "edition_sockets:instance", "edition_memory:instance", "databases_per_instance:instance", "identity_column:db1:dbo:t:id", "maintenance:nightly-backup" })
         {
             Assert.True(PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.IsKnown(key), key);
         }
 
-        Assert.Equal(10, PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.All.Count);
+        Assert.Equal(11, PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.All.Count);
         foreach (var key in new[] { "memory:pressure", "CPU:crossed", "cpux:crossed", ":cpu", "cpu.crossed", "crossed" })
         {
             Assert.False(PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.IsKnown(key), key);
@@ -151,6 +152,40 @@ public sealed class PerfCastProblemMarkTests
         foreach (var kind in PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.All)
         {
             Assert.Contains(kind, refusal, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>Each name in a key is its UTF-8 bytes, every byte outside <c>A-Za-z0-9._/-</c> as <c>%XX</c> in uppercase hex, and the parts are
+    /// joined by <c>:</c>. A name of only safe characters comes out unchanged.</summary>
+    [Theory]
+    [InlineData("Sales Db", "identity_column:Sales%20Db:dbo:Orders:OrderID")]
+    [InlineData("Café", "identity_column:Caf%C3%A9:dbo:Orders:OrderID")]
+    [InlineData("a:b%c", "identity_column:a%3Ab%25c:dbo:Orders:OrderID")]
+    [InlineData("Sales_2024.v1-a/b", "identity_column:Sales_2024.v1-a/b:dbo:Orders:OrderID")]
+    public void ADatabaseName_IsEscapedByteByByte_AndASafeOnlyNameIsUnchanged(string database, string expected)
+    {
+        var key = Kinds.Key(Kinds.IdentityColumn, database, "dbo", "Orders", "OrderID");
+        Assert.Equal(expected, key);
+        Assert.True(Kinds.IsWellFormed(key), key);
+        Assert.Equal(Kinds.IdentityColumn, Kinds.KindOf(key));
+        Assert.True(Kinds.HasDetail(key));
+    }
+
+    [Fact]
+    public void TheKeyShape_AdmitsPercentOnlyWithTwoUppercaseHexDigits_AndTheHashFormOnlyWhole()
+    {
+        var hash = new string('a', 60) + "09f3";
+        foreach (var key in new[] { "cpu:crossed", "cpu:%20", "identity_column:Caf%C3%A9:dbo:t:id", "cpu:" + new string('k', Kinds.MaxKeyLength - 4),
+            "identity_column" + Kinds.HashMarker + hash })
+        {
+            Assert.True(Kinds.IsWellFormed(key), key);
+        }
+
+        foreach (var key in new[] { "cpu:%G1", "cpu:%", "cpu:a%", "cpu:%4", "cpu:%c3%a9", "cpu:a~b", "cpu:a+b", "cpu:a b", "cpu:a#b",
+            "cpu" + Kinds.HashMarker + hash[1..], "cpu" + Kinds.HashMarker + hash.ToUpperInvariant(), "cpu" + Kinds.HashMarker + hash + "a",
+            "cpu:" + new string('k', Kinds.MaxKeyLength - 3), "cpu:crossed\n", "" })
+        {
+            Assert.False(Kinds.IsWellFormed(key), key);
         }
     }
 
@@ -316,8 +351,80 @@ public sealed class PerfCastSavedProjectionLiveTests
 
             Assert.Equal(0L, await CountMarksAsync(postgres, ct));
             Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
-                postgres, Server, "worker_threads", "fixed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+                postgres, Server, "worker_threads:instance", "fixed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
             Assert.Equal(1L, await CountMarksAsync(postgres, ct));
+        });
+    }
+
+    [Fact]
+    public async Task ABareKindOrAnEmptyDetail_IsRefused_NamingTheKindDetailForm_AndNothingIsWritten()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            foreach (var key in new[] { "cpu", "cpu:", "worker_threads", "edition_memory:" })
+            {
+                var refused = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, key, "fixed", T0, NullLogger.Instance, ct));
+                Assert.Equal("invalid", refused.GetProperty("status").GetString());
+                Assert.Contains("kind:detail", refused.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            }
+
+            Assert.Equal(0L, await CountMarksAsync(postgres, ct));
+        });
+    }
+
+    /// <summary>The worst identity column key: four names of 128 UTF-16 units, each unit 3 UTF-8 bytes, so 1,152 characters each once escaped
+    /// and 4,627 for the key. That is past the cap and past the btree row limit, so the key is the hash form: it fits the cap, the same names
+    /// give the same key, and a name one unit different gives another.</summary>
+    [Fact]
+    public async Task AKeyOfFourLongestNames_IsHashedWithinTheCap_AndRoundTripsThroughMarkAndTheListRead()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var longest = new string('€', 128);
+            var other = new string('€', 127) + "₭";
+            Assert.Equal(1152, Kinds.Escape(longest).Length);
+            var key = Kinds.Key(Kinds.IdentityColumn, longest, longest, longest, longest);
+            var otherKey = Kinds.Key(Kinds.IdentityColumn, longest, longest, longest, other);
+            var spaced = Kinds.Key(Kinds.IdentityColumn, "Sales Db", "dbo", "Orders", "OrderID");
+            Assert.StartsWith("identity_column" + Kinds.HashMarker, key, StringComparison.Ordinal);
+            Assert.Equal(15 + Kinds.HashMarker.Length + 64, key.Length);
+            Assert.Equal(key, Kinds.Key(Kinds.IdentityColumn, longest, longest, longest, longest));
+            Assert.NotEqual(key, otherKey);
+
+            foreach (var k in new[] { key, otherKey, spaced })
+            {
+                Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                    postgres, Server, k, "fixed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+            }
+
+            Assert.Equal("unchanged", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Kinds.Key(Kinds.IdentityColumn, longest, longest, longest, longest), "fixed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            var listed = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0, ct))
+                .GetProperty("marks").EnumerateArray().Select(m => m.GetProperty("problem_key").GetString()).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            Assert.Equal(new[] { key, otherKey, spaced }.OrderBy(k => k, StringComparer.Ordinal).ToArray(), listed);
+            Assert.Equal(3L, await CountMarksAsync(postgres, ct));
+        });
+    }
+
+    [Fact]
+    public async Task AProjectionWithNoConsumersAndNoHeadroom_IsSaved_AndReadsBackWithItsHoursOnly()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var id = await PerfCastSavedProjectionStore.SaveAsync(
+                postgres, ServerId, T0, "mcp:named token ops, client says: test",
+                new PerfCastProjectionInputs("hour_of_week_median", 28, 28, "keep_both", 1.0, 8, 65536, Detail: "{}"),
+                [new PerfCastProjectionHour("cpu_p95", T0.AddHours(1), 40, 35, 45, 30, 50)],
+                [],
+                [],
+                30, ct);
+
+            var detail = await PerfCastSavedProjectionStore.GetAsync(postgres, ServerId, id, 30, ct);
+            Assert.NotNull(detail);
+            Assert.Single(detail.Hours);
+            Assert.Empty(detail.Consumers);
+            Assert.Empty(detail.Headroom);
         });
     }
 
@@ -636,6 +743,7 @@ public sealed class PerfCastSavedProjectionLiveTests
             [
                 "cpu'crossed", "cpu;crossed", "cpu:crossed'; DROP TABLE config.perfcast_problem_marks; --", "cpu crossed", "cpu:\ncrossed",
                 "cpu:\u0001crossed", "cpu:\u0000crossed", "cpu:\"crossed\"", new string('k', PerfCastSavedProjectionStore.MaxProblemKeyLength + 1), "", "   ",
+                "cpu:%G1", "cpu:%", "cpu:a~b", "cpu:a+b", "cpu:a#b",
             ];
             foreach (var key in hostileKeys)
             {

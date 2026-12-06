@@ -82,8 +82,8 @@ public static class PerfCastSavedProjectionStore
     /// <summary>The longest reason a mark holds.</summary>
     public const int MaxReasonLength = 500;
 
-    /// <summary>The longest problem key a mark holds.</summary>
-    public const int MaxProblemKeyLength = 200;
+    /// <summary>The longest problem key a mark holds: <see cref="PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.MaxKeyLength"/>.</summary>
+    public const int MaxProblemKeyLength = PerformanceMonitor.Analysis.PerfCast.PerfCastProblemKinds.MaxKeyLength;
 
     /// <summary>The most marks one read of a server returns, newest activity first.</summary>
     public const int MaxMarksRead = 500;
