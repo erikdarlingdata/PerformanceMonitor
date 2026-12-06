@@ -15834,6 +15834,10 @@ END $$;";
         }
 
         var width = OffGridMaterializationChunkIntervalSpanFor(view);
+        // The catalog's view_name is the bare name, so a collect.-qualified argument is stripped here
+        // exactly as IsOffGridAggregate strips it. Left qualified, the WHERE matched no row and did nothing.
+        var dot = view.LastIndexOf('.');
+        var bareView = dot >= 0 ? view[(dot + 1)..] : view;
         return $@"SELECT set_chunk_time_interval(
     format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)::regclass,
     INTERVAL '{WholeDaysInterval(width)}')
@@ -15842,7 +15846,7 @@ JOIN timescaledb_information.dimensions AS d
   ON  d.hypertable_schema = ca.materialization_hypertable_schema
   AND d.hypertable_name = ca.materialization_hypertable_name
   AND d.dimension_type = 'Time'
-WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{bareView}'
 AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}";
     }
 

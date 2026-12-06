@@ -582,6 +582,60 @@ public sealed class CpuHourlyRollupLiveTests
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.Equal(afterSetup, await WidthsAsync(connection, views, ct));
 
+            /* Unchanged widths do not show the gate skipped the call: a gate that compared against one day would re-issue
+               set_chunk_time_interval on every start and land on the same width. The gate's own statement returns a row only
+               when it calls, so on this settled store it returns none. */
+            foreach (var view in new[] { CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView })
+            {
+                await using var gate = new NpgsqlCommand(TimescaleSupport.SetOffGridMaterializationChunkIntervalSql(view), connection);
+                await using var reader = await gate.ExecuteReaderAsync(ct);
+                Assert.False(await reader.ReadAsync(ct), $"{view} is settled at 30 days, so the gate must skip set_chunk_time_interval");
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #10585 review: the catalog holds the bare view name, so a <c>collect.</c>-qualified argument must reach the same row. Left
+    /// qualified, the statement matched nothing and the width stayed where it was.
+    /// </summary>
+    [Fact]
+    public async Task ACollectQualifiedViewName_SetsTheCpuRollupBackToThirtyDays()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            var thirtyDays = (long)TimeSpan.FromDays(30).TotalSeconds;
+            var oneDay = (long)TimeSpan.FromDays(1).TotalSeconds;
+            string[] views = [CpuHourlyRollup.SqlServerView];
+
+            var materialization = await ScalarAsync<string>(connection, $@"
+SELECT format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)
+FROM timescaledb_information.continuous_aggregates AS ca
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerView}'", ct);
+            await ExecuteAsync(connection, $"SELECT set_chunk_time_interval('{materialization}'::regclass, INTERVAL '1 day')", ct);
+            Assert.Equal(oneDay, (await WidthsAsync(connection, views, ct))[CpuHourlyRollup.SqlServerView]);
+
+            await using (var set = new NpgsqlCommand(TimescaleSupport.SetOffGridMaterializationChunkIntervalSql("collect." + CpuHourlyRollup.SqlServerView), connection))
+            await using (var reader = await set.ExecuteReaderAsync(ct))
+            {
+                Assert.True(await reader.ReadAsync(ct), "the qualified name must match the catalog row and call set_chunk_time_interval");
+            }
+
+            Assert.Equal(thirtyDays, (await WidthsAsync(connection, views, ct))[CpuHourlyRollup.SqlServerView]);
+
             bodySucceeded = true;
         }
         finally
