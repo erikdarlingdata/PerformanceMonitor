@@ -26,6 +26,9 @@ public enum SqlLimitKind
     /// <summary>Cores needed against the cores the edition or tier can use.</summary>
     EditionCores,
 
+    /// <summary>The server's sockets against the sockets the edition can use.</summary>
+    EditionSockets,
+
     /// <summary>Memory against the buffer pool memory the edition can use.</summary>
     EditionMemory,
 
@@ -40,20 +43,23 @@ public enum SqlLimitKind
 /// <param name="Platform">Where the engine runs.</param>
 /// <param name="MajorVersion">The SQL Server major version, or null for an Azure tier.</param>
 /// <param name="Edition">The edition text, or the Azure service tier.</param>
-public sealed record SqlServerEditionInfo(PerfCastPlatform Platform, int? MajorVersion, string? Edition);
+/// <param name="EngineEdition">SERVERPROPERTY('EngineEdition'), or null.</param>
+/// <param name="ServiceObjective">The Azure SQL Database service objective, for example "HS_Gen5_8", or null.</param>
+public sealed record SqlServerEditionInfo(
+    PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null);
 
 /// <summary>One sample of worker threads: <c>total_current_workers_count</c> against <c>max_workers_count</c>.</summary>
 public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorkers, int MaxWorkers);
 
 /// <summary>
-/// One database file's latest size from <c>database_size_stats</c>. <paramref name="MaxSizeMb"/> is null or at or
-/// below zero when the file has no max size (unlimited growth).
+/// One database file's latest size from <c>database_size_stats</c>. <paramref name="MaxSizeMb"/> is null or below zero
+/// when the file has no max size (unlimited growth), and zero when growth is disabled.
 /// </summary>
 public sealed record DatabaseFileSize(string DatabaseName, string FileName, bool IsLog, double SizeMb, double? MaxSizeMb);
 
 /// <summary>
-/// One identity column's projection as <c>get_identity_capacity</c> already makes it. PerfCast links it and never
-/// computes it again.
+/// One identity column as <c>get_identity_capacity</c> reads it: its percent used, whether it is at its limit, and the
+/// date its days left reach from the scan's capture time.
 /// </summary>
 public sealed record IdentityCapacityLink(
     string DatabaseName,
@@ -61,12 +67,17 @@ public sealed record IdentityCapacityLink(
     string TableName,
     string ColumnName,
     double PercentUsed,
+    bool AtLimit,
+    DateTime CapturedAtUtc,
     DateTime? ProjectedExhaustionUtc);
 
 /// <summary>
 /// The inputs of the SQL Server and edition limits (#10526). <paramref name="CoresNeeded"/> is the CPU slice's
 /// projected peak in cores at <paramref name="QueriesMultiplier"/>, and <paramref name="QueriesCheckPassed"/> is
 /// the CPU slice's per-server queries check: the multiplier scales worker threads only where it passes.
+/// <paramref name="BufferPoolMb"/> is the newest buffer pool size, or null when none was collected.
+/// <paramref name="SocketCount"/> and <paramref name="CoresPerSocket"/> are the sockets the server presents and the
+/// cores in each, or null.
 /// </summary>
 public sealed record SqlLimitsRequest(
     SqlServerEditionInfo Edition,
@@ -74,11 +85,13 @@ public sealed record SqlLimitsRequest(
     double QueriesMultiplier,
     bool QueriesCheckPassed,
     double? CoresNeeded,
-    double? MemoryInUseMb,
+    double? BufferPoolMb,
     int? DatabaseCount,
     IReadOnlyList<WorkerThreadSample> WorkerSamples,
     IReadOnlyList<DatabaseFileSize> Files,
-    IReadOnlyList<IdentityCapacityLink> IdentityColumns);
+    IReadOnlyList<IdentityCapacityLink> IdentityColumns,
+    int? SocketCount = null,
+    int? CoresPerSocket = null);
 
 /// <summary>
 /// A limit as a finding states it, the same shape as the CPU slice's limit (#10523): what is limited, the limit in its

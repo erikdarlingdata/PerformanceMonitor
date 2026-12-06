@@ -23,7 +23,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The store facts the PerfCast SQL Server and edition limits engine reads (#10526). <see cref="Status"/> is <c>ok</c> when the facts
 /// are read, <c>not_collected</c> when the server's engine has no SQL Server limits (a PostgreSQL target, or an engine edition the
 /// reference has no rows for), and <c>unavailable</c> when the store holds no <c>server_properties</c> row for the server yet.
-/// <see cref="Reason"/> says why in a plain sentence for the last two.
+/// <see cref="Reason"/> says why in a plain sentence for the last two. <see cref="BufferPoolMb"/> is null when no row in the window
+/// carries a buffer pool size. Each <c>CollectedAtUtc</c> is the capture time of the row its facts come from, or null when there is none.
 /// </summary>
 public sealed record SqlLimitsStoreFacts(
     string Status,
@@ -31,11 +32,16 @@ public sealed record SqlLimitsStoreFacts(
     SqlServerEditionInfo? Edition,
     int? EngineEdition,
     int? CpuCount,
-    double? MemoryInUseMb,
+    double? BufferPoolMb,
     int? DatabaseCount,
     IReadOnlyList<WorkerThreadSample> WorkerSamples,
     IReadOnlyList<DatabaseFileSize> Files,
-    IReadOnlyList<IdentityCapacityLink> IdentityColumns)
+    IReadOnlyList<IdentityCapacityLink> IdentityColumns,
+    int? SocketCount,
+    int? CoresPerSocket,
+    DateTime? PropertiesCollectedAtUtc,
+    DateTime? MemoryCollectedAtUtc,
+    DateTime? FilesCollectedAtUtc)
 {
     /// <summary>
     /// The engine's request from these facts and the CPU slice's figures (#10524): its projected peak cores at the multiplier and its
@@ -43,17 +49,18 @@ public sealed record SqlLimitsStoreFacts(
     /// </summary>
     public SqlLimitsRequest? ToRequest(double queriesMultiplier, bool queriesCheckPassed, double? coresNeeded) =>
         Status == DarlingSqlLimitsReader.StatusOk && Edition is not null
-            ? new SqlLimitsRequest(Edition, CpuCount, queriesMultiplier, queriesCheckPassed, coresNeeded, MemoryInUseMb, DatabaseCount,
-                WorkerSamples, Files, IdentityColumns)
+            ? new SqlLimitsRequest(Edition, CpuCount, queriesMultiplier, queriesCheckPassed, coresNeeded, BufferPoolMb, DatabaseCount,
+                WorkerSamples, Files, IdentityColumns, SocketCount, CoresPerSocket)
             : null;
 }
 
 /// <summary>
 /// Reads the PerfCast SQL Server and edition limits' facts from the store (#10526): the newest <c>server_properties</c> row (edition,
-/// engine edition, product version, and the CPU count as <see cref="ServerHardwareScope.OwnCpuCount"/> gives it, which is the
-/// vcore_count on an Azure SQL Database and none for a DTU-model objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, memory in use from
+/// engine edition, product version, service objective, sockets and cores per socket, and the CPU count as
+/// <see cref="ServerHardwareScope.OwnCpuCount"/> gives it, which is the vcore_count on an Azure SQL Database and none for a DTU-model
+/// objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, the newest buffer pool size from
 /// <c>memory_stats</c>, each file of the newest <c>database_size_stats</c> snapshot and the database count from it, and the identity
-/// columns as <see cref="DarlingIdentityCapacityReader"/> reads them for <c>get_identity_capacity</c>, linked and never computed again.
+/// columns of the newest scans as <see cref="DarlingIdentityCapacityReader"/> reads them for <c>get_identity_capacity</c>.
 /// Every window ends at the <c>asOf</c> the caller passes.
 /// </summary>
 public static class DarlingSqlLimitsReader
@@ -87,7 +94,7 @@ WHERE server_id = $1";
 
     /// <summary>$1 server_id, $2 as_of.</summary>
     public const string PropertiesSql = @"
-SELECT edition, product_version, engine_edition, cpu_count, vcore_count, service_objective
+SELECT edition, product_version, engine_edition, cpu_count, vcore_count, service_objective, socket_count, cores_per_socket, collection_time
 FROM server_properties
 WHERE server_id = $1
 AND   collection_time <= $2
@@ -105,14 +112,14 @@ AND   total_current_workers_count IS NOT NULL
 AND   max_workers_count IS NOT NULL
 ORDER BY collection_time";
 
-    /// <summary>$1 server_id, $2 window start (exclusive), $3 as_of (inclusive).</summary>
+    /// <summary>$1 server_id, $2 window start (exclusive), $3 as_of (inclusive). The column is nullable, and a NULL row is skipped.</summary>
     public const string MemorySql = @"
-SELECT buffer_pool_mb, total_server_memory_mb
+SELECT buffer_pool_mb, collection_time
 FROM memory_stats
 WHERE server_id = $1
 AND   collection_time > $2
 AND   collection_time <= $3
-AND   (buffer_pool_mb IS NOT NULL OR total_server_memory_mb IS NOT NULL)
+AND   buffer_pool_mb IS NOT NULL
 ORDER BY collection_time DESC
 LIMIT 1";
 
@@ -129,7 +136,7 @@ WITH snapshot AS (
     ORDER BY collection_time DESC
     LIMIT 1
 )
-SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb
+SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb, d.collection_time
 FROM database_size_stats AS d
 JOIN snapshot AS s ON s.collection_time = d.collection_time
 WHERE d.server_id = $1
@@ -143,8 +150,8 @@ ORDER BY d.database_name, d.file_name";
     /// checked <see cref="EngineEditionCheckedOn"/>): 2 Standard (Standard, Standard Developer, Web and Business Intelligence), 3 Enterprise
     /// (Enterprise, Enterprise Developer, Developer and Evaluation) and 4 Express are SQL Server, 5 is SQL Database and 8 is Azure SQL
     /// Managed Instance. 1 (Personal or Desktop Engine, not in SQL Server 2005 and later), 6 (Azure Synapse Analytics), 9 (Azure SQL Edge),
-    /// 11 (Azure Synapse serverless SQL pool, or Microsoft Fabric) and 12 (Fabric SQL database) have no rows in
-    /// <see cref="PlatformLimitReference"/>, so they map to null.
+    /// 11 (Azure Synapse serverless SQL pool, or Microsoft Fabric) and 12 (Fabric SQL database) are platforms the limits do not cover, so
+    /// they map to null.
     /// </summary>
     public static PerfCastPlatform? PlatformOf(int engineEdition) => engineEdition switch
     {
@@ -166,10 +173,10 @@ ORDER BY d.database_name, d.file_name";
 
     /// <summary>
     /// The edition or tier the reference is matched on. SQL Server: the stored edition text as it is. Azure SQL Database: the tier inside
-    /// the collector's "Azure SQL Database (tier)" text, and a serverless service objective (GP_S_) takes the General Purpose Serverless
-    /// row. Azure SQL Managed Instance: null, because the store records no tier for it (its edition text is "SQL Azure").
+    /// the collector's "Azure SQL Database (tier)" text (the service objective then picks the hardware row). Azure SQL Managed Instance:
+    /// null, because the store records no tier for it (its edition text is "SQL Azure").
     /// </summary>
-    public static string? EditionTextFor(PerfCastPlatform platform, string? edition, string? serviceObjective)
+    public static string? EditionTextFor(PerfCastPlatform platform, string? edition)
     {
         switch (platform)
         {
@@ -183,13 +190,7 @@ ORDER BY d.database_name, d.file_name";
                 if (open < 0 || close <= open)
                     return null;
                 var tier = edition[(open + 1)..close].Trim();
-                if (tier.Length == 0)
-                    return null;
-                return serviceObjective is not null
-                       && serviceObjective.StartsWith("GP_S_", StringComparison.OrdinalIgnoreCase)
-                       && tier.Equals("General Purpose", StringComparison.OrdinalIgnoreCase)
-                    ? "General Purpose Serverless"
-                    : tier;
+                return tier.Length == 0 ? null : tier;
             default:
                 return null;
         }
@@ -206,8 +207,15 @@ ORDER BY d.database_name, d.file_name";
 
     /// <summary>The sentence for an engine edition with no platform in the reference.</summary>
     public static string EngineEditionReason(string serverName, int engineEdition) =>
-        $"{serverName} reports EngineEdition {engineEdition.ToString(CultureInfo.InvariantCulture)}, which the PerfCast limits reference has " +
-        "no rows for (it covers SQL Server, Azure SQL Database and Azure SQL Managed Instance), so no SQL Server limit is stated for it.";
+        $"{serverName} reports EngineEdition {engineEdition.ToString(CultureInfo.InvariantCulture)}, which the PerfCast limits do " +
+        "not cover (they cover SQL Server, Azure SQL Database and Azure SQL Managed Instance), so no SQL Server limit is stated for it.";
+
+    /// <summary>
+    /// <paramref name="asOf"/> as the store's timestamp columns hold it: UTC with an unspecified kind. A local time converts to UTC first,
+    /// and a UTC or unspecified time is taken as UTC.
+    /// </summary>
+    public static DateTime StoreInstant(DateTime asOf) =>
+        DateTime.SpecifyKind(asOf.Kind == DateTimeKind.Local ? asOf.ToUniversalTime() : asOf, DateTimeKind.Unspecified);
 
     /// <summary>
     /// The facts for one server, with every window ending at <paramref name="asOf"/>: worker threads and memory over the
@@ -220,7 +228,7 @@ ORDER BY d.database_name, d.file_name";
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        var end = DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified);
+        var end = StoreInstant(asOf);
         var start = end.AddHours(-hoursBack);
 
         string? engineKind;
@@ -236,7 +244,8 @@ ORDER BY d.database_name, d.file_name";
             return Empty(StatusNotCollected, PostgresReason(serverName, engineKind), null);
 
         string? edition = null, productVersion = null, serviceObjective = null;
-        int? engineEdition = null, cpuCount = null, vcoreCount = null;
+        int? engineEdition = null, cpuCount = null, vcoreCount = null, socketCount = null, coresPerSocket = null;
+        DateTime? propertiesAt = null;
         var hasProperties = false;
         await using (var command = postgres.CreateCommand(PropertiesSql))
         {
@@ -253,6 +262,9 @@ ORDER BY d.database_name, d.file_name";
                 cpuCount = reader.IsDBNull(3) ? null : Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture);
                 vcoreCount = reader.IsDBNull(4) ? null : Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture);
                 serviceObjective = reader.IsDBNull(5) ? null : reader.GetString(5);
+                socketCount = reader.IsDBNull(6) ? null : Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture);
+                coresPerSocket = reader.IsDBNull(7) ? null : Convert.ToInt32(reader.GetValue(7), CultureInfo.InvariantCulture);
+                propertiesAt = DateTime.SpecifyKind(reader.GetDateTime(8), DateTimeKind.Utc);
             }
         }
 
@@ -269,7 +281,9 @@ ORDER BY d.database_name, d.file_name";
         var info = new SqlServerEditionInfo(
             platform,
             platform == PerfCastPlatform.SqlServer ? MajorVersionOf(productVersion) : null,
-            EditionTextFor(platform, edition, serviceObjective));
+            EditionTextFor(platform, edition),
+            engineEdition,
+            platform == PerfCastPlatform.AzureSqlDatabase ? serviceObjective : null);
 
         var workers = new List<WorkerThreadSample>();
         await using (var command = postgres.CreateCommand(WorkersSql))
@@ -288,7 +302,8 @@ ORDER BY d.database_name, d.file_name";
             }
         }
 
-        double? memoryInUseMb = null;
+        double? bufferPoolMb = null;
+        DateTime? memoryAt = null;
         await using (var command = postgres.CreateCommand(MemorySql))
         {
             command.CommandTimeout = commandTimeoutSeconds;
@@ -298,13 +313,13 @@ ORDER BY d.database_name, d.file_name";
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
-                memoryInUseMb = !reader.IsDBNull(0)
-                    ? Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture)
-                    : Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture);
+                bufferPoolMb = Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture);
+                memoryAt = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
             }
         }
 
         var files = new List<DatabaseFileSize>();
+        DateTime? filesAt = null;
         await using (var command = postgres.CreateCommand(FilesSql))
         {
             command.CommandTimeout = commandTimeoutSeconds;
@@ -321,12 +336,13 @@ ORDER BY d.database_name, d.file_name";
                     string.Equals(type, "LOG", StringComparison.OrdinalIgnoreCase),
                     Convert.ToDouble(reader.GetValue(3), CultureInfo.InvariantCulture),
                     reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture)));
+                filesAt = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc);
             }
         }
 
         int? databaseCount = files.Count == 0 ? null : files.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).Count();
 
-        var identity = await DarlingIdentityCapacityReader.ReadAsync(
+        var identity = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
             postgres, serverId, DatabaseFilter.All, end.AddHours(-IdentityHoursBack), end, commandTimeoutSeconds,
             cancellationToken: cancellationToken);
 
@@ -336,16 +352,21 @@ ORDER BY d.database_name, d.file_name";
             info,
             engineEdition,
             ServerHardwareScope.OwnCpuCount(engineEdition, cpuCount, vcoreCount),
-            memoryInUseMb,
+            bufferPoolMb,
             databaseCount,
             workers,
             files,
-            LinkIdentity(identity));
+            LinkIdentity(identity),
+            platform == PerfCastPlatform.SqlServer ? socketCount : null,
+            platform == PerfCastPlatform.SqlServer ? coresPerSocket : null,
+            propertiesAt,
+            memoryAt,
+            filesAt);
     }
 
     /// <summary>
-    /// The identity columns as <c>get_identity_capacity</c> reads them, excluded columns left out: percent used as the read gives it, and
-    /// the projected exhaustion as the column's newest capture plus the read's own days left. Nothing is computed again.
+    /// The identity columns as <c>get_identity_capacity</c> reads them, excluded columns left out: percent used and at limit as the read
+    /// gives them, the capture time, and the projected exhaustion as the capture time plus the read's own days left.
     /// </summary>
     public static IReadOnlyList<IdentityCapacityLink> LinkIdentity(IdentityCapacityRead read)
     {
@@ -359,12 +380,13 @@ ORDER BY d.database_name, d.file_name";
                 ? capturedAt.AddDays(e.DaysLeft)
                 : null;
             links.Add(new IdentityCapacityLink(
-                column.DatabaseName, column.SchemaName ?? "", column.TableName ?? "", column.ColumnName ?? "", percent, exhaustion));
+                column.DatabaseName, column.SchemaName ?? "", column.TableName ?? "", column.ColumnName ?? "", percent, column.AtLimit,
+                capturedAt, exhaustion));
         }
         return links;
     }
 
     private static SqlLimitsStoreFacts Empty(string status, string reason, int? engineEdition) =>
         new(status, reason, null, engineEdition, null, null, null,
-            Array.Empty<WorkerThreadSample>(), Array.Empty<DatabaseFileSize>(), Array.Empty<IdentityCapacityLink>());
+            Array.Empty<WorkerThreadSample>(), Array.Empty<DatabaseFileSize>(), Array.Empty<IdentityCapacityLink>(), null, null, null, null, null);
 }

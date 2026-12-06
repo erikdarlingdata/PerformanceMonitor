@@ -26,20 +26,20 @@ public enum PerfCastPlatform
 }
 
 /// <summary>
-/// One row of the edition and platform reference table (#10526): the cores, memory, database size and databases per
-/// instance one SQL Server edition or one Azure service tier can use. A null cap means the source names no cap below
-/// the operating system's, so PerfCast states no edition limit for it. Every row carries the Microsoft page it was
-/// read from and the date it was checked, because the caps change between versions and tiers.
+/// One row of the edition and platform reference table (#10526): the cores, sockets, memory and database size one SQL Server edition
+/// or one Azure SQL Database hardware generation can use. A null cap means the source names no cap below the operating system's, so
+/// PerfCast states no edition limit for it. Every row carries the Microsoft page it was read from and the date it was checked, because
+/// the caps change between versions and tiers.
 /// </summary>
 /// <param name="Platform">Where the engine runs.</param>
 /// <param name="MajorVersion">The SQL Server major version (13 is 2016, 17 is 2025), or null for an Azure tier.</param>
 /// <param name="Edition">The edition or service tier, for example "Standard" or "General Purpose".</param>
+/// <param name="ServiceObjectivePrefix">For an Azure SQL Database row, the service objective prefix of its hardware (for example "HS_PRMS_"), or null.</param>
 /// <param name="ProductName">The name a sentence uses, for example "SQL Server 2022 Standard".</param>
 /// <param name="MaxCores">The most cores (or vCores for an Azure tier) the edition can use, or null.</param>
 /// <param name="MaxSockets">The most sockets the edition can use, or null.</param>
 /// <param name="MaxMemoryMb">The most buffer pool memory the edition can use, in MB, or null.</param>
-/// <param name="MaxDatabaseSizeMb">The largest database the edition allows, in MB, or for a managed instance the most instance storage, or null.</param>
-/// <param name="MaxDatabasesPerInstance">The most databases per instance, or null when the engine cap applies.</param>
+/// <param name="MaxDatabaseSizeMb">The largest database the edition or tier allows, in MB, or null.</param>
 /// <param name="Note">What the source says about the row beyond its numbers, or null.</param>
 /// <param name="SourceUrl">The Microsoft page the row was read from.</param>
 /// <param name="CheckedOn">The date the row was checked against that page.</param>
@@ -47,12 +47,12 @@ public sealed record PlatformLimitRow(
     PerfCastPlatform Platform,
     int? MajorVersion,
     string Edition,
+    string? ServiceObjectivePrefix,
     string ProductName,
     int? MaxCores,
     int? MaxSockets,
     double? MaxMemoryMb,
     double? MaxDatabaseSizeMb,
-    int? MaxDatabasesPerInstance,
     string? Note,
     string SourceUrl,
     DateOnly CheckedOn);
@@ -66,9 +66,10 @@ public sealed record PlatformLimitRow(
 public sealed record EngineCapRow(string Name, double Value, string Unit, string SourceUrl, DateOnly CheckedOn);
 
 /// <summary>
-/// The hand-written edition and platform reference table (#10526). It lives in code, not in the store, and every value
-/// in it was read from the Microsoft page its row names on the date its row carries. Versions and tiers whose page
-/// was not read have no row, and a server on one gets no edition limit rather than a guessed one.
+/// The hand-written edition and platform reference table (#10526). It lives in code, not in the store, and every value in it was read
+/// from the Microsoft page its row names on the date its row carries. Versions and tiers whose page was not read have no row, and a
+/// server on one gets no edition limit rather than a guessed one. Azure SQL Managed Instance has no rows: the store records no tier for
+/// it, so no row could be matched.
 /// </summary>
 public static class PlatformLimitReference
 {
@@ -82,9 +83,9 @@ public static class PlatformLimitReference
     private const string Url2019 = "https://learn.microsoft.com/en-us/sql/sql-server/editions-and-components-of-sql-server-2019";
     private const string Url2022 = "https://learn.microsoft.com/en-us/sql/sql-server/editions-and-components-of-sql-server-2022";
     private const string Url2025 = "https://learn.microsoft.com/en-us/sql/sql-server/editions-and-components-of-sql-server-2025";
+    private const string UrlCompute = "https://learn.microsoft.com/en-us/sql/sql-server/compute-capacity-limits-by-edition-of-sql-server";
     private const string UrlCapacity = "https://learn.microsoft.com/en-us/sql/sql-server/maximum-capacity-specifications-for-sql-server";
     private const string UrlAzureDb = "https://learn.microsoft.com/en-us/azure/azure-sql/database/resource-limits-vcore-single-databases";
-    private const string UrlAzureMi = "https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/resource-limits";
 
     /// <summary>The edition and service tier rows.</summary>
     public static IReadOnlyList<PlatformLimitRow> Rows { get; } = BuildRows();
@@ -94,7 +95,6 @@ public static class PlatformLimitReference
     [
         new("data file size", 16 * MbPerTb, "MB", UrlCapacity, Checked),
         new("log file size", 2 * MbPerTb, "MB", UrlCapacity, Checked),
-        new("database size", 524_272 * MbPerTb, "MB", UrlCapacity, Checked),
         new("databases per instance", 32_767, "databases", UrlCapacity, Checked),
     ];
 
@@ -103,12 +103,18 @@ public static class PlatformLimitReference
         EngineCaps.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.Ordinal));
 
     /// <summary>
-    /// The row for a server, or null when the table has none for it. A SQL Server edition is matched from the text
-    /// <c>SERVERPROPERTY('Edition')</c> returns: Developer and Evaluation take the Enterprise row, because the edition
-    /// pages say they include all of Enterprise edition's functionality, and SQL Server 2025's Standard Developer takes
-    /// the Standard row for the same reason. An Azure tier is matched on its name with spaces and case ignored.
+    /// The row for a server, or null when the table has none for it.
+    /// <para>SQL Server: <paramref name="engineEdition"/> decides the family where it can (4 is Express, 3 the Enterprise family, 2 the
+    /// Standard family), and the edition text splits the rest. Text with "Standard" is Standard (SQL Server 2025's Standard Developer
+    /// included). In the Enterprise family, core-based licensing, Developer and Evaluation take the Enterprise row (the edition pages say
+    /// Developer and Evaluation include all of Enterprise edition's functionality), and any other Enterprise text is Server + CAL
+    /// licensing, which the compute capacity page limits to 20 cores. Engine edition 2 with "Web" is Web, and any other text (Business
+    /// Intelligence) has no row. With no engine edition the text alone decides.</para>
+    /// <para>Azure SQL Database: the tier from the edition text, then the row whose service objective prefix the objective starts with
+    /// (the longest one). An objective no row's prefix fits takes the tier's lowest core cap, and <see cref="MatchesObjective"/> says so.</para>
     /// </summary>
-    public static PlatformLimitRow? Find(PerfCastPlatform platform, int? majorVersion, string? edition)
+    public static PlatformLimitRow? Find(
+        PerfCastPlatform platform, int? majorVersion, string? edition, int? engineEdition = null, string? serviceObjective = null)
     {
         if (string.IsNullOrWhiteSpace(edition))
         {
@@ -118,7 +124,14 @@ public static class PlatformLimitReference
         if (platform != PerfCastPlatform.SqlServer)
         {
             var tier = Squash(edition);
-            return Rows.FirstOrDefault(r => r.Platform == platform && Squash(r.Edition) == tier);
+            var tierRows = Rows.Where(r => r.Platform == platform && Squash(r.Edition) == tier).ToList();
+            if (tierRows.Count == 0)
+            {
+                return null;
+            }
+
+            return tierRows.Where(r => MatchesObjective(r, serviceObjective)).MaxBy(r => r.ServiceObjectivePrefix!.Length)
+                   ?? tierRows.MinBy(r => r.MaxCores ?? int.MaxValue);
         }
 
         if (majorVersion is null)
@@ -126,7 +139,7 @@ public static class PlatformLimitReference
             return null;
         }
 
-        var family = EditionFamily(edition);
+        var family = EditionFamily(edition, engineEdition);
         return family is null
             ? null
             : Rows.FirstOrDefault(r => r.Platform == PerfCastPlatform.SqlServer
@@ -134,19 +147,39 @@ public static class PlatformLimitReference
                 && r.Edition == family);
     }
 
-    private static string? EditionFamily(string edition)
+    /// <summary>True when <paramref name="row"/> has a service objective prefix and <paramref name="serviceObjective"/> starts with it.</summary>
+    public static bool MatchesObjective(PlatformLimitRow row, string? serviceObjective) =>
+        row.ServiceObjectivePrefix is { } prefix
+        && serviceObjective is not null
+        && serviceObjective.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+
+    private static string? EditionFamily(string edition, int? engineEdition)
     {
         var e = edition.ToUpperInvariant();
-        if (e.Contains("STANDARD", StringComparison.Ordinal))
+        if (engineEdition == 4)
         {
-            return "Standard";
+            return "Express";
         }
 
-        if (e.Contains("ENTERPRISE", StringComparison.Ordinal)
-            || e.Contains("DEVELOPER", StringComparison.Ordinal)
-            || e.Contains("EVALUATION", StringComparison.Ordinal))
+        // Standard Developer is Standard's feature set, whichever engine edition it reports.
+        if (e.Contains("STANDARD", StringComparison.Ordinal))
         {
-            return "Enterprise";
+            return engineEdition is null or 2 or 3 ? "Standard" : null;
+        }
+
+        switch (engineEdition)
+        {
+            case 3:
+                return EnterpriseFamily(e);
+            case 2:
+                return e.Contains("WEB", StringComparison.Ordinal) ? "Web" : null;
+            case not null:
+                return null;
+        }
+
+        if (EnterpriseFamily(e) is { } enterprise)
+        {
+            return enterprise;
         }
 
         if (e.Contains("WEB", StringComparison.Ordinal))
@@ -157,6 +190,21 @@ public static class PlatformLimitReference
         return e.Contains("EXPRESS", StringComparison.Ordinal) ? "Express" : null;
     }
 
+    private static string? EnterpriseFamily(string upper)
+    {
+        if (upper.Contains("CORE-BASED", StringComparison.Ordinal)
+            || upper.Contains("DEVELOPER", StringComparison.Ordinal)
+            || upper.Contains("EVALUATION", StringComparison.Ordinal))
+        {
+            return "Enterprise";
+        }
+
+        return upper.Contains("ENTERPRISE", StringComparison.Ordinal) ? ServerCal : null;
+    }
+
+    /// <summary>The edition name of the Enterprise rows for Server + CAL licensing.</summary>
+    public const string ServerCal = "Enterprise Server + CAL";
+
     private static string Squash(string s) =>
         new string(s.Where(c => !char.IsWhiteSpace(c) && c != '-' && c != '_').Select(char.ToUpperInvariant).ToArray());
 
@@ -164,40 +212,47 @@ public static class PlatformLimitReference
     {
         var rows = new List<PlatformLimitRow>();
 
-        // SQL Server 2016 to 2022 share one scale limits table on each version's page.
+        // SQL Server 2016 to 2022 share one scale limits table on each version's page. The compute capacity page covers 2017 and later,
+        // so the Server + CAL rows start at 2017.
         foreach (var (major, year, url) in new[] { (13, 2016, Url2016), (14, 2017, Url2017), (15, 2019, Url2019), (16, 2022, Url2022) })
         {
-            rows.Add(Box(major, year, "Enterprise", null, null, null, null, "Operating system maximum compute and buffer pool memory", url));
-            rows.Add(Box(major, year, "Standard", 24, 4, 128 * MbPerGb, null, null, url));
-            rows.Add(Box(major, year, "Web", 16, 4, 64 * MbPerGb, null, null, url));
-            rows.Add(Box(major, year, "Express", 4, 1, 1_410, 10 * MbPerGb, null, url));
+            rows.Add(Box(major, year, "Enterprise", null, null, null, null, "Core-based licensing: operating system maximum compute and buffer pool memory", url));
+            if (major >= 14)
+            {
+                rows.Add(Box(major, year, ServerCal, 20, null, null, null, "Server + CAL licensing is limited to 20 cores per instance", UrlCompute));
+            }
+
+            rows.Add(Box(major, year, "Standard", 24, 4, 128 * MbPerGb, null, "The lesser of 4 sockets or 24 cores", url));
+            rows.Add(Box(major, year, "Web", 16, 4, 64 * MbPerGb, null, "The lesser of 4 sockets or 16 cores", url));
+            rows.Add(Box(major, year, "Express", 4, 1, 1_410, 10 * MbPerGb, "The lesser of 1 socket or 4 cores", url));
         }
 
         // SQL Server 2025 has no Web edition, and raises Standard and Express.
-        rows.Add(Box(17, 2025, "Enterprise", null, null, null, null, "Operating system maximum compute and buffer pool memory", Url2025));
-        rows.Add(Box(17, 2025, "Standard", 32, 4, 256 * MbPerGb, null, null, Url2025));
-        rows.Add(Box(17, 2025, "Express", 4, 1, 1_410, 50 * MbPerGb, null, Url2025));
+        rows.Add(Box(17, 2025, "Enterprise", null, null, null, null, "Core-based licensing: operating system maximum compute and buffer pool memory", Url2025));
+        rows.Add(Box(17, 2025, ServerCal, 20, null, null, null, "Server + CAL licensing is limited to 20 cores per instance", UrlCompute));
+        rows.Add(Box(17, 2025, "Standard", 32, 4, 256 * MbPerGb, null, "The lesser of 4 sockets or 32 cores", Url2025));
+        rows.Add(Box(17, 2025, "Express", 4, 1, 1_410, 50 * MbPerGb, "The lesser of 1 socket or 4 cores", Url2025));
 
-        rows.Add(new(PerfCastPlatform.AzureSqlDatabase, null, "General Purpose", "Azure SQL Database General Purpose",
-            128, null, null, 4096 * MbPerGb, null, "Provisioned compute, standard-series (Gen5)", UrlAzureDb, Checked));
-        rows.Add(new(PerfCastPlatform.AzureSqlDatabase, null, "General Purpose Serverless", "Azure SQL Database General Purpose serverless",
-            80, null, null, 4096 * MbPerGb, null, "Serverless compute, standard-series (Gen5)", UrlAzureDb, Checked));
-        rows.Add(new(PerfCastPlatform.AzureSqlDatabase, null, "Business Critical", "Azure SQL Database Business Critical",
-            128, null, null, 4096 * MbPerGb, null, "Provisioned compute, standard-series (Gen5)", UrlAzureDb, Checked));
-        rows.Add(new(PerfCastPlatform.AzureSqlDatabase, null, "Hyperscale", "Azure SQL Database Hyperscale",
-            192, null, null, 128 * MbPerTb, null, "Provisioned compute, premium-series", UrlAzureDb, Checked));
-
-        rows.Add(new(PerfCastPlatform.AzureSqlManagedInstance, null, "General Purpose", "Azure SQL Managed Instance General Purpose",
-            80, null, null, 16 * MbPerTb, 100, "Standard-series hardware, instance storage", UrlAzureMi, Checked));
-        rows.Add(new(PerfCastPlatform.AzureSqlManagedInstance, null, "Next-gen General Purpose", "Azure SQL Managed Instance Next-gen General Purpose",
-            128, null, null, 32 * MbPerTb, 500, "Premium-series hardware, instance storage", UrlAzureMi, Checked));
-        rows.Add(new(PerfCastPlatform.AzureSqlManagedInstance, null, "Business Critical", "Azure SQL Managed Instance Business Critical",
-            128, null, null, 16 * MbPerTb, 100, "Premium-series hardware. Smaller regions limit instance storage to 5.5 TB", UrlAzureMi, Checked));
+        // Azure SQL Database single databases, one row per hardware generation at its largest service objective.
+        rows.Add(Azure("General Purpose", "GP_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
+        rows.Add(Azure("General Purpose", "GP_S_", "serverless, standard-series (Gen5)", 80, 4 * MbPerTb));
+        rows.Add(Azure("General Purpose", "GP_DC_", "DC-series", 40, 3 * MbPerTb));
+        rows.Add(Azure("Business Critical", "BC_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
+        rows.Add(Azure("Business Critical", "BC_DC_", "DC-series", 40, 4 * MbPerTb));
+        rows.Add(Azure("Hyperscale", "HS_Gen5_", "standard-series (Gen5)", 80, 128 * MbPerTb));
+        rows.Add(Azure("Hyperscale", "HS_S_", "serverless, standard-series (Gen5)", 80, 128 * MbPerTb));
+        rows.Add(Azure("Hyperscale", "HS_PRMS_", "premium-series", 192, 128 * MbPerTb));
+        rows.Add(Azure("Hyperscale", "HS_MOPRMS_", "premium-series memory optimized", 80, 128 * MbPerTb));
+        rows.Add(Azure("Hyperscale", "HS_DC_", "DC-series", 40, 128 * MbPerTb));
 
         return rows;
     }
 
     private static PlatformLimitRow Box(
         int major, int year, string edition, int? cores, int? sockets, double? memoryMb, double? databaseMb, string? note, string url) =>
-        new(PerfCastPlatform.SqlServer, major, edition, $"SQL Server {year} {edition}", cores, sockets, memoryMb, databaseMb, null, note, url, Checked);
+        new(PerfCastPlatform.SqlServer, major, edition, null, $"SQL Server {year} {edition}", cores, sockets, memoryMb, databaseMb, note, url, Checked);
+
+    private static PlatformLimitRow Azure(string tier, string prefix, string hardware, int vcores, double maxDataMb) =>
+        new(PerfCastPlatform.AzureSqlDatabase, null, tier, prefix, $"Azure SQL Database {tier} {hardware}", vcores, null, null, maxDataMb,
+            $"Service objectives {prefix}*", UrlAzureDb, Checked);
 }

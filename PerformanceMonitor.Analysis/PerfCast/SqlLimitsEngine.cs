@@ -20,6 +20,9 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// </summary>
 public static class SqlLimitsEngine
 {
+    /// <summary>How many files below their cap a result lists, nearest their cap first. Every crossed file is listed.</summary>
+    public const int NearestFilesListed = 10;
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     /// <summary>Evaluates every limit the request has inputs for.</summary>
@@ -29,19 +32,34 @@ public static class SqlLimitsEngine
 
         var findings = new List<SqlLimitFinding>();
         var assumptions = new List<SqlLimitAssumption>();
-        var row = PlatformLimitReference.Find(request.Edition.Platform, request.Edition.MajorVersion, request.Edition.Edition);
-        if (row is null)
+        var e = request.Edition;
+        PlatformLimitRow? row = null;
+        if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
         {
-            assumptions.Add(new("edition_not_in_reference",
-                $"The reference table has no row for {Describe(request.Edition)}, so no edition or tier limit is stated."));
+            assumptions.Add(new("managed_instance_tier_not_recorded",
+                "The limits of this Azure SQL Managed Instance's service tier are not checked yet, because the store does not record its tier."));
+        }
+        else
+        {
+            row = PlatformLimitReference.Find(e.Platform, e.MajorVersion, e.Edition, e.EngineEdition, e.ServiceObjective);
+            if (row is null)
+            {
+                assumptions.Add(new("edition_not_in_reference",
+                    $"The reference table has no row for {Describe(e)}, so no edition or tier limit is stated."));
+            }
+            else if (row.Platform == PerfCastPlatform.AzureSqlDatabase && !PlatformLimitReference.MatchesObjective(row, e.ServiceObjective))
+            {
+                assumptions.Add(new("service_objective_not_in_reference",
+                    $"The reference table has no row for the service objective {e.ServiceObjective ?? "unknown"}, so the lowest limits of the {row.Edition} tier are used."));
+            }
         }
 
         WorkerThreads(request, findings, assumptions);
-        FileSizes(request.Files, findings);
+        FileSizes(request.Files, findings, assumptions);
         DatabaseSizes(request, row, findings);
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
-        DatabasesPerInstance(request, row, findings);
+        DatabasesPerInstance(request, findings);
         IdentityColumns(request.IdentityColumns, findings);
 
         return new(row, findings, assumptions);
@@ -83,23 +101,42 @@ public static class SqlLimitsEngine
             null));
     }
 
-    private static void FileSizes(IReadOnlyList<DatabaseFileSize> files, List<SqlLimitFinding> findings)
+    private static void FileSizes(IReadOnlyList<DatabaseFileSize> files, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
     {
         var dataCap = PlatformLimitReference.EngineCap("data file size")!;
         var logCap = PlatformLimitReference.EngineCap("log file size")!;
+        var ranked = new List<(SqlLimitFinding Finding, double Ratio)>();
         foreach (var f in files)
         {
+            var kind = f.IsLog ? "log" : "data";
+            var subject = $"{f.DatabaseName} {f.FileName}";
+            if (f.MaxSizeMb == 0d)
+            {
+                // max_size 0 is growth disabled: the file stays at its current size.
+                ranked.Add((new(
+                    SqlLimitKind.FileSize,
+                    subject,
+                    f.SizeMb,
+                    new($"{kind} file size", f.SizeMb, "MB", "the file's current size, because its growth is disabled"),
+                    Crossed: false,
+                    Untested: false,
+                    $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled.",
+                    null,
+                    null,
+                    null), 1d));
+                continue;
+            }
+
             var engine = f.IsLog ? logCap : dataCap;
             var ownMax = f.MaxSizeMb is > 0 ? f.MaxSizeMb.Value : (double?)null;
             var useOwn = ownMax is not null && ownMax.Value < engine.Value;
             var cap = useOwn ? ownMax!.Value : engine.Value;
-            var kind = f.IsLog ? "log" : "data";
             var basis = useOwn
                 ? $"the file's max size of {Mb(cap)}"
                 : $"the engine's {Tb(engine.Value)} {kind} file cap";
-            findings.Add(new(
+            ranked.Add((new(
                 SqlLimitKind.FileSize,
-                $"{f.DatabaseName} {f.FileName}",
+                subject,
                 f.SizeMb,
                 new($"{kind} file size", cap, "MB", basis),
                 f.SizeMb >= cap,
@@ -107,7 +144,17 @@ public static class SqlLimitsEngine
                 $"The {kind} file {f.FileName} in {f.DatabaseName} is {Mb(f.SizeMb)} of {basis}.",
                 useOwn ? null : engine.SourceUrl,
                 useOwn ? null : engine.CheckedOn,
-                null));
+                null), f.SizeMb / cap));
+        }
+
+        var ordered = ranked.OrderByDescending(x => x.Finding.Crossed).ThenByDescending(x => x.Ratio).Select(x => x.Finding).ToList();
+        var listed = ordered.Where(x => x.Crossed).Concat(ordered.Where(x => !x.Crossed).Take(NearestFilesListed)).ToList();
+        findings.AddRange(listed);
+        var rest = ordered.Count - listed.Count;
+        if (rest > 0)
+        {
+            assumptions.Add(new("files_not_listed",
+                $"{rest.ToString("N0", Inv)} more files are further from their caps and are not listed."));
         }
     }
 
@@ -115,24 +162,6 @@ public static class SqlLimitsEngine
     {
         if (row is null || row.MaxDatabaseSizeMb is not { } cap || r.Files.Count == 0)
         {
-            return;
-        }
-
-        if (row.Platform == PerfCastPlatform.AzureSqlManagedInstance)
-        {
-            // A managed instance's cap is its instance storage, which every database's files share.
-            var total = r.Files.Sum(f => f.SizeMb);
-            findings.Add(new(
-                SqlLimitKind.DatabaseSize,
-                "instance storage",
-                total,
-                new("instance storage", cap, "MB", $"the most instance storage {row.ProductName} allows"),
-                total >= cap,
-                Untested: false,
-                $"The instance's files total {Mb(total)} of the {Mb(cap)} of instance storage {row.ProductName} allows.",
-                row.SourceUrl,
-                row.CheckedOn,
-                null));
             return;
         }
 
@@ -161,15 +190,42 @@ public static class SqlLimitsEngine
             return;
         }
 
-        if (row.MaxCores is not { } cap)
+        if (row.MaxCores is not { } coreCap)
         {
             assumptions.Add(new("edition_cores_os_maximum",
                 $"{row.ProductName} can use the operating system maximum of cores, so no edition core limit applies."));
             return;
         }
 
+        var cap = coreCap;
+        var basis = $"the most cores {row.ProductName} can use";
+        if (row.Platform == PerfCastPlatform.SqlServer
+            && row.MaxSockets is { } maxSockets
+            && r.SocketCount is { } sockets and > 0
+            && r.CoresPerSocket is { } perSocket and > 0
+            && maxSockets * perSocket < coreCap)
+        {
+            // The edition uses the lesser of its sockets and its cores, so on this socket size the socket cap binds first.
+            cap = maxSockets * perSocket;
+            basis = $"the most cores {row.ProductName} can use on {perSocket.ToString(Inv)} cores per socket";
+            var socketsCrossed = sockets > maxSockets;
+            findings.Add(new(
+                SqlLimitKind.EditionSockets,
+                "sockets",
+                sockets,
+                new("sockets", maxSockets, "sockets", $"the most sockets {row.ProductName} can use"),
+                socketsCrossed,
+                Untested: false,
+                socketsCrossed
+                    ? $"This server presents {Count(sockets, "socket")} of {Count(perSocket, "core")}, and {row.ProductName} can use {Count(maxSockets, "socket")}, so it can use {Count(cap, "core")}."
+                    : $"This server presents {Count(sockets, "socket")} of {Count(perSocket, "core")}. {row.ProductName} can use {Count(maxSockets, "socket")}, so at this socket size it can use {Count(cap, "core")}.",
+                row.SourceUrl,
+                row.CheckedOn,
+                null));
+        }
+
         var who = row.Platform == PerfCastPlatform.SqlServer ? "this edition" : "this tier";
-        var limit = new SqlLimitValue("cores", cap, "cores", $"the most cores {row.ProductName} can use");
+        var limit = new SqlLimitValue("cores", cap, "cores", basis);
 
         if (row.Platform == PerfCastPlatform.SqlServer && r.CpuCount is { } cpus && cpus > cap)
         {
@@ -213,8 +269,15 @@ public static class SqlLimitsEngine
     private static void EditionMemory(
         SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
     {
-        if (row is null || row.MaxMemoryMb is not { } cap || r.MemoryInUseMb is not { } used)
+        if (row is null || row.MaxMemoryMb is not { } cap)
         {
+            return;
+        }
+
+        if (r.BufferPoolMb is not { } used)
+        {
+            assumptions.Add(new("edition_memory_not_read",
+                $"No buffer pool size was collected in the window, so memory is not compared with the buffer pool memory {row.ProductName} can use."));
             return;
         }
 
@@ -227,33 +290,31 @@ public static class SqlLimitsEngine
             new("buffer pool memory", cap, "MB", $"the most buffer pool memory {row.ProductName} can use"),
             used >= cap,
             Untested: false,
-            $"The server uses {Mb(used)} of memory, and {row.ProductName} can use {Mb(cap)} for the buffer pool.",
+            $"The buffer pool uses {Mb(used)}, and {row.ProductName} can use {Mb(cap)} for the buffer pool.",
             row.SourceUrl,
             row.CheckedOn,
             null));
     }
 
-    private static void DatabasesPerInstance(SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings)
+    private static void DatabasesPerInstance(SqlLimitsRequest r, List<SqlLimitFinding> findings)
     {
-        if (r.DatabaseCount is not { } count || r.Edition.Platform == PerfCastPlatform.AzureSqlDatabase)
+        if (r.DatabaseCount is not { } count || r.Edition.Platform != PerfCastPlatform.SqlServer)
         {
             return;
         }
 
         var engine = PlatformLimitReference.EngineCap("databases per instance")!;
-        var fromRow = row?.MaxDatabasesPerInstance is not null;
-        var cap = fromRow ? row!.MaxDatabasesPerInstance!.Value : engine.Value;
-        var who = fromRow ? row!.ProductName : "SQL Server";
+        var cap = engine.Value;
         findings.Add(new(
             SqlLimitKind.DatabasesPerInstance,
             "databases",
             count,
-            new("databases per instance", cap, "databases", $"the most databases per instance {who} allows"),
+            new("databases per instance", cap, "databases", "the most databases per instance SQL Server allows"),
             count >= cap,
             Untested: false,
-            $"The instance has {count.ToString("N0", Inv)} databases of the {cap.ToString("N0", Inv)} {who} allows.",
-            fromRow ? row!.SourceUrl : engine.SourceUrl,
-            fromRow ? row!.CheckedOn : engine.CheckedOn,
+            $"The instance has {count.ToString("N0", Inv)} databases of the {cap.ToString("N0", Inv)} SQL Server allows.",
+            engine.SourceUrl,
+            engine.CheckedOn,
             null));
     }
 
@@ -270,9 +331,9 @@ public static class SqlLimitsEngine
                 name,
                 c.PercentUsed,
                 new("identity values", 100, "percent", "the projection get_identity_capacity makes"),
-                c.PercentUsed >= 100,
+                c.AtLimit,
                 Untested: false,
-                $"The identity column {name} is {c.PercentUsed.ToString("0.#", Inv)}% used{when} (from get_identity_capacity).",
+                $"The identity column {name} is {c.PercentUsed.ToString("0.##", Inv)}% used{when} (from get_identity_capacity).",
                 null,
                 null,
                 c.ProjectedExhaustionUtc));
@@ -286,6 +347,8 @@ public static class SqlLimitsEngine
             PerfCastPlatform.AzureSqlDatabase => $"Azure SQL Database tier {e.Edition ?? "unknown"}",
             _ => $"Azure SQL Managed Instance tier {e.Edition ?? "unknown"}",
         };
+
+    private static string Count(int n, string unit) => n.ToString("N0", Inv) + " " + unit + (n == 1 ? string.Empty : "s");
 
     private static string Multiplier(double m) => m.ToString("0.##", Inv) + "x";
 
