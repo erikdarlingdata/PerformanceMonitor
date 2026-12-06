@@ -38,7 +38,8 @@ public sealed record PerfCastCheckPassResult(int Checked, int Missed, int Skippe
 /// V340 (#10531): saved PerfCast projections checked against what happened. <c>config.perfcast_projection_checks</c> holds one row per checked
 /// period, insert only: <c>metric</c> is exactly the key of the <c>config.perfcast_projection_hours</c> row it checks, so the two join on
 /// (projection_id, metric, period_start). <c>actual</c> is what happened (CPU percent in the saved box, or a data file's used MB that day) and
-/// <c>missed</c> is true when it landed outside the 80% band (inner_low to inner_high) by more than the tolerance (CPU) or at all (storage). An
+/// <c>missed</c> is true when it landed outside the 80% band (inner_low to inner_high) by more than the tolerance (CPU) or at all (storage). A
+/// period saved with no band (every band column equal to its point, as <c>cpu_mean</c> is) is checked and never missed. An
 /// unmeasured period has no row, never a 0. A check goes with its projection (<c>ON DELETE CASCADE</c>), so the 1-year purge of saved
 /// projections takes it. The two outcome columns on <c>config.perfcast_saved_projections</c> are written once.
 ///
@@ -120,7 +121,7 @@ ORDER BY p.server_id, p.projection_id
 
     /// <summary>One projection's unchecked periods starting at or before $2 and still checkable at $3, by metric and period.</summary>
     internal const string UncheckedHoursSql = """
-SELECT h.metric, h.hour_start, h.inner_low, h.inner_high
+SELECT h.metric, h.hour_start, h.inner_low, h.inner_high, h.point, h.outer_low, h.outer_high
 FROM config.perfcast_projection_hours AS h
 WHERE h.projection_id = $1
 AND   h.hour_start <= $2
@@ -310,7 +311,9 @@ LIMIT $2
 
     private sealed record Pending(long ProjectionId, int ServerId, DateTime SavedAt, int? CpuCount, PerfCastDecision Decision);
 
-    private sealed record HourRow(string Metric, DateTime HourStart, double InnerLow, double InnerHigh);
+    /// <summary>One saved period to check. <see cref="Banded"/> is false when every band column equals the point (see
+    /// <see cref="PerfCastProjectionCheckRules.HasBand"/>): such a period is never a miss.</summary>
+    private sealed record HourRow(string Metric, DateTime HourStart, double InnerLow, double InnerHigh, bool Banded);
 
     /// <summary>
     /// The hourly check pass (#10531), its own pass with its own deadline. For each saved projection that has a decision, oldest server and id
@@ -454,7 +457,10 @@ LIMIT $2
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
         {
-            rows.Add(new HourRow(reader.GetString(0), AsUtc(reader.GetDateTime(1)), reader.GetDouble(2), reader.GetDouble(3)));
+            var innerLow = reader.GetDouble(2);
+            var innerHigh = reader.GetDouble(3);
+            rows.Add(new HourRow(reader.GetString(0), AsUtc(reader.GetDateTime(1)), innerLow, innerHigh,
+                PerfCastProjectionCheckRules.HasBand(reader.GetDouble(4), innerLow, innerHigh, reader.GetDouble(5), reader.GetDouble(6))));
         }
 
         return rows;
@@ -526,7 +532,7 @@ LIMIT $2
 
             var percent = h.Metric == PerfCastSavedMetricKeys.CpuP95 ? hour.P95Percent : hour.MeanPercent;
             var actual = PerfCastProjectionCheckRules.ToSavedBox(percent, CpuHeadroomEngine.CpuCountForHour(c.Counts, h.HourStart), p.CpuCount);
-            return new PerfCastProjectionCheck(h.Metric, h.HourStart, actual, PerfCastProjectionCheckRules.IsMiss(actual, h.InnerLow, h.InnerHigh, tolerance), now);
+            return new PerfCastProjectionCheck(h.Metric, h.HourStart, actual, h.Banded && PerfCastProjectionCheckRules.IsMiss(actual, h.InnerLow, h.InnerHigh, tolerance), now);
         }
 
         if (PerfCastSavedMetricKeys.TryParseStorageUsedMb(h.Metric, out var database, out var fileId))
@@ -538,7 +544,7 @@ LIMIT $2
                 return null;
             }
 
-            return new PerfCastProjectionCheck(h.Metric, h.HourStart, used, PerfCastProjectionCheckRules.IsMiss(used, h.InnerLow, h.InnerHigh, 0), now);
+            return new PerfCastProjectionCheck(h.Metric, h.HourStart, used, h.Banded && PerfCastProjectionCheckRules.IsMiss(used, h.InnerLow, h.InnerHigh, 0), now);
         }
 
         return null;

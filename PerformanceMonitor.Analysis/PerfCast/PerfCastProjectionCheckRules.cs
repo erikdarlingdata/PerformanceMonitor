@@ -106,6 +106,12 @@ public static class PerfCastProjectionCheckRules
     public static bool IsMiss(double actual, double innerLow, double innerHigh, double tolerance) =>
         actual < innerLow - tolerance || actual > innerHigh + tolerance;
 
+    /// <summary>True when a saved period has a band: some band column differs from its point. <c>cpu_mean</c> is saved with every band column
+    /// equal to its point, and so is <c>cpu_p95</c> when the band was not measured. Such a period is checked, and its actual kept, but it is
+    /// never a miss, since it has no band to land outside.</summary>
+    public static bool HasBand(double point, double innerLow, double innerHigh, double outerLow, double outerHigh) =>
+        innerLow != point || innerHigh != point || outerLow != point || outerHigh != point;
+
     /// <summary>True when <paramref name="actual"/> is inside the 80% band with no tolerance, ends included.</summary>
     public static bool InInnerBand(double actual, double innerLow, double innerHigh) => actual >= innerLow && actual <= innerHigh;
 

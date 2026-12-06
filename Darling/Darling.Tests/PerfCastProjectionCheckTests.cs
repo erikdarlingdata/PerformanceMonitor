@@ -42,6 +42,14 @@ public sealed class PerfCastProjectionCheckRulesTests
     }
 
     [Fact]
+    public void APeriodWithEveryBandColumnAtItsPoint_HasNoBand_AndOneColumnOffItDoes()
+    {
+        Assert.False(PerfCastProjectionCheckRules.HasBand(50, 50, 50, 50, 50));
+        Assert.True(PerfCastProjectionCheckRules.HasBand(50, 45, 55, 35, 65));
+        Assert.True(PerfCastProjectionCheckRules.HasBand(50, 50, 50, 50, 50.5));
+    }
+
+    [Fact]
     public void TheTolerance_IsReadFromThePerfCastBlock_AndOutOfRangeIsAProblem()
     {
         Assert.Equal(2.0, DarlingConfig.Parse("{}").PerfCast.GuardrailToleranceCpuPoints);
@@ -265,6 +273,43 @@ VALUES ($1, $2, $3, $4, $5, $6, $5 || '_' || $6::text, 'ROWS', $7, $7 + 100, -1,
             Assert.All(checks, k => Assert.Equal(50.0, k.Actual, 6));
             Assert.All(checks, k => Assert.False(k.Missed));
             Assert.Equal(0, pass.Missed);
+        });
+    }
+
+    /* The box runs at 25% for 6 hours against a projection of 50%. The banded cpu_p95 hours (80% band 45 to 55) miss by 18 points past the
+       tolerance. The cpu_mean hours, saved with every band column at the point, and the cpu_p95 hours of a second projection saved without a
+       band, are checked with their actual and never missed, so checks_missed counts only the banded cpu_p95 hours (#10531). */
+    [Fact]
+    public async Task AnUnbandedHourOffItsPoint_IsCheckedAndNotAMiss_AndABandedHourOutsideItsBandStillIs()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, S, S.AddHours(6), 25);
+            await CountsAsync(c, ct, S.AddHours(-2), S.AddHours(6), 8);
+        }, async (postgres, ct) =>
+        {
+            var unbandedMean = Enumerable.Range(0, 6).Select(i => new PerfCastProjectionHour("cpu_mean", S.AddHours(i), 50, 50, 50, 50, 50));
+            var banded = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(6).Concat(unbandedMean));
+            var unbanded = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(6, low: 50, high: 50)
+                .Select(h => h with { OuterLow = 50, OuterHigh = 50 }));
+            var pass = await PassAsync(postgres, S.AddHours(8), ct);
+            Assert.Equal(18, pass.Checked);
+            Assert.Equal(0, pass.Failed);
+            Assert.Equal(6, pass.Missed);
+
+            var checks = await ChecksAsync(postgres, banded, ct);
+            Assert.Equal(12, checks.Count);
+            Assert.All(checks, k => Assert.Equal(25.0, k.Actual, 6));
+            Assert.All(checks.Where(k => k.Metric == "cpu_p95"), k => Assert.True(k.Missed));
+            Assert.All(checks.Where(k => k.Metric == "cpu_mean"), k => Assert.False(k.Missed));
+            Assert.Equal(6, checks.Count(k => k.Metric == "cpu_mean"));
+            var unbandedChecks = await ChecksAsync(postgres, unbanded, ct);
+            Assert.Equal(6, unbandedChecks.Count);
+            Assert.All(unbandedChecks, k => Assert.False(k.Missed));
+
+            var facts = await PerfCastProjectionCheckStore.ReadFactsAsync(postgres, [banded, unbanded], 30, ct);
+            Assert.Equal((12, 6), (facts[banded].ChecksTotal, facts[banded].ChecksMissed));
+            Assert.Equal((6, 0), (facts[unbanded].ChecksTotal, facts[unbanded].ChecksMissed));
         });
     }
 
