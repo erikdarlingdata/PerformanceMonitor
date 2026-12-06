@@ -26,7 +26,8 @@ public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Li
 /// <summary>
 /// PerfCast (#10529): one server's CPU headroom projection, read only, over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>, the
 /// reader and engine <c>get_headroom_projection</c> calls. The chart draws the projected hourly 95th percentile, its inner 80% and outer
-/// 95% bands when the band is measured, the limit line and a level step's window. The assumptions are the engine's own sentences. The
+/// 95% bands when the band is measured, the limit line and a level step's window, with the X axis held to <see cref="StepAxisSpan"/> when
+/// there is a step, and draws the last result again on a theme change. The assumptions are the engine's own sentences. The
 /// limits table has one row per <see cref="PerfCastSummary"/>. Each picker change cancels the read in flight and starts a new one, and
 /// the store read carries the Viewer's interactive command timeout. Load failures surface on the host status bar via
 /// <see cref="StatusChanged"/>.
