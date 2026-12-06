@@ -278,10 +278,13 @@ public static class PlatformLimitReference
         // Azure SQL Database single databases, one row per hardware generation at its largest service objective: the most it allows on
         // scale-up. DC-series General Purpose and Business Critical objectives above 8 vCores are a preview offering (the resource limits
         // page, footnote 4). Every Business Critical DC-series objective under BC_DC_32 allows less than 4 TB of data (768 GB for BC_DC_2
-        // to BC_DC_8, 2048 GB for BC_DC_10, 3072 GB for BC_DC_12 to BC_DC_20), so each has its own row, matched on the whole objective.
+        // to BC_DC_8, 2048 GB for BC_DC_10, 3072 GB for BC_DC_12 to BC_DC_20), and GP_DC_2 and GP_DC_4 allow less than the 3 TB of
+        // GP_DC_6 and up (1024 GB and 1536 GB, from the page's part 1 of 2 table), so each has its own row, matched on the whole objective.
         rows.Add(Azure("General Purpose", "GP_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
         rows.Add(Azure("General Purpose", "GP_S_", "serverless, standard-series (Gen5)", 80, 4 * MbPerTb));
         rows.Add(Azure("General Purpose", "GP_DC_", "DC-series", 40, 3 * MbPerTb) with { GenerallyAvailableCores = 8 });
+        rows.Add(Azure("General Purpose", "GP_DC_2", "DC-series", 40, 1_024 * MbPerGb) with { GenerallyAvailableCores = 8, ObjectiveSizeCap = true });
+        rows.Add(Azure("General Purpose", "GP_DC_4", "DC-series", 40, 1_536 * MbPerGb) with { GenerallyAvailableCores = 8, ObjectiveSizeCap = true });
         rows.Add(Azure("Business Critical", "BC_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
         rows.Add(Azure("Business Critical", "BC_DC_", "DC-series", 40, 4 * MbPerTb) with { GenerallyAvailableCores = 8 });
         foreach (var (objective, maxDataMb) in new[]

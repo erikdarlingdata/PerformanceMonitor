@@ -110,14 +110,16 @@ public static class SqlLimitsEngine
 
         // Each sample's workers are judged against that sample's own max_workers_count, so a peak from before a resize is never
         // compared with the max after it. total_current_workers_count holds idle pooled workers and the workers of system tasks,
-        // which max_workers_count leaves out (#8778), so a count at the max today is not pressure on its own: a sample at the max today
-        // crosses only when a task waited for a worker in it (total_work_queue_count above zero), and one whose queue was not collected
-        // never crosses and is not stated as a sample with no task waiting either. A sample below the max today has free workers, so
-        // its queue says nothing about the cap. It crosses when the queries multiplier carries its count to the max, on the
-        // projection alone.
+        // which max_workers_count leaves out (#8778), so a count at the max today is not pressure on its own. At a multiplier of 1 or
+        // under, a sample reaches the max only when it is at the max today, and it crosses only when a task waited for a worker in it
+        // (total_work_queue_count above zero). One whose queue was not collected never crosses there and is not stated as a sample with
+        // no task waiting either. At a multiplier above 1 no sample observes the projected load, and every count carries the same idle
+        // and system workers, so every sample whose projection reaches the max crosses, labeled untested. A busier sample never reads
+        // as having more headroom than a quieter one.
         bool Reaches(WorkerThreadSample s) => s.CurrentWorkers * applied >= s.MaxWorkers;
         static bool AtMaxToday(WorkerThreadSample s) => s.CurrentWorkers >= s.MaxWorkers;
-        bool Crosses(WorkerThreadSample s) => Reaches(s) && (AtMaxToday(s) ? s.WorkQueueCount > 0 : applied > 1d);
+        static bool Waited(WorkerThreadSample s) => AtMaxToday(s) && s.WorkQueueCount > 0;
+        bool Crosses(WorkerThreadSample s) => Reaches(s) && (applied > 1d || s.WorkQueueCount > 0);
         static double Ratio(WorkerThreadSample s) => s.CurrentWorkers / (double)s.MaxWorkers;
         var crossing = samples.Where(Crosses).ToList();
         var crossed = crossing.Count > 0;
@@ -135,9 +137,10 @@ public static class SqlLimitsEngine
                 ? "1 sample had a task waiting for a worker while the workers were below the max worker threads. That task waited for a new worker to be created, not for the max worker threads limit, so no crossing is claimed for it."
                 : $"{lagging.ToString("N0", Inv)} samples had a task waiting for a worker while the workers were below the max worker threads. Those tasks waited for a new worker to be created, not for the max worker threads limit, so no crossing is claimed for them."));
         }
-        if (!crossed)
+        if (!crossed && applied <= 1d)
         {
-            // Only a sample at the max today is held back for want of a queue: any other sample that reaches the max has crossed.
+            // Only at a multiplier of 1 or under is a sample held back for want of a queue, and there a sample that reaches the max is
+            // at the max today. Above 1 every sample that reaches the max has crossed, so neither assumption below can be stated.
             var held = samples.Where(s => AtMaxToday(s) && Reaches(s)).ToList();
             var unmeasured = held.Count(s => s.WorkQueueCount is null);
             if (held.Count > unmeasured)
@@ -155,7 +158,8 @@ public static class SqlLimitsEngine
             }
         }
 
-        if (crossing.Any(s => !AtMaxToday(s)))
+        // A crossing whose sample had no task waiting at the max today rests on the projected count alone.
+        if (crossed && !Waited(pick))
         {
             assumptions.Add(new("worker_threads_projected_count",
                 "A projected crossing scales a worker count that includes idle pooled workers and the workers of system tasks, which the max leaves out, so it can come earlier than the real one. That errs toward less headroom, never more."));
@@ -180,13 +184,19 @@ public static class SqlLimitsEngine
         }
         else
         {
-            // The crossing sample is the highest that crosses, which need not be the window's highest. A sample at the max today crossed
-            // with a task waiting, and one below it crossed on the projection.
+            // The crossing sample is the highest that crosses. At a multiplier of 1 or under it had a task waiting at the max today, and
+            // it need not be the window's highest. Above 1 it is the window's highest, and its sentence says whether a task waited in it.
+            var at = $"At {Multiplier(applied)} queries, the {N(peak)} worker threads of a sample";
+            var to = $"{N(Math.Ceiling(used))} of the {N(max)} max worker threads (untested).";
             sentence = applied == 1d
                 ? $"Worker threads reached {N(peak)} of the {N(max)} max worker threads in a sample with a task waiting for a worker (untested)."
-                : AtMaxToday(pick)
-                    ? $"At {Multiplier(applied)} queries, the {N(peak)} worker threads of a sample with a task waiting for a worker become {N(Math.Ceiling(used))} of the {N(max)} max worker threads (untested)."
-                    : $"At {Multiplier(applied)} queries, the {N(peak)} worker threads of a sample below the max worker threads today project to {N(Math.Ceiling(used))} of the {N(max)} max worker threads (untested).";
+                : Waited(pick)
+                    ? $"{at} with a task waiting for a worker become {to}"
+                    : !AtMaxToday(pick)
+                        ? $"{at} below the max worker threads today project to {to}"
+                        : pick.WorkQueueCount is null
+                            ? $"{at} at the max worker threads today with no collected work queue project to {to}"
+                            : $"{at} at the max worker threads today with no task waiting for a worker project to {to}";
             if (Ratio(top) > Ratio(pick))
             {
                 sentence += top.WorkQueueCount is null
