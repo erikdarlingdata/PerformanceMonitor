@@ -26,6 +26,10 @@ namespace PerformanceMonitor.Common;
 public static class HotspotPayloads
 {
     public const string AreaTempDb = "tempdb";
+
+    /// <summary>#10520: the analyze_window tempdb coverage note, returned only when the cap dropped something. Names this payload's keys.</summary>
+    public const string DefaultTraceGrowthEventsDroppedNote =
+        "Stored sub-second tempdb auto-grows are capped at 50 per collection cycle. default_trace_growth_events_dropped is how many the cap dropped in this window, so add it to default_trace_growth_events for the full count.";
     public static readonly IReadOnlyList<string> SupportedAreas = [AreaTempDb];
     public static readonly IReadOnlyList<string> ValidFocusValues = ["BOTH", "DATA", "LOG"];
 
@@ -1133,7 +1137,6 @@ public static class HotspotPayloads
         DateTime? earliestTempDbUtc,
         DateTime? earliestQuerySnapshotUtc,
         long tempDbAutoGrowsDropped = 0,
-        string? tempDbAutoGrowsNote = null,
         int budgetBytes = McpResponseBudget.DefaultBytes)
     {
         /* Determine effective_start_utc and window_truncated across tempdb_stats and query_snapshots. */
@@ -1622,10 +1625,10 @@ public static class HotspotPayloads
                     query_snapshots_truncated = querySnapshotsCapped,
                     default_trace_growth_events = defaultTraceEvents.Count,
                     /* #10520: the collector stores at most 50 sub-second tempdb auto-grows per cycle, so the stored count above reads a
-                       grow storm as fewer grows than happened. The dropped count and its note come from the callers (the note lives in
-                       the collectors project, which this one cannot reference), the same two values get_default_trace_events returns. */
+                       grow storm as fewer grows than happened. The count comes from the callers. The note is this payload's own wording,
+                       not TempDbAutoGrowsDropped.Note, which names get_default_trace_events' keys (tempdb_autogrows_dropped, by_event). */
                     default_trace_growth_events_dropped = tempDbAutoGrowsDropped,
-                    default_trace_growth_events_note = tempDbAutoGrowsNote,
+                    default_trace_growth_events_note = tempDbAutoGrowsDropped > 0 ? DefaultTraceGrowthEventsDroppedNote : null,
                     nearest_database_size_stats_utc = nearestDbSizeUtc.HasValue ? FormatUtc(nearestDbSizeUtc.Value) : null,
                     nearest_database_size_stats_age_minutes = nearestDbSizeAgeMinutes,
                     query_snapshots_effective_start_utc = earliestQuerySnapshotUtc.HasValue ? FormatUtc(earliestQuerySnapshotUtc.Value) : null,

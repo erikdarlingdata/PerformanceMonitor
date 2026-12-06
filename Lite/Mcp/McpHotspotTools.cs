@@ -228,7 +228,6 @@ public sealed class McpHotspotTools
             earliestTempDb,
             earliestQs,
             autogrowsDropped,
-            TempDbAutoGrowsDropped.NoteFor(autogrowsDropped),
             McpResponseBudget.DefaultBytes);
 
         return (obj, hasAnyData);

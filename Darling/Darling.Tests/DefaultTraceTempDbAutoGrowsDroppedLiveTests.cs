@@ -196,7 +196,29 @@ VALUES ($1, $2, $3, $4, $5, 'Data File Auto Grow', 'AppDb', 2000000, 9001)",
             var coverage = doc.RootElement.GetProperty("coverage");
             Assert.Equal(50, coverage.GetProperty("default_trace_growth_events").GetInt32());
             Assert.Equal(10, coverage.GetProperty("default_trace_growth_events_dropped").GetInt64());
-            Assert.Contains("capped at 50 per collection cycle", coverage.GetProperty("default_trace_growth_events_note").GetString());
+            var note = coverage.GetProperty("default_trace_growth_events_note").GetString();
+            Assert.Contains("default_trace_growth_events_dropped", note);
+            Assert.DoesNotContain("by_event", note);
+        });
+    }
+
+    [Fact]
+    public async Task AnalyzeWindowTempDb_ACycleThatDroppedNothing_ReportsZeroAndNoNote()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await SeedCycleAsync(connection, ServerId, ServerName, AsOf.AddMinutes(-30), stored: 3, dropped: 0, ct);
+
+            var json = await DarlingMcpHotspotTools.AnalyzeWindow(
+                postgres, area: "tempdb",
+                start_utc: HotspotPayloads.FormatUtc(AsOf.AddHours(-1)),
+                end_utc: HotspotPayloads.FormatUtc(AsOf),
+                server_name: ServerName, cancellationToken: ct);
+
+            using var doc = JsonDocument.Parse(json);
+            var coverage = doc.RootElement.GetProperty("coverage");
+            Assert.Equal(0, coverage.GetProperty("default_trace_growth_events_dropped").GetInt64());
+            Assert.Equal(JsonValueKind.Null, coverage.GetProperty("default_trace_growth_events_note").ValueKind);
         });
     }
 

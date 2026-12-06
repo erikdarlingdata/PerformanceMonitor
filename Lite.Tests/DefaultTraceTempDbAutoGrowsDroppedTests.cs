@@ -170,7 +170,28 @@ public sealed class DefaultTraceTempDbAutoGrowsDroppedTests : IClassFixture<Shar
         var coverage = doc.RootElement.GetProperty("coverage");
         Assert.Equal(50, coverage.GetProperty("default_trace_growth_events").GetInt32());
         Assert.Equal(10, coverage.GetProperty("default_trace_growth_events_dropped").GetInt64());
-        Assert.Contains("capped at 50 per collection cycle", coverage.GetProperty("default_trace_growth_events_note").GetString());
+        var note = coverage.GetProperty("default_trace_growth_events_note").GetString();
+        Assert.Contains("default_trace_growth_events_dropped", note);
+        Assert.DoesNotContain("by_event", note);
+    }
+
+    [Fact]
+    public async Task AnalyzeWindowTempDb_ACycleThatDroppedNothing_ReportsZeroAndNoNote()
+    {
+        var now = DateTime.UtcNow;
+        var anchor = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        await SeedCycleAsync(_serverId, ServerName, anchor.AddMinutes(-30), stored: 3, dropped: 0);
+
+        var json = await McpHotspotTools.AnalyzeWindow(
+            _dataService, _serverManager, area: "tempdb",
+            start_utc: HotspotPayloads.FormatUtc(anchor.AddHours(-1)),
+            end_utc: HotspotPayloads.FormatUtc(anchor),
+            server_name: ServerName);
+
+        using var doc = JsonDocument.Parse(json);
+        var coverage = doc.RootElement.GetProperty("coverage");
+        Assert.Equal(0, coverage.GetProperty("default_trace_growth_events_dropped").GetInt64());
+        Assert.Equal(JsonValueKind.Null, coverage.GetProperty("default_trace_growth_events_note").ValueKind);
     }
 
     private int AddServer(string name)

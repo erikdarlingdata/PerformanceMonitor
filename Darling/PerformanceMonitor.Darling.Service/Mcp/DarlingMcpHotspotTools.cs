@@ -14,7 +14,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -342,7 +341,6 @@ public sealed class DarlingMcpHotspotTools
             earliestTempDb,
             earliestQs,
             autogrowsDropped,
-            TempDbAutoGrowsDropped.NoteFor(autogrowsDropped),
             McpResponseBudget.DefaultBytes);
 
         return (obj, hasAnyData);
