@@ -245,9 +245,11 @@ public sealed class AnomalyDetectorsSideBySideTests
         await using var postgres = NeverOpened();
         var detector = Detector(postgres);
 
-        /* With the anomaly read, three families hold every slot of the gate and none is left waiting for one. */
+        /* With the anomaly read, the families hold every slot of the gate and none is left waiting for one. The detectors
+           run on at most Workers workers, so a gate wider than that has slots the detectors cannot fill (#10446). */
         const int Families = PgFactCollector.MaxFamilyParallelism - 1;
-        const int Detectors = 6;
+        const int Workers = PgAnomalyDetector.MaxDetectorParallelism;
+        const int Detectors = Workers + 2;
         var sync = new Lock();
         int held = 0, peak = 0, familiesHeld = 0, familiesFinished = 0, detectorsStarted = 0;
         var familiesHeldAtStart = new int[Detectors];
@@ -330,29 +332,52 @@ public sealed class AnomalyDetectorsSideBySideTests
             Assert.Equal(PgFactCollector.MaxFamilyParallelism, held);
         }
 
-        /* Each family that finishes gives up one slot, and one more detector starts beside the ones still held. */
+        /* The gate the stage built for the families, which the detectors draw from while they run beside them. */
+        var gate = beside.FamilyGate!;
+
+        /* Each family that finishes gives up one slot, and one more detector starts beside the ones still held, until
+           every worker is running a detector. A family that finishes after that gives its slot to nobody. */
         for (var f = 0; f < Families; f++)
         {
             familyRelease[f].SetResult();
-            await detectorStarted[f + 1].Task.WaitAsync(Limit, ct);
-            lock (sync)
+            if (f + 1 < Workers)
             {
-                Assert.Equal(f + 2, detectorsStarted);
-                Assert.Equal(f + 1, familiesFinishedAtStart[f + 1]);
-                Assert.Equal(Families - f - 1, familiesHeldAtStart[f + 1]);
-                Assert.Equal(PgFactCollector.MaxFamilyParallelism, held);
+                await detectorStarted[f + 1].Task.WaitAsync(Limit, ct);
+                lock (sync)
+                {
+                    Assert.Equal(f + 2, detectorsStarted);
+                    Assert.Equal(f + 1, familiesFinishedAtStart[f + 1]);
+                    Assert.Equal(Families - f - 1, familiesHeldAtStart[f + 1]);
+                    Assert.Equal(PgFactCollector.MaxFamilyParallelism, held);
+                }
+            }
+            else
+            {
+                /* The slot a finished family releases goes straight to a worker that is waiting for one, so the gate's free
+                   count rises only when no worker is waiting. A fifth worker waiting would take the slot and the count
+                   would stay where it was. The gate holds the anomaly read's slot, the families still held and the
+                   workers past the first, which run on slots they took from it. */
+                var finished = f + 1;
+                var free = finished - Workers + 1;
+                await TestWait.UntilAsync(() => gate.CurrentCount == free,
+                    $"the slot family {f} gave up to stay free, with {free} slot(s) free, because no worker is waiting for it", Limit, ct);
+                lock (sync)
+                {
+                    Assert.Equal(Workers, detectorsStarted);
+                    Assert.Equal(Families - finished + Workers, held);
+                }
             }
         }
 
-        /* Four detectors hold the four slots and the families are finished. The stage waits for the anomaly read, and the
-           fifth detector starts only when one of the four ends, on the slot that one's worker keeps. */
+        /* Every worker holds a detector and the families are finished. The stage waits for the anomaly read, and the next
+           detector starts only when one of the running ones ends, on the slot that one's worker keeps. */
         Assert.False(stage.IsCompleted);
         detectorRelease[0].SetResult();
-        await detectorStarted[4].Task.WaitAsync(Limit, ct);
+        await detectorStarted[Workers].Task.WaitAsync(Limit, ct);
         lock (sync)
         {
-            Assert.Equal(5, detectorsStarted);
-            Assert.Equal(PgFactCollector.MaxFamilyParallelism, held);
+            Assert.Equal(Workers + 1, detectorsStarted);
+            Assert.Equal(Workers, held);
         }
 
         for (var d = 1; d < Detectors; d++)
@@ -377,7 +402,7 @@ public sealed class AnomalyDetectorsSideBySideTests
         await using var postgres = NeverOpened();
         var detector = Detector(postgres);
 
-        /* Three families run beside the anomaly read and the fourth waits for a slot. */
+        /* All but the last family run beside the anomaly read, and the last waits for a slot. */
         const int Families = PgFactCollector.MaxFamilyParallelism;
         var familyStarted = Hooks(Families);
         var releaseFamilies = Hook();
@@ -422,7 +447,7 @@ public sealed class AnomalyDetectorsSideBySideTests
         Assert.False(familyStarted[Families - 1].Task.IsCompleted);
         detectorRelease[1].SetResult();
 
-        /* No detector is left, so the read ends here, with three families still held. */
+        /* No detector is left, so the read ends here, with the other families still held. */
         Assert.Equal(new[] { "D0", "D1" }, (await beside.Run!.WaitAsync(Limit, ct)).Select(f => f.Key));
         await familyStarted[Families - 1].Task.WaitAsync(Limit, ct);
         Assert.False(stage.IsCompleted);
@@ -456,7 +481,7 @@ public sealed class AnomalyDetectorsSideBySideTests
             facts.Add(new Fact { Source = "test", Key = "F" + i });
         })).ToArray();
 
-        /* The first detector waits the way a store read does, until the pass's token ends it. The other three wait for a
+        /* The first detector waits the way a store read does, until the pass's token ends it. The others wait for a
            slot no family gives up, so they are never started. */
         var detectors = Enumerable.Range(0, 4).Select(i => (Func<AnalysisContext, List<Fact>, Task>)(async (c, facts) =>
         {

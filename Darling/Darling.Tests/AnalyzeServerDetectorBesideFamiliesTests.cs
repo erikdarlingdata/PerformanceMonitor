@@ -74,7 +74,7 @@ public sealed class AnalyzeServerDetectorBesideFamiliesTests
         var ct = TestContext.Current.CancellationToken;
         var running = 0;
         var finished = 0;
-        var keys = Enumerable.Range(0, 6).Select(i => $"F{i}").ToArray();
+        var keys = Enumerable.Range(0, PgFactCollector.MaxFamilyParallelism + 2).Select(i => $"F{i}").ToArray();
         var releaseFamilies = Hook();
         var releaseAnomalyRead = Hook();
         var everyFamilyFinished = Hook();

@@ -20,16 +20,30 @@ public sealed partial class PgFactCollector
     /// The most family reads one pass runs at once (#9149), and the slots of the gate they run under. Each read opens
     /// its own pooled connection. #9879: the anomaly read an on-demand pass runs beside the families, and every detector
     /// it runs at once, holds one of the same slots and one connection, and the I/O detector holds a second connection
-    /// while it computes its write-latency baseline on a cache miss. So one on-demand pass holds at most this many
-    /// connections and one more at once. The service's pool is 24 wide and a pass that asks for more than this gets this.
+    /// while it computes its write-latency baseline on a cache miss. So one pass holds at most this many connections
+    /// and one more at once, which is 7 at this width.
+    ///
+    /// <para>#10446: the width is 6 so the families that queue late finish inside the per-pass budget. The MCP host
+    /// reads through its own pool of 24 (the collectors use another), so 3 one-window passes (<c>analyze_server</c> and
+    /// <c>get_analysis_facts</c>) fit in it at once. A comparison reads two windows at once and runs each at
+    /// <see cref="ComparisonFamilyParallelism"/>. A pass that asks for more than this gets this.</para>
     /// </summary>
-    internal const int MaxFamilyParallelism = 4;
+    internal const int MaxFamilyParallelism = 6;
+
+    /// <summary>
+    /// #10446: the most family reads each window of a period comparison runs at once. A comparison reads both windows at
+    /// once from the MCP host's pool of 24, so one comparison holds 8 family connections for the two windows, plus one
+    /// baseline lookup per baselined metric beside them (<see cref="ComparisonBanding.BaselinedMetricsFor"/>): 12 in
+    /// all on a SQL Server target and 15 on a PostgreSQL target. It sits under <see cref="MaxFamilyParallelism"/>,
+    /// which the family gate clamps to.
+    /// </summary>
+    internal const int ComparisonFamilyParallelism = 4;
 
     /// <summary>
     /// #9879: the families an on-demand pass queues for the gate after every other family. Each reads a large history
     /// relation (the query, procedure, plan-cache and performance-counter history, and the three the busiest stores
     /// measured holding a slot past the family deadline), so under the deadline one of them can hold a slot until the
-    /// instant. When they queued in list order ahead of the cheap families, the three free slots went to them and every
+    /// instant. When they queued in list order ahead of the cheap families, the free slots went to them and every
     /// family listed after them never started, the cheap ones included. Queued last, they take a slot only once the
     /// cheap families have had theirs. Only the start order moves: the reply keeps list order.
     /// </summary>
