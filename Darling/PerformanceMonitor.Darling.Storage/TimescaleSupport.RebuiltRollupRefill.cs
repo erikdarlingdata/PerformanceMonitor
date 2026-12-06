@@ -298,9 +298,9 @@ WHERE c.view_schema = 'collect' AND c.view_name = $1";
     /// read that hypertable, never the view: a real-time view (<c>materialized_only = false</c>) answers them from its source above the
     /// watermark too, so an empty rebuilt rollup would read as holding its whole source. Each is one ordered read of the bucket index.
     /// The newest bucket is the end <see cref="RebuiltRollupRefillSampleSql"/> measures its window back from.</summary>
-    public static string RebuiltRollupRefillProbeSql(string materialization, string source, string sourceTimeColumn) => $@"
+    public static string RebuiltRollupRefillProbeSql(string materialization, string source, string sourceTimeColumn, string sourceFilter = "") => $@"
 SELECT
-    (SELECT min({sourceTimeColumn}) FROM collect.{source}) AS source_oldest,
+    (SELECT min({sourceTimeColumn}) FROM collect.{source}{sourceFilter}) AS source_oldest,
     (SELECT min(bucket) FROM {materialization}) AS coverage_oldest,
     (SELECT max(bucket) FROM {materialization}) AS coverage_newest,
     approximate_row_count($1::text::regclass) AS materialized_rows,
@@ -396,7 +396,7 @@ SELECT EXISTS (
 
         DateTime? sourceOldest, coverageOldest, newest;
         long materializedRows, materializedBytes;
-        using (var probe = new NpgsqlCommand(RebuiltRollupRefillProbeSql(materialization, target.Source, target.SourceTimeColumn), connection, transaction)
+        using (var probe = new NpgsqlCommand(RebuiltRollupRefillProbeSql(materialization, target.Source, target.SourceTimeColumn, RollupBackfill.SourceOldestFilterFor(target.View)), connection, transaction)
         {
             CommandTimeout = SetupTimeoutSeconds,
         })
@@ -743,7 +743,7 @@ SELECT EXISTS (
                     }
 
                     var floor = await RebuiltRollupRefillFloorAsync(connection, target.View, cancellationToken);
-                    var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
+                    var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken, RollupBackfill.SourceOldestFilterFor(target.View));
                     if (sourceOldest is DateTime oldest && (floor is not DateTime reached || reached > oldest))
                     {
                         /* Every slice of the plan ran and the floor still stops short: the slice runner has done what it does, and the
