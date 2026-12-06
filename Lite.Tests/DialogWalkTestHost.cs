@@ -70,7 +70,7 @@ internal static class DialogWalkTestHost
     /// <summary>
     /// #10510: shows the window and lays its content out at the content area the window's own Width and Height leave inside its frame,
     /// and returns that size and that area. Windows clamps a shown window to the desktop, so on a desktop smaller than the window the shown window is
-    /// smaller than its default size; its frame, the outer size less the template root that fills the content area, stays the same. The
+    /// smaller than its default size; its frame, the non-client size StaTestThread.ShowAt reads from the window handle, stays the same. The
     /// default size is read before the show, because a clamped window's Width and Height take the clamped size.
     /// </summary>
     internal static (Size Design, Size Area) ShowAtDesignSize(Window window)

@@ -1326,7 +1326,8 @@ public sealed class DarlingAnalysisService
         using var familyDeadline = CancellationTokenSource.CreateLinkedTokenSource(OnDemandFamilyBudgetEndsWith);
         ArmStageDeadline(familyDeadline, familyBudget);
         var deadline = familyBudget is null ? CancellationToken.None : familyDeadline.Token;
-        var familyParallelism = familyBudget is null ? 1 : PgFactCollector.MaxFamilyParallelism;
+        /* #10446: two windows read at once, so each runs at the comparison's width, not the one-window width. */
+        var familyParallelism = familyBudget is null ? 1 : PgFactCollector.ComparisonFamilyParallelism;
 
         var separatelyMonitored = await ScopeForAsync(serverId, cancellationToken);
         var baselineContext = new AnalysisContext
