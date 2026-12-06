@@ -22,6 +22,9 @@ cs = cp._CS
 # functions, so the plans here share one load.
 _shard_pack = cp._load_shard_pack()
 cp._load_shard_pack = lambda: _shard_pack
+# The leg model reads the same module for the weight of a class the table does not know (ci-leg-cost.py items_for).
+_leg_load = cp.leg_cost()._load
+cp.leg_cost()._load = lambda name, file: _shard_pack if name == "lite_shard_pack" else _leg_load(name, file)
 
 failures = []
 
@@ -183,24 +186,53 @@ check("a list as long as the API cap: all", run(["README.md"] * cp.FILES_API_CAP
 check("a list under the cap: not widened", run(["README.md"] * (cp.FILES_API_CAP - 1))["areas"], "docs-only")
 
 # --- the leg count ---------------------------------------------------------------------------------------------
-check("legs: 0 minutes", cp.leg_count(0), 0)
-check("legs: 1 second", cp.leg_count(0.02), 1)
-check("legs: exactly one leg of minutes", cp.leg_count(cp.MINUTES_PER_LEG), 1)
-check("legs: just over one leg of minutes", cp.leg_count(cp.MINUTES_PER_LEG + 0.1), 2)
-check("legs: 131 weighted minutes, a full run, is 16", cp.leg_count(131), 16)
-check("legs: capped at the PR maximum", cp.leg_count(500), cp.MAX_LEGS)
+lc = cp.leg_cost()
+
+
+def mk(n, raw, suite="darling"):
+    """n parallel classes of `raw` test seconds, each its own collection (what a plan reads a stand-in class as)."""
+    return [lc.Item(suite, f"X{i}", "main", f"class:X{i}", float(raw)) for i in range(n)]
+
+
+def slowest(items, n):
+    return max(leg.tests() for leg in lc.pack(items, n))
+
+
+# #10578: a leg runs its parts at once, so 11 classes of 100 s (297.5 s predicted) fit the 300 s target and 12 do not.
+check("legs: no class", cp.leg_count([]), 0)
+check("legs: 1 second", cp.leg_count(mk(1, 1.0)), 1)
+check("legs: exactly one leg of the target", cp.leg_count(mk(11, 100)), 1)
+check("legs: just over one leg of the target", cp.leg_count(mk(12, 100)), 2)
+check("legs: the target is MINUTES_PER_LEG test minutes", cp.leg_target_seconds(mk(3, 100)), cp.MINUTES_PER_LEG * 60.0)
+check("legs: 131 weighted minutes, a full run, is 16", cp.leg_count(mk(131, 240)), 16)
+check("legs: capped at the PR maximum", cp.leg_count(mk(500, 240)), cp.MAX_LEGS)
 check("legs: the PR maximum is 16", cp.MAX_LEGS, 16)
-check("legs: a small push gets the floor of 6", cp.leg_count(0.02, "push"), 6)
-check("legs: a push just over the floor follows the estimate", cp.leg_count(cp.MINUTES_PER_LEG * 7 - 0.1, "push"), 7)
-check("legs: a push of 131 minutes is 12", cp.leg_count(131, "push"), 12)
-check("legs: a push is capped at 12", cp.leg_count(500, "push"), cp.DEV_PUSH_MAX_LEGS)
+check("legs: a self-test leg takes one of the 16", cp.leg_count(mk(500, 240), reserved=1), cp.MAX_LEGS - 1)
+check("legs: a small push gets the floor of 6", cp.leg_count(mk(1, 1.0), "push"), 6)
+check("legs: a push just over the floor follows the model", cp.leg_count(mk(70, 100), "push"), 7)
+check("legs: a push of 131 minutes is 12", cp.leg_count(mk(131, 240), "push"), 12)
+check("legs: a push is capped at 12", cp.leg_count(mk(500, 240), "push"), cp.DEV_PUSH_MAX_LEGS)
 check("legs: the push maximum is 12", cp.DEV_PUSH_MAX_LEGS, 12)
-check("legs: a push with no tests is 0", cp.leg_count(0, "push"), 0)
-check("legs: a narrowed push takes the PR count, no floor (#7819)", cp.leg_count(0.02, "push", narrowed=True), 1)
-check("legs: a narrowed push follows the estimate", cp.leg_count(cp.MINUTES_PER_LEG * 3 - 0.1, "push", narrowed=True), 3)
-check("legs: a narrowed push keeps the push cap", cp.leg_count(500, "push", narrowed=True), cp.DEV_PUSH_MAX_LEGS)
-check("legs: a dispatch gets the push floor", cp.leg_count(0.02, "workflow_dispatch"), cp.DEV_PUSH_MIN_LEGS)
-check("legs: a dispatch is capped at 12", cp.leg_count(500, "workflow_dispatch"), cp.DEV_PUSH_MAX_LEGS)
+check("legs: a push with no tests is 0", cp.leg_count([], "push"), 0)
+check("legs: a narrowed push takes the PR count, no floor (#7819)", cp.leg_count(mk(1, 1.0), "push", narrowed=True), 1)
+check("legs: a narrowed push follows the model", cp.leg_count(mk(25, 100), "push", narrowed=True), 3)
+check("legs: a narrowed push keeps the push cap", cp.leg_count(mk(500, 240), "push", narrowed=True), cp.DEV_PUSH_MAX_LEGS)
+check("legs: a dispatch gets the push floor", cp.leg_count(mk(1, 1.0), "workflow_dispatch"), cp.DEV_PUSH_MIN_LEGS)
+check("legs: a dispatch is capped at 12", cp.leg_count(mk(500, 240), "workflow_dispatch"), cp.DEV_PUSH_MAX_LEGS)
+
+# #10578: a class too long for any leg is a floor. The target is the floor plus the model's error, not 300 s, so the legs are the
+# fewest that reach the floor. The old rule, ceil(minutes / MINUTES_PER_LEG), cut for 300 s: 2 legs for the first selection below
+# and 16 for the second, where fewer reach the floor.
+for label, small, floor_class in (("30 classes of 50 s", 30, 800), ("400 classes of 50 s", 400, 800)):
+    sel = mk(small, 50) + [lc.Item("darling", "Floor", "main", "class:Floor", float(floor_class))]
+    floor = floor_class + lc.PROCESS_SECONDS
+    n = cp.leg_count(sel)
+    old = min(cp.MAX_LEGS, math.ceil(sum(i.raw for i in sel) / lc.TABLE_PARALLEL / 60.0 / cp.MINUTES_PER_LEG))
+    check(f"legs: one floor class with {label}: the target is the floor plus the slack",
+          cp.leg_target_seconds(sel), floor + cp.LEG_SLACK_SECONDS)
+    check(f"legs: one floor class with {label}: reaches the floor", slowest(sel, n) <= floor + cp.LEG_SLACK_SECONDS, True)
+    check(f"legs: one floor class with {label}: no more legs than reach it", n == 1 or slowest(sel, n - 1) > floor + cp.LEG_SLACK_SECONDS, True)
+    check(f"legs: one floor class with {label}: fewer legs than the old minutes rule", n < old, True)
 
 r = run(["Darling/X.cs"], cat=big)
 check("big suite: capped legs", (r["legs"], r["legs_json"]), ("16", json.dumps(list(range(1, 17)), separators=(",", ":"))))

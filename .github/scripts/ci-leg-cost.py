@@ -190,9 +190,20 @@ class Leg:
         self.d_par = self.l_par = self.d_p = self.l_p = self.d_m = self.l_m = 0.0
         self.d_cols = collections.Counter()
         self.l_cols = collections.Counter()
+        # The longest collection of each suite's main part, kept as classes are added so asking a leg's cost is O(1): the
+        # planner packs the whole suite once for each leg count it tries (#10578).
+        self.d_cmax = self.l_cmax = 0.0
         self.items = []
 
-    def add(self, it, sign=1):
+    def add(self, it):
+        self._apply(it, 1)
+        if it.part == "main":
+            if it.suite == "darling":
+                self.d_cmax = max(self.d_cmax, self.d_cols[it.col])
+            else:
+                self.l_cmax = max(self.l_cmax, self.l_cols[it.col])
+
+    def _apply(self, it, sign):
         if it.suite == "darling":
             if it.part == "main":
                 self.d_par += sign * it.raw
@@ -214,8 +225,8 @@ class Leg:
         """{part name: predicted seconds} for the five processes; 0 for a process with no class."""
         def proc(x, has):
             return x + PROCESS_SECONDS if has else 0.0
-        d_main = max(self.d_par / DARLING_MAIN_THREADS, max(self.d_cols.values(), default=0.0))
-        l_main = max(self.l_par / LITE_THREADS, max(self.l_cols.values(), default=0.0)) + self.l_p
+        d_main = max(self.d_par / DARLING_MAIN_THREADS, self.d_cmax)
+        l_main = max(self.l_par / LITE_THREADS, self.l_cmax) + self.l_p
         return {"darling main": proc(d_main, self.d_par > 0), "darling P": proc(self.d_p, self.d_p > 0),
                 "lite": proc(l_main, self.l_par + self.l_p > 0), "darling M": proc(self.d_m, self.d_m > 0),
                 "lite M": proc(self.l_m, self.l_m > 0)}
@@ -229,9 +240,11 @@ class Leg:
         return FIXED_SECONDS + self.tests()
 
     def cost_with(self, it):
+        saved = self.d_cmax, self.l_cmax
         self.add(it)
         c = self.tests()
-        self.add(it, -1)
+        self._apply(it, -1)
+        self.d_cmax, self.l_cmax = saved
         return c
 
 

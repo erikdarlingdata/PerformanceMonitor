@@ -21,9 +21,10 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
                    list as an output and an environment variable stopped at about 980 Darling classes; a file has no limit.
   build            true when the shared test build is needed (any run that is not docs-only)
   test_minutes     estimated test time of the selected classes, in minutes
-  legs             a pull request: N = ceil(test_minutes / MINUTES_PER_LEG), at most MAX_LEGS; a dev push or dispatch that runs every
-                   area: the same, at least DEV_PUSH_MIN_LEGS and at most DEV_PUSH_MAX_LEGS; a dev push the map narrowed (areas classes):
-                   the pull request count, at most DEV_PUSH_MAX_LEGS; 0 when nothing runs
+  legs             a pull request: the fewest legs whose slowest predicted leg is within the target of leg_count (#10578), at most
+                   MAX_LEGS with the self-test leg counted; a dev push or dispatch that runs every area: the same, at least
+                   DEV_PUSH_MIN_LEGS and at most DEV_PUSH_MAX_LEGS; a dev push the map narrowed (areas classes): the pull request
+                   count, at most DEV_PUSH_MAX_LEGS; 0 when nothing runs
   legs_json        [1, 2, ..., N], for the test job's matrix
   actionlint       true when a workflow file changed
   check_web_js     true when a dashboard JavaScript file changed
@@ -141,7 +142,18 @@ TRAIN_BRANCH_PREFIX = "train/"
 # (about 6 percent of the classes had no weight, and one 237 s class was cut as if it were the mean), so they are refreshed from three
 # full runs: the full suite is now about 182 weighted minutes. A dev push takes at most 12 legs: 182 / 12 + 1.3 = 16.5 minutes a leg
 # when balanced, where 10 legs ran 14 to 21 minutes (run 46279229045, 36 minutes in all). 28 runners stay free for pull requests.
+# #10578: the count is no longer ceil(minutes / MINUTES_PER_LEG). A leg runs Darling main, Darling P and Lite at once, so a leg's wall
+# is its longest concurrent part plus the M parts (ci-leg-cost.py), and summed minutes say little about it: one class of 500 s sets
+# a floor that no number of legs lowers, and the summed rule kept adding legs that only repeated the setup (96 s each). leg_count asks
+# the model's own packer for the fewest legs whose slowest predicted leg is within a target, and the target is the larger of
+#   - MINUTES_PER_LEG test minutes (the old fixed target, 300 s), and
+#   - the floor the longest class of the selection sets (its own part alone, ci-leg-cost.py solo) plus LEG_SLACK_SECONDS.
+# The larger one ends with fewer legs: a selection with a 510 s class is not cut for 300 s, which no count can reach. Measured on the
+# full suite (5795 classes) the packer's slowest leg is 2014 s on 4 legs, 1015 on 8, 681 on 12 and 525 on 16 against a 510 s floor, so
+# a full run still takes the 16-leg cap, and a small selection takes the legs its own classes need. LEG_SLACK_SECONDS is the model's
+# own error on a leg (mean absolute error about 20 s, up to 30 s, on runs 47640257980 and 47641477877).
 MINUTES_PER_LEG = 5.0
+LEG_SLACK_SECONDS = 30.0
 MAX_LEGS = 16
 DEV_PUSH_MIN_LEGS = 6
 DEV_PUSH_MAX_LEGS = 12
@@ -193,6 +205,24 @@ def _load_ci_select():
     sys.modules["ci_select"] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+def _load_leg_cost():
+    spec = importlib.util.spec_from_file_location("ci_leg_cost", os.path.join(HERE, "ci-leg-cost.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True  # no __pycache__ beside the scripts in a checkout
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_LEG_COST: "list" = []
+
+
+def leg_cost():
+    """ci-leg-cost.py, loaded once."""
+    if not _LEG_COST:
+        _LEG_COST.append(_load_leg_cost())
+    return _LEG_COST[0]
 
 
 def _load_shard_pack():
@@ -583,8 +613,10 @@ def load_weights(path: str) -> "dict[str, float]":
 def load_catalog(root: str = ROOT) -> dict:
     """The test classes of the tree with their traits, and the weight tables."""
     classes = _CS.scan_classes(root)
+    # shape_of: how the leg cost model reads a suite's classes (collections, P and M sorts), asked only when a plan counts legs.
     return {"classes": classes, "files": _file_table(root, classes), "darling_weights": load_weights(DARLING_WEIGHTS),
-            "lite_weights": load_weights(LITE_WEIGHTS), "listed": _CS.listed_checker(root)}
+            "lite_weights": load_weights(LITE_WEIGHTS), "listed": _CS.listed_checker(root),
+            "shape_of": lambda suite: leg_cost().load_shape(suite)}
 
 
 def _file_table(root: str, classes: "dict[str, dict[str, set[str]]]") -> "dict[str, dict]":
@@ -646,25 +678,59 @@ def suite_minutes(names: "list[str]", weights: "dict[str, float]", fallback: flo
     return sum(weights[n] if n in weights else fill(n) for n in names) / 60.0
 
 
+def selected_names(catalog: dict, darling_scope: str, lite_scope: str, picks: "dict | None" = None) -> "dict[str, list[str]]":
+    """{suite: the names of the classes the scopes select}."""
+    picks = picks or {}
+    return {"darling": _selected(catalog["classes"]["darling"], darling_scope, "Reads=Lite", picks.get("darling")),
+            "lite": _selected(catalog["classes"]["lite"], lite_scope, "Reads=Darling", picks.get("lite"))}
+
+
 def estimate(catalog: dict, darling_scope: str, lite_scope: str, picks: "dict | None" = None) -> "tuple[float, float]":
     """(Darling minutes, Lite minutes) of the selected classes."""
-    picks = picks or {}
-    d = _selected(catalog["classes"]["darling"], darling_scope, "Reads=Lite", picks.get("darling"))
-    lt = _selected(catalog["classes"]["lite"], lite_scope, "Reads=Darling", picks.get("lite"))
+    names = selected_names(catalog, darling_scope, lite_scope, picks)
     fallback = LITE_FULL_FALLBACK_MINUTES if lite_scope == "full" else LITE_READS_FALLBACK_MINUTES
-    return (suite_minutes(d, catalog["darling_weights"], 0.0),
-            suite_minutes(lt, catalog["lite_weights"], fallback))
+    return (suite_minutes(names["darling"], catalog["darling_weights"], 0.0),
+            suite_minutes(names["lite"], catalog["lite_weights"], fallback))
 
 
-def leg_count(test_minutes: float, event: str = "pull_request", narrowed: bool = False) -> int:
-    """narrowed (#7819): a dev push the map cut to areas classes takes the pull request count (no DEV_PUSH_MIN_LEGS floor, which
+def leg_items(catalog: dict, names: "dict[str, list[str]]", lite_fallback: float = 0.0) -> list:
+    """The cost model's item for each selected class (#10578): its part, its collection and its raw seconds. A suite with no weight
+    table weighs as suite_minutes does: lite_fallback minutes (Lite only) spread over its classes. A catalog with no shape_of (a
+    test's) reads every class as a parallel class of its own collection."""
+    lc = leg_cost()
+    out = []
+    for suite in ("darling", "lite"):
+        picked = sorted(set(names.get(suite, ())))
+        if not picked:
+            continue
+        weights = catalog[f"{suite}_weights"]
+        if not weights:
+            weights = {n: (lite_fallback if suite == "lite" else 0.0) * 60.0 / len(picked) for n in picked}
+        loader = catalog.get("shape_of")
+        shape = loader(suite) if loader else lc.Shape({}, set(), {}, {})
+        out += lc.items_for(suite, picked, shape, weights)
+    return out
+
+
+def leg_target_seconds(items: list) -> float:
+    """The slowest predicted leg a selection is cut for: MINUTES_PER_LEG, or the floor of its longest class plus the model's error
+    when that is more (see the comment at MINUTES_PER_LEG)."""
+    lc = leg_cost()
+    return max(MINUTES_PER_LEG * 60.0, max(lc.solo(it) for it in items) + LEG_SLACK_SECONDS)
+
+
+def leg_count(items: list, event: str = "pull_request", narrowed: bool = False, reserved: int = 0) -> int:
+    """The fewest legs whose slowest predicted leg is within leg_target_seconds (ci-leg-cost.py best_leg_count), at most MAX_LEGS
+    less `reserved` (the self-test leg, which counts in the matrix). 0 for no class.
+    narrowed (#7819): a dev push the map cut to areas classes takes the pull request count (no DEV_PUSH_MIN_LEGS floor, which
     exists for the full suite) and keeps the DEV_PUSH_MAX_LEGS cap, so a push leaves runners for open pull requests."""
-    if test_minutes <= 0:
+    if not items:
         return 0
-    n = min(MAX_LEGS, max(1, math.ceil(test_minutes / MINUTES_PER_LEG)))
-    if event == "pull_request":
+    cap = (MAX_LEGS if event == "pull_request" else DEV_PUSH_MAX_LEGS) - reserved
+    n = leg_cost().best_leg_count(items, max(1, cap), leg_target_seconds(items), LEG_SLACK_SECONDS)
+    if event == "pull_request" or narrowed:
         return n
-    return min(DEV_PUSH_MAX_LEGS, n if narrowed else max(DEV_PUSH_MIN_LEGS, n))
+    return min(max(1, cap), max(DEV_PUSH_MIN_LEGS, n))
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -711,12 +777,15 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         picks = {"darling": c.get("darling_classes", []), "lite": c.get("lite_classes", [])}
         d_min, l_min = estimate(catalog, c["darling_scope"], c["lite_scope"], picks)
         total = d_min + l_min
-        n = leg_count(total, event, narrowed=c["areas"] == "classes")
+        names = selected_names(catalog, c["darling_scope"], c["lite_scope"], picks)
+        items = leg_items(catalog, names, LITE_FULL_FALLBACK_MINUTES if c["lite_scope"] == "full" else LITE_READS_FALLBACK_MINUTES)
+        # #10543: a CI scripts change adds the self-test leg, the last one. MAX_LEGS bounds the matrix, so the class legs give it a place.
+        n = leg_count(items, event, narrowed=c["areas"] == "classes", reserved=1 if c.get("self_test") else 0)
         if c["areas"] == "classes":
-            # Never more legs than classes, so no leg is empty on the duration cut. The hash cut (a class the weight table does not
-            # know) can still leave one empty: the runners let such a leg pass under -Areas classes, and the other legs run every class.
-            sizes = [len(_selected(catalog["classes"][s], c[f"{s}_scope"], "", picks[s])) for s in ("darling", "lite") if picks[s]]
-            n = max(1, min([n] + sizes))
+            # Never more legs than classes, so no leg is empty on the duration cut: one run-ci-leg.ps1 cut packs both suites, so the
+            # classes of both count. The hash cut (a class the weight table does not know) can still leave one empty: the runners let
+            # such a leg pass under -Areas classes, and the other legs run every class.
+            n = max(1, min(n, len(items)))
         # #10424: a script or workflow change that comes with a test class or a product file plans every area or the classes, not
         # "scripts only", and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a
         # failure. A run that is not a pull request and plans every area (a dev push the map cannot narrow, the hourly run) runs them
@@ -738,8 +807,7 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
             # One more leg, the last: run-ci-leg.ps1 finds it by the self-test files beside the class lists.
             s_d, s_l = estimate(catalog, "classes", "classes", st)
             total += s_d + s_l
-            # The self-test leg counts in the total: MAX_LEGS bounds the matrix, so the class legs give it a place.
-            n = min(n, MAX_LEGS - 1) + 1
+            n += 1
         out["test_minutes"] = f"{total:.1f}"
         out["legs"] = str(n)
         out["legs_json"] = json.dumps(list(range(1, n + 1)), separators=(",", ":"))
