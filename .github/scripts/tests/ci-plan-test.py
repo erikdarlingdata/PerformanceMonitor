@@ -128,7 +128,9 @@ def run(files, event="pull_request", base="dev", head="feature/x", labels=(), ca
 # --- the gate -------------------------------------------------------------------------------------------------
 check("gate: a PR without labels runs", run(["README.md"], labels=())["outcome"], "run")
 check("gate: an unrelated label runs", run(["README.md"], labels=("bug",))["outcome"], "run")
-check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "3")
+# The stand-in classes weigh 60 s (Darling) and 600 s (Lite) a class, a parallel class of 240 and 2400 raw seconds. The longest one, a
+# Lite class of 2408 s predicted, is the floor of every selection that holds it (#10578), and one leg reaches it.
+check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "1")
 check("gate: draft runs", run(["Darling/X.cs"])["outcome"], "run")
 check("gate: draft is run", run(["Darling/X.cs"])["run"], "true")
 check("gate: train label", run(["Darling/X.cs"], labels=("merge-train",))["outcome"], "train-blocked")
@@ -150,13 +152,13 @@ check("darling: areas", r["areas"], "darling")
 check("darling: scopes", (r["darling_scope"], r["lite_scope"]), ("full", "reads"))
 check("darling: build", r["build"], "true")
 check("darling: minutes (4 darling + the 10 min Lite reads class)", r["test_minutes"], "14.0")
-check("darling: legs", (r["legs"], r["legs_json"]), ("3", "[1,2,3]"))
+check("darling: legs (one Lite reads class of 2400 s sets the floor, which one leg reaches)", (r["legs"], r["legs_json"]), ("1", "[1]"))
 
 r = run(["Lite/Services/X.cs"])
 check("lite: areas", r["areas"], "lite")
 check("lite: scopes", (r["darling_scope"], r["lite_scope"]), ("reads-lite", "full"))
 check("lite: minutes (Guard + reads-lite Darling = 2, Lite 30)", r["test_minutes"], "32.0")
-check("lite: legs (32 minutes / 5)", r["legs"], "7")
+check("lite: legs (three Lite classes of 2400 s: the floor is one class, the rest fit beside it)", r["legs"], "1")
 
 r = run(["Lite/Controls/X.xaml", "README.md"])
 check("lite xaml with docs: scopes", (r["darling_scope"], r["lite_scope"]), ("reads-lite", "full"))
@@ -205,7 +207,8 @@ check("legs: 1 second", cp.leg_count(mk(1, 1.0)), 1)
 check("legs: exactly one leg of the target", cp.leg_count(mk(11, 100)), 1)
 check("legs: just over one leg of the target", cp.leg_count(mk(12, 100)), 2)
 check("legs: the target is MINUTES_PER_LEG test minutes", cp.leg_target_seconds(mk(3, 100)), cp.MINUTES_PER_LEG * 60.0)
-check("legs: 131 weighted minutes, a full run, is 16", cp.leg_count(mk(131, 240)), 16)
+# 131 classes of 240 s cannot reach 300 s in 16 legs, so the count is the fewest within the slack of the best a count up to the cap reaches.
+check("legs: 131 weighted minutes, a full run, is 15, within the slack of the 16-leg best", cp.leg_count(mk(131, 240)), 15)
 check("legs: capped at the PR maximum", cp.leg_count(mk(500, 240)), cp.MAX_LEGS)
 check("legs: the PR maximum is 16", cp.MAX_LEGS, 16)
 check("legs: a self-test leg takes one of the 16", cp.leg_count(mk(500, 240), reserved=1), cp.MAX_LEGS - 1)
@@ -236,10 +239,10 @@ for label, small, floor_class in (("30 classes of 50 s", 30, 800), ("400 classes
     check(f"legs: one floor class with {label}: fewer legs than the old minutes rule", n < old, True)
 
 r = run(["Darling/X.cs"], cat=big)
-check("big suite: capped legs", (r["legs"], r["legs_json"]), ("16", json.dumps(list(range(1, 17)), separators=(",", ":"))))
+check("big suite: legs", (r["legs"], r["legs_json"]), ("15", json.dumps(list(range(1, 16)), separators=(",", ":"))))
 full = {"classes": {"darling": classes([f"F{i}" for i in range(131)]), "lite": l_cls},
         "darling_weights": {f"F{i}": 60 for i in range(131)}, "lite_weights": {"L1": 0, "L2": 0, "L3": 0}}
-check("full all-areas PR run: 16 legs", run(["unknown/odd.txt"], cat=full)["legs"], "16")
+check("full all-areas PR run: 15 legs, within the slack of the 16-leg best", run(["unknown/odd.txt"], cat=full)["legs"], "15")
 check("same change as a dev push: 12 legs", run(["unknown/odd.txt"], event="push", cat=full)["legs"], "12")
 check("a dev push's legs_json", run(["README.md"], event="push", cat=full)["legs_json"], json.dumps(list(range(1, 13)), separators=(",", ":")))
 
@@ -310,7 +313,7 @@ check("classes: a file with two classes, then the Darling Guard class (#8355)", 
 check("classes: a file with two classes runs one leg", cc([DT + "D3Tests.cs"])["legs"], "1")
 r = cc(["README.md"] + [DT + f"B{i}Tests.cs" for i in range(14)], big_cc)
 check("classes: docs + 14 test classes: scope", (r["areas"], r["darling_scope"]), ("classes", "classes"))
-check("classes: 14 classes of 10 min: legs", r["legs"], "14")
+check("classes: 14 classes of 10 min (2400 s raw each) and the Guard class: legs", r["legs"], "5")
 check("classes: 14 classes named", r["darling_classes"], ",".join(f"B{i}" for i in range(14)))
 check("classes: a helper beside a class is full", cc([DT + "D1Tests.cs", DT + "Helpers.cs"])["darling_scope"], "full")
 check("classes: a helper beside a class is areas darling", cc([DT + "D1Tests.cs", DT + "Helpers.cs"])["areas"], "darling")
