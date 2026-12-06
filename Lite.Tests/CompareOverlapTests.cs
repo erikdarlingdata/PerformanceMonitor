@@ -48,6 +48,18 @@ public sealed class CompareOverlapTests : IDisposable
     /// </summary>
     private static InteractivePlanFetchAllowance Allowance() => new(total: HangGuard);
 
+    /// <summary>
+    /// A collector whose plan fetch limits are the hang guard: the product's 5 s for one fetch and 15 s for a pass would end a fetch
+    /// a test holds while it checks the fetches started, and count its pair unverified, whenever the machine takes that long to run the
+    /// steps between the fetch's start and its release. A fetch's time is a limit of the product and no test passes or fails by it (#10592).
+    /// </summary>
+    private static DuckDbFactCollector WithHangGuardFetchLimits(DuckDbFactCollector collector)
+    {
+        collector.PlanInputFetchTimeoutForTests = HangGuard;
+        collector.PlanInputTotalTimeoutForTests = HangGuard;
+        return collector;
+    }
+
     /// <summary>The end of the comparison window: the start of the last whole hour before one read of the clock, so every window is anchored and nothing is stored after it.</summary>
     private static readonly DateTime Anchor = HourAgo(DateTime.UtcNow.Ticks);
 
@@ -346,7 +358,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
 
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var plans = new GatedPlans { Hold = number => number == 1 ? release.Task : Task.CompletedTask };
-        var together = new DuckDbFactCollector(_duckDb, null, plans, new PlanInputOutcomeCache()) { CostKeep = new PlanRegressionCostKeep() };
+        var together = WithHangGuardFetchLimits(
+            new DuckDbFactCollector(_duckDb, null, plans, new PlanInputOutcomeCache()) { CostKeep = new PlanRegressionCostKeep() });
         var allowance = Allowance();
         var facts = new List<Fact>();
         var pass = Task.Run(() => together.CollectPlanRegressionFactsAsync(ComparisonWindow(allowance), facts), token);
@@ -366,11 +379,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         }
 
         var plansInTurn = new GatedPlans();
-        var inTurn = new DuckDbFactCollector(_duckDb, null, plansInTurn, new PlanInputOutcomeCache())
+        var inTurn = WithHangGuardFetchLimits(new DuckDbFactCollector(_duckDb, null, plansInTurn, new PlanInputOutcomeCache())
         {
             CostKeep = new PlanRegressionCostKeep(),
             FetchesPlanPairsInTurnForTests = true,
-        };
+        });
         var allowanceInTurn = Allowance();
         var factsInTurn = new List<Fact>();
         await inTurn.CollectPlanRegressionFactsAsync(ComparisonWindow(allowanceInTurn), factsInTurn);
@@ -392,11 +405,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         async Task<(int Fetches, int Left, int Asked, double Unverified)> RunAsync(bool inTurn)
         {
             var plans = new GatedPlans { NoPlan = number => number == 1 };
-            var collector = new DuckDbFactCollector(_duckDb, null, plans, new PlanInputOutcomeCache())
+            var collector = WithHangGuardFetchLimits(new DuckDbFactCollector(_duckDb, null, plans, new PlanInputOutcomeCache())
             {
                 CostKeep = new PlanRegressionCostKeep(),
                 FetchesPlanPairsInTurnForTests = inTurn,
-            };
+            });
             var allowance = Allowance();
             var facts = new List<Fact>();
             await collector.CollectPlanRegressionFactsAsync(ComparisonWindow(allowance), facts);
@@ -419,11 +432,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         async Task<(long[] Fetched, List<string> Facts)> RunAsync(bool inTurn)
         {
             var plans = new GatedPlans();
-            var collector = new DuckDbFactCollector(_duckDb, null, plans, new PlanInputOutcomeCache())
+            var collector = WithHangGuardFetchLimits(new DuckDbFactCollector(_duckDb, null, plans, new PlanInputOutcomeCache())
             {
                 CostKeep = new PlanRegressionCostKeep(),
                 FetchesPlanPairsInTurnForTests = inTurn,
-            };
+            });
             var facts = new List<Fact>();
             await collector.CollectPlanRegressionFactsAsync(ComparisonWindow(allowance: null), facts);
             return (plans.Started.ToArray(), Describe(facts));
@@ -448,6 +461,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var plans = new GatedPlans { Hold = _ => release.Task };
         var service = new AnalysisService(_duckDb, plans) { InteractivePlanFetchTime = HangGuard };
+        WithHangGuardFetchLimits(service.CollectorForTests);
         var secondWaits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         service.CollectorForTests.SecondWindowWaitsForFirstPlanCheckForTests = () => secondWaits.TrySetResult();
 
@@ -477,7 +491,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         ForgetEarlierReads();
         var plansInTurn = new GatedPlans();
         var serviceInTurn = new AnalysisService(_duckDb, plansInTurn) { OverlapsCompareSteps = false, InteractivePlanFetchTime = HangGuard };
-        serviceInTurn.CollectorForTests.FetchesPlanPairsInTurnForTests = true;
+        WithHangGuardFetchLimits(serviceInTurn.CollectorForTests).FetchesPlanPairsInTurnForTests = true;
         var inTurn = await CompareAsync(serviceInTurn);
         Assert.Equal(plansInTurn.Started.ToArray(), fetched);
         Assert.Equal(Describe(inTurn.BaselineFacts), Describe(overlapped.BaselineFacts));
@@ -503,7 +517,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             {
                 ForgetEarlierReads();
                 var service = new AnalysisService(_duckDb, plans) { OverlapsCompareSteps = overlap, InteractivePlanFetchTime = HangGuard };
-                service.CollectorForTests.FetchesPlanPairsInTurnForTests = !overlap;
+                WithHangGuardFetchLimits(service.CollectorForTests).FetchesPlanPairsInTurnForTests = !overlap;
                 return service;
             }
 
