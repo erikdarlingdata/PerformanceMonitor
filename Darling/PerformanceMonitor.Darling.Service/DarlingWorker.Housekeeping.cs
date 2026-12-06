@@ -713,7 +713,7 @@ public sealed partial class DarlingWorker
     internal static TimeSpan CapRetentionStepBudget(TimeSpan stepBudget, TimeSpan passBudget, TimeSpan elapsed, TimeSpan tailReserve)
     {
         var remaining = passBudget - elapsed - tailReserve;
-        return remaining < stepBudget ? remaining : stepBudget;
+        return stepBudget;
     }
 
     /// <summary>
