@@ -109,10 +109,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: B3, rep: 1, extra: '', perf: 'false', devdrive: 'true', nosetup: 'false' }
-          - { v: B3, rep: 2, extra: '', perf: 'false', devdrive: 'true', nosetup: 'false' }
-          - { v: B6, rep: 1, extra: '-graph -p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'true', nosetup: 'false' }
-          - { v: B6, rep: 2, extra: '-graph -p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'true', nosetup: 'false' }
+          - { v: B0, rep: 1, extra: '', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B0, rep: 2, extra: '', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B0, rep: 3, extra: '', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B0, rep: 4, extra: '', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B5, rep: 1, extra: '-graph', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B5, rep: 2, extra: '-graph', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B5, rep: 3, extra: '-graph', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B5, rep: 4, extra: '-graph', perf: 'false', devdrive: 'false', nosetup: 'false' }
     steps:
       - name: Check the runner can start a process
         timeout-minutes: 2
