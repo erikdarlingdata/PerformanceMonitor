@@ -23,8 +23,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// One sample hour can then sit in two or more bucket rows, and <see cref="CpuHourlyRollupReader"/> adds them back together.</para>
 ///
 /// <para><b>Combinable pieces, not finished values.</b> Each row holds the count of sampled rows, the sum and the max of CPU, and a
-/// 103-slot per-value count, TimescaleDB's core <c>histogram(cpu, 0, 101, 101)</c>: slot 1 counts values below 0, slot k + 2 counts
-/// values in [k, k + 1) for k from 0 to 100, slot 103 counts values of 101 and above. Counts and sums add, maxima take the max, and the
+/// 130-slot per-value count, TimescaleDB's core <c>histogram(cpu, 0, 128, 128)</c>: slot 1 counts values below 0, slot k + 2 counts
+/// values in [k, k + 1) for k from 0 to 127, slot 130 counts values of 128 and above. The bounds are a power of two so the bucket
+/// arithmetic is exact for every whole percent: with bounds of 0 to 101 the double rounding puts 29, 57, 58 and 59 one bucket low.
+/// Counts and sums add, maxima take the max, and the
 /// histogram adds slot by slot, so the combined hour's mean, max and p95 are the same as one row over all its minutes. SQL Server CPU is a
 /// whole percent, so its p95 is exact. PostgreSQL CPU is fractional, so its p95 is the whole percent at or below the exact value. The
 /// histogram is one array column and is kept because #10524's hourly p95 projection reads it. The SQL Server rollup also keeps the
@@ -63,14 +65,18 @@ public static class CpuHourlyRollup
     /// <summary>The most rows one sample hour holds when no minute is stored twice: both engines write one row per sampled minute.</summary>
     public const int MaxRowsPerSampleHour = 60;
 
-    /// <summary>The histogram's slot count: an underflow slot, one slot per whole percent from 0 to 100, and an overflow slot.</summary>
-    public const int HistogramSlots = 103;
+    /// <summary>The histogram's upper bound and bucket count: one bucket per whole value from 0 to 127. A power of two, so
+    /// <c>width_bucket(v, 0, 128, 128)</c> is exactly v + 1 for every whole percent v.</summary>
+    public const int HistogramBuckets = 128;
 
-    /// <summary>The plain SQL twin of <c>histogram(value, 0, 101, 101)</c>: slot k (1-based) counts the rows whose
-    /// <c>width_bucket(value, 0, 101, 101)</c> is k - 1, the bucket rule TimescaleDB's histogram uses.</summary>
+    /// <summary>The histogram's slot count: an underflow slot, one slot per whole value from 0 to 127, and an overflow slot.</summary>
+    public const int HistogramSlots = HistogramBuckets + 2;
+
+    /// <summary>The plain SQL twin of <c>histogram(value, 0, 128, 128)</c>: slot k (1-based) counts the rows whose
+    /// <c>width_bucket(value, 0, 128, 128)</c> is k - 1, the bucket rule TimescaleDB's histogram uses.</summary>
     private static string PlainHistogram(string value)
         => "ARRAY[" + string.Join(", ", Enumerable.Range(0, HistogramSlots).Select(slot =>
-            $"count(*) FILTER (WHERE width_bucket(({value})::double precision, 0, 101, 101) = {slot})")) + "]::integer[]";
+            $"count(*) FILTER (WHERE width_bucket(({value})::double precision, 0, {HistogramBuckets}, {HistogramBuckets}) = {slot})")) + "]::integer[]";
 
     private static string SqlServerSelect(string bucket, Func<string, string> histogram) => $@"SELECT
     server_id,
@@ -99,7 +105,7 @@ FROM collect.pg_cpu_utilization
 WHERE sample_time IS NOT NULL
 AND   cpu_percent IS NOT NULL";
 
-    private static string TimescaleHistogram(string value) => $"histogram({value}, 0, 101, 101)";
+    private static string TimescaleHistogram(string value) => $"histogram({value}, 0, {HistogramBuckets}, {HistogramBuckets})";
 
     /// <summary>The SQL Server rollup's CREATE, materialized only and <c>WITH NO DATA</c>: the refresh policy from the ensure sweep fills it.</summary>
     public static readonly string CreateSqlServerSql = $@"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.{SqlServerView}
@@ -165,7 +171,7 @@ GROUP BY server_id, date_trunc('hour', collection_time), date_trunc('hour', samp
         {
             body += $@"
     v_hypertable := false;
-    IF to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL THEN
+    IF to_regclass('timescaledb_information.hypertables') IS NOT NULL THEN
         EXECUTE 'SELECT EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_schema = ''collect'' AND hypertable_name = ''{source}'')'
         INTO v_hypertable;
     END IF;

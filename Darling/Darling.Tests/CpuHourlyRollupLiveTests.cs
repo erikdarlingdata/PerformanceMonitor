@@ -102,7 +102,7 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.Equal(60L, hour.SampleCount);
         Assert.Equal(24.5, hour.MeanCpu, 9);
         Assert.Equal(80.0, hour.MaxCpu);
-        Assert.Equal(50.0, hour.P95Cpu);
+        Assert.Equal(50.0, hour.P95Cpu!.Value);
         Assert.Equal(59L, hour.OtherSampleCount);
         Assert.Equal(296.0 / 59.0, hour.MeanOtherCpu!.Value, 9);
         Assert.Equal(6.0, hour.MaxOtherCpu);
@@ -110,6 +110,84 @@ public sealed class CpuHourlyRollupLiveTests
         /* The same hour read from raw by percentile_disc, the backtest's statement. */
         Assert.Equal(50, Convert.ToInt32(await ScalarAsync<object>(connection,
             $"SELECT percentile_disc(0.95) WITHIN GROUP (ORDER BY sqlserver_cpu_utilization) FROM collect.cpu_utilization_stats WHERE server_id = {SqlServerId}", ct), CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task EveryWholePercent_ReadsThePercentileDiscOfItsRawRows_AndAFractionalPostgresHourReadsTheWholePercentBelow()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        /* Hour v (v from 0 to 100) holds 57 minutes at v and 3 at 100, so its p95 (position 57 of 60) is v. The PostgreSQL hour v holds
+           v + 0, v + 0.25, v + 0.5 and v + 0.75 in turn, at most 100, so its p95 is fractional or whole by hour. */
+        await ExecuteAsync(connection, $"""
+            INSERT INTO collect.cpu_utilization_stats
+                (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+            SELECT v * 60 + m + 1, t + interval '5 seconds', {SqlServerId}, 'cpu-hourly-server', t, t, CASE WHEN m < 57 THEN v ELSE 100 END, NULL
+            FROM generate_series(0, 100) AS v
+            CROSS JOIN generate_series(0, 59) AS m
+            CROSS JOIN LATERAL (SELECT timestamp '{Ts(H1)}' + v * interval '1 hour' + m * interval '1 minute' AS t) AS x;
+            INSERT INTO collect.pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent)
+            SELECT v * 60 + m + 1, t + interval '5 seconds', {PostgresServerId}, 'cpu-hourly-pg', t, LEAST(v + (m % 4) * 0.25, 100)
+            FROM generate_series(0, 100) AS v
+            CROSS JOIN generate_series(0, 59) AS m
+            CROSS JOIN LATERAL (SELECT timestamp '{Ts(H1)}' + v * interval '1 hour' + m * interval '1 minute' AS t) AS x;
+            """, ct);
+        var to = H1.AddHours(101);
+        await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, H1.AddDays(-1), to.AddDays(1), ct);
+        await RefreshAsync(connection, CpuHourlyRollup.PostgresView, H1.AddDays(-1), to.AddDays(1), ct);
+
+        var rawSql = await RawP95Async(connection,
+            $"SELECT date_trunc('hour', sample_time_utc), percentile_disc(0.95) WITHIN GROUP (ORDER BY sqlserver_cpu_utilization)::double precision FROM collect.cpu_utilization_stats WHERE server_id = {SqlServerId} GROUP BY 1", ct);
+        var rawPg = await RawP95Async(connection,
+            $"SELECT date_trunc('hour', sample_time), percentile_disc(0.95) WITHIN GROUP (ORDER BY cpu_percent)::double precision FROM collect.pg_cpu_utilization WHERE server_id = {PostgresServerId} GROUP BY 1", ct);
+
+        var sqlHours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, to, ct);
+        Assert.Equal(101, sqlHours.Count);
+        var sqlMisses = sqlHours.Where(h => h.P95Cpu != rawSql[h.SampleHourUtc]).Select(h => $"{rawSql[h.SampleHourUtc]} read {h.P95Cpu}").ToList();
+        Assert.True(sqlMisses.Count == 0, "SQL Server p95 off percentile_disc: " + string.Join(", ", sqlMisses));
+        Assert.Equal(Enumerable.Range(0, 101).Select(v => (double?)v), sqlHours.Select(h => h.P95Cpu));
+
+        var pgHours = await CpuHourlyRollupReader.ReadPostgresAsync(connection, PostgresServerId, H1, to, ct);
+        Assert.Equal(101, pgHours.Count);
+        var pgMisses = pgHours.Where(h => h.P95Cpu != Math.Floor(rawPg[h.SampleHourUtc])).Select(h => $"{rawPg[h.SampleHourUtc]} read {h.P95Cpu}").ToList();
+        Assert.True(pgMisses.Count == 0, "PostgreSQL p95 not the whole percent at or below percentile_disc: " + string.Join(", ", pgMisses));
+        Assert.Contains(rawPg.Values, p => p != Math.Floor(p));
+    }
+
+    [Fact]
+    public async Task AnEmptyOrNullHistogram_GivesNoP95_AndTheHourStillReadsItsMeanAndMax()
+    {
+        Assert.Null(CpuHourlyRollupReader.PercentileDisc(new long[CpuHourlyRollup.HistogramSlots], 0.95));
+
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        /* A plain store whose rollup relation holds one hour with a NULL histogram: the reader keeps the hour and gives it no p95. */
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await ExecuteAsync(connection, $"""
+            DROP VIEW collect.{CpuHourlyRollup.SqlServerView};
+            CREATE TABLE collect.{CpuHourlyRollup.SqlServerView} AS
+            SELECT {SqlServerId} AS server_id, timestamp '{Ts(H1)}' AS bucket, timestamp '{Ts(H1)}' AS sample_hour, 60::bigint AS sample_count,
+                   1200::bigint AS cpu_sum, 30 AS cpu_max, NULL::integer[] AS cpu_histogram,
+                   0::bigint AS other_sample_count, NULL::bigint AS other_cpu_sum, NULL::integer AS other_cpu_max;
+            """, ct);
+        await SeedSchedulerAsync(connection, H1.AddMinutes(-30), 4, ct);
+
+        var hour = Assert.Single(await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H2, ct));
+        Assert.Null(hour.P95Cpu);
+        Assert.Null(hour.P95CoresUsed);
+        Assert.Equal(20.0, hour.MeanCpu, 9);
+        Assert.Equal(30.0, hour.MaxCpu);
+        Assert.Equal(0.8, hour.MeanCoresUsed!.Value, 9);
     }
 
     [Fact]
@@ -210,7 +288,7 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.Equal(60L, hour.SampleCount);
         Assert.Equal(983.25 / 60.0, hour.MeanCpu, 9);
         Assert.Equal(90.25, hour.MaxCpu);
-        Assert.Equal(12.0, hour.P95Cpu);
+        Assert.Equal(12.0, hour.P95Cpu!.Value);
         Assert.Null(hour.CpuCount);
         Assert.Null(hour.MeanCoresUsed);
         Assert.Equal(0L, hour.OtherSampleCount);
@@ -319,7 +397,23 @@ public sealed class CpuHourlyRollupLiveTests
     private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
 
     private static Task RefreshAsync(NpgsqlConnection connection, string view, CancellationToken ct)
-        => ExecuteAsync(connection, $"CALL refresh_continuous_aggregate('collect.{view}', '{Ts(H1.AddDays(-1))}', '{Ts(H1.AddDays(1))}')", ct);
+        => RefreshAsync(connection, view, H1.AddDays(-1), H1.AddDays(1), ct);
+
+    private static Task RefreshAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
+        => ExecuteAsync(connection, $"CALL refresh_continuous_aggregate('collect.{view}', '{Ts(from)}', '{Ts(to)}')", ct);
+
+    private static async Task<Dictionary<DateTime, double>> RawP95Async(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        var byHour = new Dictionary<DateTime, double>();
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            byHour.Add(reader.GetDateTime(0), reader.GetDouble(1));
+        }
+
+        return byHour;
+    }
 
     private static async Task SeedSqlServerAsync(NpgsqlConnection connection, IEnumerable<(DateTime Collected, DateTime Sample, int Cpu, int? Other)> rows, CancellationToken ct)
     {

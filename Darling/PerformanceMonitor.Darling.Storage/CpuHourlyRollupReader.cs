@@ -22,13 +22,14 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <param name="MeanCpu">The mean CPU percent over the hour's rows.</param>
 /// <param name="MaxCpu">The highest CPU percent of the hour.</param>
 /// <param name="P95Cpu">The hour's p95 CPU percent, <c>percentile_disc(0.95)</c> over the hour's rows, read from the combined histogram:
-/// exact for SQL Server's whole percents, the whole percent at or below the exact value for PostgreSQL's fractional ones.</param>
+/// exact for SQL Server's whole percents, the whole percent at or below the exact value for PostgreSQL's fractional ones. Null when the
+/// hour's histogram is empty or NULL.</param>
 /// <param name="OverCounted">The hour holds more than <see cref="CpuHourlyRollup.MaxRowsPerSampleHour"/> rows, so at least one minute is
 /// stored twice and counted twice in every value above. Flagged, never trimmed.</param>
 /// <param name="CpuCount">The server's CPU count for the hour: the newest <c>cpu_scheduler_stats</c> row collected before the hour ends.
 /// Null when no such row is stored, and always null for PostgreSQL, which collects no CPU count.</param>
 /// <param name="MeanCoresUsed">CPU percent times the hour's CPU count over 100, from the mean. Null when the CPU count is.</param>
-/// <param name="P95CoresUsed">The same from the p95. Null when the CPU count is.</param>
+/// <param name="P95CoresUsed">The same from the p95. Null when the CPU count or the p95 is.</param>
 /// <param name="OtherSampleCount">The SQL Server rows of the hour carrying an other-process CPU value. Zero for PostgreSQL.</param>
 /// <param name="MeanOtherCpu">The mean other-process CPU percent over those rows, null when there are none.</param>
 /// <param name="MaxOtherCpu">The highest other-process CPU percent of the hour, null when there is none.</param>
@@ -38,7 +39,7 @@ public sealed record CpuHourlyRollupHour(
     long SampleCount,
     double MeanCpu,
     double MaxCpu,
-    double P95Cpu,
+    double? P95Cpu,
     bool OverCounted,
     int? CpuCount,
     double? MeanCoresUsed,
@@ -53,27 +54,44 @@ public sealed record CpuHourlyRollupHour(
 /// counts and sums, takes the max of the maxima and adds the histograms slot by slot, then takes the mean, the max and the p95 of the whole
 /// hour. A minute stored twice is counted twice: the raw tables have no key on the sample minute, so nothing removes the copy, and a sample
 /// hour with more than <see cref="CpuHourlyRollup.MaxRowsPerSampleHour"/> rows comes back with <see cref="CpuHourlyRollupHour.OverCounted"/>
-/// set. The hour's CPU count is joined here, at read time, from <c>collect.cpu_scheduler_stats</c>, never stored in the rollup. A plain
-/// view under the rollup's name (a store without TimescaleDB) answers the same rows.
+/// set. The hour's CPU count is joined here, at read time, from <c>collect.cpu_scheduler_stats</c>, never stored in the rollup, and looked
+/// up once per sample hour however many rollup rows hold it. A plain view under the rollup's name (a store without TimescaleDB) answers
+/// the same rows.
+///
+/// <para>The window filters on <c>sample_hour</c>, not on <c>bucket</c>, the column the aggregate is chunked and indexed on. A row can sit
+/// in a bucket up to a caught-up poll's distance after its sample hour, so a bucket bound would have to be widened by that distance to keep
+/// every row. The read is one server's slice of at most 13 months of hourly rows, so it scans that slice. A consumer that needs chunk
+/// exclusion adds a bucket bound widened by the catch-up distance.</para>
 /// </summary>
 public static class CpuHourlyRollupReader
 {
-    /// <summary>The SQL Server read: the rollup rows of the window by sample hour, each with the CPU count of its sample hour.</summary>
+    /// <summary>The SQL Server read: the rollup rows of the window by sample hour, each with the CPU count of its sample hour, looked up
+    /// once per distinct sample hour.</summary>
     internal const string SqlServerSql = """
+        WITH r AS (
+            SELECT sample_hour, sample_count, cpu_sum, cpu_max, cpu_histogram,
+                   other_sample_count, other_cpu_sum, other_cpu_max
+            FROM collect.cpu_utilization_hourly
+            WHERE server_id = $1
+            AND   sample_hour >= $2
+            AND   sample_hour < $3
+        ),
+        c AS (
+            SELECT h.sample_hour, s.cpu_count
+            FROM (SELECT DISTINCT sample_hour FROM r) AS h
+            LEFT JOIN LATERAL (
+                SELECT s.cpu_count
+                FROM collect.cpu_scheduler_stats AS s
+                WHERE s.server_id = $1
+                AND   s.collection_time < h.sample_hour + interval '1 hour'
+                ORDER BY s.collection_time DESC
+                LIMIT 1
+            ) AS s ON true
+        )
         SELECT r.sample_hour, r.sample_count, r.cpu_sum, r.cpu_max, r.cpu_histogram,
                r.other_sample_count, r.other_cpu_sum, r.other_cpu_max, c.cpu_count
-        FROM collect.cpu_utilization_hourly AS r
-        LEFT JOIN LATERAL (
-            SELECT s.cpu_count
-            FROM collect.cpu_scheduler_stats AS s
-            WHERE s.server_id = r.server_id
-            AND   s.collection_time < r.sample_hour + interval '1 hour'
-            ORDER BY s.collection_time DESC
-            LIMIT 1
-        ) AS c ON true
-        WHERE r.server_id = $1
-        AND   r.sample_hour >= $2
-        AND   r.sample_hour < $3
+        FROM r
+        JOIN c ON c.sample_hour = r.sample_hour
         ORDER BY r.sample_hour
         """;
 
@@ -133,10 +151,13 @@ public static class CpuHourlyRollupReader
                 pieces.Count += Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture);
                 pieces.Sum += Convert.ToDouble(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
                 pieces.Max = Math.Max(pieces.Max, Convert.ToDouble(reader.GetValue(3), System.Globalization.CultureInfo.InvariantCulture));
-                var histogram = reader.GetFieldValue<int[]>(4);
-                for (var slot = 0; slot < histogram.Length && slot < pieces.Histogram.Length; slot++)
+                if (!reader.IsDBNull(4))
                 {
-                    pieces.Histogram[slot] += histogram[slot];
+                    var histogram = reader.GetFieldValue<int[]>(4);
+                    for (var slot = 0; slot < histogram.Length && slot < pieces.Histogram.Length; slot++)
+                    {
+                        pieces.Histogram[slot] += histogram[slot];
+                    }
                 }
 
                 pieces.OtherCount += Convert.ToInt64(reader.GetValue(5), System.Globalization.CultureInfo.InvariantCulture);
@@ -173,7 +194,7 @@ public static class CpuHourlyRollupReader
                 pieces.Count > CpuHourlyRollup.MaxRowsPerSampleHour,
                 pieces.CpuCount,
                 pieces.CpuCount is int cores ? mean * cores / 100.0 : null,
-                pieces.CpuCount is int cores95 ? p95 * cores95 / 100.0 : null,
+                pieces.CpuCount is int cores95 && p95 is double p95Value ? p95Value * cores95 / 100.0 : null,
                 pieces.OtherCount,
                 pieces.OtherCount > 0 ? pieces.OtherSum / pieces.OtherCount : null,
                 pieces.OtherMax));
@@ -185,10 +206,10 @@ public static class CpuHourlyRollupReader
     /// <summary>
     /// <c>percentile_disc(fraction)</c> over the values a <see cref="CpuHourlyRollup"/> histogram counts: the value at 1-based position
     /// <c>ceil(fraction * n)</c> (at least 1) of the sorted values, the position rule PostgreSQL uses. Slot k (0-based here) holds the values
-    /// whose <c>width_bucket(value, 0, 101, 101)</c> is k, so slot k from 1 to 101 is the whole percent k - 1, slot 0 (below 0) reads as 0
-    /// and slot 102 (101 and above) as 101.
+    /// whose <c>width_bucket(value, 0, 128, 128)</c> is k, so slot k from 1 to 128 is the whole value k - 1, slot 0 (below 0) reads as 0
+    /// and slot 129 (128 and above) as 128. Null when the histogram counts no value.
     /// </summary>
-    public static double PercentileDisc(IReadOnlyList<long> histogram, double fraction)
+    public static double? PercentileDisc(IReadOnlyList<long> histogram, double fraction)
     {
         long total = 0;
         foreach (var count in histogram)
@@ -198,7 +219,7 @@ public static class CpuHourlyRollupReader
 
         if (total == 0)
         {
-            return double.NaN;
+            return null;
         }
 
         var position = Math.Max(1L, (long)Math.Ceiling(fraction * total));
@@ -208,10 +229,10 @@ public static class CpuHourlyRollupReader
             seen += histogram[slot];
             if (seen >= position)
             {
-                return Math.Clamp(slot - 1, 0, 101);
+                return Math.Max(slot - 1, 0);
             }
         }
 
-        return 101;
+        return CpuHourlyRollup.HistogramBuckets;
     }
 }
