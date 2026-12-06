@@ -1647,6 +1647,12 @@ def _diff_sources(diff_text: str) -> "dict[str, str]":
     return out
 
 
+class _ChangedNames(set):
+    """The names compiled_names() returns, and the changed shared files they come from (#10608): a name declared in one of
+    those files belongs to the type there, not to a same-named const of another type."""
+    files: "set[str]" = frozenset()
+
+
 def compiled_names(shared: list[str], diff_text: "str | None") -> "set[str]":
     """The names of the consts and enums a shared-project diff declares, changes or removes on a `+` or `-` line, and of the
     enum whose body a hunk sits in (its header names it), in the `.cs` files of `shared` (#10543). Every name of a
@@ -1691,7 +1697,9 @@ def compiled_names(shared: list[str], diff_text: "str | None") -> "set[str]":
                 for first, last, in_const in _const_spans(sources[path]):
                     if any(lo <= last and hi >= first for lo, hi in ranges):
                         names.update(in_const)
-    return {n for n in names if n}
+    out = _ChangedNames(n for n in names if n)
+    out.files = wanted
+    return out
 
 
 # A const or a static readonly field and its initializer: the value of `const int A = B / 2, C = 3;` is what a changed `B` moves.
@@ -1720,25 +1728,49 @@ def _declarations(text: str) -> "list[tuple[str, set[str]]]":
         while j < len(text) and depth:
             depth += (text[j] == "{") - (text[j] == "}")
             j += 1
-        decls.append((em.group(1), set(re.findall(r"\w+", text[em.end():j]))))
+        # #10608: only a member's initializer reads a value, so a member that shares a changed const's name (`Shown,`) does
+        # not make its enum a changed value too.
+        words: "set[str]" = set()
+        for seg in _split_top_level(text[em.end():j]):
+            if "=" in seg:
+                words.update(re.findall(r"\w+", seg.split("=", 1)[1]))
+        decls.append((em.group(1), words))
     return decls
 
 
-def derived_names(names: "set[str]", texts) -> "set[str]":
+def derived_names(names: "set[str]", texts, book: "_Homes | None" = None) -> "set[str]":
     """`names` plus every const, static readonly field and enum whose initializer or body names one of them, to a fixed point
     (#10543): `MaxSecretLength = MaxSecretBytes / 2` changes with `MaxSecretBytes`, and an enum member that reads a private
     const changes the enum's value. `texts` is the source of the files that can declare them. A file is read (and its
     comments and literals blanked, the slow part) only once it holds a word of the names so far, which every declaration
-    it adds must."""
+    it adds must.
+
+    #10608: a declaration reads a name that `book` knows the declaring types of only when its file reads the const through
+    one of them (_reads_const). A bare `Cpu` in another type's `All = new[] { Cpu, ... }` is that type's own `Cpu`, and
+    deriving `All` from it widened one PerfCast const to every class that names an `All` of any type. A name no type is
+    known for stays a bare word, as before."""
     out = set(names)
+    book = book if book is not None else _Homes()
     pending = [t for t in texts if _DECL_WORD.search(t)]
-    decls: "list[tuple[str, set[str]]]" = []
+    decls: "list[tuple[str, set[str], str]]" = []
+    memo: "dict[tuple[int, str, tuple[str, ...]], bool]" = {}
+
+    def reads(text: str, name: str) -> bool:
+        types = book.types(name)
+        if types is None:
+            return True
+        key = (id(text), name, tuple(sorted(types)))
+        if key not in memo:
+            memo[key] = _reads_const(text, name, types)
+        return memo[key]
+
     while out and pending:
         pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(out)) + r")\b")
         still = []
         for text in pending:
             if pattern.search(text):
-                decls.extend(_declarations(text))
+                book.learn(text)
+                decls.extend((nm, words, text) for nm, words in _declarations(text))
             else:
                 still.append(text)
         if len(still) == len(pending):
@@ -1747,11 +1779,102 @@ def derived_names(names: "set[str]", texts) -> "set[str]":
         grew = True
         while grew:
             grew = False
-            for nm, words in decls:
-                if nm not in out and words & out:
+            for nm, words, text in decls:
+                if nm not in out and any(reads(text, h) for h in words & out):
                     out.add(nm)
                     grew = True
     return out
+
+
+# #10608: a const is read through its declaring type, so the bare word of a changed const (`Shown`) in a file that never names the
+# type is some other word. One scan of a file's code gives the owner of every const and static readonly field (the nearest
+# enclosing type, a local const's included) and the enums it declares.
+_HOME_EVENT = re.compile(
+    r"[{}]"
+    r"|\b(?:class|struct|interface|record(?:\s+(?:class|struct))?)\s+(?!where\b)(\w+)"
+    r"|\benum\s+(\w+)"
+    r"|\b(?:const|static\s+readonly)\s+[\w.:<>\[\]?]+\s+(?=\w+\s*=)")
+_HOME_WORDS = re.compile(r"\b(?:const|readonly|enum)\b")
+
+
+def _const_homes(text: str) -> "tuple[list[tuple[str, str | None]], set[str]]":
+    """([(const or static readonly field name, owning type or None)], {enum names}) of `text` (#10608). The owner is the
+    nearest enclosing class, struct, interface or record, so a `const int Shown = 5;` in a method belongs to its class."""
+    code = cs_code_and_literals(text)[0]
+    homes: "list[tuple[str, str | None]]" = []
+    enums: "set[str]" = set()
+    stack: "list[str | None]" = []
+    pending: "str | None" = None
+    for m in _HOME_EVENT.finditer(code):
+        tok = m.group(0)
+        if tok == "{":
+            stack.append(pending)
+            pending = None
+        elif tok == "}":
+            if stack:
+                stack.pop()
+        elif m.group(1):
+            pending = m.group(1)
+        elif m.group(2):
+            enums.add(m.group(2))
+            pending = None
+        else:
+            owner = next((t for t in reversed(stack) if t), None)
+            semi = code.find(";", m.end())
+            for seg in _split_top_level(code[m.end():semi if semi >= 0 else len(code)]):
+                if "=" in seg:
+                    nm = seg.split("=", 1)[0].strip()
+                    if re.fullmatch(r"\w+", nm):
+                        homes.append((nm, owner))
+    return homes, enums
+
+
+class _Homes:
+    """What the files read so far say about who declares each const name (#10608): `homes` is every declaring type, `pinned` the
+    types of the changed shared files (a changed `Cpu` is that file's, not a same-named const of another type), `loose` the
+    names with no enclosing type and `enums` the enums' names, which stay bare words."""
+
+    def __init__(self) -> None:
+        self.homes: "dict[str, set[str]]" = {}
+        self.pinned: "dict[str, set[str]]" = {}
+        self.loose: "set[str]" = set()
+        self.enums: "set[str]" = set()
+
+    def learn(self, text: str, pin: bool = False) -> None:
+        if not _HOME_WORDS.search(text):
+            return
+        found, enums = _const_homes(text)
+        for nm, owner in found:
+            if owner:
+                self.homes.setdefault(nm, set()).add(owner)
+                if pin:
+                    self.pinned.setdefault(nm, set()).add(owner)
+            else:
+                self.loose.add(nm)
+        self.enums.update(enums)
+
+    def types(self, name: str) -> "set[str] | None":
+        """The types that declare const `name`, or None when it is read as a bare word (no type found, or a name with no type or an enum's)."""
+        if name in self.loose or name in self.enums:
+            return None
+        return self.pinned.get(name) or self.homes.get(name) or None
+
+
+def _reads_const(text: str, name: str, types: "set[str]") -> bool:
+    """Whether source `text` reads the const `name` that one of `types` declares (#10608): it names it through the type
+    (`Type.Name`, so `Ns.Outer.Type.Name` too), imports the type with `using static`, or is code of the type itself (it
+    declares the type, a partial of it, or a class that derives from it) where the bare name is in scope. A file that holds
+    only the bare word reads some other `Name`. The text is not blanked, so a comment that names the type counts: the answer
+    errs toward running a class."""
+    ts = "|".join(re.escape(t) for t in sorted(types))
+    return bool(re.search(r"\b(?:%s)\s*\.\s*%s\b" % (ts, re.escape(name)), text)
+                or re.search(r"\busing\s+static\s+[\w.:]*\b(?:%s)\s*;" % ts, text)
+                or re.search(r"\b(?:class|struct|interface|record|enum)\s+(?:%s)\b" % ts, text)
+                or re.search(r"\b(?:class|struct|interface|record)\s+\w+[^{;=]*:[^{;]*\b(?:%s)\b" % ts, text))
+
+
+def _names_rx(names: "set[str]") -> "re.Pattern[str]":
+    return re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
 
 
 def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) -> "dict | None":
@@ -1765,6 +1888,7 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     list the files: map_select then keeps the change FULL."""
     if not names:
         return None
+    home_files = getattr(names, "files", frozenset())  # derived_names() below returns a plain set (#10608)
     out: dict = {"named": {}, "files": []}
     listing = _git(root, "ls-files", "--", "*.cs")
     if listing is None:
@@ -1791,9 +1915,36 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
             classless.append(text)
         else:
             product[rel] = text
-    names = derived_names(derived_names(names, product.values()), classless)
-    pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
-    out["files"] = [rel for rel, text in product.items() if pattern.search(text)]
+    book = _Homes()
+    for rel in home_files:
+        if rel in product:
+            book.learn(product[rel], pin=True)
+    names = derived_names(names, [*product.values(), *classless], book)
+    pattern = _names_rx(names)
+    # #10608: a const is read through its declaring type, so a file that holds only its bare word (`Shown`, an ordinary word that
+    # 45 test files hold) is no reader. `homes` is each const name's declaring types, learned from the product files that hold a
+    # name, the test files with no class and every test file that joins below (`book`, which derived_names fills too, so a name
+    # derives only through a file that reads it). A name with no type found (a removed const, an enum) stays a bare word, as does
+    # a name that is also an enum's name.
+    def learn(text: str, rel: "str | None" = None) -> None:
+        book.learn(text, rel in home_files)
+
+    def split(ns: "set[str]") -> "tuple[set[str], dict[str, set[str]]]":
+        qual = {n: ts for n in ns for ts in [book.types(n)] if ts}
+        return ns - qual.keys(), qual
+
+    def reads(text: str, bare: "set[str]", qual: "dict[str, set[str]]") -> bool:
+        if bare and _names_rx(bare).search(text):
+            return True
+        return any(re.search(r"\b%s\b" % re.escape(n), text) and _reads_const(text, n, ts) for n, ts in qual.items())
+
+    hits = [(rel, text) for rel, text in product.items() if pattern.search(text)]
+    for text in classless:
+        learn(text)
+    for rel, text in hits:
+        learn(text, rel)
+    bare_names, qual_names = split(names)
+    out["files"] = [rel for rel, text in hits if reads(text, bare_names, qual_names)]
     # A test-project file that names a value, or a helper class an earlier one declared, joins whether or not it also holds tests
     # (#10554): a helper class declared beside a test class is used by other test files, and a const it declares that
     # reads the value is a changed value too, so `names` grows from its text and the pass repeats to a fixed point.
@@ -1802,24 +1953,34 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     grew = True
     while grew:
         grew = False
+        bare_names, qual_names = split(names)
         for suite, rel, classes, _rig, words in index:
-            if rel in done or not ((names | helpers) & words):
+            if rel in done:
+                continue
+            direct = (bare_names | helpers) & words
+            if not direct and not (qual_names.keys() & words):
+                continue
+            try:
+                with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                text = None
+            # #10608: a file that holds only the bare word of a const reads some other word. A file git cannot read counts, as before.
+            if not direct and text is not None and not reads(text, set(), qual_names):
                 continue
             done.add(rel)
             grew = True
             out["named"].setdefault(suite, set()).update(classes)
             if not any(w in words for w in _TEST_ATTR_WORDS):
                 out["files"].append(rel)
-            try:
-                with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
-                    text = fh.read()
-            except OSError:
+            if text is None:
                 helpers.update(classes)
                 continue
+            learn(text)
             # Only a class that holds no test is a helper another file can use: a test class is named by no one, and
             # following it would chain through every test class that names a test class.
             helpers.update(set(classes) - _holders_of(text.split("\n")))
-            names = derived_names(derived_names(names, [text]), classless)
+            names = derived_names(names, [text, *classless], book)
     out["files"] = list(dict.fromkeys(out["files"]))
     return out
 
