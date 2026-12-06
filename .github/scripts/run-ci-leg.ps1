@@ -300,6 +300,7 @@ $serialSort = @{
     }
     lite    = @{
         'lite-analyze-server-overlap'               = 'P'  # the process-wide database write lock
+        'lite-313-upgrade-housekeeping'             = 'P'  # the process-wide database write lock (#10606)
         'app-alert-statics'                         = 'P'  # the alert settings statics on App
         'app-logger-statics'                        = 'P'  # AppLogger's static queue
         'application-theme'                         = 'P'  # WPF application resources and the theme every brush binds from
