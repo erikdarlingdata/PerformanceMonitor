@@ -1593,7 +1593,7 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
             src_lines = sources[f]
             ranges = [r for r in (_hunk_new_lines(ln) for ln in lines if ln.startswith("@@")) if r]
             for first, last, _names in _const_spans("\n".join(src_lines)):
-                if any(lo <= last and hi >= first for lo, hi in ranges):
+                if any(lo <= last and hi >= first for lo, hi in ranges) and _CONST_DECL.match(src_lines[first - 1]):
                     const_lines.append(src_lines[first - 1])
         if const_lines:
             # #10402: a private const that no code outside its type can read selects by the map's edges like any edit.
