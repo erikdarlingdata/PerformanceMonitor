@@ -450,6 +450,11 @@ public sealed class TimeHonestyRungLivePostgresTests
            deletes only the markers the climb adds. */
         var markersBefore = await ReadCpuRollupMarkersAsync(connection, ct);
 
+        /* The climb replays every rung from 134 up, so it creates any rung's view or continuous aggregate the shared store lacks when the
+           class starts, and the collection fixture's residue check reads what it adds as debris (#1873, the #9974 shape). Cleanup drops
+           the views the climb adds, so the class leaves the store's relations as it found them. */
+        var relationsBefore = await ReadRelationsAsync(connection, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -683,6 +688,10 @@ SELECT deskewed FROM (
                 await DeleteMarkersTheClimbAddedAsync(cleanup, markersBefore, cleanupCt);
                 var left = (await ReadCpuRollupMarkersAsync(cleanup, cleanupCt)).Except(markersBefore).ToArray();
                 Assert.True(left.Length == 0, "refill marker rows the climb added outlive the class: " + string.Join(", ", left));
+
+                await DropViewsTheClimbAddedAsync(cleanup, relationsBefore, cleanupCt);
+                var added = (await ReadRelationsAsync(cleanup, cleanupCt)).Except(relationsBefore).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                Assert.True(added.Length == 0, "relations the climb added outlive the class: " + string.Join(", ", added));
             });
         }
     }
@@ -789,6 +798,66 @@ VALUES ($1, $2, $3, $4, $5, $6, 0)",
         }
 
         return views;
+    }
+
+    /// <summary>The relations the collection fixture's residue check compares: tables, views and materialized views in collect, config
+    /// and public, schema-qualified.</summary>
+    private static async Task<HashSet<string>> ReadRelationsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
+    {
+        using var read = new NpgsqlCommand(
+            "SELECT n.nspname || '.' || c.relname FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace " +
+            "WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')", connection);
+        using var reader = await read.ExecuteReaderAsync(ct);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct))
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return names;
+    }
+
+    /// <summary>Drops each view or continuous aggregate standing now that was not there before the climb, a continuous aggregate with
+    /// DROP MATERIALIZED VIEW and a plain view with DROP VIEW. CASCADE reaches only relations that depend on one the climb created, which
+    /// the climb created too.</summary>
+    private static async Task DropViewsTheClimbAddedAsync(NpgsqlConnection connection, IReadOnlySet<string> before, System.Threading.CancellationToken ct)
+    {
+        var aggregates = new HashSet<string>(StringComparer.Ordinal);
+        using (var probe = new NpgsqlCommand("SELECT to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                using var read = new NpgsqlCommand("SELECT view_schema || '.' || view_name FROM timescaledb_information.continuous_aggregates", connection);
+                using var reader = await read.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    aggregates.Add(reader.GetString(0));
+                }
+            }
+        }
+
+        var views = new List<(string Schema, string Name, bool Materialized)>();
+        using (var read = new NpgsqlCommand(
+            "SELECT n.nspname, c.relname, c.relkind = 'm' FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace " +
+            "WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('v', 'm')", connection))
+        using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var (schema, name, materialized) = (reader.GetString(0), reader.GetString(1), reader.GetBoolean(2));
+                if (!before.Contains(schema + "." + name))
+                {
+                    views.Add((schema, name, materialized));
+                }
+            }
+        }
+
+        foreach (var (schema, name, materialized) in views)
+        {
+            var kind = materialized || aggregates.Contains(schema + "." + name) ? "MATERIALIZED VIEW" : "VIEW";
+            using var drop = new NpgsqlCommand($"DROP {kind} IF EXISTS \"{schema}\".\"{name}\" CASCADE", connection);
+            await drop.ExecuteNonQueryAsync(ct);
+        }
     }
 
     /// <summary>Deletes the CPU rollup refill markers that were not there before the climb, and leaves a marker that was.</summary>
