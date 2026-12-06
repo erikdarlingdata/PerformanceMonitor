@@ -2669,6 +2669,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         WaitStatsCadenceBaselineView => "wait_stats",
         WaitStatsDailyView => "wait_stats",
         WaitStatsHourlyView => "wait_stats",
+        CpuHourlyRollup.SqlServerView => "cpu_utilization_stats",
+        CpuHourlyRollup.PostgresView => "pg_cpu_utilization",
         JobHistoryOldestDailyView => "job_history",
         WaitStatsIntervalBaselineView => "wait_stats",
         /* The superseded pair reads the same raw tables; named so the retirement fixture and any coverage probe
@@ -7627,7 +7629,8 @@ WITH NO DATA";
            would quietly do nothing against them, leaving the store permanently on raw scans, so the stale
            fallback is dropped first. Guarded to never touch a real continuous aggregate, and isolated per
            view — this is a transition path, and failing it must not stop the sweep. */
-        foreach (var view in BaselineAggregates.Select(a => a.View).Append(WaitStatsDailyView).Append(WaitStatsHourlyView).Append(JobHistoryOldestDailyView))
+        foreach (var view in BaselineAggregates.Select(a => a.View).Append(WaitStatsDailyView).Append(WaitStatsHourlyView).Append(JobHistoryOldestDailyView)
+            .Append(CpuHourlyRollup.SqlServerView).Append(CpuHourlyRollup.PostgresView))
         {
             try
             {
@@ -9681,6 +9684,11 @@ AND   j.hypertable_name = '{relation}'";
             /* #8824: the hourly wait totals are a LEAF too: the open-day read is their only consumer, and the daily rollup above holds
                everything older, so Coverage names the aggregate itself. 5 days, one past the four days its refresh policy re-materializes. */
             (Relation: WaitStatsHourlyView, DropAfter: WaitStatsHourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { WaitStatsHourlyView }),
+
+            /* #10530: the hourly CPU rollups are LEAVES: the CPU lookback past raw retention is their only consumer, so Coverage names each
+               aggregate itself. 13 months, so a lookback holds a year and the same weeks of the year before. */
+            (Relation: CpuHourlyRollup.SqlServerView, DropAfter: CpuHourlyRollup.RetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.SqlServerView }),
+            (Relation: CpuHourlyRollup.PostgresView, DropAfter: CpuHourlyRollup.RetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.PostgresView }),
         })
         /* The seven baseline-tier policies (#1757; nine until #2007). Coverage is the tier ITSELF: see the leaf rule in the
            summary above -- their consumer is the baseline computation, whose capture requirement is the
@@ -15659,6 +15667,9 @@ WITH NO DATA";
         (CreateWaitStatsHourlySql, WaitStatsHourlyView, AddWaitStatsHourlyRefreshPolicySql),
         /* #8549: the oldest-run rollup under the Job History note, off the grid for the same reason as the daily wait totals. */
         (CreateJobHistoryOldestDailySql, JobHistoryOldestDailyView, AddJobHistoryOldestDailyRefreshPolicySql),
+        /* #10530: the hourly CPU rollups kept 13 months, off the grid for the same reason as the hourly wait totals. Raw-sourced. */
+        (CpuHourlyRollup.CreateSqlServerSql, CpuHourlyRollup.SqlServerView, CpuHourlyRollup.AddSqlServerRefreshPolicySql),
+        (CpuHourlyRollup.CreatePostgresSql, CpuHourlyRollup.PostgresView, CpuHourlyRollup.AddPostgresRefreshPolicySql),
         /* #10226: the hourly sample-count children of the two io hourlies, read by the hour ledger guard. Hierarchical, so they follow their parents,
            which HourlyAggregates creates first. Each policy names its own minute after its parent's slot (IoHourlySampleCounts), so they move no grid,
            compression or tail minute. The interval hourlies' children are frozen with their parents (FrozenRollupAggregates). */
