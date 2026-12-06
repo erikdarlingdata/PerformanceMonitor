@@ -158,7 +158,7 @@ public static class CpuHeadroomEngine
         string? countSentence = changes.Count == 0 || todayCount is null ? null : DescribeCountChanges(changes, todayCount.Value);
 
         // The clock the hours of the week and of the day, and the days, are keyed on (#10588).
-        var clock = ServerClock.From(request.ClockCaptures);
+        var clock = HeadroomClock.From(request.ClockCaptures);
         string clockWord = clock.IsLocal ? "local" : "UTC";
         var assumptions = new List<PerfCastAssumption>
         {
@@ -417,16 +417,22 @@ public static class CpuHeadroomEngine
         double P95Shift(DateTime hour, double m) =>
             check.Passed && m != 1.0 ? check.P95Slope * (m - 1.0) * loadModel.Predict(hour) : 0.0;
 
-        // Headroom: the multiplier at which the projected peak of the hourly 95th percentile over the first week of the
-        // lookahead (all of it when it is shorter) reaches the limit, up to the highest offered. State, date and quiet are
-        // judged on the requested lookahead only, so no date falls past it. State, date and sentence agree: a peak at or over
-        // the limit at today's queries is ReachedAtToday with the first hour over at 1x, a reach with growth carries the first
-        // hour over at the multiplier applied (none while the applied multiplier stays under it), and a limit not reached has
-        // no date. The peak and the first hour over compare the same unrounded value with the limit. The sentence's peak is
-        // the peak at the multiplier applied, the same as ProjectedWeeklyPeak.
-        var weekHours = Enumerable.Range(0, Math.Min(HoursPerWeek, lookaheadHours)).Select(i => start.AddHours(i)).ToList();
-        double peakToday = weekHours.Max(h => p95Model.Predict(h));
-        double peakAtMultiplier = weekHours.Max(h => ProjectHour(h, multiplier).ProjectedP95);
+        // Headroom: the multiplier at which the projected peak of the hourly 95th percentile over the lookahead reaches the
+        // limit, up to the highest offered. The projected 95th percentile of an hour and its move at a multiplier depend only
+        // on its local hour of the week (week k ahead widens only the band), so the peak over the lookahead is the weekly
+        // peak. It is taken over every lookahead hour, not the first 168: on the local clock a daylight saving change in the
+        // first week leaves one local hour of the week out of its 168 UTC hours (the hour skipped at a spring-forward, the
+        // hour before the as-of hour at a fall-back), and a weekly peak in that hour would be missed by the peak, the state
+        // and the reach while later weeks' hours show it (#10588). With no change, and always on UTC, the first 168 hours
+        // hold every hour of the week, so the peak is the same. State, date and quiet are judged on the requested lookahead
+        // only, so no date falls past it. State, date and sentence agree: a peak at or over the limit at today's queries is
+        // ReachedAtToday with the first hour over at 1x, a reach with growth carries the first hour over at the multiplier
+        // applied (none while the applied multiplier stays under it), and a limit not reached has no date. The peak and the
+        // first hour over compare the same unrounded value with the limit. The sentence's peak is the peak at the multiplier
+        // applied, the same as ProjectedWeeklyPeak.
+        var peakHours = Enumerable.Range(0, lookaheadHours).Select(i => start.AddHours(i)).ToList();
+        double peakToday = peakHours.Max(h => p95Model.Predict(h));
+        double peakAtMultiplier = peakHours.Max(h => ProjectHour(h, multiplier).ProjectedP95);
         int dateHours = lookaheadHours;
         DateTime? FirstHourOver(double m)
         {
@@ -466,7 +472,7 @@ public static class CpuHeadroomEngine
         else if (growthHolds)
         {
             double best = double.MaxValue;
-            foreach (var h in weekHours)
+            foreach (var h in peakHours)
             {
                 double load = loadModel.Predict(h);
                 if (load <= 0)
@@ -613,7 +619,7 @@ public static class CpuHeadroomEngine
     /// percentile is the minute-weighted average of the two halves' continuous 95th percentiles (percentile_cont, as the
     /// store reader and <see cref="CpuHourSample.FromMinutes"/> compute them), an approximation of the whole hour's.
     /// <paramref name="hours"/> is in time order, and any other list is returned as it is.</summary>
-    private static IReadOnlyList<ScaledHour> OneVoteForEdgeHalves(IReadOnlyList<ScaledHour> hours, DateTime lookbackEnd, int lastWeek, ServerClock clock)
+    private static IReadOnlyList<ScaledHour> OneVoteForEdgeHalves(IReadOnlyList<ScaledHour> hours, DateTime lookbackEnd, int lastWeek, HeadroomClock clock)
     {
         if (hours.Count < 2)
         {
@@ -740,7 +746,7 @@ public static class CpuHeadroomEngine
     /// Days and weekdays are the server's on <paramref name="clock"/> (#10588), and each day's <c>Day</c> is the UTC time
     /// its midnight falls at, so the window's bounds compare with UTC hours.
     /// </summary>
-    private static StepWindow? FindLevelStep(List<ScaledHour> hours, List<CpuCountChange> changes, ServerClock clock)
+    private static StepWindow? FindLevelStep(List<ScaledHour> hours, List<CpuCountChange> changes, HeadroomClock clock)
     {
         var days = hours
             .GroupBy(h => clock.Local(h.HourUtc).Date)
@@ -830,7 +836,7 @@ public static class CpuHeadroomEngine
     /// <summary>The (load, CPU) regression takes one pair per hour from <paramref name="hours"/>. The typical peak, the
     /// highest hour-of-the-week median load, takes <paramref name="loadVotes"/>, which hold the two partial edge hours as one
     /// vote (<see cref="LoadVotes"/>).</summary>
-    private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, IReadOnlyList<(DateTime HourUtc, double Value)> loadVotes, ServerClock clock)
+    private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, IReadOnlyList<(DateTime HourUtc, double Value)> loadVotes, HeadroomClock clock)
     {
         var pairs = hours
             .Where(h => loadByHour.ContainsKey(h.HourUtc))
@@ -903,15 +909,15 @@ public static class CpuHeadroomEngine
     private readonly record struct ScaledHour(DateTime HourUtc, double Mean, double P95, int SampledMinutes);
 
     /// <summary>The median of each hour of the week, falling back to the hour of the day and then to every hour. Hours
-    /// are keyed on <see cref="ServerClock"/>: each UTC hour, past or projected, falls in the local hour it had (#10588).</summary>
+    /// are keyed on <see cref="HeadroomClock"/>: each UTC hour, past or projected, falls in the local hour it had (#10588).</summary>
     private sealed class HourOfWeekModel
     {
         private readonly Dictionary<int, double> _byHourOfWeek;
         private readonly Dictionary<int, double> _byHourOfDay;
         private readonly double _overall;
-        private readonly ServerClock _clock;
+        private readonly HeadroomClock _clock;
 
-        private HourOfWeekModel(Dictionary<int, double> byHourOfWeek, Dictionary<int, double> byHourOfDay, double overall, ServerClock clock)
+        private HourOfWeekModel(Dictionary<int, double> byHourOfWeek, Dictionary<int, double> byHourOfDay, double overall, HeadroomClock clock)
         {
             _byHourOfWeek = byHourOfWeek;
             _byHourOfDay = byHourOfDay;
@@ -919,10 +925,10 @@ public static class CpuHeadroomEngine
             _clock = clock;
         }
 
-        public static HourOfWeekModel Fit(IReadOnlyList<ScaledHour> hours, ServerClock clock, Func<ScaledHour, double> value) =>
+        public static HourOfWeekModel Fit(IReadOnlyList<ScaledHour> hours, HeadroomClock clock, Func<ScaledHour, double> value) =>
             Fit(hours.Select(h => (h.HourUtc, value(h))).ToList(), clock);
 
-        public static HourOfWeekModel Fit(IReadOnlyList<(DateTime HourUtc, double Value)> samples, ServerClock clock) =>
+        public static HourOfWeekModel Fit(IReadOnlyList<(DateTime HourUtc, double Value)> samples, HeadroomClock clock) =>
             new(
                 samples.GroupBy(s => HourOfWeek(clock.Local(s.HourUtc))).ToDictionary(g => g.Key, g => Median(g.Select(s => s.Value))),
                 samples.GroupBy(s => clock.Local(s.HourUtc).Hour).ToDictionary(g => g.Key, g => Median(g.Select(s => s.Value))),
@@ -946,14 +952,14 @@ public static class CpuHeadroomEngine
     /// two captures or after the newest one (inside the lookahead) is applied where it falls. A zone id that resolves to a
     /// different offset than the one captured is not the server's zone here, and the captured offset stands.
     /// </summary>
-    private sealed class ServerClock
+    private sealed class HeadroomClock
     {
         private readonly List<(DateTime At, int Offset, TimeZoneInfo? Zone)> _captures;
         private readonly Dictionary<DateTime, int> _offsets = new();
 
-        private ServerClock(List<(DateTime At, int Offset, TimeZoneInfo? Zone)> captures) => _captures = captures;
+        private HeadroomClock(List<(DateTime At, int Offset, TimeZoneInfo? Zone)> captures) => _captures = captures;
 
-        public static ServerClock From(IReadOnlyList<ServerClockCapture>? captures)
+        public static HeadroomClock From(IReadOnlyList<ServerClockCapture>? captures)
         {
             var zones = new Dictionary<string, TimeZoneInfo?>(StringComparer.Ordinal);
             var list = new List<(DateTime At, int Offset, TimeZoneInfo? Zone)>();
@@ -971,7 +977,8 @@ public static class CpuHeadroomEngine
                     string id = c.TimeZoneId.Trim();
                     if (!zones.TryGetValue(id, out zone))
                     {
-                        zone = FindZone(id);
+                        // The id is collected text, so any id this host cannot load leaves the captured offsets to stand.
+                        zone = PerformanceMonitor.Analysis.Baselines.BaselineLocalClock.TryFindZone(id);
                         zones[id] = zone;
                     }
                 }
@@ -985,7 +992,7 @@ public static class CpuHeadroomEngine
             }
 
             list.Sort((a, b) => a.At.CompareTo(b.At));
-            return new ServerClock(list);
+            return new HeadroomClock(list);
         }
 
         /// <summary>True when a UTC offset was captured, so hours are keyed on the server's local clock.</summary>
@@ -1006,7 +1013,11 @@ public static class CpuHeadroomEngine
             return DateTime.SpecifyKind(at.AddMinutes(OffsetAt(at)), DateTimeKind.Unspecified);
         }
 
-        /// <summary>The UTC time at which the server's clock reads midnight of <paramref name="localDay"/>.</summary>
+        /// <summary>The first UTC time at which the server's clock reads <paramref name="localDay"/>: its midnight, or on a day
+        /// whose clock skips midnight (a spring-forward at 00:00, as in Cuba or Paraguay) the end of the skipped span. On a
+        /// day whose clock falls back across midnight, so midnight is read twice, it is the first of the two. The offsets 15
+        /// hours either side of the day's UTC midnight bound where any offset puts local midnight, and at most one offset
+        /// change falls between them.</summary>
         public DateTime MidnightUtc(DateTime localDay)
         {
             DateTime guess = DateTime.SpecifyKind(localDay.Date, DateTimeKind.Utc);
@@ -1015,8 +1026,31 @@ public static class CpuHeadroomEngine
                 return guess;
             }
 
-            DateTime first = guess.AddMinutes(-OffsetAt(guess));
-            return guess.AddMinutes(-OffsetAt(first));
+            int before = OffsetAt(guess.AddHours(-15)), after = OffsetAt(guess.AddHours(15));
+            DateTime earlier = guess.AddMinutes(-Math.Max(before, after));
+            DateTime later = guess.AddMinutes(-Math.Min(before, after));
+            // Midnight on the larger offset, unless the clock has already changed to the smaller one there.
+            if (Local(earlier).Date == localDay.Date)
+            {
+                return earlier;
+            }
+
+            // The clock reads the day before at earlier and the day at later (midnight on the smaller offset), and turns over
+            // once between them, so the first minute it reads the day is found by halving.
+            while (later - earlier > TimeSpan.FromMinutes(1))
+            {
+                DateTime mid = earlier.AddMinutes(Math.Floor((later - earlier).TotalMinutes / 2));
+                if (Local(mid).Date >= localDay.Date)
+                {
+                    later = mid;
+                }
+                else
+                {
+                    earlier = mid;
+                }
+            }
+
+            return later;
         }
 
         private int OffsetAt(DateTime utc)
@@ -1044,18 +1078,5 @@ public static class CpuHeadroomEngine
 
         // A time that is not Local is UTC: an Unspecified one is read as UTC, never as the zone's own wall clock.
         private static DateTime AsUtc(DateTime time) => DateTime.SpecifyKind(ToUtc(time), DateTimeKind.Utc);
-
-        private static TimeZoneInfo? FindZone(string id)
-        {
-            // The id is collected text, so any id this host cannot load leaves the captured offsets to stand.
-            try
-            {
-                return TimeZoneInfo.FindSystemTimeZoneById(id);
-            }
-            catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException or System.Security.SecurityException)
-            {
-                return null;
-            }
-        }
     }
 }
