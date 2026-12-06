@@ -405,8 +405,21 @@ public sealed class DarlingHeartbeatTests
                 {
                     var stream = client.GetStream();
                     var buffer = new byte[4096];
-                    var read = await stream.ReadAsync(buffer, _stop.Token);
-                    var head = new StringBuilder(Encoding.ASCII.GetString(buffer, 0, read));
+                    /* #10596: read to the blank line that ends the request head, as CapturingWebhookEndpoint does. One read can
+                       return part of the request, and closing with request bytes unread makes Windows send an RST, which
+                       throws away the reply the client has not read yet. */
+                    var head = new StringBuilder();
+                    while (!head.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                    {
+                        var read = await stream.ReadAsync(buffer, _stop.Token);
+                        if (read == 0)
+                        {
+                            return;
+                        }
+
+                        head.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                    }
+
                     var path = head.ToString().Split(' ')[1];
                     Interlocked.Increment(ref _requests);
                     var response = _respond(path);
@@ -418,7 +431,12 @@ public sealed class DarlingHeartbeatTests
 
                     await stream.WriteAsync(Encoding.ASCII.GetBytes(response), _stop.Token);
 
-                }
+                    /* Send FIN after the reply, then wait for the client to close (the reply says Connection: close), so the
+                       socket is never closed with bytes in flight. Dispose cancels this wait. */
+                    client.Client.Shutdown(SocketShutdown.Send);
+                    while (await stream.ReadAsync(buffer, _stop.Token) > 0)
+                    {
+                    }
                 }
                 catch (Exception)
                 {
@@ -462,9 +480,7 @@ public sealed class DarlingHeartbeatTests
         using var raw = new TcpClient();
         await raw.ConnectAsync(IPAddress.Loopback, stub.Port, Ct);
         var stream = raw.GetStream();
-        await stream.WriteAsync(Encoding.ASCII.GetBytes("GET /x HTTP/1.1
-Host: 127.0.0.1
-"), Ct);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\n"), Ct);
 
         var buffer = new byte[1024];
         using (var quiet = CancellationTokenSource.CreateLinkedTokenSource(Ct))
@@ -483,8 +499,7 @@ Host: 127.0.0.1
             Assert.True(early < 0, "the stub replied before the request head was complete (" + early + " bytes)");
         }
 
-        await stream.WriteAsync(Encoding.ASCII.GetBytes("
-"), Ct);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("\r\n"), Ct);
         var reply = new StringBuilder();
         int n;
         while ((n = await stream.ReadAsync(buffer, Ct)) > 0)
