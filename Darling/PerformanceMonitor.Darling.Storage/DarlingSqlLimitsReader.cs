@@ -84,7 +84,7 @@ public static class DarlingSqlLimitsReader
     public const int IdentityHoursBack = 168;
 
     /// <summary>How far back the newest <c>database_size_stats</c> snapshot is looked for.</summary>
-    public const int FileSizeDaysBack = 7;
+    public const int FileSizeDaysBack = SqlLimitsEngine.FileSizeDaysBack;
 
     /// <summary>$1 server_id.</summary>
     public const string EngineKindSql = @"
@@ -127,7 +127,11 @@ AND   buffer_pool_mb IS NOT NULL
 ORDER BY collection_time DESC
 LIMIT 1";
 
-    /// <summary>$1 server_id, $2 window start (exclusive), $3 as_of (inclusive). Volume-only rows carry no file and are left out.</summary>
+    /// <summary>
+    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive). Volume-only rows carry no file and are left out. The growth
+    /// columns say whether a file can autogrow: auto_growth_mb is the increment in MB when is_percent_growth is false, and growth_pct
+    /// the percent when it is true. A NULL growth column is not read as growth disabled.
+    /// </summary>
     public const string FilesSql = @"
 WITH snapshot AS (
     SELECT collection_time
@@ -140,7 +144,8 @@ WITH snapshot AS (
     ORDER BY collection_time DESC
     LIMIT 1
 )
-SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb, d.collection_time
+SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb, d.collection_time,
+       d.used_size_mb, d.auto_growth_mb, d.is_percent_growth, d.growth_pct
 FROM database_size_stats AS d
 JOIN snapshot AS s ON s.collection_time = d.collection_time
 WHERE d.server_id = $1
@@ -338,12 +343,18 @@ ORDER BY d.database_name, d.file_name";
             while (await reader.ReadAsync(cancellationToken))
             {
                 var type = reader.IsDBNull(2) ? null : reader.GetString(2);
+                double? growthMb = reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7), CultureInfo.InvariantCulture);
+                bool? isPercent = reader.IsDBNull(8) ? null : reader.GetBoolean(8);
+                int? growthPct = reader.IsDBNull(9) ? null : Convert.ToInt32(reader.GetValue(9), CultureInfo.InvariantCulture);
                 files.Add(new DatabaseFileSize(
                     reader.GetString(0),
                     reader.GetString(1),
                     string.Equals(type, "LOG", StringComparison.OrdinalIgnoreCase),
                     Convert.ToDouble(reader.GetValue(3), CultureInfo.InvariantCulture),
-                    reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture)));
+                    reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6), CultureInfo.InvariantCulture),
+                    GrowthDisabled(growthMb, isPercent, growthPct),
+                    string.Equals(type, "FILESTREAM", StringComparison.OrdinalIgnoreCase)));
                 filesAt = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc);
             }
         }
@@ -393,6 +404,13 @@ ORDER BY d.database_name, d.file_name";
         }
         return links;
     }
+
+    /// <summary>
+    /// True when a file's growth increment is 0 (FILEGROWTH = 0): growth_pct 0 for a percent growth file, auto_growth_mb 0 otherwise. A
+    /// NULL increment is not known, so it is never read as growth disabled.
+    /// </summary>
+    public static bool GrowthDisabled(double? autoGrowthMb, bool? isPercentGrowth, int? growthPct) =>
+        isPercentGrowth == true ? growthPct == 0 : autoGrowthMb == 0d;
 
     private static SqlLimitsStoreFacts Empty(string status, string reason, int? engineEdition) =>
         new(status, reason, null, engineEdition, null, null, null,

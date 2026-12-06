@@ -123,6 +123,20 @@ public sealed class PerfCastSqlLimitsReaderTests
         {
             await DarlingMcpTestData.ExecAsync(c, ct, fileSql, CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), id, SqlServerName, db, fileId, type, file, size, max);
         }
+
+        /* In the newest snapshot: a FILEGROWTH 0 file with an unlimited max size, a percent growth file at 0%, one at 10%, and a FILESTREAM container. */
+        foreach (var (db, fileId, type, file, size, used, growthMb, isPercent, growthPct) in new (string, int, string, string, decimal, decimal?, decimal?, bool?, int?)[]
+        {
+            ("Sales", 3, "ROWS", "Sales_fixed", 300m, 297m, 0m, false, null),
+            ("Archive", 2, "ROWS", "Archive_pct", 100m, 50m, null, true, 0),
+            ("Archive", 3, "ROWS", "Archive_ten", 100m, 50m, null, true, 10),
+            ("Sales", 4, "FILESTREAM", "Sales_fs", 5000m, null, null, false, null),
+        })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb, used_size_mb, auto_growth_mb, is_percent_growth, growth_pct) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, -1, $10, $11, $12, $13)",
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), id, SqlServerName, db, fileId, type, file, size, used, growthMb, isPercent, growthPct);
+        }
         await DarlingMcpTestData.ExecAsync(c, ct,
             "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, volume_mount_point, volume_total_mb, volume_free_mb) VALUES ($1, $2, $3, $4, 'D:\\', 800000, 400000)",
             CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), id, SqlServerName);
@@ -231,7 +245,13 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Equal(new (int, int, int?)[] { (300, 1000, 0), (400, 1000, null), (450, 1000, 2) }, facts.WorkerSamples.Select(w => (w.CurrentWorkers, w.MaxWorkers, w.WorkQueueCount)).ToArray());
         Assert.Equal(AsOf.AddHours(-1), facts.WorkerSamples[^1].SampleTimeUtc);
 
-        Assert.Equal(new[] { "Archive_data", "Sales_data", "Sales_log" }, facts.Files.Select(f => f.FileName).ToArray());
+        Assert.Equal(new[] { "Archive_data", "Archive_pct", "Archive_ten", "Sales_data", "Sales_fixed", "Sales_fs", "Sales_log" }, facts.Files.Select(f => f.FileName).ToArray());
+
+        /* A growth increment of 0 is growth disabled whatever the max size, a NULL increment is not, and the used space is read. */
+        Assert.Equal(new[] { "Archive_pct", "Sales_fixed" }, facts.Files.Where(f => f.GrowthDisabled).Select(f => f.FileName).ToArray());
+        Assert.Equal((double?)297, facts.Files.Single(f => f.FileName == "Sales_fixed").UsedSizeMb);
+        Assert.Null(facts.Files.Single(f => f.FileName == "Sales_data").UsedSizeMb);
+        Assert.Equal(new[] { "Sales_fs" }, facts.Files.Where(f => f.IsFilestream).Select(f => f.FileName).ToArray());
         Assert.True(facts.Files.Single(f => f.FileName == "Sales_log").IsLog);
         Assert.False(facts.Files.Single(f => f.FileName == "Sales_data").IsLog);
         Assert.Equal((double?)1000, facts.Files.Single(f => f.FileName == "Archive_data").MaxSizeMb);

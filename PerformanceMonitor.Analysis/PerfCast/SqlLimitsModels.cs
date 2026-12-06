@@ -64,7 +64,20 @@ public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorke
 /// One database file's latest size from <c>database_size_stats</c>. <paramref name="MaxSizeMb"/> is null or below zero
 /// when the file has no max size (unlimited growth), and zero when growth is disabled.
 /// </summary>
-public sealed record DatabaseFileSize(string DatabaseName, string FileName, bool IsLog, double SizeMb, double? MaxSizeMb);
+/// <param name="DatabaseName">The database the file belongs to.</param>
+/// <param name="FileName">The file's logical name.</param>
+/// <param name="IsLog">True for a log file.</param>
+/// <param name="SizeMb">The file's current size.</param>
+/// <param name="MaxSizeMb">The file's max size, null or below zero for unlimited, zero when growth is disabled.</param>
+/// <param name="UsedSizeMb">The space used inside the file, or null when it was not collected.</param>
+/// <param name="GrowthDisabled">
+/// True when the file's growth increment is zero (FILEGROWTH = 0), whatever its max size: the file cannot autogrow. False when the
+/// increment is above zero or was not collected.
+/// </param>
+/// <param name="IsFilestream">True for a FILESTREAM container, which no edition's database size cap counts.</param>
+public sealed record DatabaseFileSize(
+    string DatabaseName, string FileName, bool IsLog, double SizeMb, double? MaxSizeMb, double? UsedSizeMb = null,
+    bool GrowthDisabled = false, bool IsFilestream = false);
 
 /// <summary>
 /// One identity column as <c>get_identity_capacity</c> reads it: its percent used, whether it is at its limit, and the
