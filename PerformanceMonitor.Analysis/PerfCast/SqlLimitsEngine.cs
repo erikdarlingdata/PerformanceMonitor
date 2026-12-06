@@ -137,29 +137,47 @@ public static class SqlLimitsEngine
                 ? "1 sample had a task waiting for a worker while the workers were below the max worker threads. That task waited for a new worker to be created, not for the max worker threads limit, so no crossing is claimed for it."
                 : $"{lagging.ToString("N0", Inv)} samples had a task waiting for a worker while the workers were below the max worker threads. Those tasks waited for a new worker to be created, not for the max worker threads limit, so no crossing is claimed for them."));
         }
+        // The highest sample in which a task waited for a worker at the max today, when one did.
+        var waitedToday = samples.Where(Waited).OrderByDescending(Ratio).ThenByDescending(s => s.SampleTimeUtc).FirstOrDefault();
         if (!crossed && applied <= 1d)
         {
             // Only at a multiplier of 1 or under is a sample held back for want of a queue, and there a sample that reaches the max is
-            // at the max today. Above 1 every sample that reaches the max has crossed, so neither assumption below can be stated.
+            // at the max today. Above 1 every sample that reaches the max has crossed, so none of the assumptions below can be stated.
+            // At 1 every sample at the max today reaches it. Under 1 one can fall below the max, and the sentences then speak of the
+            // samples that still reach it at the multiplier, so one that fell below is never stated as a sample with no task waiting.
             var held = samples.Where(s => AtMaxToday(s) && Reaches(s)).ToList();
             var unmeasured = held.Count(s => s.WorkQueueCount is null);
+            var fellBelow = samples.Any(s => AtMaxToday(s) && !Reaches(s));
+            var scope = fellBelow ? $"that still reach the max worker threads at {Multiplier(applied)} queries" : "at the max worker threads today";
+            var scopeOne = fellBelow ? $"that still reaches the max worker threads at {Multiplier(applied)} queries" : "at the max worker threads today";
             if (held.Count > unmeasured)
             {
                 assumptions.Add(new("worker_threads_no_queue", unmeasured == 0
-                    ? "No sample at the max worker threads today had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."
-                    : "No sample at the max worker threads today with a collected work queue had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."));
+                    ? $"No sample {scopeOne} had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."
+                    : $"No sample {scopeOne} with a collected work queue had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."));
             }
 
             if (unmeasured > 0)
             {
                 assumptions.Add(new("worker_threads_queue_not_collected", unmeasured == 1
-                    ? "The work queue was not collected for the 1 sample at the max worker threads today, so whether a task waited for a worker in it is not known, and no crossing is claimed for it."
-                    : $"The work queue was not collected for the {unmeasured.ToString("N0", Inv)} samples at the max worker threads today, so whether a task waited for a worker in them is not known, and no crossing is claimed for them."));
+                    ? $"The work queue was not collected for the 1 sample {scopeOne}, so whether a task waited for a worker in it is not known, and no crossing is claimed for it."
+                    : $"The work queue was not collected for the {unmeasured.ToString("N0", Inv)} samples {scope}, so whether a task waited for a worker in them is not known, and no crossing is claimed for them."));
+            }
+
+            // Uncrossed, so every sample in which a task waited at the max today falls below the max at this multiplier (never at 1).
+            var waitedBelow = samples.Count(Waited);
+            if (waitedToday is { } w)
+            {
+                assumptions.Add(new("worker_threads_queue_scaled_below_max", waitedBelow == 1
+                    ? $"1 sample, {N(w.CurrentWorkers)} of {N(w.MaxWorkers)}, had a task waiting for a worker at the max worker threads today. At {Multiplier(applied)} queries its workers fall below the max, so no crossing is claimed for it."
+                    : $"{waitedBelow.ToString("N0", Inv)} samples had a task waiting for a worker at the max worker threads today, the highest {N(w.CurrentWorkers)} of {N(w.MaxWorkers)}. At {Multiplier(applied)} queries their workers fall below the max, so no crossing is claimed for them."));
             }
         }
 
-        // A crossing whose sample had no task waiting at the max today rests on the projected count alone.
-        if (crossed && !Waited(pick))
+        // A crossing whose sample had no task waiting at the max today rests on the projected count alone, unless a task waited for a
+        // worker at the max today in another sample: that sample crosses on its own wait, and the sentence names it.
+        var otherWaited = crossed && !Waited(pick) ? waitedToday : null;
+        if (crossed && !Waited(pick) && otherWaited is null)
         {
             assumptions.Add(new("worker_threads_projected_count",
                 "A projected crossing scales a worker count that includes idle pooled workers and the workers of system tasks, which the max leaves out, so it can come earlier than the real one. That errs toward less headroom, never more."));
@@ -186,6 +204,7 @@ public static class SqlLimitsEngine
         {
             // The crossing sample is the highest that crosses. At a multiplier of 1 or under it had a task waiting at the max today, and
             // it need not be the window's highest. Above 1 it is the window's highest, and its sentence says whether a task waited in it.
+            // When none did and a task waited at the max today in a lower sample, a second sentence names that sample.
             var at = $"At {Multiplier(applied)} queries, the {N(peak)} worker threads of a sample";
             var to = $"{N(Math.Ceiling(used))} of the {N(max)} max worker threads (untested).";
             sentence = applied == 1d
@@ -202,6 +221,11 @@ public static class SqlLimitsEngine
                 sentence += top.WorkQueueCount is null
                     ? $" The highest sample in the window, {N(top.CurrentWorkers)} of {N(top.MaxWorkers)}, has no collected work queue."
                     : $" The highest sample in the window, {N(top.CurrentWorkers)} of {N(top.MaxWorkers)}, had no task waiting for a worker.";
+            }
+
+            if (otherWaited is { } o)
+            {
+                sentence += $" A sample at the max worker threads today, {N(o.CurrentWorkers)} of {N(o.MaxWorkers)}, had a task waiting for a worker.";
             }
         }
         findings.Add(new(
