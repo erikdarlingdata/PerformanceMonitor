@@ -444,6 +444,45 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// #10541: takes back every grant the ladder made in the template to a role other than the builder. Several rungs grant
+    /// to <c>viewer</c> and <c>mcp</c> only when those cluster-wide roles exist, so a template built while a test had them
+    /// in place held grants to them. Every clone then carried those grants, and the template, which lives until the process
+    /// exits, kept the roles from being dropped: CI's final phase runs the cluster-role classes in a fresh process, its first
+    /// class created <c>mcp</c> and <c>viewer</c> before its first store built the template, and its DROP ROLE failed with
+    /// 2BP01. Revoked here, a template is the same whichever roles exist when it is built, as it is when none do. A role the
+    /// builder may not act for is left as it was. <c>DROP OWNED BY</c> also drops what the role owns in this database
+    /// (the builder owns all of it) and revokes its grants on shared objects such as databases.
+    /// </summary>
+    private static async Task RevokeRoleGrantsAsync(NpgsqlConnection template)
+    {
+        var roles = new List<string>();
+        await using (var find = new NpgsqlCommand(
+            """
+            SELECT DISTINCT r.rolname
+            FROM pg_catalog.pg_shdepend AS d
+            JOIN pg_catalog.pg_roles AS r ON r.oid = d.refobjid
+            WHERE d.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+              AND d.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass
+              AND d.deptype = 'a'
+              AND r.rolname <> current_user
+              AND pg_catalog.pg_has_role(current_user, r.oid, 'USAGE')
+            """, template))
+        await using (var reader = await find.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                roles.Add(reader.GetString(0));
+            }
+        }
+
+        foreach (var role in roles)
+        {
+            await using var drop = new NpgsqlCommand($"DROP OWNED BY \"{role.Replace("\"", "\"\"")}\"", template);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     private static async Task<StoreTemplate> BuildTemplateAsync(string baseConnectionString)
     {
         var template = await CreateEmptyAsync(baseConnectionString, plainPostgres: false, TemplateCreator, CancellationToken.None);
@@ -453,6 +492,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             {
                 await connection.OpenAsync();
                 await PerformanceMonitor.Darling.Storage.PgMigrations.MigrateAsync(connection);
+                await RevokeRoleGrantsAsync(connection);
                 if (template.TimescaleEnabled)
                 {
                     await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
