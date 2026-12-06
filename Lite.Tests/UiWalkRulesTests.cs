@@ -217,7 +217,7 @@ public sealed class UiWalkRulesTests
         Assert.Empty(CutOffGeometry.Parts(text, cell, new[] { s_window, new Rectangle(1000, 200, 1200, 600) }));
     }
 
-    // #10508 review: the ancestor chain the walk reads for a cell of a grid on a tab page, as UI Automation lists it. The selected
+    // #10505: the ancestor chain the walk reads for a cell of a grid on a tab page, as UI Automation lists it. The selected
     // TabItem holds the whole page as descendants under a header-sized rectangle (34px tall), and a DataGridRow's bottom is its cells' bottom.
     private static readonly Rectangle s_tabHeader = new(20, 40, 120, 34);
 
@@ -284,7 +284,7 @@ public sealed class UiWalkRulesTests
     [Fact]
     public void A_child_running_past_a_panel_flush_with_the_window_edge_is_a_finding()
     {
-        // #10505 review, round 2: the panel's right edge is the window's (1920), so the window cuts nothing of the panel. A child
+        // The panel's right edge is the window's (1920), so the window cuts nothing of the panel. A child
         // 180px past it is cut by the panel, and the child is not clipped to the window before it is measured.
         var panel = new Rectangle(1000, 200, 920, 300);
         var child = new Rectangle(1100, 220, 1000, 40);
@@ -305,8 +305,8 @@ public sealed class UiWalkRulesTests
     [Fact]
     public void A_cell_cut_by_the_window_edge_is_judged_on_what_shows()
     {
-        // The cell starts inside the window and runs 100px past its right edge, and its text runs 157px past the cell. Clipped to
-        // the window both end at the window's edge, so the part the user cannot see gives no finding.
+        // The cell starts inside the window and runs 100px past its right edge, and its text runs 157px past the cell. The window
+        // cuts the cell's own right edge, so nothing is judged on that side.
         var cell = new Rectangle(1820, 300, 200, 24);
         var text = new Rectangle(1826, 304, 200 + 157, 16);
 
@@ -408,7 +408,7 @@ public sealed class UiWalkRulesTests
     [Fact]
     public void A_read_that_throws_mid_scroll_keeps_the_rows_read_before_it_and_says_why()
     {
-        // #10508 review: the third read of the list throws (a row went stale mid-scroll). The first two reads' names are not lost.
+        // #10507: the third read of the list throws (a row goes stale mid-scroll). The first two reads' names are not lost.
         var reads = 0;
         var stops = new List<string>();
 

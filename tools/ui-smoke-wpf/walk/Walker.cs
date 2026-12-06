@@ -401,7 +401,7 @@ internal sealed class Walker : IDisposable
         }
         catch (Exception ex)
         {
-            // ChooseServers' caller does not catch, so a label read that threw here ended the whole walk, every remaining size with it.
+            // ChooseServers' caller does not catch, so a throw here would end the walk and every remaining size with it.
             _log.Notes.Add("size " + _size.Label + ": the sidebar's server count label could not be read (" + ex.Message.ReplaceLineEndings(" ") + ")");
         }
 
