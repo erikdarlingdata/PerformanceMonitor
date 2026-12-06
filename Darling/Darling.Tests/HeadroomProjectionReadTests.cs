@@ -484,6 +484,37 @@ FROM generate_series($3::timestamp, $3::timestamp + interval '8 minutes' - inter
     }
 
     [Fact]
+    public async Task MultiplierCheckCarriesTheNinetyFifthPercentileSlopeAndWhetherItsFitHolds()
+    {
+        // Hour h of the day runs 10 + 5h batch requests/sec, 54 minutes at 5 + h% and 6 at 10 + 3h%, so the hourly 95th
+        // percentile is 10 + 3h (0.6 points per batch request/sec) and the hourly mean 5.5 + 1.2h (0.24).
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
+       CASE WHEN extract(minute FROM t) < 54 THEN 5 + extract(hour FROM t)::int ELSE 10 + 3 * extract(hour FROM t)::int END, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(AsOf));
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            for (DateTime hour = from; hour < AsOf; hour = hour.AddHours(1))
+            {
+                await PerfmonAsync(c, ct, BoxId, BoxServer, hour.AddMinutes(10), (10 + 5 * hour.Hour) * 60L, 60);
+            }
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var check = root.GetProperty("cpu").GetProperty("multiplier_check");
+            Assert.True(check.GetProperty("passed").GetBoolean(), check.ToString());
+            Assert.Equal(0.24, check.GetProperty("slope").GetDouble(), 3);
+            Assert.Equal(0.6, check.GetProperty("p95_slope").GetDouble(), 3);
+            Assert.True(check.GetProperty("p95_fit_holds").GetBoolean());
+        });
+    }
+
+    [Fact]
     public async Task DtuModelAzureDatabaseUsesCpuPercentAsSampledAndSaysWhy()
     {
         const string dtuServer = "darling-headroom-dtu";

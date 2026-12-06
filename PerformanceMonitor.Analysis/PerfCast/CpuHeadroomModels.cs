@@ -103,9 +103,11 @@ public sealed record CpuLevelStep(
 
 /// <summary>
 /// The per-server queries multiplier check (#10524): the hourly mean CPU fitted against Batch Requests/sec on the quieter
-/// 80% of hours by load, judged on the busiest 20%. <paramref name="Slope"/> moves the projected mean.
-/// <paramref name="P95Slope"/> moves the projected 95th percentile and its band: the 95th percentile's own slope when its
-/// fit passes the same check (<paramref name="P95FitHolds"/>), else the larger of that slope and <paramref name="Slope"/>.
+/// 80% of hours by load, judged on the busiest 20%. <paramref name="Slope"/> moves the projected mean, which is held at or
+/// under the projected 95th percentile. <paramref name="P95Slope"/> moves the projected 95th percentile and its band: the
+/// 95th percentile's own slope when its fit passes the same check (<paramref name="P95FitHolds"/>), else the larger of that
+/// slope and <paramref name="Slope"/>. With <paramref name="P95FitHolds"/> false there is no reach with growth, no date
+/// from growth and no quiet answer past today's queries.
 /// </summary>
 public sealed record QueriesMultiplierCheck(
     bool Passed,

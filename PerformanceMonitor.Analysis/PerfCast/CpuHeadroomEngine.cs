@@ -346,6 +346,11 @@ public static class CpuHeadroomEngine
                 mean += meanDelta;
             }
 
+            // An hour's mean never exceeds its 95th percentile. The two move along separate slopes, so at a multiplier the
+            // mean's line can cross the 95th percentile's (a steeper mean above 1x, a steeper 95th percentile below it), and
+            // the mean is held at the 95th percentile. Headroom is judged on the 95th percentile, so it does not change.
+            mean = Math.Min(mean, p95);
+
             return new CpuProjectionHour(
                 hour,
                 Round(Math.Max(0, p95)),
@@ -394,6 +399,9 @@ public static class CpuHeadroomEngine
         string atApplied = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {multiplier:0.0#}x queries");
         double? reachedAt = null;
         DateTime? reachedAtUtc = null;
+        // A reach with growth, its date and a quiet past today's queries need both fits to hold, the mean's and the 95th
+        // percentile's, the same way a failed mean fit gives none of them.
+        bool growthHolds = check.Passed && check.P95FitHolds;
         string headroomSentence;
         if (peakToday >= limitPercent)
         {
@@ -404,7 +412,7 @@ public static class CpuHeadroomEngine
                 ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakAtMultiplier:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}.")
                 : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It already reaches the {limitPercent:0.#}% limit at today's queries{first}.");
         }
-        else if (check.Passed)
+        else if (growthHolds)
         {
             double best = double.MaxValue;
             foreach (var h in weekHours)
@@ -436,6 +444,14 @@ public static class CpuHeadroomEngine
                     : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {highestOffered:0.0#}x queries, the highest load the server has shown.");
             }
         }
+        else if (check.Passed)
+        {
+            // The hours still move by the larger slope, but a reach with growth, its date and a quiet past today's queries
+            // would come from a 95th percentile fit that missed its own busiest hours, so none is given.
+            headroomSentence = multiplier == 1.0
+                ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. No reach with growth is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.")
+                : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries, and {peakAtMultiplier:0.#}% {atApplied} on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.");
+        }
         else
         {
             headroomSentence = string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}%, under the {limitPercent:0.#}% limit at today's queries. The queries multiplier is not offered for this server.");
@@ -452,12 +468,16 @@ public static class CpuHeadroomEngine
         }
 
         // Quiet: the outer band at the highest multiplier offered stays far under the limit, on a confident answer (a
-        // measured band and no unresolved level step). A low-confidence answer keeps its hours.
+        // measured band and no unresolved level step). A low-confidence answer keeps its hours. With a weak 95th
+        // percentile fit, quiet is judged at today's queries only, and not at all while the applied multiplier is over 1x,
+        // so its hours past today's queries are shown.
         string? quietSentence = null;
-        var atHighest = projected.Select(h => ProjectHour(h.HourUtc, highestOffered)).ToList();
-        if (!lowConfidence && reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
+        double quietAt = growthHolds ? highestOffered : 1.0;
+        bool quietAllowed = growthHolds || multiplier <= 1.0;
+        var atHighest = projected.Select(h => ProjectHour(h.HourUtc, quietAt)).ToList();
+        if (quietAllowed && !lowConfidence && reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
         {
-            quietSentence = check.Passed
+            quietSentence = growthHolds
                 ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {highestOffered:0.0#}x queries.")
                 : string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries.");
             headroomSentence = quietSentence;

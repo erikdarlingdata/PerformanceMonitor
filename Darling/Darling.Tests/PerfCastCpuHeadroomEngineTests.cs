@@ -550,6 +550,105 @@ public sealed class PerfCastCpuHeadroomEngineTests
     }
 
     [Fact]
+    public void SteeperMeanAboveOneTimesIsHeldAtTheNinetyFifthPercentile()
+    {
+        // The review's example: mean = 10 + 0.5 x load and 95th percentile = 30 + 0.2 x load, load 10 to 60 by hour of the
+        // day, so the 95th percentile is over the mean in every typical hour. One 72/sec hour (at or over the mean there too)
+        // offers 1.2x. At 1.2x a 60/sec hour projects 42 + 0.2 x 0.2 x 60 = 44.4% for the 95th percentile, and the mean's
+        // own line would give 40 + 0.5 x 0.2 x 60 = 46%, above it.
+        static double LoadAt(DateTime h) => h == SpikeHour ? 72.0 : 10.0 + 2.5 * Math.Min(h.Hour, 20);
+        var cpu = LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                10.0 + 0.5 * LoadAt(h.Hour) + Noise(h.Index),
+                Math.Max(30.0 + 0.2 * LoadAt(h.Hour), 10.0 + 0.5 * LoadAt(h.Hour)) + Noise(h.Index)))
+            .ToList();
+        var load = LookbackHours().Select(h => new LoadHourSample(h.Hour, LoadAt(h.Hour))).ToList();
+
+        var result = Project(cpu, load: load, multiplier: 1.2);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.True(result.Multiplier.P95FitHolds);
+        Assert.InRange(result.Multiplier.Slope, 0.49, 0.51);
+        Assert.InRange(result.Multiplier.P95Slope, 0.19, 0.21);
+        Assert.Equal(1.2, result.QueriesMultiplierApplied);
+        var busy = result.Hours.First(h => h.HourUtc.Hour == 21);
+        Assert.InRange(busy.ProjectedP95, 44.0, 44.8);
+        Assert.Equal(busy.ProjectedP95, busy.ProjectedMean);
+        Assert.All(result.Hours, h => Assert.True(h.ProjectedMean <= h.ProjectedP95, $"{h.HourUtc:MM-dd HH}: mean {h.ProjectedMean} over 95th percentile {h.ProjectedP95}"));
+    }
+
+    [Fact]
+    public void SteeperNinetyFifthPercentileBelowOneTimesHoldsTheMeanAtIt()
+    {
+        // The review's example: mean = 20 + 0.2 x load and 95th percentile = 0.5 x load, load 70 to 100 by hour of the day,
+        // so the 95th percentile is over the mean in every hour. At 0.5x a 100/sec hour projects 50 - 0.5 x 0.5 x 100 = 25%
+        // for the 95th percentile, and the mean's own line would give 40 - 0.2 x 0.5 x 100 = 30%, above it.
+        static double LoadAt(DateTime h) => 70.0 + 1.5 * Math.Min(h.Hour, 20);
+        var cpu = LookbackHours()
+            .Select(h => new CpuHourSample(h.Hour, 60, 20.0 + 0.2 * LoadAt(h.Hour) + Noise(h.Index), 0.5 * LoadAt(h.Hour) + Noise(h.Index)))
+            .ToList();
+        var load = LookbackHours().Select(h => new LoadHourSample(h.Hour, LoadAt(h.Hour))).ToList();
+
+        var result = Project(cpu, load: load, multiplier: 0.5);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.True(result.Multiplier.P95FitHolds);
+        Assert.Equal(0.5, result.QueriesMultiplierApplied);
+        var busy = result.Hours.First(h => h.HourUtc.Hour == 21);
+        Assert.InRange(busy.ProjectedP95, 24.5, 25.5);
+        Assert.Equal(busy.ProjectedP95, busy.ProjectedMean);
+        Assert.All(result.Hours, h => Assert.True(h.ProjectedMean <= h.ProjectedP95, $"{h.HourUtc:MM-dd HH}: mean {h.ProjectedMean} over 95th percentile {h.ProjectedP95}"));
+    }
+
+    [Fact]
+    public void WeakNinetyFifthPercentileFitGivesNoReachWithGrowthDateOrQuietPastToday()
+    {
+        // The mean rises 0.2 points per batch request/sec and holds. The hourly 95th percentile rises 0.6 up to 105/sec and
+        // stays at 73% above it, so its own fit misses the busiest 20% and fails, and it moves by the larger slope, 0.6.
+        // On that rejected slope the peak would reach 80% at 1 + 7 / (0.6 x 125) = 1.09x, first over at 18:00 at 1.2x.
+        var cpu = LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                5.0 + 0.2 * LoadWithSpike(h.Hour) + Noise(h.Index),
+                10.0 + 0.6 * Math.Min(LoadWithSpike(h.Hour), 105.0) + Noise(h.Index)))
+            .ToList();
+
+        var result = Project(cpu, load: LoadHours(), multiplier: 1.2);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.False(result.Multiplier.P95FitHolds);
+        Assert.InRange(result.Multiplier.P95Slope, 0.59, 0.61);
+        Assert.Equal(1.2, result.QueriesMultiplierApplied);
+        Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
+        Assert.Null(result.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Null(result.Summary.Headroom.ReachedAtUtc);
+        Assert.Contains("No reach with growth or date is given", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.Equal(28 * 24, result.Hours.Count);
+
+        // A small server with the same weak 95th percentile shape: quiet only at today's queries, never at 1.2x applied.
+        var small = LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                1.0 + 0.02 * LoadWithSpike(h.Hour) + Noise(h.Index) * 0.1,
+                2.0 + 0.06 * Math.Min(LoadWithSpike(h.Hour), 105.0) + Noise(h.Index) * 0.1))
+            .ToList();
+
+        var smallAtToday = Project(small, load: LoadHours());
+        var smallAtGrowth = Project(small, load: LoadHours(), multiplier: 1.2);
+
+        Assert.False(smallAtToday.Multiplier!.P95FitHolds);
+        Assert.Equal("No CPU limit within 4 weeks at today's queries.", smallAtToday.Summary.QuietSentence);
+        Assert.Equal(PerfCastHeadroomState.Quiet, smallAtToday.Summary.Headroom.State);
+        Assert.Null(smallAtGrowth.Summary.QuietSentence);
+        Assert.Equal(PerfCastHeadroomState.NotReached, smallAtGrowth.Summary.Headroom.State);
+        Assert.Equal(28 * 24, smallAtGrowth.Hours.Count);
+    }
+
+    [Fact]
     public void CpuCountSamplesInLocalTimeAreReadAsUtc()
     {
         // 4 CPUs, then 8 for the last two weeks, given once as UTC and once as the same instants in local time.
