@@ -711,7 +711,17 @@ with tempfile.TemporaryDirectory() as groot:
     got = cs.compiled_readers(groot, {"Limit"}, idx)
     check("compiled: the readers of a changed const are the classes and the product files that name it",
           (got["named"], sorted(got["files"])), ({"lite": {"FooTests"}}, sorted([COLL, "Lite/User.cs"])))
-    check("compiled: no changed name has no reader", cs.compiled_readers(groot, set(), idx), {"named": {}, "files": []})
+    check("compiled: no changed name gives no answer, so the change stays FULL (#10554)", cs.compiled_readers(groot, set(), idx), None)
+    # #10554: a test file that holds a test and a helper class joins like a helper-only file. MixedTests names Limit and declares
+    # FakeRecords and a const that reads it, and UserTests names only the helper class, UsesTwice only the const.
+    put("Lite.Tests/MixedTests.cs", "class MixedTests { [Fact] public void T() { int x = Foo.Limit; } }\nclass FakeRecords { const int Twice = Foo.Limit * 2; }\n")
+    idx_mixed = [("lite", "Lite.Tests/MixedTests.cs", ["MixedTests", "FakeRecords"], False, {"MixedTests", "FakeRecords", "Foo", "Limit", "Twice", "Fact"}),
+                 ("lite", "Lite.Tests/UserTests.cs", ["UserTests"], False, {"UserTests", "FakeRecords", "Fact"}),
+                 ("lite", "Lite.Tests/UsesTwiceTests.cs", ["UsesTwiceTests"], False, {"UsesTwiceTests", "Twice", "Fact"}),
+                 ("lite", "Lite.Tests/UnrelatedTests.cs", ["UnrelatedTests"], False, {"UnrelatedTests", "Other", "Fact"})]
+    got = cs.compiled_readers(groot, {"Limit"}, idx_mixed)
+    check("compiled: a test file with a test and a helper: the classes that use the helper or its const run too (#10554)",
+          got["named"], {"lite": {"MixedTests", "FakeRecords", "UserTests", "UsesTwiceTests"}})
 check("compiled: a folder git cannot list gives no answer, so the const change stays FULL",
       cs.compiled_readers(tempfile.mkdtemp(), {"Limit"}, []), None)
 # compiled_names reads the names of the consts and enums a shared diff declares, changes or removes.
@@ -721,6 +731,31 @@ _names_diff = ("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,1 @@ class 
 check("compiled: the names of a shared diff's consts and enums", cs.compiled_names([COLL], _names_diff), {"Old", "A", "B", "Color", "Band"})
 check("compiled: a file the change does not list as shared adds no name", cs.compiled_names(["PerformanceMonitor.Common/Other.cs"], _names_diff), set())
 check("compiled: no diff, no name", cs.compiled_names([COLL], None), set())
+# #10554: a const whose initializer holds a semicolon in a string literal still reads the name after it, and an enum word in a
+# comment opens no enum body.
+check("compiled: a SQL const that joins a string with a semicolon to a changed const is derived (#10554)",
+      cs.derived_names({"TableName"}, ['class A { public const string Sql = "SET NOCOUNT ON; " + Shared.TableName; }']), {"TableName", "Sql"})
+check("compiled: a const with a semicolon in a char literal and a comment is derived (#10554)",
+      cs.derived_names({"Limit"}, ["class A { const int N = ';' + Limit; /* const int M = 1; */ }"]), {"Limit", "N"})
+check("compiled: the words 'enum value' in a doc comment name no enum, a real enum still does (#10554)",
+      cs.derived_names({"HealthSeverity"}, ["/// <summary>An enum value is set.</summary>\npublic class Foo\n{\n    HealthSeverity S;\n}\n"]), {"HealthSeverity"})
+check("compiled: an enum whose member reads a changed const is derived (#10554)",
+      cs.derived_names({"Limit"}, ["public enum Band { Low = Limit }\n"]), {"Limit", "Band"})
+# A flagged const or enum change whose name cannot be read has no readers to narrow to, so the plan stays FULL.
+_unnamed = ("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,1 @@ class Shared // enum\n-    var a = 1;\n+    var a = 2;\n" % ((SHARED,) * 4))
+check("compiled: the enum header with no name flags the change and names nothing (#10554)",
+      (cs.shared_change_reason([SHARED], _unnamed) is not None, cs.compiled_names([SHARED], _unnamed)), (True, set()))
+r = ready_run([SHARED], selection=sel(shared_diff=_unnamed, compiled=cs.compiled_readers(tempfile.mkdtemp(), cs.compiled_names([SHARED], _unnamed), [])))
+check("map: a const or enum change with no readable name is FULL, not narrowed to no readers (#10554)", (r.get("areas"), r.get("darling_scope")), ("all", "full"))
+# On the real tree, a change to HealthSeverity names the classes that name it and not the whole suite (#10554: the words of
+# the doc comments that say "enum <word>" had selected every class).
+_real_idx = cs.test_file_index(cs.ROOT)
+_hs = cs.compiled_readers(cs.ROOT, {"HealthSeverity"}, _real_idx)
+_hs_named = {(s_, c_) for s_, v_ in _hs["named"].items() for c_ in v_}
+_hs_direct = {(s_, c_) for s_, _f, cls_, _g, w_ in _real_idx if "HealthSeverity" in w_ for c_ in cls_}
+_all_classes = {(s_, c_) for s_, _f, cls_, _g, _w in _real_idx for c_ in cls_}
+check("compiled: a HealthSeverity change selects the classes that name it, a small part of the suite (#10554)",
+      (bool(_hs_direct), _hs_direct <= _hs_named, len(_hs_named) < len(_all_classes) // 4), (True, True, True))
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
@@ -1245,6 +1280,14 @@ with tempfile.TemporaryDirectory() as _qd:
     check("quarantine plan: the summary names the expired and malformed lines", sum(1 for l in _lines if "not honored" in l), 2)
     check("quarantine plan: a pull request that reaches the test runs it", cp.quarantine_for_run("pull_request", False, _qtext, _reached, _now)[0], "")
     check("quarantine plan: a pull request with no selection runs it", cp.quarantine_for_run("pull_request", False, _qtext, None, _now)[0], "")
+    # #10554: a test the pull request reaches only through a changed shared const or enum runs, whichever of the two reasons reaches it.
+    _shared_sel = cs.map_select(make_map(), [SHARED], [], cc_cat["classes"], max_age_days=None, shared_diff=shared_const, compiled=readers_10543)
+    for _cls, _reason in (("D4", "names a changed shared const or enum"),
+                          ("D3", "covers a file a changed shared const or enum is compiled into")):
+        _qt = f"Darling.Tests.{_cls}.Runs | 1 | 2026-12-04T10:00:00Z | #6001\n"
+        check(f"quarantine plan: {_cls} is selected for '{_reason}'", _shared_sel["why"]["darling"].get(_cls), _reason)
+        check(f"quarantine plan: a pull request that reaches {_cls} only through '{_reason}' runs it",
+              cp.quarantine_for_run("pull_request", False, _qt, {"sel": _shared_sel}, _now)[0], "")
     for _event in ("push", "workflow_dispatch"):
         _dev = cp.quarantine_for_run(_event, True, _qtext, None, _now)[0]
         check(f"quarantine plan: a {_event} on dev honors the entry in dev mode", (json.loads(_dev)["mode"], len(json.loads(_dev)["honored"])), ("dev", 1))
