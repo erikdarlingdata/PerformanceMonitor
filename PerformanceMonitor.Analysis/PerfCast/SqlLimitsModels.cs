@@ -48,8 +48,11 @@ public enum SqlLimitKind
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null);
 
-/// <summary>One sample of worker threads: <c>total_current_workers_count</c> against <c>max_workers_count</c>.</summary>
-public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorkers, int MaxWorkers);
+/// <summary>
+/// One sample of worker threads: <c>total_current_workers_count</c>, that sample's own <c>max_workers_count</c>, and
+/// <c>total_work_queue_count</c>, the tasks waiting for a worker.
+/// </summary>
+public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorkers, int MaxWorkers, int WorkQueueCount = 0);
 
 /// <summary>
 /// One database file's latest size from <c>database_size_stats</c>. <paramref name="MaxSizeMb"/> is null or below zero
@@ -73,11 +76,11 @@ public sealed record IdentityCapacityLink(
 
 /// <summary>
 /// The inputs of the SQL Server and edition limits (#10526). <paramref name="CoresNeeded"/> is the CPU slice's
-/// projected peak in cores at <paramref name="QueriesMultiplier"/>, and <paramref name="QueriesCheckPassed"/> is
+/// projected peak in CPUs as <paramref name="CpuCount"/> counts them (logical CPUs, or vCores on Azure) at <paramref name="QueriesMultiplier"/>, and <paramref name="QueriesCheckPassed"/> is
 /// the CPU slice's per-server queries check: the multiplier scales worker threads only where it passes.
 /// <paramref name="BufferPoolMb"/> is the newest buffer pool size, or null when none was collected.
-/// <paramref name="SocketCount"/> and <paramref name="CoresPerSocket"/> are the sockets the server presents and the
-/// cores in each, or null.
+/// <paramref name="CpuCount"/> is the logical CPU count. <paramref name="SocketCount"/> and <paramref name="CoresPerSocket"/> are
+/// the sockets the server presents and the cores in each, or null.
 /// </summary>
 public sealed record SqlLimitsRequest(
     SqlServerEditionInfo Edition,

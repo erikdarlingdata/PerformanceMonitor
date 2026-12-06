@@ -42,7 +42,14 @@ public static class SqlLimitsEngine
         else
         {
             row = PlatformLimitReference.Find(e.Platform, e.MajorVersion, e.Edition, e.EngineEdition, e.ServiceObjective);
-            if (row is null)
+            if (row is null && e.Platform == PerfCastPlatform.AzureSqlDatabase
+                && PlatformLimitReference.NonVcoreObjectiveKind(e.ServiceObjective) is { } objectiveKind)
+            {
+                assumptions.Add(new("service_objective_not_vcore", objectiveKind == "elastic pool"
+                    ? $"This database is in an elastic pool (service objective {e.ServiceObjective!.Trim()}), and the reference table holds single database limits only, so no tier limit is stated."
+                    : $"The service objective {e.ServiceObjective!.Trim()} is a DTU objective, and the reference table holds vCore limits only, so no tier limit is stated."));
+            }
+            else if (row is null)
             {
                 assumptions.Add(new("edition_not_in_reference",
                     $"The reference table has no row for {Describe(e)}, so no edition or tier limit is stated."));
@@ -67,14 +74,34 @@ public static class SqlLimitsEngine
 
     private static void WorkerThreads(SqlLimitsRequest r, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
     {
-        if (r.WorkerSamples.Count == 0)
+        // A sample with no max_workers_count above zero has nothing to compare with.
+        var samples = r.WorkerSamples.Where(s => s.MaxWorkers > 0).ToList();
+        if (samples.Count == 0)
         {
             return;
         }
 
-        var peak = r.WorkerSamples.Max(s => s.CurrentWorkers);
-        var max = r.WorkerSamples.MaxBy(s => s.SampleTimeUtc)!.MaxWorkers;
         var applied = r.QueriesCheckPassed ? r.QueriesMultiplier : 1d;
+
+        // Each sample's workers are judged against that sample's own max_workers_count, so a peak from before a resize is never
+        // compared with the max after it. total_current_workers_count holds idle pooled workers and the workers of system tasks,
+        // which max_workers_count leaves out (#8778), so the count alone is not pressure: a sample crosses only when its workers reach
+        // its max and a task waited for a worker in it (total_work_queue_count above zero).
+        bool Reaches(WorkerThreadSample s) => s.CurrentWorkers * applied >= s.MaxWorkers;
+        var crossing = samples.Where(s => Reaches(s) && s.WorkQueueCount > 0).ToList();
+        var crossed = crossing.Count > 0;
+        var pick = (crossed ? crossing : samples)
+            .OrderByDescending(s => s.CurrentWorkers / (double)s.MaxWorkers)
+            .ThenByDescending(s => s.SampleTimeUtc)
+            .First();
+        var peak = pick.CurrentWorkers;
+        var max = pick.MaxWorkers;
+        if (!crossed && samples.Any(Reaches))
+        {
+            assumptions.Add(new("worker_threads_no_queue",
+                "No sample that reaches the max worker threads had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."));
+        }
+
         if (!r.QueriesCheckPassed && r.QueriesMultiplier != 1d)
         {
             assumptions.Add(new("worker_threads_multiplier_not_applied",
@@ -93,7 +120,7 @@ public static class SqlLimitsEngine
             "worker threads",
             used,
             new("worker threads", max, "threads", "max_workers_count"),
-            used >= max,
+            crossed,
             Untested: true,
             sentence,
             null,
@@ -112,13 +139,14 @@ public static class SqlLimitsEngine
             var subject = $"{f.DatabaseName} {f.FileName}";
             if (f.MaxSizeMb == 0d)
             {
-                // max_size 0 is growth disabled: the file stays at its current size.
+                // max_size 0 is growth disabled: the file is at its cap now, so it is crossed, and it is listed with every crossed file
+                // instead of taking one of the nearest slots the growing files rank for.
                 ranked.Add((new(
                     SqlLimitKind.FileSize,
                     subject,
                     f.SizeMb,
                     new($"{kind} file size", f.SizeMb, "MB", "the file's current size, because its growth is disabled"),
-                    Crossed: false,
+                    Crossed: true,
                     Untested: false,
                     $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled.",
                     null,
@@ -197,49 +225,119 @@ public static class SqlLimitsEngine
             return;
         }
 
-        var cap = coreCap;
-        var basis = $"the most cores {row.ProductName} can use";
-        if (row.Platform == PerfCastPlatform.SqlServer
-            && row.MaxSockets is { } maxSockets
-            && r.SocketCount is { } sockets and > 0
-            && r.CoresPerSocket is { } perSocket and > 0
-            && maxSockets * perSocket < coreCap)
+        var product = row.ProductName;
+        var who = row.Platform == PerfCastPlatform.SqlServer ? "this edition" : "this tier";
+        var at = r.QueriesMultiplier == 1d ? "At today's queries" : $"At {Multiplier(r.QueriesMultiplier)} queries";
+        if (row.Platform != PerfCastPlatform.SqlServer)
         {
-            // The edition uses the lesser of its sockets and its cores, so on this socket size the socket cap binds first.
-            cap = maxSockets * perSocket;
-            basis = $"the most cores {row.ProductName} can use on {perSocket.ToString(Inv)} cores per socket";
-            var socketsCrossed = sockets > maxSockets;
-            findings.Add(new(
-                SqlLimitKind.EditionSockets,
-                "sockets",
-                sockets,
-                new("sockets", maxSockets, "sockets", $"the most sockets {row.ProductName} can use"),
-                socketsCrossed,
-                Untested: false,
-                socketsCrossed
-                    ? $"This server presents {Count(sockets, "socket")} of {Count(perSocket, "core")}, and {row.ProductName} can use {Count(maxSockets, "socket")}, so it can use {Count(cap, "core")}."
-                    : $"This server presents {Count(sockets, "socket")} of {Count(perSocket, "core")}. {row.ProductName} can use {Count(maxSockets, "socket")}, so at this socket size it can use {Count(cap, "core")}.",
-                row.SourceUrl,
-                row.CheckedOn,
-                null));
+            // An Azure tier's cap and the need are both in vCores.
+            if (r.CoresNeeded is { } vcores)
+            {
+                var neededVcores = Math.Ceiling(vcores);
+                var over = neededVcores > coreCap;
+                findings.Add(new(
+                    SqlLimitKind.EditionCores,
+                    "cores needed",
+                    neededVcores,
+                    new("cores", coreCap, "cores", $"the most cores {product} can use"),
+                    over,
+                    Untested: false,
+                    over
+                        ? $"{at}, CPU needs {N(neededVcores)} cores, and {who} can use {N(coreCap)}."
+                        : $"{at}, CPU needs {N(neededVcores)} cores, within the {N(coreCap)} {who} can use.",
+                    row.SourceUrl,
+                    row.CheckedOn,
+                    null));
+            }
+
+            return;
         }
 
-        var who = row.Platform == PerfCastPlatform.SqlServer ? "this edition" : "this tier";
-        var limit = new SqlLimitValue("cores", cap, "cores", basis);
-
-        if (row.Platform == PerfCastPlatform.SqlServer && r.CpuCount is { } cpus && cpus > cap)
+        // Microsoft's compute capacity page: an edition uses the lesser of its sockets and its cores, and in a virtual machine the
+        // limit counts logical processors, not cores. The store does not record whether a server is a virtual machine, so a count is
+        // read both ways (cores on a physical host, logical CPUs in a virtual machine), and a crossing is claimed only where both
+        // readings cross.
+        int? sockets = r.SocketCount is > 0 ? r.SocketCount : null;
+        int? perSocket = r.CoresPerSocket is > 0 ? r.CoresPerSocket : null;
+        int? logical = r.CpuCount is > 0 ? r.CpuCount : null;
+        int? cores = sockets * perSocket;
+        var physicalCap = coreCap;
+        var virtualCap = coreCap;
+        if (row.MaxSockets is { } maxSockets && sockets is { } s)
         {
-            findings.Add(new(
-                SqlLimitKind.EditionCores,
-                "cores today",
-                cpus,
-                limit,
-                Crossed: true,
-                Untested: false,
-                $"This server has {cpus.ToString(Inv)} CPUs, and {who} can use {cap.ToString(Inv)}.",
-                row.SourceUrl,
-                row.CheckedOn,
-                null));
+            if (perSocket is { } c)
+            {
+                physicalCap = Math.Min(coreCap, maxSockets * c);
+            }
+
+            if (logical is { } l)
+            {
+                virtualCap = Math.Min(coreCap, maxSockets * (l / s));
+            }
+
+            if (perSocket is { } size)
+            {
+                var socketsCrossed = s > maxSockets;
+                var sizeBinds = maxSockets * size < coreCap;
+                if (socketsCrossed || sizeBinds)
+                {
+                    var sentence = socketsCrossed
+                        ? sizeBinds
+                            ? $"This server presents {Count(s, "socket")} of {Count(size, "core")}, and {product} can use {Count(maxSockets, "socket")}, so it can use {Count(maxSockets * size, "core")}."
+                            : $"This server presents {Count(s, "socket")} of {Count(size, "core")}, and {product} can use {Count(maxSockets, "socket")}."
+                        : $"This server presents {Count(s, "socket")} of {Count(size, "core")}. {product} can use {Count(maxSockets, "socket")}, so at this socket size it can use {Count(maxSockets * size, "core")}.";
+                    findings.Add(new(
+                        SqlLimitKind.EditionSockets,
+                        "sockets",
+                        s,
+                        new("sockets", maxSockets, "sockets", $"the most sockets {product} can use"),
+                        socketsCrossed,
+                        Untested: false,
+                        sentence,
+                        row.SourceUrl,
+                        row.CheckedOn,
+                        null));
+                }
+            }
+        }
+
+        var basis = physicalCap < coreCap
+            ? $"the most cores {product} can use on {perSocket!.Value.ToString(Inv)} cores per socket"
+            : $"the most cores {product} can use";
+        var limit = new SqlLimitValue("cores", physicalCap, "cores", basis);
+        var both = $"{who} can use {Count(physicalCap, "core")} on a physical host or {N(virtualCap)} logical CPUs in a virtual machine";
+        const string NotRecorded = "the store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed";
+
+        if (cores is { } p)
+        {
+            var physicalCrossed = p > physicalCap;
+            var virtualCrossed = logical is not { } l0 || l0 > virtualCap;
+            if (physicalCrossed && virtualCrossed)
+            {
+                findings.Add(new(
+                    SqlLimitKind.EditionCores,
+                    "cores today",
+                    p,
+                    limit,
+                    Crossed: true,
+                    Untested: false,
+                    logical is { } l1 && l1 != p
+                        ? $"This server has {Count(p, "core")} and {N(l1)} logical CPUs, and {both}."
+                        : $"This server has {Count(p, "core")}, and {who} can use {N(physicalCap)}.",
+                    row.SourceUrl,
+                    row.CheckedOn,
+                    null));
+            }
+            else if (logical is { } l2 && (physicalCrossed || l2 > virtualCap))
+            {
+                assumptions.Add(new("edition_cores_today_host_type_unknown",
+                    $"This server has {Count(p, "core")} and {N(l2)} logical CPUs. {Capital(both)}, and {NotRecorded}."));
+            }
+        }
+        else if (logical is { } l3 && l3 > coreCap)
+        {
+            assumptions.Add(new("edition_cores_today_host_type_unknown",
+                $"This server has {N(l3)} logical CPUs, and {product} can use {Count(coreCap, "core")} on a physical host or {N(coreCap)} logical CPUs in a virtual machine. The store has no socket and core count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed."));
         }
 
         if (r.CoresNeeded is not { } needed)
@@ -247,20 +345,63 @@ public static class SqlLimitsEngine
             return;
         }
 
-        var neededCores = Math.Ceiling(needed);
-        var at = r.QueriesMultiplier == 1d ? "At today's queries" : $"At {Multiplier(r.QueriesMultiplier)} queries";
-        var crossed = neededCores > cap;
-        var sentence = crossed
-            ? $"{at}, CPU needs {neededCores.ToString(Inv)} cores, and {who} can use {cap.ToString(Inv)}."
-            : $"{at}, CPU needs {neededCores.ToString(Inv)} cores, within the {cap.ToString(Inv)} {who} can use.";
+        // The need is in logical CPUs, as cpu_count counts them.
+        var neededCpus = Math.Ceiling(needed);
+        double used;
+        bool crossed;
+        string text;
+        if (cores is { } pc && logical is { } lc && lc >= pc)
+        {
+            var neededCores = Math.Ceiling(needed * pc / lc);
+            var physicalOver = neededCores > physicalCap;
+            var virtualOver = neededCpus > virtualCap;
+            used = neededCores;
+            crossed = physicalOver && virtualOver;
+            if (lc == pc)
+            {
+                text = crossed
+                    ? $"{at}, CPU needs {N(neededCores)} cores, and {who} can use {N(physicalCap)}."
+                    : $"{at}, CPU needs {N(neededCores)} cores, within the {N(physicalCap)} {who} can use.";
+            }
+            else
+            {
+                var need = $"{at}, CPU needs {N(neededCpus)} logical CPUs, which is {Count((int)neededCores, "core")} on this server";
+                text = crossed
+                    ? $"{need}, and {both}."
+                    : physicalOver || virtualOver
+                        ? $"{need}. {Capital(both)}, and {NotRecorded}."
+                        : $"{need}, within the {Count(physicalCap, "core")} on a physical host and the {N(virtualCap)} logical CPUs in a virtual machine {who} can use.";
+                if (!crossed && (physicalOver || virtualOver))
+                {
+                    assumptions.Add(new("edition_cores_needed_host_type_unknown",
+                        $"The cores needed cross one reading of the edition limit and not the other, and {NotRecorded}."));
+                }
+            }
+        }
+        else
+        {
+            used = neededCpus;
+            crossed = false;
+            if (neededCpus > coreCap)
+            {
+                text = $"{at}, CPU needs {N(neededCpus)} logical CPUs, more than the {N(coreCap)} {who} can use in a virtual machine. The store has no socket and core count for this server, so no crossing is claimed.";
+                assumptions.Add(new("edition_cores_needed_host_type_unknown",
+                    "The cores needed are in logical CPUs, and the store has no socket and core count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed."));
+            }
+            else
+            {
+                text = $"{at}, CPU needs {N(neededCpus)} cores, within the {N(coreCap)} {who} can use.";
+            }
+        }
+
         findings.Add(new(
             SqlLimitKind.EditionCores,
             "cores needed",
-            neededCores,
+            used,
             limit,
             crossed,
             Untested: false,
-            sentence,
+            text,
             row.SourceUrl,
             row.CheckedOn,
             null));
@@ -349,6 +490,10 @@ public static class SqlLimitsEngine
         };
 
     private static string Count(int n, string unit) => n.ToString("N0", Inv) + " " + unit + (n == 1 ? string.Empty : "s");
+
+    private static string N(double n) => n.ToString("N0", Inv);
+
+    private static string Capital(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 
     private static string Multiplier(double m) => m.ToString("0.##", Inv) + "x";
 

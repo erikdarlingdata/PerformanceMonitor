@@ -111,12 +111,19 @@ public static class PlatformLimitReference
     /// licensing, which the compute capacity page limits to 20 cores. Engine edition 2 with "Web" is Web, and any other text (Business
     /// Intelligence) has no row. With no engine edition the text alone decides.</para>
     /// <para>Azure SQL Database: the tier from the edition text, then the row whose service objective prefix the objective starts with
-    /// (the longest one). An objective no row's prefix fits takes the tier's lowest core cap, and <see cref="MatchesObjective"/> says so.</para>
+    /// (the longest one). An objective no row's prefix fits takes the tier's lowest core cap, and <see cref="MatchesObjective"/> says so.
+    /// An elastic pool or DTU objective (<see cref="NonVcoreObjectiveKind"/>) has no row, because every Azure row is a vCore single
+    /// database limit.</para>
     /// </summary>
     public static PlatformLimitRow? Find(
         PerfCastPlatform platform, int? majorVersion, string? edition, int? engineEdition = null, string? serviceObjective = null)
     {
         if (string.IsNullOrWhiteSpace(edition))
+        {
+            return null;
+        }
+
+        if (platform == PerfCastPlatform.AzureSqlDatabase && NonVcoreObjectiveKind(serviceObjective) is not null)
         {
             return null;
         }
@@ -152,6 +159,32 @@ public static class PlatformLimitReference
         row.ServiceObjectivePrefix is { } prefix
         && serviceObjective is not null
         && serviceObjective.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// "elastic pool" for a database in an elastic pool (its service objective is "ElasticPool"), "DTU" for a DTU objective (Basic, S0 to
+    /// S12, P1 to P15), or null for any other objective.
+    /// </summary>
+    public static string? NonVcoreObjectiveKind(string? serviceObjective)
+    {
+        if (string.IsNullOrWhiteSpace(serviceObjective))
+        {
+            return null;
+        }
+
+        var o = serviceObjective.Trim();
+        if (o.Equals("ElasticPool", StringComparison.OrdinalIgnoreCase))
+        {
+            return "elastic pool";
+        }
+
+        if (o.Equals("Basic", StringComparison.OrdinalIgnoreCase)
+            || (o.Length > 1 && char.ToUpperInvariant(o[0]) is 'S' or 'P' && o[1..].All(char.IsAsciiDigit)))
+        {
+            return "DTU";
+        }
+
+        return null;
+    }
 
     private static string? EditionFamily(string edition, int? engineEdition)
     {

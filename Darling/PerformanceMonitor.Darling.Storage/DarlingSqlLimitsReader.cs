@@ -101,15 +101,18 @@ AND   collection_time <= $2
 ORDER BY collection_time DESC
 LIMIT 1";
 
-    /// <summary>$1 server_id, $2 window start (exclusive), $3 as_of (inclusive).</summary>
+    /// <summary>
+    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive). A row with no max_workers_count above zero has nothing to compare
+    /// with and is left out. A NULL total_work_queue_count reads as no task waiting, so it never makes a crossing.
+    /// </summary>
     public const string WorkersSql = @"
-SELECT collection_time, total_current_workers_count, max_workers_count
+SELECT collection_time, total_current_workers_count, max_workers_count, COALESCE(total_work_queue_count, 0)
 FROM cpu_scheduler_stats
 WHERE server_id = $1
 AND   collection_time > $2
 AND   collection_time <= $3
 AND   total_current_workers_count IS NOT NULL
-AND   max_workers_count IS NOT NULL
+AND   max_workers_count > 0
 ORDER BY collection_time";
 
     /// <summary>$1 server_id, $2 window start (exclusive), $3 as_of (inclusive). The column is nullable, and a NULL row is skipped.</summary>
@@ -298,7 +301,8 @@ ORDER BY d.database_name, d.file_name";
                 workers.Add(new WorkerThreadSample(
                     DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
                     Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture),
-                    Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture)));
+                    Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
+                    Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture)));
             }
         }
 

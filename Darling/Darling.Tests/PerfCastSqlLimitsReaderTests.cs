@@ -72,29 +72,30 @@ public sealed class PerfCastSqlLimitsReaderTests
             CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), IdOf(DtuServerName), DtuServerName);
 
         /* An older row, the newest at or before as_of, and one after as_of: the reader takes the middle one. */
-        foreach (var (before, edition, version, engine, cpus) in new (TimeSpan, string, string, int, int)[]
+        foreach (var (before, edition, version, engine, cpus, sockets, perSocket) in new (TimeSpan, string, string, int, int, int, int)[]
         {
-            (TimeSpan.FromDays(3), "Express Edition (64-bit)", "15.0.2000.5", 4, 4),
-            (TimeSpan.FromHours(2), "Standard Edition (64-bit)", "16.0.4135.4", 2, 32),
-            (TimeSpan.FromHours(-1), "Enterprise Edition: Core-based Licensing (64-bit)", "17.0.1000.7", 3, 64),
+            (TimeSpan.FromDays(3), "Express Edition (64-bit)", "15.0.2000.5", 4, 4, 1, 4),
+            (TimeSpan.FromHours(2), "Standard Edition (64-bit)", "16.0.4135.4", 2, 32, 2, 16),
+            (TimeSpan.FromHours(-1), "Enterprise Edition: Core-based Licensing (64-bit)", "17.0.1000.7", 3, 64, 2, 32),
         })
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
-                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, physical_memory_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 262144)",
-                CollectionIdGenerator.Next(), At(before), id, SqlServerName, edition, version, engine, cpus);
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, physical_memory_mb, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 262144, $9, $10)",
+                CollectionIdGenerator.Next(), At(before), id, SqlServerName, edition, version, engine, cpus, sockets, perSocket);
         }
 
-        /* Worker samples: one before the 24-hour window, two inside it. */
-        foreach (var (before, current, max) in new (TimeSpan, int, int)[]
+        /* Worker samples: one before the 24-hour window, three inside it, and the one with a max_workers_count of 0 is left out. */
+        foreach (var (before, current, max, queue) in new (TimeSpan, int, int, int)[]
         {
-            (TimeSpan.FromHours(30), 900, 2000),
-            (TimeSpan.FromHours(3), 300, 1000),
-            (TimeSpan.FromHours(1), 450, 1000),
+            (TimeSpan.FromHours(30), 900, 2000, 0),
+            (TimeSpan.FromHours(3), 300, 1000, 0),
+            (TimeSpan.FromHours(2), 500, 0, 4),
+            (TimeSpan.FromHours(1), 450, 1000, 2),
         })
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
-                "INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, max_workers_count, total_current_workers_count, total_runnable_tasks_count, total_work_queue_count) VALUES ($1, $2, $3, $4, $5, $6, 0, 0)",
-                CollectionIdGenerator.Next(), At(before), id, SqlServerName, max, current);
+                "INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, max_workers_count, total_current_workers_count, total_runnable_tasks_count, total_work_queue_count) VALUES ($1, $2, $3, $4, $5, $6, 0, $7)",
+                CollectionIdGenerator.Next(), At(before), id, SqlServerName, max, current, queue);
         }
 
         /* The newest memory row has no buffer pool size, so the reader takes the newest row that has one. */
@@ -225,7 +226,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Equal((DateTime?)AsOf.AddHours(-1), facts.MemoryCollectedAtUtc);
         Assert.Equal((DateTime?)AsOf.AddHours(-1), facts.FilesCollectedAtUtc);
 
-        Assert.Equal(new[] { (300, 1000), (450, 1000) }, facts.WorkerSamples.Select(w => (w.CurrentWorkers, w.MaxWorkers)).ToArray());
+        Assert.Equal(new[] { (300, 1000, 0), (450, 1000, 2) }, facts.WorkerSamples.Select(w => (w.CurrentWorkers, w.MaxWorkers, w.WorkQueueCount)).ToArray());
         Assert.Equal(AsOf.AddHours(-1), facts.WorkerSamples[^1].SampleTimeUtc);
 
         Assert.Equal(new[] { "Archive_data", "Sales_data", "Sales_log" }, facts.Files.Select(f => f.FileName).ToArray());
@@ -257,6 +258,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Equal((int?)24, result.EditionRow?.MaxCores);
         var cores = result.Findings.Where(f => f.Kind == SqlLimitKind.EditionCores).ToList();
         Assert.Contains(cores, f => f.Crossed && f.Sentence.Contains("this edition can use 24", StringComparison.Ordinal));
+        Assert.Contains(cores, f => f.Subject == "cores today" && f.Crossed && f.Sentence == "This server has 32 cores, and this edition can use 24.");
         Assert.Contains(result.Findings, f => f.Kind == SqlLimitKind.IdentityColumn && f.ReachedAtUtc == link.ProjectedExhaustionUtc);
     });
 
@@ -312,7 +314,9 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Equal(DarlingSqlLimitsReader.StatusOk, dtu.Status);
         Assert.Null(dtu.CpuCount);
         Assert.Equal("Standard", dtu.Edition?.Edition);
-        Assert.Null(SqlLimitsEngine.Evaluate(dtu.ToRequest(1, true, null)!).EditionRow);
+        var dtuResult = SqlLimitsEngine.Evaluate(dtu.ToRequest(1, true, null)!);
+        Assert.Null(dtuResult.EditionRow);
+        Assert.Contains(dtuResult.Assumptions, a => a.Key == "service_objective_not_vcore" && a.Sentence.Contains("S3", StringComparison.Ordinal));
 
         var mi = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(ManagedInstanceServerName), ManagedInstanceServerName, AsOf, HoursBack, cancellationToken: ct);
         Assert.Equal(DarlingSqlLimitsReader.StatusOk, mi.Status);
