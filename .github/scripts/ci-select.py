@@ -1636,12 +1636,20 @@ _ENUM_BODY_START = re.compile(r"\benum\s+(\w+)[^{;]*\{")
 _TEST_ATTR_WORDS = ("Fact", "Theory")
 
 
+_DECL_WORD = re.compile(r"\b(?:const|readonly|enum)\b")
+
+
 def derived_names(names: "set[str]", texts) -> "set[str]":
     """`names` plus every const, static readonly field and enum whose initializer or body names one of them, to a fixed point
     (#10543): `MaxSecretLength = MaxSecretBytes / 2` changes with `MaxSecretBytes`, and an enum member that reads a private
-    const changes the enum's value. `texts` is the source of the files that can declare them."""
+    const changes the enum's value. `texts` is the source of the files that can declare them. Each text is read with its
+    comments and string literals blanked (#10554): a `;` inside `"SET NOCOUNT ON; "` does not end a declaration, and the
+    words "enum on" in a doc comment do not open an enum body."""
     decls: "list[tuple[str, set[str]]]" = []
     for text in texts:
+        if not _DECL_WORD.search(text):
+            continue
+        text = cs_code_and_literals(text)[0]
         for m in _VALUE_DECL.finditer(text):
             for seg in _split_top_level(m.group(1)):
                 if "=" in seg:
@@ -1671,11 +1679,12 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     to its file, so the map alone cannot find who reads it), and every product .cs file that names one, so map_select also runs the
     classes that ran code from a file the value is compiled into (a test helper that names one counts too, below). `names` first grows to the consts, static readonly fields
     and enums derived from it (derived_names). A test-project file that names a value and holds no test (a fake, a helper)
-    adds the test classes whose source names one of its classes, and the helpers those name in turn. None when git cannot
+    adds the test classes whose source names one of its classes, and the helpers those name in turn. None when `names` is
+    empty (a change flagged as a const or enum change whose names could not be read is not narrowed, #10554) or when git cannot
     list the files: map_select then keeps the change FULL."""
-    out: dict = {"named": {}, "files": []}
     if not names:
-        return out
+        return None
+    out: dict = {"named": {}, "files": []}
     listing = _git(root, "ls-files", "--", "*.cs")
     if listing is None:
         return None
@@ -1692,23 +1701,28 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     names = derived_names(names, product.values())
     pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
     out["files"] = [rel for rel, text in product.items() if pattern.search(text)]
+    # A test-project file that names a value, or a class an earlier one declared, joins whether or not it also holds tests
+    # (#10554): a helper class declared beside a test class is used by other test files, and a const it declares that
+    # reads the value is a changed value too, so `names` grows from its text and the pass repeats to a fixed point.
     helpers: "set[str]" = set()
-    for suite, rel, classes, _rig, words in index:
-        if names & words:
-            out["named"].setdefault(suite, set()).update(classes)
-            if not any(w in words for w in _TEST_ATTR_WORDS):
-                helpers.update(classes)
-                out["files"].append(rel)
-    grew = bool(helpers)
+    done: "set[str]" = set()
+    grew = True
     while grew:
         grew = False
         for suite, rel, classes, _rig, words in index:
-            if helpers & words and not set(classes) <= out["named"].get(suite, set()):
-                out["named"].setdefault(suite, set()).update(classes)
-                if not any(w in words for w in _TEST_ATTR_WORDS):
-                    helpers.update(classes)
-                    out["files"].append(rel)
-                grew = True
+            if rel in done or not ((names | helpers) & words):
+                continue
+            done.add(rel)
+            grew = True
+            out["named"].setdefault(suite, set()).update(classes)
+            helpers.update(classes)
+            if not any(w in words for w in _TEST_ATTR_WORDS):
+                out["files"].append(rel)
+            try:
+                with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+                    names = derived_names(names, [fh.read()])
+            except OSError:
+                pass
     out["files"] = list(dict.fromkeys(out["files"]))
     return out
 
@@ -2971,7 +2985,8 @@ QUARANTINE_HOURS = 72
 # "reads the tree", "guard stage", "new class" and "gated on an environment" are NOT reach: they select a class for
 # nearly every change, and an unrelated pull request failing on one of them is the case this list exists for.
 QUARANTINE_REACH = ("own file changed", "covers a changed file", "text pattern", "names a changed symbol",
-                    "shares a collection with a changed class")
+                    "shares a collection with a changed class", "names a changed shared const or enum",
+                    "covers a file a changed shared const or enum is compiled into")
 # A test runner's name prefix says which suite a test belongs to.
 QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("Lite.Tests.", "lite"))
 # One line of the runner's own log (the xUnit.net v3 in-process runner, as run-ci-leg.ps1 and run-darling-pg-shard.ps1 Tee it
