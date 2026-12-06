@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """The cost of a CI test leg in its concurrent shape, and the packer that balances legs by it (#10578).
 
-  ci-leg-cost.py pack --darling FILE --lite FILE --legs N --leg K [--tree-guards] [--compare]
+  ci-leg-cost.py pack --darling FILE --lite FILE --legs N --leg K [--tree-guards] [--script-tests] [--compare]
   ci-leg-cost.py --self-test
 
 Since #10541 a leg (run-ci-leg.ps1) runs three test processes at once, Darling main, Darling P and Lite (its main and P
 classes in one process), then the Darling M classes alone, then the Lite M classes alone. So a leg costs
 
-  FIXED_SECONDS + max(Darling main, Darling P, Lite) + Darling M + Lite M   (+ leg 1's extra steps)
+  FIXED_SECONDS + max(Darling main, Darling P, Lite) + Darling M + Lite M   (+ leg 1's extra steps: the whole-tree guards,
+  the script tests)
 
 where, from a class's raw test seconds:
   Darling main  max(sum / DARLING_MAIN_THREADS, the longest one collection) + PROCESS_SECONDS. The assembly runs its
@@ -31,7 +32,8 @@ can never sort a class differently.
 `pack` reads the leg's Darling and Lite class lists (one full class name a line, either may be empty), packs both into N
 legs, proves every class lands in exactly one leg, and prints for leg K:
   # predicted leg costs: one line with the cost of every leg
-  # leg K: one line with the parts of leg K
+  # leg K: one line with the parts of leg K: its full cost, its tests seconds (the cost less the fixed steps, what the leg's
+    timer measures) and the extra
   D<TAB>part<TAB>class   for each Darling class of leg K (part main, P or M)
   L<TAB>part<TAB>class   for each Lite class of leg K
   warn<TAB>text          for a serial collection the tables do not sort (its classes run as M)
@@ -63,6 +65,12 @@ LITE_THREADS = 3.1
 PROCESS_SECONDS = 8.0
 FIXED_SECONDS = 96.0
 TREE_GUARDS_SECONDS = 64.0
+# Leg 1 also runs the plan's Python script tests when the plan says so (ci-plan.py script_tests): a change under .github/scripts or
+# .github/workflows, and a dev push or dispatch that runs every area. Measured on leg 1 of dispatch run 47652001279 they took 292 s
+# (ci-plan-test.py 164 s and ci-select-mcp-descriptions-test.py 80 s of it, both of which ran the cost-model planner over the whole
+# class catalog, and ci-plan-listed-test.py 29 s), against 68 s on dev run 47640257980, and they were what the leg's 943 s held
+# beyond its parts (620 + 106 + 184 s). The planner now probes a leg in O(1), so they are about 40 percent of that.
+SCRIPT_TESTS_SECONDS = 130.0
 # The factors the weight tables were written with (darling-shard-pack.py CHAIN_WEIGHT and PARALLEL_CONCURRENCY).
 TABLE_CHAIN = 0.8
 TABLE_PARALLEL = 4.0
@@ -153,13 +161,23 @@ def load_shape(suite):
     return Shape(uses, set(serial) | {"?" + u for u in unresolved}, sort[suite], by_name[suite])
 
 
-def load_weights(suite, path=None):
-    """{simple class name: table weight}; the table is keyed by full name."""
+def load_weights(suite, path=None, declared=None, err=None):
+    """{simple class name: table weight}; the table is keyed by full name. #5833: a weight for a class the test sources no
+    longer declare is left out, with one warning line on err (stderr), as darling-shard-pack.py did before the legs were cut
+    here; so a stale weight neither costs a leg seconds nor skews the mean a class the table does not know weighs.
+    declared: the class names the sources declare (read from the test projects when None)."""
     try:
         with open(path or WEIGHTS[suite], encoding="utf-8") as f:
             raw = json.load(f).get("classes", {})
     except (OSError, ValueError, AttributeError):
         return {}
+    if not isinstance(raw, dict):
+        return {}
+    pack = _load("lite_shard_pack", "lite-shard-pack.py")
+    raw, warnings = pack.drop_missing_classes(raw, pack.declared_class_names() if declared is None else declared,
+                                              os.path.basename(path or WEIGHTS[suite]))
+    for line in warnings:
+        print(line, file=err or sys.stderr)
     return {simple(n): float(w) for n, w in raw.items() if isinstance(w, (int, float)) and not isinstance(w, bool)
             and math.isfinite(w) and w >= 0}
 
@@ -182,6 +200,21 @@ def items_for(suite, classes, shape, weights):
     return out
 
 
+def shape_parts(d_par, d_cmax, d_p, l_par, l_cmax, l_p, d_m, l_m):
+    """The five processes' predicted seconds from a leg's running sums: (darling main, darling P, lite, darling M, lite M). 0
+    for a process with no class."""
+    def proc(x, has):
+        return x + PROCESS_SECONDS if has else 0.0
+    d_main = max(d_par / DARLING_MAIN_THREADS, d_cmax)
+    l_main = max(l_par / LITE_THREADS, l_cmax) + l_p
+    return (proc(d_main, d_par > 0), proc(d_p, d_p > 0), proc(l_main, l_par + l_p > 0), proc(d_m, d_m > 0), proc(l_m, l_m > 0))
+
+
+def shape_tests(parts, extra):
+    """The seconds of a leg's test phases: the longest concurrent part plus the M parts, plus leg 1's extra."""
+    return max(parts[0], parts[1], parts[2]) + parts[3] + parts[4] + extra
+
+
 class Leg:
     """Running sums of one leg, so the cost of adding a class is cheap to ask."""
 
@@ -194,64 +227,72 @@ class Leg:
         # planner packs the whole suite once for each leg count it tries (#10578).
         self.d_cmax = self.l_cmax = 0.0
         self.items = []
+        self._tests = shape_tests(shape_parts(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), extra)
+
+    def _sums(self):
+        return (self.d_par, self.d_cmax, self.d_p, self.l_par, self.l_cmax, self.l_p, self.d_m, self.l_m)
 
     def add(self, it):
-        self._apply(it, 1)
-        if it.part == "main":
-            if it.suite == "darling":
-                self.d_cmax = max(self.d_cmax, self.d_cols[it.col])
-            else:
-                self.l_cmax = max(self.l_cmax, self.l_cols[it.col])
-
-    def _apply(self, it, sign):
         if it.suite == "darling":
             if it.part == "main":
-                self.d_par += sign * it.raw
-                self.d_cols[it.col] += sign * it.raw
+                self.d_par += it.raw
+                self.d_cols[it.col] += it.raw
+                self.d_cmax = max(self.d_cmax, self.d_cols[it.col])
             elif it.part == "P":
-                self.d_p += sign * it.raw
+                self.d_p += it.raw
             else:
-                self.d_m += sign * it.raw
+                self.d_m += it.raw
         else:
             if it.part == "main":
-                self.l_par += sign * it.raw
-                self.l_cols[it.col] += sign * it.raw
+                self.l_par += it.raw
+                self.l_cols[it.col] += it.raw
+                self.l_cmax = max(self.l_cmax, self.l_cols[it.col])
             elif it.part == "P":
-                self.l_p += sign * it.raw
+                self.l_p += it.raw
             else:
-                self.l_m += sign * it.raw
+                self.l_m += it.raw
+        self._tests = shape_tests(shape_parts(*self._sums()), self.extra)
 
     def parts(self):
         """{part name: predicted seconds} for the five processes; 0 for a process with no class."""
-        def proc(x, has):
-            return x + PROCESS_SECONDS if has else 0.0
-        d_main = max(self.d_par / DARLING_MAIN_THREADS, self.d_cmax)
-        l_main = max(self.l_par / LITE_THREADS, self.l_cmax) + self.l_p
-        return {"darling main": proc(d_main, self.d_par > 0), "darling P": proc(self.d_p, self.d_p > 0),
-                "lite": proc(l_main, self.l_par + self.l_p > 0), "darling M": proc(self.d_m, self.d_m > 0),
-                "lite M": proc(self.l_m, self.l_m > 0)}
+        return dict(zip(("darling main", "darling P", "lite", "darling M", "lite M"), shape_parts(*self._sums())))
 
     def tests(self):
         """Predicted seconds of the leg's test phases: the longest concurrent part plus the M parts, plus leg 1's extra."""
-        p = self.parts()
-        return max(p["darling main"], p["darling P"], p["lite"]) + p["darling M"] + p["lite M"] + self.extra
+        return self._tests
 
     def cost(self):
-        return FIXED_SECONDS + self.tests()
+        return FIXED_SECONDS + self._tests
 
     def cost_with(self, it):
-        saved = self.d_cmax, self.l_cmax
-        self.add(it)
-        c = self.tests()
-        self._apply(it, -1)
-        self.d_cmax, self.l_cmax = saved
-        return c
+        """tests() the leg would have with it added, from the sums alone: nothing in the leg changes, so a probe leaves no
+        zeroed collection key behind and no float drift from adding the class and taking it off again (#10578)."""
+        d_par, d_cmax, d_p, l_par, l_cmax, l_p, d_m, l_m = self._sums()
+        if it.suite == "darling":
+            if it.part == "main":
+                d_par += it.raw
+                d_cmax = max(d_cmax, self.d_cols.get(it.col, 0.0) + it.raw)
+            elif it.part == "P":
+                d_p += it.raw
+            else:
+                d_m += it.raw
+        else:
+            if it.part == "main":
+                l_par += it.raw
+                l_cmax = max(l_cmax, self.l_cols.get(it.col, 0.0) + it.raw)
+            elif it.part == "P":
+                l_p += it.raw
+            else:
+                l_m += it.raw
+        return shape_tests(shape_parts(d_par, d_cmax, d_p, l_par, l_cmax, l_p, d_m, l_m), self.extra)
+
+
+_EMPTY_LEG = Leg()  # never added to: cost_with leaves a leg as it was
 
 
 def solo(it):
-    leg = Leg()
-    leg.add(it)
-    return leg.tests()
+    """The test seconds of a leg that holds only this class."""
+    return _EMPTY_LEG.cost_with(it)
 
 
 def pack(items, n, leg1_extra=0.0):
@@ -265,10 +306,11 @@ def pack(items, n, leg1_extra=0.0):
     return legs
 
 
-def summed_weight_pack(items, n, shape_kind):
+def summed_weight_pack(items, n, shape_kind, leg1_extra=0.0):
     """The packing before #10578, for comparison: each suite alone, longest-first by table weight into the least-loaded
-    shard (darling-shard-pack.py pack). shape_kind(item) is the table factor. Returns legs scored by the new model."""
-    legs = [Leg() for _ in range(n)]
+    shard (darling-shard-pack.py pack). shape_kind(item) is the table factor. Returns legs scored by the new model, with leg 1
+    carrying the same extra the new packing's leg 1 does (the old packer did not know it, but the score must)."""
+    legs = [Leg(leg1_extra if i == 0 else 0.0) for i in range(n)]
     for suite in ("darling", "lite"):
         mine = [it for it in items if it.suite == suite]
         weight = {it.cls: max(it.raw * shape_kind(it), MIN_SECONDS) for it in mine}
@@ -340,7 +382,8 @@ def main(argv):
             print(f"warn\t{suite} collection '{name}' is declared DisableParallelization but is not in run-ci-leg.ps1's "
                   "$serialSort, so its classes run as M (alone, at the end of the leg)")
         items += items_for(suite, classes, shape, load_weights(suite, arg(args, f"--{suite}-weights")))
-    legs = pack(items, n, TREE_GUARDS_SECONDS if "--tree-guards" in args else 0.0)
+    leg1_extra = (TREE_GUARDS_SECONDS if "--tree-guards" in args else 0.0) + (SCRIPT_TESTS_SECONDS if "--script-tests" in args else 0.0)
+    legs = pack(items, n, leg1_extra)
     problem = reconcile(items, legs)
     if problem:
         print(f"pack: the assignment lost or repeated a class ({problem})", file=sys.stderr)
@@ -348,11 +391,11 @@ def main(argv):
     print("# predicted leg costs (s): " + " ".join(f"{i}={leg.cost():.0f}" for i, leg in enumerate(legs, 1))
           + f" max={max(leg.cost() for leg in legs):.0f}")
     if "--compare" in args:
-        old = summed_weight_pack(items, n, lambda it: shapes[it.suite].table_kind(it.cls))
+        old = summed_weight_pack(items, n, lambda it: shapes[it.suite].table_kind(it.cls), leg1_extra)
         print("# the summed-weight packing before #10578, same model (s): "
               + " ".join(f"{i}={leg.cost():.0f}" for i, leg in enumerate(old, 1)) + f" max={max(leg.cost() for leg in old):.0f}")
     leg = legs[k - 1]
-    print(f"# leg {k}: predicted {leg.cost():.0f} s = fixed {FIXED_SECONDS:.0f} + extra {leg.extra:.0f} + "
+    print(f"# leg {k}: predicted {leg.cost():.0f} s, tests {leg.tests():.0f} s = fixed {FIXED_SECONDS:.0f} + extra {leg.extra:.0f} + "
           + ", ".join(f"{p} {s:.0f}" for p, s in leg.parts().items()))
     for it in sorted(leg.items, key=lambda x: (x.suite, x.cls)):
         print(f"{'D' if it.suite == 'darling' else 'L'}\t{it.part}\t{it.cls}")

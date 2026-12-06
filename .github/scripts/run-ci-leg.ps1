@@ -252,6 +252,9 @@ function Get-LiteClasses {
 # Returns the leg's Darling and Lite slices and parts, and the predicted cost lines. The tree-guards flag is the same on every leg, so
 # every leg computes the same cut.
 function Get-LegCut([string[]] $darling, [string[]] $lite, [int] $leg, [string] $label, [switch] $compare) {
+    # An `if` statement that outputs an empty list gives $null, and WriteAllLines throws on $null: a leg of one suite only has one list empty.
+    $darling = @($darling | Where-Object { $_ })
+    $lite = @($lite | Where-Object { $_ })
     if ($runDarling -and $darling.Count -eq 0) { throw "$label has no Darling classes to cut" }
     if ($runLite -and $lite.Count -eq 0) { throw "$label has no Lite classes to cut" }
     $dFile = Join-Path $tmp "$label-darling-classes.txt"
@@ -261,6 +264,9 @@ function Get-LegCut([string[]] $darling, [string[]] $lite, [int] $leg, [string] 
     $extra = @()
     if ($compare) { $extra += '--compare' }
     if ($runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) { $extra += '--tree-guards' }
+    # #10578: leg 1 also runs the plan's script tests (about 5 minutes on the run that measured it), so the cut gives it less. The
+    # self-test leg is a one-leg cut that runs none.
+    if ($scriptTestsFile -and -not $isSelfTestLeg) { $extra += '--script-tests' }
     $packed = @(python -I (Join-Path $scripts 'ci-leg-cost.py') pack --darling $dFile --lite $lFile --legs $LegCount --leg $leg @extra)
     if ($LASTEXITCODE -ne 0) { throw "ci-leg-cost.py failed for $label with exit code $LASTEXITCODE" }
     $parts = @{}
@@ -355,8 +361,8 @@ function Write-Parts([string] $title, $split) {
 
 # ---- dry run: show the slices, run nothing --------------------------------------------------------------------------
 if ($DryRun) {
-    $darlingClasses = if ($runDarling) { Get-DarlingClasses } else { @() }
-    $liteClasses = if ($runLite) { Get-LiteClasses } else { @() }
+    $darlingClasses = @(if ($runDarling) { Get-DarlingClasses })
+    $liteClasses = @(if ($runLite) { Get-LiteClasses })
     $legs = if ($AllLegs) { 1..$LegCount } else { @($Leg) }
     $seen = @{}
     foreach ($i in $legs) {
@@ -649,12 +655,15 @@ Invoke-Parts 'concurrent phase' $concurrent.ToArray()
 # The M classes after every process above has ended, one process at a time, so each runs with nothing else on the runner.
 foreach ($spec in $final) { Invoke-Parts "final phase ($($spec.Suite) M classes)" @($spec) }
 
-# #10578: the model's prediction for this leg against what its cut and tests took (the steps before and after this script are
-# the model's fixed seconds, which the job's own time shows).
+# #10578: the model's prediction for this leg against what its cut and tests took. The timer starts after checkout, the build
+# download, PostgreSQL start and the class listing and stops before the upload, so it is compared with the model's tests seconds
+# (its cost less the fixed steps). The full-job prediction is named beside it.
 $legSeconds = [math]::Round(((Get-Date) - $legStart).TotalSeconds)
-Write-Host "leg $Leg of ${LegCount}: $($predictedLine.TrimStart('# ')); the cut and tests took $legSeconds s"
+$predictedTests = if ($predictedLine -match 'tests (\d+) s') { "$($Matches[1]) s" } else { 'an unknown number of seconds' }
+$legReport = "leg $Leg of ${LegCount}: $($predictedLine.TrimStart('# ')). The cut and tests took $legSeconds s against $predictedTests predicted for them."
+Write-Host $legReport
 if ($env:GITHUB_STEP_SUMMARY) {
-    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Leg $Leg of ${LegCount}: $($predictedLine.TrimStart('# ')). The cut and tests took $legSeconds s."
+    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $legReport
 }
 
 

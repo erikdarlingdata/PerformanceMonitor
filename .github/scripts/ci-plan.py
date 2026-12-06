@@ -32,7 +32,7 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
                    changes any file under .github/scripts/, in SCRIPT_TOOL_FILES or under .github/workflows/, whatever else the change
                    touches and whatever areas the plan picks, and a run that is not a pull request and plans every area (a dev push the
                    map cannot narrow, the hourly dispatch), which catches merges nobody ran together. A pull request that plans every
-                   area for a product file runs no script test: they take about 150 s on leg 1, which the leg packer does not count
+                   area for a product file runs no script test: they take minutes on leg 1 (SCRIPT_TESTS_SECONDS, which the leg count and the cut give leg 1 less for)
   self_test_darling, self_test_lite, self_test_note
                    the map-selected self-test leg's class lists and a sentence on where they came from (#7743; empty unless the
                    change touches a selection or leg script). With --class-lists-dir they are files, see write_leg_extras.
@@ -719,15 +719,17 @@ def leg_target_seconds(items: list) -> float:
     return max(MINUTES_PER_LEG * 60.0, max(lc.solo(it) for it in items) + LEG_SLACK_SECONDS)
 
 
-def leg_count(items: list, event: str = "pull_request", narrowed: bool = False, reserved: int = 0) -> int:
+def leg_count(items: list, event: str = "pull_request", narrowed: bool = False, reserved: int = 0, leg1_extra: float = 0.0) -> int:
     """The fewest legs whose slowest predicted leg is within leg_target_seconds (ci-leg-cost.py best_leg_count), at most MAX_LEGS
     less `reserved` (the self-test leg, which counts in the matrix). 0 for no class.
     narrowed (#7819): a dev push the map cut to areas classes takes the pull request count (no DEV_PUSH_MIN_LEGS floor, which
-    exists for the full suite) and keeps the DEV_PUSH_MAX_LEGS cap, so a push leaves runners for open pull requests."""
+    exists for the full suite) and keeps the DEV_PUSH_MAX_LEGS cap, so a push leaves runners for open pull requests.
+    leg1_extra: the seconds leg 1 runs besides its classes (the script tests, ci-leg-cost.py SCRIPT_TESTS_SECONDS), which the
+    packer takes off leg 1's share (#10578)."""
     if not items:
         return 0
     cap = (MAX_LEGS if event == "pull_request" else DEV_PUSH_MAX_LEGS) - reserved
-    n = leg_cost().best_leg_count(items, max(1, cap), leg_target_seconds(items), LEG_SLACK_SECONDS)
+    n = leg_cost().best_leg_count(items, max(1, cap), leg_target_seconds(items), LEG_SLACK_SECONDS, leg1_extra)
     if event == "pull_request" or narrowed:
         return n
     return min(max(1, cap), max(DEV_PUSH_MIN_LEGS, n))
@@ -779,22 +781,23 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         total = d_min + l_min
         names = selected_names(catalog, c["darling_scope"], c["lite_scope"], picks)
         items = leg_items(catalog, names, LITE_FULL_FALLBACK_MINUTES if c["lite_scope"] == "full" else LITE_READS_FALLBACK_MINUTES)
+        # #10424: a script or workflow change that comes with a test class or a product file plans every area or the classes, not
+        # "scripts only", and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a
+        # failure. A run that is not a pull request and plans every area (a dev push the map cannot narrow, the hourly run) runs them
+        # as well: it catches merges nobody ran together. A pull request that plans every area for a product file does not: the
+        # tests take minutes on leg 1 (ci-leg-cost.py SCRIPT_TESTS_SECONDS, which the leg count and the cut give leg 1 less for), so leg 1 would set the run's wall time for no script.
+        # The event names that reach this plan are pull_request, push and workflow_dispatch (the --event choices).
+        out["script_tests"] = _bool(c.get("scripts_only", False)
+                                    or any(_is_ci_script(f) or f.startswith(".github/workflows/") for f in files)
+                                    or (event != "pull_request" and c["areas"] == "all"))
         # #10543: a CI scripts change adds the self-test leg, the last one. MAX_LEGS bounds the matrix, so the class legs give it a place.
-        n = leg_count(items, event, narrowed=c["areas"] == "classes", reserved=1 if c.get("self_test") else 0)
+        n = leg_count(items, event, narrowed=c["areas"] == "classes", reserved=1 if c.get("self_test") else 0,
+                      leg1_extra=leg_cost().SCRIPT_TESTS_SECONDS if out["script_tests"] == "true" else 0.0)
         if c["areas"] == "classes":
             # Never more legs than classes, so no leg is empty on the duration cut: one run-ci-leg.ps1 cut packs both suites, so the
             # classes of both count. The hash cut (a class the weight table does not know) can still leave one empty: the runners let
             # such a leg pass under -Areas classes, and the other legs run every class.
             n = max(1, min(n, len(items)))
-        # #10424: a script or workflow change that comes with a test class or a product file plans every area or the classes, not
-        # "scripts only", and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a
-        # failure. A run that is not a pull request and plans every area (a dev push the map cannot narrow, the hourly run) runs them
-        # as well: it catches merges nobody ran together. A pull request that plans every area for a product file does not: the
-        # tests take about 150 s on leg 1, which the leg packer does not count, so leg 1 would set the run's wall time for no script.
-        # The event names that reach this plan are pull_request, push and workflow_dispatch (the --event choices).
-        out["script_tests"] = _bool(c.get("scripts_only", False)
-                                    or any(_is_ci_script(f) or f.startswith(".github/workflows/") for f in files)
-                                    or (event != "pull_request" and c["areas"] == "all"))
         # #10543: a CI scripts change, alone or beside other files the plan narrows (classify sets self_test only then).
         if c.get("self_test"):
             if self_test_map is not None:

@@ -224,6 +224,22 @@ check("legs: a narrowed push keeps the push cap", cp.leg_count(mk(500, 240), "pu
 check("legs: a dispatch gets the push floor", cp.leg_count(mk(1, 1.0), "workflow_dispatch"), cp.DEV_PUSH_MIN_LEGS)
 check("legs: a dispatch is capped at 12", cp.leg_count(mk(500, 240), "workflow_dispatch"), cp.DEV_PUSH_MAX_LEGS)
 
+# #10578: leg 1 runs the script tests, so a selection that just fits one leg needs a second once the plan owes leg 1 their seconds.
+check("legs: 11 classes fit one leg", cp.leg_count(mk(11, 100)), 1)
+check("legs: the script tests on leg 1 push the same 11 classes onto a second leg",
+      cp.leg_count(mk(11, 100), leg1_extra=lc.SCRIPT_TESTS_SECONDS), 2)
+# plan() hands leg_count the script tests' seconds exactly when it plans them (outside the self-test leg's one-leg cut).
+asked = []
+real_leg_count = cp.leg_count
+cp.leg_count = lambda items, *a, **kw: (asked.append(kw.get("leg1_extra", 0.0)), real_leg_count(items, *a, **kw))[1]
+try:
+    r_scripts = run([".github/scripts/ci-plan.py", "Darling/X.cs"])
+    r_plain = run(["Darling/X.cs"])
+finally:
+    cp.leg_count = real_leg_count
+check("plan: leg count takes the script tests' seconds when they run, none when they do not",
+      (r_scripts["script_tests"], r_plain["script_tests"], asked), ("true", "false", [lc.SCRIPT_TESTS_SECONDS, 0.0]))
+
 # #10578: a class too long for any leg is a floor. The target is the floor plus the model's error, not 300 s, so the legs are the
 # fewest that reach the floor. The old rule, ceil(minutes / MINUTES_PER_LEG), cut for 300 s: 2 legs for the first selection below
 # and 16 for the second, where fewer reach the floor.

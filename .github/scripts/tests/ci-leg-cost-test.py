@@ -2,6 +2,7 @@
 """Tests for ci-leg-cost.py (#10578): the leg cost of the concurrent shape, and the packer that balances it."""
 import importlib.util
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +83,88 @@ shape = m.Shape({"A": {"timing"}, "B": {"Darling-Config-Env"}, "C": {"?Missing.N
                 {"timing", "darling-config-env", "?Missing.Name", "unsorted-serial"}, serial["darling"], by_name["darling"])
 check("parts: M, P (case-insensitive like a PowerShell hashtable), unresolved, unsorted serial, plain",
       [shape.part(f"N.{c}") for c in "ABCDE"], ["M", "P", "M", "M", "main"])
+
+# --- the fixes of the outside check of #10578 ---------------------------------------------------------------------------------
+# --tree-guards --compare: the old packing's leg 1 carries the same extra, so an identical assignment scores the same.
+one = [item("darling", f"D.A{i}", "main", 40.0) for i in range(6)] + [item("lite", "L.A", "main", 31.0)]
+new1 = m.pack(one, 1, m.TREE_GUARDS_SECONDS)
+old1 = m.summed_weight_pack(one, 1, table_kind, m.TREE_GUARDS_SECONDS)
+check("compare: the old packing's leg 1 carries the extra", round(old1[0].cost(), 6), round(new1[0].cost(), 6))
+check("compare: the extra is in the old packing's leg 1 only", [leg.extra for leg in m.summed_weight_pack(one, 3, table_kind, 64.0)],
+      [64.0, 0.0, 0.0])
+
+# A probe leaves the leg as it was: no zeroed collection key, no float drift in a collection's seconds, and the cost it names is the
+# cost the leg has once the class is added.
+leg = m.Leg()
+leg.add(item("darling", "D.Seed", "main", 0.1))
+before = (dict(leg.d_cols), dict(leg.l_cols), leg.d_par, leg.d_cmax, leg.tests())
+probe = item("darling", "D.Probe", "main", 0.7)
+same_col = m.Item("darling", "D.Same", "main", "class:D.Seed", 0.7)
+for it in (probe, same_col, item("lite", "L.Probe", "main", 5.0), item("darling", "D.P2", "P", 3.0), item("lite", "L.M2", "M", 2.0)):
+    leg.cost_with(it)
+    check(f"probe {it.cls}: leaves the sums as they were", (dict(leg.d_cols), dict(leg.l_cols), leg.d_par, leg.d_cmax, leg.tests()), before)
+check("probe: a probe of a new class leaves no zero key", (sorted(leg.d_cols), sorted(leg.l_cols)), (["class:D.Seed"], []))
+
+
+def with_added(base_items, it):
+    t = m.Leg()
+    for x in base_items:
+        t.add(x)
+    t.add(it)
+    return t.tests()
+
+
+seed = item("darling", "D.Seed", "main", 0.1)
+for it in (probe, same_col, item("lite", "L.Probe", "main", 5.0), item("darling", "D.P2", "P", 3.0), item("lite", "L.M2", "M", 2.0)):
+    t = m.Leg()
+    t.add(seed)
+    check(f"probe {it.cls}: the cost it names is the cost once added", round(t.cost_with(it), 9), round(with_added([seed], it), 9))
+
+# load_weights: a weight for a class the test sources no longer declare is dropped with a warning, and the mean a class the table
+# does not know weighs does not carry it (#5833).
+import io
+import json
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    table = os.path.join(tmp, "w.json")
+    with open(table, "w", encoding="utf-8") as fh:
+        json.dump({"classes": {"Darling.Tests.Kept": 10.0, "Darling.Tests.GoneTests": 5000.0}}, fh)
+    err = io.StringIO()
+    got = m.load_weights("darling", table, declared={"Kept"}, err=err)
+    check("weights: a deleted class is left out", got, {"Kept": 10.0})
+    check("weights: one warning names it", [ln for ln in err.getvalue().splitlines() if "GoneTests" in ln and ln.startswith("::warning title=Shard weights::")].__len__(), 1)
+    check("weights: with no declarations nothing is dropped", sorted(m.load_weights("darling", table, declared=set(), err=io.StringIO())),
+          ["GoneTests", "Kept"])
+
+# The step summary compares tests with tests: the header names the leg's tests seconds beside its full cost, and the leg's extra
+# (the script tests) is in both. Real class names, so the shape comes from the test sources.
+with tempfile.TemporaryDirectory() as tmp:
+    d_list, l_list = os.path.join(tmp, "d.txt"), os.path.join(tmp, "l.txt")
+    with open(d_list, "w", encoding="utf-8") as fh:
+        fh.write("Darling.Tests.AboutVersionTextTests\n")
+    with open(l_list, "w", encoding="utf-8") as fh:
+        fh.write("Lite.Tests.AbandonableStepTests\n")
+
+    def header(*flags):
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = m.main(["pack", "--darling", d_list, "--lite", l_list, "--legs", "1", "--leg", "1", *flags])
+        line = next(ln for ln in out.getvalue().splitlines() if ln.startswith("# leg 1:"))
+        mt = re.search(r"predicted (\d+) s, tests (\d+) s = fixed (\d+) \+ extra (\d+)", line)
+        return code, tuple(int(x) for x in mt.groups()) if mt else line
+
+    code0, plain = header()
+    code1, scripts = header("--script-tests")
+    check("header: the tests seconds are the cost less the fixed steps", (code0, plain[0] - plain[1], plain[2], plain[3]),
+          (0, int(m.FIXED_SECONDS), int(m.FIXED_SECONDS), 0))
+    check("header: --script-tests puts the script tests' seconds on leg 1 and in its tests seconds",
+          (code1, scripts[3], scripts[1] - plain[1]), (0, int(m.SCRIPT_TESTS_SECONDS), int(m.SCRIPT_TESTS_SECONDS)))
+
+# The extra takes work off leg 1: with it, leg 1 holds less of the same classes.
+many_main = [item("darling", f"D.W{i:02}", "main", 40.0) for i in range(40)]
+no_extra, with_extra = m.pack(many_main, 4), m.pack(many_main, 4, m.SCRIPT_TESTS_SECONDS)
+check("extra: leg 1 holds fewer classes", len(with_extra[0].items) < len(no_extra[0].items), True)
 
 if failures:
     print("\n".join(failures))

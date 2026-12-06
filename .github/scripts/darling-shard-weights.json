@@ -1772,7 +1772,6 @@
     "Darling.Tests.MaterializationHoleRepairLiveTests": 3.69,
     "Darling.Tests.MaterializationHoleRepairTests": 0.01,
     "Darling.Tests.MaterializationHoleScanShapeLiveTests": 4.61,
-    "Darling.Tests.MaterializationHoleScanShapeSqlTests": 0,
     "Darling.Tests.McpAlertAdminLiveTests": 1.55,
     "Darling.Tests.McpAlwaysLoadedToolsTests": 0.26,
     "Darling.Tests.McpAnswerCountTextTests": 0.01,
