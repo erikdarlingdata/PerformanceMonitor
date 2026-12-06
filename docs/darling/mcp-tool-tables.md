@@ -93,6 +93,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_load_by_caller` | `collect.query_snapshots` |
 | `get_lock_wait_trend` | `collect.wait_stats` (through the view `collect.v_wait_stats`) |
 | `get_long_query_completions` | `collect.long_query_completions` |
+| `get_maintenance_jobs` | `config.perfcast_maintenance_jobs`<br>`collect.job_history`<br>`collect.database_size_stats` (through the view `collect.v_database_size_stats`)<br>`collect.server_properties` |
 | `get_memory_clerks` | `collect.memory_clerks`<br>`collect.v_memory_clerks` |
 | `get_memory_grants` | `collect.memory_grant_stats` (through the view `collect.v_memory_grant_stats`) |
 | `get_memory_pressure_events` | `collect.memory_pressure_events` (through the view `collect.v_memory_pressure_events`) |
@@ -310,6 +311,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `reload_config` | `config.config_service` |
 | `remove_alert_source` | `config.external_alert_source` (delete, as the store owner)<br>`config.external_alert_pending` (delete, as the store owner) |
 | `remove_identity_capacity_exclusion` | `config.identity_capacity_exclusions` (delete) |
+| `remove_maintenance_job` | `config.perfcast_maintenance_jobs` (delete) |
 | `remove_server` | `config.config_monitored_servers` (delete)<br>`config.server_tag_map` (delete)<br>`config.query_tag_assignments` (delete)<br>`config.query_tag_rules` (delete)<br>`config.query_tag_map` (delete)<br>`config.config_collector_schedules` (delete)<br>`config.config_collector_run_times` (delete) |
 | `remove_webhook_signing_key` | `config.config_notification`<br>`config.config_notification_routes` |
 | `rotate_alert_source` | `config.external_alert_source` (read, as the store owner)<br>a database login (new password, as the store owner) |
@@ -332,6 +334,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `set_collector_run_at` | `config.config_collector_run_times` |
 | `set_database_state_expected` | `config.database_state_expected`<br>`collect.database_states` (read for the current state) |
 | `set_identity_capacity_exclusion` | `config.identity_capacity_exclusions` (upsert)<br>`config.config_monitored_servers` (server exists check) |
+| `set_maintenance_job` | `config.perfcast_maintenance_jobs` (upsert)<br>`collect.job_history`<br>`collect.database_size_stats` (through the view `collect.v_database_size_stats`)<br>`collect.server_properties` |
 | `set_mute_rule_enabled` | `config.config_mute_rules` |
 | `set_notification_route_enabled` | `config.config_notification_routes` |
 | `set_notification_route_fallback` | `config.config_notification_routes` |

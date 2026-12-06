@@ -100,6 +100,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_perfcast_maintenance_jobs_name
     /// <summary>A server's tags, by name. $1 server_id.</summary>
     public const string ReadSql = "SELECT " + Columns + " FROM config.perfcast_maintenance_jobs AS j WHERE j.server_id = $1 ORDER BY lower(j.job_name), j.id";
 
+    /// <summary>The tag a name has, matched without case the way the unique index matches it. $1 server_id, $2 job name.</summary>
+    public const string FindSql = "SELECT " + Columns + " FROM config.perfcast_maintenance_jobs AS j WHERE j.server_id = $1 AND lower(j.job_name) = lower($2)";
+
     /// <summary>Sets a job's tag: inserts it, or replaces the kind, the finish time and the name's spelling of the row the
     /// name already has. $1 server_id, $2 job name, $3 kind, $4 must finish by, $5 who.</summary>
     public const string UpsertSql = """
@@ -161,6 +164,18 @@ RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         return await ReadRowsAsync(command, cancellationToken);
+    }
+
+    /// <summary>The tag a name has on a server, or null. The name is trimmed and matched without case.</summary>
+    public static async Task<PerfCastMaintenanceJob?> FindAsync(
+        NpgsqlDataSource postgres, int serverId, string jobName, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(FindSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = (jobName ?? "").Trim() });
+        return (await ReadRowsAsync(command, cancellationToken)).SingleOrDefault();
     }
 
     /// <summary>Sets a job's tag and returns the stored row. The name is trimmed. <paramref name="who"/> is the caller's

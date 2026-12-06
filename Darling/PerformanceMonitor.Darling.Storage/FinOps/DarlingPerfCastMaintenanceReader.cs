@@ -268,6 +268,35 @@ SELECT
         return MaintenanceWindowProjection.Project(tags, read.Jobs, facts, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), dataMultiplier);
     }
 
+    /// <summary>Reads the server's tags from <c>config.perfcast_maintenance_jobs</c> (V337) and projects them: the
+    /// maintenance windows for every job tagged on the server, each with the kind and finish time its tag holds. Returns the
+    /// tag rows beside the result. A server with no tag gets no job.</summary>
+    public static async Task<(IReadOnlyList<PerfCastMaintenanceJob> Tags, MaintenanceWindowResult Result)> ProjectTaggedAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime asOfUtc, int lookbackDays, decimal dataMultiplier, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var rows = await PerfCastMaintenanceJobStore.ReadAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+        if (rows.Count == 0)
+        {
+            /* No tag, so no job history, data size or clock is read. */
+            return (rows, MaintenanceWindowProjection.Project([], [], new MaintenanceServerFacts(), DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), dataMultiplier));
+        }
+
+        var result = await ProjectAsync(
+            dataSource, serverId, rows.Select(j => j.ToTag()).ToList(), asOfUtc, lookbackDays, dataMultiplier, commandTimeoutSeconds, cancellationToken);
+        return (rows, result);
+    }
+
+    /// <summary>Whether the job named <paramref name="jobName"/> (matched without case, trimmed) has a run on the server in
+    /// the <paramref name="days"/> days up to <paramref name="asOfUtc"/>, on the server's clock.</summary>
+    public static async Task<bool> RanInLastDaysAsync(
+        NpgsqlDataSource dataSource, int serverId, string jobName, DateTime asOfUtc, int days, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var read = await ReadAsync(dataSource, serverId, [jobName], asOfUtc, days, commandTimeoutSeconds, cancellationToken);
+        return read.Jobs.Any(j => j.Runs.Count > 0);
+    }
+
     private static async Task<int> ReadUnreadDatabasesAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime fromUtc, DateTime asOfUtc, int timeout, CancellationToken ct)
     {

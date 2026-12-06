@@ -216,6 +216,10 @@ public static partial class DarlingWebEndpoints
         "get_identity_capacity_exclusions",
         "set_identity_capacity_exclusion",
         "remove_identity_capacity_exclusion",
+        /* #10527: the PerfCast maintenance job tags are set and listed over MCP only. */
+        "get_maintenance_jobs",
+        "set_maintenance_job",
+        "remove_maintenance_job",
         /* #6400: the web has its own routes for these seven (PUT /api/investigation-notes, .../approve, .../reject,
            /api/investigation-requests/{id}/close, /api/investigation-practice-requests/{id}, /api/environment-profiles and
            /api/investigation-feedback/{id}); the MCP tools are not dispatched through /api/read. */

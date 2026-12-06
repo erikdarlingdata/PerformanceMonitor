@@ -4220,6 +4220,9 @@ END $$;";
         /* V336 (#10154): config.identity_capacity_exclusions, the identity columns an operator excludes from Identity Capacity (one server or every
            server, the database by LIKE). A new empty table, so no row moves. An older build never reads it: see the rollback list. */
         new Migration(IdentityCapacityExclusionStore.Version, "identity-capacity-exclusions", IdentityCapacityExclusionStore.MigrationSql),
+        /* V337 (#10527): config.perfcast_maintenance_jobs, the Agent jobs a user tags as maintenance for PerfCast, with each job's kind and the
+           server-local time it must finish by. A new empty table, so no row moves. An older build never reads it: see the rollback list. */
+        new Migration(PerfCastMaintenanceJobStore.Version, "perfcast-maintenance-jobs", PerfCastMaintenanceJobStore.MigrationSql),
     };
 
     /// <summary>

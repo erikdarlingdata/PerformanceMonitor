@@ -1097,8 +1097,10 @@ END $$;"),
         new(334, "hasOverviewBaselineEntries", "DROP TABLE IF EXISTS collect.overview_baseline_entries;"),
         // V335 (#10442): the procedure plan locator and its state table. The state table is the probe's newest sentinel. The rewind drops both, so a re-run of V335 creates them again, empty, with a NULL mark.
         new(335, "hasProcedurePlanLocator", "DROP TABLE IF EXISTS collect.procedure_plan_locator_state; DROP TABLE IF EXISTS collect.procedure_plan_locator;"),
-        // V336 (#10154): the Identity Capacity exclusions table, the probe's newest sentinel. The rewind drops it, so a re-run of V336 creates it again, empty.
+        // V336 (#10154): the Identity Capacity exclusions table. The rewind drops it, so a re-run of V336 creates it again, empty.
         new(336, "hasIdentityCapacityExclusions", "DROP TABLE IF EXISTS config.identity_capacity_exclusions;"),
+        // V337 (#10527): the PerfCast maintenance job tags table, the probe's newest sentinel. The rewind drops it, so a re-run of V337 creates it again, empty.
+        new(337, "hasPerfCastMaintenanceJobs", "DROP TABLE IF EXISTS config.perfcast_maintenance_jobs;"),
     ];
 
     /// <summary>
