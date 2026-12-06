@@ -263,15 +263,16 @@ internal static class StoreServerCertificate
     /// a failed TLS handshake, not a failed sign-in. It is reading what the store presents, not deciding whether to trust it.
     /// </summary>
     internal static Task<Report> FromHandshakeAsync(string connectionString, CancellationToken cancellationToken) =>
-        FromHandshakeAsync(connectionString, FromPresented, cancellationToken);
+        FromHandshakeAsync(connectionString, FromPresented, HandshakeTimeout, cancellationToken);
 
     /// <summary>
     /// <see cref="FromHandshakeAsync(string, CancellationToken)"/> with <paramref name="present"/> turning what the validation callback
-    /// receives (the server certificate and the chain whose policy carries what the store sent) into the answer. The service passes
-    /// <see cref="FromPresented"/>. A test passes its own to see what a real handshake hands the callback.
+    /// receives (the server certificate and the chain whose policy carries what the store sent) into the answer, and
+    /// <paramref name="handshakeTimeout"/> as the handshake's deadline. The service passes <see cref="FromPresented"/> and
+    /// <see cref="HandshakeTimeout"/>. A test passes its own callback to see what a real handshake hands it, and its own deadline (#10558).
     /// </summary>
     internal static async Task<Report> FromHandshakeAsync(
-        string connectionString, Func<X509Certificate?, X509Chain?, Report?> present, CancellationToken cancellationToken)
+        string connectionString, Func<X509Certificate?, X509Chain?, Report?> present, TimeSpan handshakeTimeout, CancellationToken cancellationToken)
     {
         Report? presented = null;
         try
@@ -289,8 +290,8 @@ internal static class StoreServerCertificate
                 RootCertificate = null,
                 Password = null,
                 Pooling = false,
-                Timeout = (int)HandshakeTimeout.TotalSeconds,
-                CommandTimeout = (int)HandshakeTimeout.TotalSeconds,
+                Timeout = (int)handshakeTimeout.TotalSeconds,
+                CommandTimeout = (int)handshakeTimeout.TotalSeconds,
             };
             /* This one builder owns its chain policy and its validation callback, because it opens only to read the certificate the store
                presents. It stays outside PostgresTlsChainPolicy, and the suppression covers these statements alone (#10270). */
@@ -315,7 +316,7 @@ internal static class StoreServerCertificate
 
 #pragma warning restore RS0030
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(HandshakeTimeout);
+            timeout.CancelAfter(handshakeTimeout);
             await using var dataSource = dataSourceBuilder.Build();
             try
             {
@@ -364,8 +365,14 @@ internal static class StoreServerCertificate
     /// The answer for one store. <paramref name="sslSetting"/> is the store's <c>ssl</c> setting (<c>on</c> or <c>off</c>), null when it could not be
     /// read. <paramref name="connectionString"/> is the address to handshake with on a store the service does not manage.
     /// </summary>
+    internal static Task<Report> ReadAsync(
+        PostgresConfig postgres, string? sslSetting, string connectionString, CancellationToken cancellationToken) =>
+        ReadAsync(postgres, sslSetting, connectionString, HandshakeTimeout, cancellationToken);
+
+    /// <summary><see cref="ReadAsync(PostgresConfig, string?, string, CancellationToken)"/> with <paramref name="handshakeTimeout"/> as the
+    /// handshake's deadline. The service passes <see cref="HandshakeTimeout"/>, and a test its own (#10558).</summary>
     internal static async Task<Report> ReadAsync(
-        PostgresConfig postgres, string? sslSetting, string connectionString, CancellationToken cancellationToken)
+        PostgresConfig postgres, string? sslSetting, string connectionString, TimeSpan handshakeTimeout, CancellationToken cancellationToken)
     {
         if (string.Equals(sslSetting, "off", StringComparison.OrdinalIgnoreCase))
         {
@@ -395,7 +402,7 @@ internal static class StoreServerCertificate
         }
 
         /* Only a certificate is kept. A store that did not answer is asked again on the next call. */
-        var report = await FromHandshakeAsync(connectionString, cancellationToken).ConfigureAwait(false);
+        var report = await FromHandshakeAsync(connectionString, FromPresented, handshakeTimeout, cancellationToken).ConfigureAwait(false);
         if (report.Tls == TlsOn)
         {
             HandshakeCache[connectionString] = (DateTime.UtcNow, report);
