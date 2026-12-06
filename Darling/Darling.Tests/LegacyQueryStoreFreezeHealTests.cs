@@ -458,6 +458,13 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(1L, cut15.Rows);
             Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), cut15);
 
+            /* #10580: the budget stop is a one-server day's batch outrunning the budget, so the hourly pass leaves that batch to the
+               long-batch step, which writes it on its own budget before the next hourly pass runs. */
+            Assert.NotNull(owing.LongDay);
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached.AddDays(1), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
             Assert.Equal(
                 await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), D0.AddDays(16), ct),
@@ -703,6 +710,14 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(13), day14, ct)).Rows);
 
             await DropSourceBelowAsync(connection, D0.AddDays(15).AddHours(5), ct);
+
+            /* #10580: the budget stop is a one-server day's batch outrunning the budget, so the hourly pass leaves that batch to the
+               long-batch step, which writes it on its own budget before the next hourly pass runs. */
+            Assert.NotNull((await MarkerAsync(connection, ct))!.LongDay);
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached.AddDays(1), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000));
             Assert.Equal(await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct), await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct));
             Assert.Equal(
