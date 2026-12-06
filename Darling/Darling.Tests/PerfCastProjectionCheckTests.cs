@@ -540,8 +540,8 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         });
     }
 
-    /* A "crosses" decision by S+3h whose second hour reaches 85% on a limit of 80: at S+5h its window's hours are checked, so the outcome is
-       written, right. At S+7h the later hours are checked too and the outcome stays as it was written. */
+    /* A "crosses" decision by S+3h whose second hour reaches 85% on a limit of 80: at S+6h its window's hours, through the S+3h hour it
+       names, are checked, so the outcome is written, right. At S+7h the later hour is checked too and the outcome stays as it was written. */
     [Fact]
     public async Task TheOutcome_IsWrittenOnce_AndASecondPassLeavesItUnchanged()
     {
@@ -554,14 +554,14 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         }, async (postgres, ct) =>
         {
             var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: true, S.AddHours(3)), CpuHours(5, 40, 90));
-            var first = await PassAsync(postgres, S.AddHours(5), ct);
+            var first = await PassAsync(postgres, S.AddHours(6), ct);
             Assert.Equal(1, first.Outcomes);
-            Assert.Equal(((bool?)true, (DateTime?)S.AddHours(5)), await OutcomeAsync(postgres, id, ct));
+            Assert.Equal(((bool?)true, (DateTime?)S.AddHours(6)), await OutcomeAsync(postgres, id, ct));
 
             var second = await PassAsync(postgres, S.AddHours(7), ct);
-            Assert.Equal(2, second.Checked);
+            Assert.Equal(1, second.Checked);
             Assert.Equal(0, second.Outcomes);
-            Assert.Equal(((bool?)true, (DateTime?)S.AddHours(5)), await OutcomeAsync(postgres, id, ct));
+            Assert.Equal(((bool?)true, (DateTime?)S.AddHours(6)), await OutcomeAsync(postgres, id, ct));
         });
     }
 
