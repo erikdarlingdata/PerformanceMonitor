@@ -479,6 +479,22 @@ check("map: an unknown product file is FULL", (r.get("areas"), r.get("darling_sc
 check("map: an unknown product file: the why line", "unknown file: Darling/PerformanceMonitor.Darling.Service/NewFile.cs" in r.get("why", ""), True)
 r = ready_run(["PerformanceMonitor.Common/Shared.cs"], selection=sel(shared_diff=None))
 check("map: a shared-project file whose diff cannot be read is FULL", r.get("darling_scope"), "full")
+# #10543: a shared const change runs its readers, given them: the classes that name it (D4) and the classes that cover a file
+# that names it (D3 covers SVC_Y), with the Guard class, not every class. Without them it is FULL, as before.
+SHARED = "PerformanceMonitor.Common/Shared.cs"
+shared_const = ("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,1 @@ class Shared\n-    public const int Limit = 1;\n"
+                "+    public const int Limit = 2;\n" % (SHARED, SHARED, SHARED, SHARED))
+readers_10543 = {"named": {"darling": {"D4"}}, "files": [SVC_Y]}
+r = ready_run([SHARED], selection=sel(shared_diff=shared_const))
+check("map: a shared const change with no readers given is FULL", (r.get("areas"), r.get("darling_scope")), ("all", "full"))
+r = ready_run([SHARED], selection=sel(shared_diff=shared_const, compiled=readers_10543))
+check("map: a shared const change runs the classes that name it or cover a file that names it",
+      (r.get("areas"), r.get("darling_classes"), r.get("lite_scope")), ("classes", "D1,D3,D4", "none"))
+r = ready_run(["PerformanceMonitor.Ui/ThemeManager.cs"],
+              selection=sel(shared_diff=shared_const.replace(SHARED, "PerformanceMonitor.Ui/ThemeManager.cs"), compiled=readers_10543))
+check("map: a registration file with a const change is still FULL", r.get("darling_scope"), "full")
+r = ready_run([SHARED, "PerformanceMonitor.Common/Other.cs"], selection=sel(shared_diff=shared_const, compiled=readers_10543))
+check("map: a shared file the diff does not hold is still FULL", r.get("darling_scope"), "full")
 # A stale map is FULL, a fresh one is not, and the why line says the age.
 r = ready_run([SERVICE], selection=sel(map=make_map(built="2026-11-03T11:00:00Z")))   # 49 hours
 check("map: a map 49 hours old is FULL", (r.get("areas"), r.get("darling_scope"), r.get("darling_classes")), ("darling", "full", ""))
@@ -680,6 +696,30 @@ with tempfile.TemporaryDirectory() as groot:
     wt = cs.symbol_diff(groot, "HEAD")
     check("const: an untracked file after the source block keeps its own section",
           (cs.shared_change_reason([COLL], wt[1]), "enum" in (cs.shared_change_reason([COLL, "PerformanceMonitor.Common/New.cs"], wt[1]) or "")), (None, True))
+    # #10543: the readers of a changed compiled value are the test classes that name it, with no cap, and the tracked product
+    # files that name it (a test project's file is not one of them).
+    os.makedirs(os.path.join(groot, "Lite.Tests"))
+    os.makedirs(os.path.join(groot, "Lite"))
+    put("Lite.Tests/FooTests.cs", "class FooTests { int x = Foo.Limit; }\n")
+    put("Lite/User.cs", "class User { int y = Foo.Limit; }\n")
+    put("Lite/Other.cs", "class Other { int Limitless = 1; }\n")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "three")
+    idx = [("lite", "Lite.Tests/FooTests.cs", ["FooTests"], False, {"FooTests", "Foo", "Limit"}),
+           ("darling", "Darling/Darling.Tests/OtherTests.cs", ["OtherTests"], False, {"OtherTests", "Other"})]
+    got = cs.compiled_readers(groot, {"Limit"}, idx)
+    check("compiled: the readers of a changed const are the classes and the product files that name it",
+          (got["named"], sorted(got["files"])), ({"lite": {"FooTests"}}, sorted([COLL, "Lite/User.cs"])))
+    check("compiled: no changed name has no reader", cs.compiled_readers(groot, set(), idx), {"named": {}, "files": []})
+check("compiled: a folder git cannot list gives no answer, so the const change stays FULL",
+      cs.compiled_readers(tempfile.mkdtemp(), {"Limit"}, []), None)
+# compiled_names reads the names of the consts and enums a shared diff declares, changes or removes.
+_names_diff = ("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,1 @@ class Foo\n-    internal const string Old = \"x\";\n"
+               "+    public const int A = 1, B = 2;\n@@ -9,1 +9,1 @@ public enum Color\n-    Red = 1,\n+    Red = 2,\n"
+               "@@ -20,0 +20,1 @@ class Foo\n+public enum Band { Low }\n" % (COLL, COLL, COLL, COLL))
+check("compiled: the names of a shared diff's consts and enums", cs.compiled_names([COLL], _names_diff), {"Old", "A", "B", "Color", "Band"})
+check("compiled: a file the change does not list as shared adds no name", cs.compiled_names(["PerformanceMonitor.Common/Other.cs"], _names_diff), set())
+check("compiled: no diff, no name", cs.compiled_names([COLL], None), set())
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
@@ -768,10 +808,12 @@ r = quiet_run([SERVICE, Q])
 check("quiet: neither draft nor map: the Darling suite in full holds the Darling reader", (r["areas"], r["darling_scope"]), ("darling", "full"))
 r = quiet_run([Q, DT + "D3Tests.cs"])
 check("quiet: with a test file: the test file's classes, the Guard class and the reader", (r["areas"], r["darling_classes"]), ("classes", "D3,D4,D1"))
-# A reader in a suite the rest of the plan does not run in full is every area.
+# #10543: a reader in a suite the rest of the plan does not run in full joins it, and the plan is written out as class lists: the
+# Lite suite in full is its every class, and the reader is added to what the Darling suite runs. Not every area.
 r = quiet_run([LITE_SRC, Q])
-check("quiet: a Darling reader beside a Lite file the Darling suite only partly runs: every area", r["areas"], "all")
-check("quiet: ... and the why line says why", "read by Darling test classes" in r["why"], True)
+check("quiet: a Darling reader beside a Lite file the Darling suite only partly runs: the Lite suite plus the reader",
+      (r["areas"], "D3" in r["darling_classes"].split(","), r["lite_classes"], r["full_suite"]), ("classes", True, "L1,L2,L3", "false"))
+check("quiet: ... and the why line names the readers", "adds the classes that read it (1 Darling, 0 Lite)" in r["why"], True)
 r = quiet_run([Q], readers=lambda files: {"darling": [], "lite": ["L2"]})
 check("quiet: a Lite reader runs on its own", (r["areas"], r["darling_scope"], r["lite_scope"], r["lite_classes"]), ("classes", "none", "classes", "L2"))
 # A scan that fails is every area, never a red run.
@@ -781,8 +823,7 @@ r = quiet_run([SERVICE, Q], readers=broken)
 check("quiet: a failed scan is every area", (r["areas"], "scan for test classes that read" in r["why"]), ("all", True))
 # What keeps the whole suite.
 for label, f in (("the workflow's unknown/ path", "unknown/forced"), ("a restore input", "Directory.Packages.props"), ("a lock file", "other/packages.lock.json"),
-                 ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"), ("the CI workflow", ".github/workflows/pr.yml"),
-                 ("the test workflow", ".github/workflows/build.yml"), ("the compiler settings", ".editorconfig"),
+                 ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"), ("the compiler settings", ".editorconfig"),
                  ("the quarantine list", ".github/ci-quarantine.txt"), ("global.json beside nothing else", "global.json")):
     r = quiet_run([Q, f], readers=NO_READERS, selection=sel())
     check(f"keeps the whole suite: {label}", r["areas"], "all")
@@ -793,7 +834,13 @@ for label, draft in (("a ready pull request", False), ("a draft", True)):
     r = quiet_run([ACTION], readers=NO_READERS, selection=sel(), draft=draft)
     check(f"keeps the whole suite: only the pinned-SDK composite action, {label}", r["areas"], "all")
 check("keeps_full: a composite action under .github/actions/", cp.keeps_full(ACTION), True)
-check("keeps the whole suite: a CI script with a quiet file", quiet_run([Q, "tools/x.py", ".github/scripts/ci-plan.py"], readers=NO_READERS)["areas"], "all")
+# #10543: the CI's own workflows and scripts run through the pull request's own run, so beside a quiet file they add the script
+# tests, the Guard classes and the self-test leg, not every area.
+for label, f in (("the CI workflow", ".github/workflows/pr.yml"), ("the release workflow", ".github/workflows/build.yml"),
+                 ("a CI script", ".github/scripts/ci-plan.py")):
+    r = quiet_run([Q, "tools/x.py", f], readers=NO_READERS, selection=sel())
+    check(f"CI files: {label} with a quiet file is the Guard classes, the script tests and the self-test leg",
+          (r["areas"], r["darling_classes"], r["script_tests"], bool(r["self_test_note"])), ("classes", "D1", "true", True))
 check("keeps the whole suite: a cut-off list",
       quiet_run([Q] + [f"docs/f{i}.csv" for i in range(cp.FILES_API_CAP)], readers=NO_READERS)["areas"], "all")
 check("keeps the whole suite: a base other than dev", cp.plan("pull_request", "main", "x", [], [Q], rules, cc_cat, readers_of=NO_READERS)["areas"], "all")
@@ -908,24 +955,31 @@ check("scripts: the MCP read timer with its seed test runs the script tests", (r
 r = scripts_run([TOOL_SEEDS_TEST])
 check("scripts: the seed test alone runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
 r = scripts_run([TOOL, SERVICE])
-check("scripts: the MCP read timer with a product file is every area and runs the script tests", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
+check("scripts: the MCP read timer with a product file is that file's areas, as class lists, and runs the script tests",
+      (r.get("areas", ""), r.get("darling_classes", ""), r.get("script_tests", "")), ("classes", "D1,D2,D3,D4", "true"))
 fetched = []
 scripts_run([SCRIPT], fetched=fetched)
 scripts_run([SERVICE], fetched=fetched)
 check("scripts: the map is fetched only for a self-test leg", fetched, [])
 scripts_run([TRIGGER], sc_map, fetched=fetched)
 check("scripts: the map is fetched for a self-test leg", fetched, [1])
-# A script together with a file of any other area is the old rule: every area.
+# #10543: a script together with a file of another area is that file's plan plus what the script adds: the Guard classes of both
+# suites (LG is the Lite one), the script tests and the self-test leg. Not every area.
 r = scripts_run([TRIGGER, SERVICE], sc_map)
-check("scripts: with a product file it is every area", (r.get("areas", ""), r.get("darling_scope", ""), r.get("script_tests", "")), ("all", "full", "true"))
-check("scripts: with a path no area knows it is every area", scripts_run([TRIGGER, "no-such-area/odd.bin"], sc_map).get("areas", ""), "all")
+check("scripts: with a product file it is the product file's plan plus the Guard classes and the self-test leg",
+      (r.get("areas", ""), r.get("darling_classes", ""), "LG" in r.get("lite_classes", "").split(","), r.get("script_tests", ""),
+       r.get("self_test_darling", "")), ("classes", "D1,D2,D3,D4", True, "true", "D3"))
+r = scripts_run([TRIGGER, "no-such-area/odd.bin"], sc_map)
+check("scripts: with a path no area knows it is the Guard classes and the self-test leg",
+      (r.get("areas", ""), r.get("darling_classes", ""), r.get("lite_classes", ""), r.get("self_test_darling", "")), ("classes", "D1", "LG", "D3"))
+check("scripts: a CI script with a keep-full file is still every area", scripts_run([TRIGGER, "global.json"], sc_map).get("areas", ""), "all")
 check("scripts: a dev push is every area", scripts_run([TRIGGER], sc_map, event="push").get("areas", ""), "all")
 check("scripts: no Guard class in the catalog is every area", scripts_run([TRIGGER], sc_map, cat={**cc_cat, "classes": {"darling": {"D3": set()}, "lite": l_cls}}).get("areas"), "all")
 # #10424: the script tests run whenever a CI script changed, whatever else the change touches and whatever areas the plan picks.
 r = scripts_run([SCRIPT, DT + "D3Tests.cs"], sc_map)
 check("script tests: a script with a test class runs them", r.get("script_tests", ""), "true")
 r = scripts_run([SCRIPT, SERVICE], sc_map)
-check("script tests: a script with a product file runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
+check("script tests: a script with a product file runs them", (r.get("areas", ""), r.get("script_tests", "")), ("classes", "true"))
 r = scripts_run([".github/scripts/tests/ci-plan-test.py", DT + "D3Tests.cs", SERVICE], sc_map)
 check("script tests: a script test with a test class and a product file runs them", r.get("script_tests", ""), "true")
 r = scripts_run(["Darling/tools/time-mcp-reads.py", DT + "D3Tests.cs"], sc_map)
@@ -942,7 +996,8 @@ check("script tests: a dev push that plans every area runs them", (r.get("areas"
 check("script tests: a dev push of every area runs them", scripts_run([SERVICE], event="push").get("script_tests", ""), "true")
 check("script tests: the hourly full run runs them", scripts_run([], event="workflow_dispatch").get("script_tests", ""), "true")
 r = scripts_run([".github/workflows/pr.yml"], sc_map)
-check("script tests: a workflow file alone runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
+check("script tests: a workflow file alone runs them, with the Guard classes and the self-test leg",
+      (r.get("areas", ""), r.get("script_tests", ""), r.get("self_test_darling", "")), ("classes", "true", "D3"))
 cp.write_leg_extras(os.path.join(tmp, "e4"), scripts_run([SCRIPT, SERVICE], sc_map))
 check("script tests: a script with a product file writes script-tests.txt", os.path.exists(os.path.join(tmp, "e4", "script-tests.txt")), True)
 # The self-test leg never fails for the map: the Guard classes run instead, and the note says why.
@@ -1066,10 +1121,13 @@ check("real filters: a path the workflow marked unknown runs everything",
 check("real filters: a CI script alone is the scripts area, not every area",
       cp.classify(live, "pull_request", "dev", [".github/scripts/ci-plan.py", ".github/scripts/tests/ci-plan-test.py"], sc_cat)["areas"], "classes")
 for wf in (".github/workflows/pr.yml", ".github/workflows/build.yml"):
-    check(f"real filters: {wf} with a CI script keeps the rule, every area",
-          cp.classify(live, "pull_request", "dev", [".github/scripts/ci-plan.py", wf], sc_cat)["areas"], "all")
-check("real filters: a workflow file alone is every area",
-      cp.classify(live, "pull_request", "dev", [".github/workflows/pr.yml"], sc_cat)["areas"], "all")
+    check(f"real filters: {wf} with a CI script is the scripts area (#10543)",
+          cp.classify(live, "pull_request", "dev", [".github/scripts/ci-plan.py", wf], sc_cat).get("scripts_only"), True)
+check("real filters: a workflow file alone is the scripts area (#10543)",
+      cp.classify(live, "pull_request", "dev", [".github/workflows/pr.yml"], sc_cat).get("scripts_only"), True)
+check("real filters: a CI script beside a Darling product file is not every area (#10543)",
+      cp.classify(live, "pull_request", "dev", [".github/workflows/pr.yml", "Darling/PerformanceMonitor.Darling.Service/X.cs"], sc_cat)["areas"],
+      "classes")
 
 # --- a draft plans exactly as a ready pull request does (#10387) -------------------------------------------------------------
 # Marking a pull request ready starts no run, so the run on a draft's head commit is the one a merge relies on. Every field of the
