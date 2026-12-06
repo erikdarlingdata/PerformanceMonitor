@@ -755,7 +755,7 @@ public static class SqlLimitsEngine
     /// A size and the limit it is stated against, as the sentence prints them. A size that reaches the limit prints both as <see cref="Mb"/>.
     /// A size under it is floored and the limit rounded at the fewest decimals (whole MB first, up to 6) at which the printed size is under
     /// the printed limit, so an uncrossed size never prints as its limit at any size: 10,239.6 MB of a 10,240 MB cap reads 10,239 MB of
-    /// 10,240 MB, and 100.12 MB of a 100.25 MB file reads 100.12 MB of 100.25 MB. A size within a millionth of a MB of its limit, under a
+    /// 10,240 MB, and 100.12 MB of a 100.25 MB file reads 100.1 MB of 100.3 MB. A size within a millionth of a MB of its limit, under a
     /// byte, is the one case that prints equal. The comparison is the finding's own (size at or over the limit), and a computed size is
     /// passed after <see cref="Settled"/>, so a sum a hair under a cap it meets still prints as the cap.
     /// </summary>
