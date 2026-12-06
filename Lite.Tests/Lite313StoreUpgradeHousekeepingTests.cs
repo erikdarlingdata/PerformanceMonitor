@@ -39,6 +39,7 @@ namespace PerformanceMonitorLite.Tests;
 /// CI test leg. Each test builds the v81 store, climbs it and loads a fresh one, so the one class outlasted a leg. Split by test, the
 /// packer spreads the parts over legs. Each test keeps its own temp folder and stores, since the housekeeping passes change them.</para>
 /// </summary>
+[Collection(Lite313StoreUpgradeHousekeepingCollection.Name)]
 public sealed class Lite313StoreUpgradeHousekeepingTests : IDisposable
 {
     private readonly string _root;
@@ -62,4 +63,17 @@ public sealed class Lite313StoreUpgradeHousekeepingTests : IDisposable
         var run = await RunAsync(_root, FromFixtureAsync, reads: false, housekeeping: true);
         Assert.True(run.Housekeeping.Count == 0, Report("the housekeeping passes", run.Housekeeping, run));
     }
+}
+
+/// <summary>
+/// The non-parallel bucket for <see cref="Lite313StoreUpgradeHousekeepingTests"/> (#10606). The test runs the archival, purge and size-reset passes
+/// on an upgraded store and then a fresh one and compares the outcomes. Those passes take the process-wide database write lock under a budget
+/// (<c>DuckDbInvestigationStore.PurgeAsync</c> waits 5 s, and archive compaction returns false when it cannot get the lock), so another class's
+/// compaction holding the lock reads as a store difference. <c>DisableParallelization</c> runs this collection alone, after the parallel classes.
+/// It has a collection of its own so no other class is held back with it.
+/// </summary>
+[CollectionDefinition(Lite313StoreUpgradeHousekeepingCollection.Name, DisableParallelization = true)]
+public sealed class Lite313StoreUpgradeHousekeepingCollection
+{
+    public const string Name = "lite-313-upgrade-housekeeping";
 }
