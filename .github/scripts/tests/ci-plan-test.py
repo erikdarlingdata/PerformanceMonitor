@@ -1344,7 +1344,7 @@ MISS_HELPERS = "PerformanceMonitor.Common/Mcp/McpHelpers.cs"
 MISS_TOOL = "Darling/PerformanceMonitor.Darling.Service/Mcp/ToolsA.cs"
 MISS_USES = "Darling/PerformanceMonitor.Darling.Service/Uses.cs"
 MISS_HELPER_FILE = "Darling/Darling.Tests/LimitHelper.cs"
-MISS_FACT = "using Xunit;\npublic class %s { [Fact] public void Runs() { var x = %s; } }\n"
+MISS_FACT = "using Xunit;\npublic class %s\n{\n    [Fact]\n    public void Runs() { var x = %s; }\n}\n"
 
 
 def miss_sources(v):
