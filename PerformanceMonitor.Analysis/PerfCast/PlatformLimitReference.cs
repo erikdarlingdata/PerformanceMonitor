@@ -161,11 +161,17 @@ public static class PlatformLimitReference
     public static bool HasTier(PerfCastPlatform platform, string? tier) =>
         !string.IsNullOrWhiteSpace(tier) && Rows.Any(r => r.Platform == platform && Squash(r.Edition) == Squash(tier));
 
-    /// <summary>True when <paramref name="row"/> has a service objective prefix and <paramref name="serviceObjective"/> starts with it.</summary>
+    /// <summary>
+    /// True when <paramref name="row"/> has a service objective prefix and <paramref name="serviceObjective"/> starts with it. A row with
+    /// <see cref="PlatformLimitRow.ObjectiveSizeCap"/> names one whole objective and matches only that objective, so BC_DC_4's row never
+    /// matches BC_DC_40.
+    /// </summary>
     public static bool MatchesObjective(PlatformLimitRow row, string? serviceObjective) =>
         row.ServiceObjectivePrefix is { } prefix
         && serviceObjective is not null
-        && serviceObjective.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        && (row.ObjectiveSizeCap
+            ? serviceObjective.Trim().Equals(prefix, StringComparison.OrdinalIgnoreCase)
+            : serviceObjective.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// "elastic pool" for a database in an elastic pool (its service objective is "ElasticPool"), "DTU" for a DTU objective (Basic, S0 to
@@ -271,15 +277,21 @@ public static class PlatformLimitReference
 
         // Azure SQL Database single databases, one row per hardware generation at its largest service objective: the most it allows on
         // scale-up. DC-series General Purpose and Business Critical objectives above 8 vCores are a preview offering (the resource limits
-        // page, footnote 4). Business Critical DC-series BC_DC_14 to BC_DC_20 allow 3 TB of data, so they have their own rows.
+        // page, footnote 4). Every Business Critical DC-series objective under BC_DC_32 allows less than 4 TB of data (768 GB for BC_DC_2
+        // to BC_DC_8, 2048 GB for BC_DC_10, 3072 GB for BC_DC_12 to BC_DC_20), so each has its own row, matched on the whole objective.
         rows.Add(Azure("General Purpose", "GP_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
         rows.Add(Azure("General Purpose", "GP_S_", "serverless, standard-series (Gen5)", 80, 4 * MbPerTb));
         rows.Add(Azure("General Purpose", "GP_DC_", "DC-series", 40, 3 * MbPerTb) with { GenerallyAvailableCores = 8 });
         rows.Add(Azure("Business Critical", "BC_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
         rows.Add(Azure("Business Critical", "BC_DC_", "DC-series", 40, 4 * MbPerTb) with { GenerallyAvailableCores = 8 });
-        foreach (var objective in new[] { "BC_DC_14", "BC_DC_16", "BC_DC_18", "BC_DC_20" })
+        foreach (var (objective, maxDataMb) in new[]
         {
-            rows.Add(Azure("Business Critical", objective, "DC-series", 40, 3 * MbPerTb) with { GenerallyAvailableCores = 8, ObjectiveSizeCap = true });
+            ("BC_DC_2", 768 * MbPerGb), ("BC_DC_4", 768 * MbPerGb), ("BC_DC_6", 768 * MbPerGb), ("BC_DC_8", 768 * MbPerGb),
+            ("BC_DC_10", 2_048 * MbPerGb), ("BC_DC_12", 3 * MbPerTb),
+            ("BC_DC_14", 3 * MbPerTb), ("BC_DC_16", 3 * MbPerTb), ("BC_DC_18", 3 * MbPerTb), ("BC_DC_20", 3 * MbPerTb),
+        })
+        {
+            rows.Add(Azure("Business Critical", objective, "DC-series", 40, maxDataMb) with { GenerallyAvailableCores = 8, ObjectiveSizeCap = true });
         }
 
         rows.Add(Azure("Hyperscale", "HS_Gen5_", "standard-series (Gen5)", 80, 128 * MbPerTb));

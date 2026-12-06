@@ -133,7 +133,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var workers = new[]
         {
             new WorkerThreadSample(T0, 300, 704),
-            new WorkerThreadSample(T0.AddHours(1), 480, 704, WorkQueueCount: 2),
+            new WorkerThreadSample(T0.AddHours(1), 480, 704),
         };
 
         var passed = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, workers: workers));
@@ -468,7 +468,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.False(idleFinding.Crossed);
         Assert.Equal(800, idleFinding.Used);
         var noQueue = Assert.Single(idle.Assumptions, a => a.Key == "worker_threads_no_queue");
-        Assert.Equal("No sample that reaches the max worker threads had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.", noQueue.Sentence);
+        Assert.Equal("No sample at the max worker threads today had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.", noQueue.Sentence);
 
         var starved = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
             workers: [new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0), new WorkerThreadSample(T0.AddHours(1), 704, 704, WorkQueueCount: 3)]));
@@ -491,7 +491,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.False(Assert.Single(unread.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
         Assert.DoesNotContain(unread.Assumptions, a => a.Key == "worker_threads_no_queue");
         var notCollected = Assert.Single(unread.Assumptions, a => a.Key == "worker_threads_queue_not_collected");
-        Assert.Equal("The work queue was not collected for the 1 sample that reaches the max worker threads, so whether a task waited for a worker in it is not known, and no crossing is claimed for it.", notCollected.Sentence);
+        Assert.Equal("The work queue was not collected for the 1 sample at the max worker threads today, so whether a task waited for a worker in it is not known, and no crossing is claimed for it.", notCollected.Sentence);
 
         // Some samples at the max have a queue of 0 and some have none: each is said for what it is.
         var mixed = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
@@ -502,9 +502,9 @@ public sealed class PerfCastSqlLimitsEngineTests
                 new WorkerThreadSample(T0.AddHours(2), 710, 704),
             ]));
         Assert.False(Assert.Single(mixed.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
-        Assert.Equal("No sample that reaches the max worker threads and has a collected work queue had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.",
+        Assert.Equal("No sample at the max worker threads today with a collected work queue had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.",
             Assert.Single(mixed.Assumptions, a => a.Key == "worker_threads_no_queue").Sentence);
-        Assert.Equal("The work queue was not collected for the 2 samples that reach the max worker threads, so whether a task waited for a worker in them is not known, and no crossing is claimed for them.",
+        Assert.Equal("The work queue was not collected for the 2 samples at the max worker threads today, so whether a task waited for a worker in them is not known, and no crossing is claimed for them.",
             Assert.Single(mixed.Assumptions, a => a.Key == "worker_threads_queue_not_collected").Sentence);
     }
 
@@ -853,5 +853,92 @@ public sealed class PerfCastSqlLimitsEngineTests
         var today = Assert.Single(result.Findings, f => f.Subject == "cores today");
         Assert.True(today.Crossed);
         Assert.Equal("This server has 32 cores, and this edition can use 20.", today.Sentence);
+    }
+
+    [Fact]
+    public void AWorkerCountBelowTheMaxTodayCrossesOnItsProjectionAlone()
+    {
+        // 480 of 704 today has free workers, so no task waits for one: the queue is 0 in every sample.
+        WorkerThreadSample[] workers = [new WorkerThreadSample(T0, 480, 704, WorkQueueCount: 0)];
+
+        var projected = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, workers: workers));
+        var finding = Assert.Single(projected.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.True(finding.Untested);
+        Assert.Equal(768, finding.Used, 6);
+        Assert.Equal("At 1.6x queries, the 480 worker threads of a sample below the max worker threads today project to 768 of the 704 max worker threads (untested).", finding.Sentence);
+        Assert.Equal("A projected crossing scales a worker count that includes idle pooled workers and the workers of system tasks, which the max leaves out, so it can come earlier than the real one. That errs toward less headroom, never more.",
+            Assert.Single(projected.Assumptions, a => a.Key == "worker_threads_projected_count").Sentence);
+        Assert.DoesNotContain(projected.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_queue_not_collected");
+
+        var today = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), workers: workers));
+        Assert.False(Assert.Single(today.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.DoesNotContain(today.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_projected_count");
+    }
+
+    [Fact]
+    public void AWorkerCountAtTheMaxTodayStillNeedsATaskWaitingAtAnyMultiplier()
+    {
+        WorkerThreadSample[] workers = [new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 0)];
+
+        foreach (var multiplier in new[] { 1d, 1.6 })
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: multiplier, workers: workers));
+
+            Assert.False(Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+            Assert.Equal("No sample at the max worker threads today had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.",
+                Assert.Single(result.Assumptions, a => a.Key == "worker_threads_no_queue").Sentence);
+            Assert.DoesNotContain(result.Assumptions, a => a.Key == "worker_threads_projected_count");
+        }
+    }
+
+    [Fact]
+    public void ATaskWaitingAtTheMaxTodayIsNeverNamedAsWaitingBelowTheMax()
+    {
+        // At a multiplier under 1 the sample no longer reaches the max, but its workers were at the max when the task waited.
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.5,
+            workers: [new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 3)]));
+
+        Assert.False(Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "worker_threads_queue_below_max");
+    }
+
+    [Fact]
+    public void AFixedSizeFileIsMeasuredByItsUsedSpace()
+    {
+        // max_size 0: a 500 GB file allocated ahead of its data, 5% used, has room left inside it.
+        var files = new[] { new DatabaseFileSize("db1", "db1_fixed", IsLog: false, SizeMb: 500 * Gb, MaxSizeMb: 0, UsedSizeMb: 25 * Gb) };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(file.Crossed);
+        Assert.Equal(512_000, file.Limit.Value);
+        Assert.Equal(25_600, file.Used);
+        Assert.Equal("The data file db1_fixed in db1 has 25,600 MB used of 512,000 MB and cannot grow past 512,000 MB, because its growth is disabled.", file.Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "file_used_not_collected");
+    }
+
+    [Fact]
+    public void BusinessCriticalDcSeriesObjectivesUnderBcDc32HaveTheirOwnSizes()
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+        SqlLimitFinding Size(string objective) => Assert.Single(
+            SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", objective, "app"), files: files)).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize);
+
+        var small = Size("BC_DC_4");
+        Assert.Equal(768 * Gb, small.Limit.Value);
+        Assert.True(small.Crossed);
+        Assert.Equal("The data files of app total 1,048,576 MB of the 786,432 MB the service objective BC_DC_4 allows.", small.Sentence);
+        Assert.Equal(768 * Gb, Size("BC_DC_2").Limit.Value);
+        Assert.Equal(2_048 * Gb, Size("BC_DC_10").Limit.Value);
+        Assert.Equal(3 * Tb, Size("BC_DC_12").Limit.Value);
+
+        // A whole objective row never matches a longer objective that starts with it.
+        Assert.Equal(3 * Tb, Size("BC_DC_20").Limit.Value);
+        var top = Size("BC_DC_40");
+        Assert.Equal(4 * Tb, top.Limit.Value);
+        Assert.False(top.Crossed);
     }
 }
