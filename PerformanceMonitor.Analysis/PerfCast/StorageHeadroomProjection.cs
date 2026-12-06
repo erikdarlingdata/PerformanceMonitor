@@ -14,10 +14,13 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>One size sample of one database file (#10525). Times are UTC. A null used size is a cycle whose used-space
-/// probe failed, and the engine skips it. <see cref="MaxSizeMb"/> is the collector's value: -1 for no cap, else the
-/// file's cap in MB.</summary>
+/// probe failed, and the engine skips it. <see cref="MaxSizeMb"/> is the collector's value: -1 for no cap, 0 for a file
+/// that may not grow, else the file's cap in MB. <see cref="AutoGrowthMb"/> is the fixed growth step in MB (null when
+/// the file grows by a percent) and <see cref="GrowthPct"/> the percent step (null when it grows by a fixed step). A step
+/// of 0 is autogrow off. Both null means the growth setting is not known, and the file is taken to grow.</summary>
 public sealed record StorageFileSample(
-    DateTime CollectionTimeUtc, decimal? UsedSizeMb, decimal? TotalSizeMb, decimal? MaxSizeMb, decimal? VolumeFreeMb);
+    DateTime CollectionTimeUtc, decimal? UsedSizeMb, decimal? TotalSizeMb, decimal? MaxSizeMb, decimal? VolumeFreeMb,
+    decimal? AutoGrowthMb = null, int? GrowthPct = null);
 
 /// <summary>One database file's size history (#10525). <see cref="FileTypeDesc"/> is sys.database_files.type_desc
 /// (ROWS, LOG, FILESTREAM, FULLTEXT).</summary>
@@ -28,6 +31,8 @@ public sealed record StorageFileSeries(
 /// <summary>The kinds of limit a data file's used size runs into (#10525).</summary>
 public enum StorageLimitKind
 {
+    /// <summary>The file's allocated size, for a file that cannot grow: its max size is 0 or its autogrow is off.</summary>
+    AllocatedSize,
     /// <summary>The file's own max size.</summary>
     MaxSize,
     /// <summary>The engine's cap on one data file.</summary>
@@ -95,21 +100,26 @@ public sealed record StorageHeadroomResult(
 /// passes the as-of instant.
 ///
 /// <para>Per data file it fits a least-squares line of used MB against days over the last 14 days and over the last 60
-/// days. The 14-day line is the projection. The band is that line's own prediction interval: the residual standard
-/// error over the fit times sqrt(1 + 1/n + (d - mean)^2 / Sxx) at day d, times 1.2816 for the 80% band and 1.96 for the
-/// 95% band, so it widens with days ahead.</para>
+/// days. The 14-day line's slope is the projection, and it starts from the latest measured used size, so the date, the
+/// headroom and the projected size all start from the same reading. The band is the 14-day line's own prediction
+/// interval: the residual standard error over the fit times sqrt(1 + 1/n + (d - mean)^2 / Sxx) at day d, times the
+/// two-sided Student t quantile at n - 2 degrees of freedom (<see cref="StudentT"/>) for the 80% and the 95% band, so it
+/// widens with days ahead and with fewer samples.</para>
 ///
-/// <para>A file's limits are its max size where one is set, the engine's cap on one data file, and its allocated size
-/// plus the volume's free space. Headroom is judged in MB against the first of those, never as a percent of the
-/// database. The data multiplier scales used size directly, the line and its band with it.</para>
+/// <para>A file's limits are its allocated size when it cannot grow (max size 0 or autogrow off), its max size where
+/// one is set, the engine's cap on one data file, and its allocated size plus the volume's free space. Headroom is
+/// judged in MB against the first of those, never as a percent of the database. The data multiplier scales used size
+/// directly, the line and its band with it.</para>
 ///
 /// <para>"Full by" is given only when the 60-day line, at the point it is checked, sits inside the 14-day line's 95%
-/// band, or within 1% of the room left to the first limit, whichever is wider. The point is the day the 14-day line
+/// band, or within 1% of the room left to the first limit, whichever is wider. The point is the day the projection
 /// reaches the first limit, or the end of the lookahead when that comes first. Otherwise the answer is "growth uneven,
 /// no date".</para>
 ///
 /// <para>Only ROWS files are projected. A log file's used space follows log backups, not data growth, so it is left
-/// out and named, as are FILESTREAM and full-text files, which report no used size.</para>
+/// out and named, as are FILESTREAM and full-text files, which report no used size. tempdb is left out and named
+/// because its size follows workload and resets at restart. A file with no sample in the <see cref="RecentSampleDays"/>
+/// days before the as-of instant is left out and named: it may be dropped, or its collection stopped.</para>
 /// </summary>
 public static class StorageHeadroomProjection
 {
@@ -138,8 +148,13 @@ public static class StorageHeadroomProjection
     /// A miss that small does not change when the file fills.</summary>
     public const double AgreementFloorShareOfRoom = 0.01;
 
-    private const double Z80 = 1.2816;
-    private const double Z95 = 1.96;
+    /// <summary>A file whose latest sample is older than this many days before the as-of instant is left out. The size
+    /// collector runs every 60 minutes by default, so 3 days is 72 missed cycles, and a daily schedule can still miss
+    /// two runs.</summary>
+    public const int RecentSampleDays = 3;
+
+    private const double Confidence80 = 0.80;
+    private const double Confidence95 = 0.95;
 
     /// <summary>The sentence every result carries about what data growth leaves out.</summary>
     public const string PlanChangesAssumption =
@@ -164,8 +179,15 @@ public static class StorageHeadroomProjection
 
         var projected = new List<StorageFileProjection>();
         var leftOut = new List<StorageFileLeftOut>();
+        var recentFrom = asOfUtc.AddDays(-RecentSampleDays);
         foreach (var file in files)
         {
+            if (string.Equals(file.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase))
+            {
+                leftOut.Add(new StorageFileLeftOut(file.DatabaseName, file.FileId, file.FileName,
+                    "tempdb: its size follows workload and resets at restart, not data growth."));
+                continue;
+            }
             if (!IsProjected(file.FileTypeDesc))
             {
                 leftOut.Add(new StorageFileLeftOut(file.DatabaseName, file.FileId, file.FileName,
@@ -185,13 +207,19 @@ public static class StorageHeadroomProjection
                     "No used size collected for this file."));
                 continue;
             }
+            if (samples[^1].CollectionTimeUtc < recentFrom)
+            {
+                leftOut.Add(new StorageFileLeftOut(file.DatabaseName, file.FileId, file.FileName,
+                    $"No recent sample in the {RecentSampleDays} days before the as-of time, so the file may be dropped or its collection stopped."));
+                continue;
+            }
             projected.Add(ProjectFile(file, samples, asOfUtc, lookaheadDays, dataMultiplier));
         }
 
         var assumptions = new List<string>
         {
             PlanChangesAssumption,
-            $"Each data file is projected along a straight line over its last {ShortLineDays} days. A date is given only when the {LongLineDays}-day line agrees with it.",
+            $"Each data file is projected from its latest used size along the slope of a straight line over its last {ShortLineDays} days. A date is given only when the {LongLineDays}-day line agrees with it.",
             "Each file is judged against the volume's free space as if it were the only file growing on that volume.",
         };
         if (dataMultiplier != 1m)
@@ -219,10 +247,15 @@ public static class StorageHeadroomProjection
         var shortLine = Fit(samples, asOfUtc, ShortLineDays, MinShortSpanDays);
         var longLine = Fit(samples, asOfUtc, LongLineDays, MinLongSpanDays);
         var m = (double)multiplier;
+        /* Days from as-of back to the latest reading (0 or below). The projection starts there, at the measured used
+           size, and runs along the 14-day line's slope. */
+        var latestDay = (latest.CollectionTimeUtc - asOfUtc).TotalDays;
 
-        double? projectedAt = shortLine is null ? null : m * shortLine.ValueAt(lookaheadDays);
-        double? band80 = shortLine is null ? null : m * shortLine.HalfWidth(lookaheadDays, Z80);
-        double? band95 = shortLine is null ? null : m * shortLine.HalfWidth(lookaheadDays, Z95);
+        double? projectedAt = shortLine is null
+            ? null
+            : m * ((double)currentUsed + shortLine.Slope * (lookaheadDays - latestDay));
+        double? band80 = shortLine is null ? null : m * shortLine.HalfWidth(lookaheadDays, Confidence80);
+        double? band95 = shortLine is null ? null : m * shortLine.HalfWidth(lookaheadDays, Confidence95);
 
         StorageProjectionStatus status;
         DateTime? fullBy = null;
@@ -232,7 +265,7 @@ public static class StorageHeadroomProjection
         if (headroom <= 0m)
         {
             status = StorageProjectionStatus.AtLimit;
-            summary = $"Used size is at the {limitName} already.";
+            summary = $"Used size has reached the {limitName}.";
         }
         else if (shortLine is null)
         {
@@ -251,11 +284,10 @@ public static class StorageHeadroomProjection
         }
         else
         {
-            var limit = (double)first.LimitUsedMb;
-            var daysToLimit = (limit / m - shortLine.Intercept) / shortLine.Slope;
+            var daysToLimit = latestDay + (double)headroom / (m * shortLine.Slope);
             var checkDay = Math.Min(Math.Max(daysToLimit, 0), lookaheadDays);
             var gap = m * Math.Abs(shortLine.ValueAt(checkDay) - longLine.ValueAt(checkDay));
-            var tolerance = Math.Max(m * shortLine.HalfWidth(checkDay, Z95), AgreementFloorShareOfRoom * (double)headroom);
+            var tolerance = Math.Max(m * shortLine.HalfWidth(checkDay, Confidence95), AgreementFloorShareOfRoom * (double)headroom);
             if (gap > tolerance)
             {
                 status = StorageProjectionStatus.GrowthUneven;
@@ -289,6 +321,11 @@ public static class StorageHeadroomProjection
     private static List<StorageLimit> Limits(StorageFileSample latest)
     {
         var limits = new List<StorageLimit>();
+        var allocated = latest.TotalSizeMb ?? latest.UsedSizeMb!.Value;
+        if (CannotGrow(latest))
+        {
+            limits.Add(new StorageLimit(StorageLimitKind.AllocatedSize, allocated, 0m));
+        }
         if (latest.MaxSizeMb is > 0m)
         {
             limits.Add(new StorageLimit(StorageLimitKind.MaxSize, latest.MaxSizeMb.Value, 0m));
@@ -296,14 +333,19 @@ public static class StorageHeadroomProjection
         limits.Add(new StorageLimit(StorageLimitKind.EngineCap, EngineDataFileCapMb, 0m));
         if (latest.VolumeFreeMb.HasValue)
         {
-            var allocated = latest.TotalSizeMb ?? latest.UsedSizeMb!.Value;
             limits.Add(new StorageLimit(StorageLimitKind.VolumeFree, allocated + latest.VolumeFreeMb.Value, 0m));
         }
         return limits;
     }
 
+    /// <summary>A file cannot grow past its allocated size when sys.master_files (or sys.database_files) says
+    /// max_size 0 (no growth allowed) or growth 0 (autogrow off), whether the step is fixed or a percent.</summary>
+    private static bool CannotGrow(StorageFileSample s) =>
+        s.MaxSizeMb == 0m || s.AutoGrowthMb == 0m || s.GrowthPct == 0;
+
     private static string LimitName(StorageLimitKind kind) => kind switch
     {
+        StorageLimitKind.AllocatedSize => "allocated size of a file that cannot grow",
         StorageLimitKind.MaxSize => "file's max size",
         StorageLimitKind.EngineCap => "engine's 16 TB file cap",
         _ => "volume's free space",
@@ -349,7 +391,13 @@ public static class StorageHeadroomProjection
     {
         public double ValueAt(double day) => Intercept + Slope * day;
 
-        public double HalfWidth(double day, double z) =>
-            z * ResidualSe * Math.Sqrt(1 + 1.0 / Count + (day - MeanX) * (day - MeanX) / Sxx);
+        /// <summary>Half the prediction band's width at <paramref name="day"/>, at <paramref name="confidence"/>, with
+        /// the t quantile at the residuals' n - 2 degrees of freedom. A line through exactly its points has no residual
+        /// spread and a band of 0.</summary>
+        public double HalfWidth(double day, double confidence) =>
+            ResidualSe == 0
+                ? 0
+                : StudentT.TwoSidedQuantile(confidence, Count - 2) * ResidualSe
+                    * Math.Sqrt(1 + 1.0 / Count + (day - MeanX) * (day - MeanX) / Sxx);
     }
 }

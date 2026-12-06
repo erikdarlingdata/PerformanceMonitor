@@ -20,16 +20,159 @@ public sealed class StorageHeadroomProjectionTests
 {
     private static readonly DateTime AsOf = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>One sample a day for <paramref name="days"/> days ending at the as-of instant, used size from
-    /// <paramref name="usedAt"/> (day 0 is today, negative days are the past), allocated equal to used.</summary>
+    /// <summary>One sample a day for <paramref name="days"/> days ending <paramref name="endDay"/> days from the as-of
+    /// instant, used size from <paramref name="usedAt"/> (day 0 is today, negative days are the past), allocated
+    /// <paramref name="allocatedOverUsedMb"/> above used, growing by <paramref name="autoGrowthMb"/> a step.</summary>
     private static StorageFileSeries Series(
-        string type, int fileId, int days, Func<int, decimal> usedAt, decimal maxSizeMb, decimal volumeFreeMb)
+        string type, int fileId, int days, Func<int, decimal> usedAt, decimal maxSizeMb, decimal volumeFreeMb,
+        string database = "SalesDb", int endDay = 0, decimal allocatedOverUsedMb = 0m, decimal? autoGrowthMb = 64m)
     {
         var samples = Enumerable.Range(0, days)
-            .Select(i => -(days - 1) + i)
-            .Select(d => new StorageFileSample(AsOf.AddDays(d), usedAt(d), usedAt(d), maxSizeMb, volumeFreeMb))
+            .Select(i => endDay - (days - 1) + i)
+            .Select(d => new StorageFileSample(
+                AsOf.AddDays(d), usedAt(d), usedAt(d) + allocatedOverUsedMb, maxSizeMb, volumeFreeMb, autoGrowthMb))
             .ToList();
-        return new StorageFileSeries("SalesDb", fileId, $"file{fileId}", type, "D:\\", samples);
+        return new StorageFileSeries(database, fileId, $"file{fileId}", type, "D:\\", samples);
+    }
+
+    [Theory]
+    [InlineData(0.95, 1, 12.706)]
+    [InlineData(0.95, 2, 4.303)]
+    [InlineData(0.95, 12, 2.179)]
+    [InlineData(0.95, 30, 2.042)]
+    [InlineData(0.80, 2, 1.886)]
+    [InlineData(0.80, 12, 1.356)]
+    public void StudentT_TwoSidedQuantile_MatchesTheTable(double confidence, int degreesOfFreedom, double expected)
+    {
+        Assert.Equal(expected, StudentT.TwoSidedQuantile(confidence, degreesOfFreedom), 3);
+    }
+
+    [Fact]
+    public void Band_IsTheTPredictionInterval_ForAKnownFit()
+    {
+        /* Four samples at days -12, -8, -4 and 0 on the line 1000 + 10 (d + 12), off it by +1, -1, -1, +1. The slope is
+           exactly 10 MB a day, the residual standard error sqrt(4 / 2), 2 degrees of freedom. At 30 days out
+           sqrt(1 + 1/4 + 36^2 / 80) = sqrt(17.45), so the 95% half width is 4.3027 x 1.41421 x 4.17732 = 25.418 MB and
+           the 80% one 1.8856 x the same = 11.140 MB. The normal 1.96 and 1.2816 would give 11.579 and 7.571. */
+        var offsets = new Dictionary<int, decimal> { [-12] = 1m, [-8] = -1m, [-4] = -1m, [0] = 1m };
+        var samples = offsets
+            .Select(o => new StorageFileSample(AsOf.AddDays(o.Key), 1120m + 10m * o.Key + o.Value, 1120m + 10m * o.Key + o.Value, -1m, 100000m, 64m))
+            .ToList();
+        var file = new StorageFileSeries("SalesDb", 1, "file1", "ROWS", "D:\\", samples);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 30, 1m).Files);
+
+        Assert.Equal(10.0, p.Slope14dMbPerDay!.Value, 6);
+        Assert.Equal(25.418, p.Band95MbAtLookahead!.Value, 2);
+        Assert.Equal(11.140, p.Band80MbAtLookahead!.Value, 2);
+        /* Projected from the latest reading, 1121 MB today, at 10 MB a day for 30 days. */
+        Assert.Equal(1421.0, p.ProjectedUsedMbAtLookahead!.Value, 6);
+    }
+
+    [Fact]
+    public void AgreementFloor_OnePercentOfTheRoom_LetsSmallMissesAgree()
+    {
+        /* The uneven shape (flat, then 20 MB a day for 14 days) on a volume with 10 TB free. The 14-day line has no
+           residual spread, so its band is 0, and the two lines differ by about 1,700 MB at the lookahead's end: well
+           inside 1% of 10 TB, so the lines agree and the answer is no limit inside the lookahead. */
+        var file = Series("ROWS", 1, 60, d => d <= -14 ? 1000m : 1000m + 20m * (d + 14), -1m, 10485760m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+
+        Assert.Equal(StorageProjectionStatus.NotFullWithinLookahead, p.Status);
+        Assert.Equal(0.0, p.Band95MbAtLookahead!.Value, 6);
+    }
+
+    [Fact]
+    public void ShrinkingFile_IsNotGrowing_AndGetsNoDate()
+    {
+        var file = Series("ROWS", 1, 60, d => 1000m - 2m * d, -1m, 500m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+
+        Assert.Equal(StorageProjectionStatus.NotGrowing, p.Status);
+        Assert.Null(p.FullByUtc);
+    }
+
+    [Fact]
+    public void EngineCap_IsTheFirstLimit_WhenTheVolumeHasMoreRoom()
+    {
+        /* 16,770,000 MB used and 100 MB a day, 100 TB free on the volume: the 16 TB cap (16,777,216 MB) is 7,216 MB
+           away, about 72 days out. */
+        var file = Series("ROWS", 1, 60, d => 16770000m + 100m * d, -1m, 104857600m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+
+        Assert.Equal(StorageLimitKind.EngineCap, p.FirstLimit.Kind);
+        Assert.Equal(7216m, p.HeadroomMb);
+        Assert.Equal(StorageProjectionStatus.FullBy, p.Status);
+        Assert.InRange((p.FullByUtc!.Value - AsOf).TotalDays, 71.0, 73.0);
+    }
+
+    [Fact]
+    public void MaxSizeZero_StopsAtTheAllocatedSize_NotTheVolume()
+    {
+        /* max_size 0 is "no growth allowed": the file is allocated 50 MB above used and cannot grow, so it fills in
+           5 days at 10 MB a day, long before the 100 GB free on the volume. */
+        var file = Series("ROWS", 1, 60, d => 1000m + 10m * d, 0m, 102400m, allocatedOverUsedMb: 50m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+
+        Assert.Equal(StorageLimitKind.AllocatedSize, p.FirstLimit.Kind);
+        Assert.Equal(50m, p.HeadroomMb);
+        Assert.Equal(StorageProjectionStatus.FullBy, p.Status);
+        Assert.InRange((p.FullByUtc!.Value - AsOf).TotalDays, 4.9, 5.1);
+    }
+
+    [Fact]
+    public void AutogrowOff_StopsAtTheAllocatedSize_NotTheVolume()
+    {
+        var file = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 102400m, allocatedOverUsedMb: 50m, autoGrowthMb: 0m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+
+        Assert.Equal(StorageLimitKind.AllocatedSize, p.FirstLimit.Kind);
+        Assert.Equal(50m, p.HeadroomMb);
+    }
+
+    [Fact]
+    public void StaleFile_LastSampled25DaysBeforeAsOf_IsNotProjected_AndIsNamed()
+    {
+        var current = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);
+        var dropped = Series("ROWS", 3, 35, d => 900m + 10m * d, -1m, 5m, database: "OldDb", endDay: -25);
+
+        var result = StorageHeadroomProjection.Project(new[] { current, dropped }, AsOf, 90, 1m);
+
+        Assert.Equal(1, Assert.Single(result.Files).FileId);
+        var left = Assert.Single(result.LeftOut);
+        Assert.Equal(("OldDb", 3), (left.DatabaseName, left.FileId));
+        Assert.StartsWith("No recent sample", left.Reason);
+    }
+
+    [Fact]
+    public void Tempdb_IsNotProjected_AndIsNamed_WhileMsdbIs()
+    {
+        var tempdb = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m, database: "tempdb");
+        var msdb = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m, database: "msdb");
+
+        var result = StorageHeadroomProjection.Project(new[] { tempdb, msdb }, AsOf, 90, 1m);
+
+        Assert.Equal("msdb", Assert.Single(result.Files).DatabaseName);
+        Assert.Equal("tempdb", Assert.Single(result.LeftOut).DatabaseName);
+    }
+
+    [Fact]
+    public void FilestreamFile_IsNotProjected_AndIsNamed()
+    {
+        var data = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);
+        var filestream = Series("FILESTREAM", 65537, 60, d => 1000m + 10m * d, -1m, 500m);
+
+        var result = StorageHeadroomProjection.Project(new[] { data, filestream }, AsOf, 90, 1m);
+
+        Assert.Equal(1, Assert.Single(result.Files).FileId);
+        var left = Assert.Single(result.LeftOut);
+        Assert.Equal(65537, left.FileId);
+        Assert.StartsWith("FILESTREAM", left.Reason);
     }
 
     [Fact]

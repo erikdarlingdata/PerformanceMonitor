@@ -51,17 +51,28 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(dataSource, ServerId, null, AsOf, 30, ct);
 
-        /* The data file and the log, in file id order. The whole-database row and the other server are not read. */
-        Assert.Equal(new[] { ("SalesDb", 1), ("SalesDb", 2) }, series.Select(s => (s.DatabaseName, s.FileId)).ToArray());
+        /* The data file, the log and the file sampled an hour inside the window, in file id order. The file sampled only
+           at the window start, the whole-database row and the other server are not read. */
+        Assert.Equal(new[] { ("SalesDb", 1), ("SalesDb", 2), ("SalesDb", 4) }, series.Select(s => (s.DatabaseName, s.FileId)).ToArray());
+        Assert.Equal(AsOf.AddDays(-60).AddHours(1), Assert.Single(series[2].Samples).CollectionTimeUtc);
         var data = series[0];
         Assert.Equal("ROWS", data.FileTypeDesc);
-        /* 60 days inside the window, one sample each, oldest first: the later of each past day's two, today's 06:00 (its
-           18:00 is after the as-of instant), and never the row 70 days back. */
+        /* 60 days inside the window, one sample each, oldest first: the later of each past day's two, except that day
+           -1's 20:00 row has no used size, so that day keeps its 18:00 reading. Last is today's 06:00 (its 18:00 is after
+           the as-of instant), and never the row 70 days back. */
         Assert.Equal(60, data.Samples.Count);
         Assert.All(data.Samples.Take(59), s => Assert.Equal(18, s.CollectionTimeUtc.Hour));
-        Assert.Equal(AsOf.Date.AddHours(6), data.Samples[^1].CollectionTimeUtc);
+        Assert.All(data.Samples, s => Assert.NotNull(s.UsedSizeMb));
         Assert.True(data.Samples.Min(s => s.CollectionTimeUtc) > AsOf.AddDays(-60));
+        Assert.Equal(AsOf.Date.AddHours(6), data.Samples[^1].CollectionTimeUtc);
         Assert.Equal(1000.5m, data.Samples[^1].UsedSizeMb);
+        Assert.Equal(64m, data.Samples[^1].AutoGrowthMb);
+        Assert.Null(data.Samples[^1].GrowthPct);
+        Assert.Equal(10, series[1].Samples[^1].GrowthPct);
+
+        var salesDb = await DarlingPerfCastStorageReader.GetFileSeriesAsync(dataSource, ServerId, "SalesDb", AsOf, 30, ct);
+        Assert.Equal(new[] { 1, 2, 4 }, salesDb.Select(s => s.FileId).ToArray());
+        Assert.Equal(60, salesDb[0].Samples.Count);
 
         var oneDb = await DarlingPerfCastStorageReader.GetFileSeriesAsync(dataSource, ServerId, "OtherDb", AsOf, 30, ct);
         Assert.Empty(oneDb);
@@ -71,7 +82,9 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
         Assert.Equal(1, p.FileId);
         Assert.Equal(StorageProjectionStatus.FullBy, p.Status);
         Assert.Equal(StorageLimitKind.VolumeFree, p.FirstLimit.Kind);
-        Assert.Equal(2, Assert.Single(result.LeftOut).FileId);
+        /* The log, and file 4, whose only sample is 60 days old. */
+        Assert.Equal(new[] { 2, 4 }, result.LeftOut.Select(l => l.FileId).ToArray());
+        Assert.StartsWith("No recent sample", result.LeftOut[1].Reason);
     }
 
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
@@ -89,20 +102,31 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
             {
                 var at = asOfDay.AddDays(d).AddHours(hour);
                 var used = 1000m + 10m * d + (hour == 18 ? 5m : 0m) + 0.5m;
-                await SeedFile(c, ct, ServerId, ServerName, at, 1, "SalesDb_data", "ROWS", used, used, -1m, 500m);
-                await SeedFile(c, ct, ServerId, ServerName, at, 2, "SalesDb_log", "LOG", 50m, 200m, 2097152m, 500m);
+                await SeedFile(c, ct, ServerId, ServerName, at, 1, "SalesDb_data", "ROWS", used, used, -1m, 500m, 64m, null);
+                await SeedFile(c, ct, ServerId, ServerName, at, 2, "SalesDb_log", "LOG", 50m, 200m, 2097152m, 500m, null, 10);
             }
         }
-        await SeedFile(c, ct, ServerId, ServerName, asOfDay.AddDays(-70), 1, "SalesDb_data", "ROWS", 1m, 1m, -1m, 500m);
-        await SeedFile(c, ct, OtherServerId, OtherServerName, asOfDay.AddHours(6), 1, "SalesDb_data", "ROWS", 5m, 5m, -1m, 500m);
+        /* The window edge, one file each: file 3's only row is exactly 60 days before the as-of instant, the window start,
+           which is exclusive. File 4's only row is an hour later, inside. */
+        var windowStart = DateTime.SpecifyKind(AsOf.AddDays(-60), DateTimeKind.Unspecified);
+        await SeedFile(c, ct, ServerId, ServerName, windowStart, 3, "SalesDb_edge_out", "ROWS", 2m, 2m, -1m, 500m, 64m, null);
+        await SeedFile(c, ct, ServerId, ServerName, windowStart.AddHours(1), 4, "SalesDb_edge_in", "ROWS", 3m, 3m, -1m, 500m, 64m, null);
+        /* Day -1's last row is a failed used-space probe: no used size. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            CollectionIdGenerator.Next(), asOfDay.AddDays(-1).AddHours(20), ServerId, ServerName, "SalesDb", 1, "SalesDb_data", "ROWS", 995m, -1m, "D:\\", 500m);
+        await SeedFile(c, ct, ServerId, ServerName, asOfDay.AddDays(-70), 1, "SalesDb_data", "ROWS", 1m, 1m, -1m, 500m, 64m, null);
+        await SeedFile(c, ct, OtherServerId, OtherServerName, asOfDay.AddHours(6), 1, "SalesDb_data", "ROWS", 5m, 5m, -1m, 500m, 64m, null);
         await DarlingMcpTestData.ExecAsync(c, ct,
             "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, total_size_mb, used_size_mb) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8)",
             CollectionIdGenerator.Next(), asOfDay.AddHours(6), ServerId, ServerName, "SalesDb", AzureSiblingDatabaseSize.FileName, 900m, 800m);
     }
 
     private static Task SeedFile(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, DateTime at, int fileId,
-        string fileName, string type, decimal used, decimal total, decimal max, decimal volumeFree) =>
+        string fileName, string type, decimal used, decimal total, decimal max, decimal volumeFree, decimal? autoGrowthMb,
+        int? growthPct) =>
         DarlingMcpTestData.ExecAsync(c, ct,
-            "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-            CollectionIdGenerator.Next(), at, serverId, serverName, "SalesDb", fileId, fileName, type, used, total, max, "D:\\", volumeFree);
+            "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb, growth_pct) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::numeric, $15::integer)",
+            CollectionIdGenerator.Next(), at, serverId, serverName, "SalesDb", fileId, fileName, type, used, total, max, "D:\\", volumeFree,
+            (object?)autoGrowthMb ?? DBNull.Value, (object?)growthPct ?? DBNull.Value);
 }

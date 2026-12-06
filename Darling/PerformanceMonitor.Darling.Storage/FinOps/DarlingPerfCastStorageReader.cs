@@ -29,6 +29,11 @@ public static class DarlingPerfCastStorageReader
     /// database. A row with no file id is the whole-database row an Azure SQL Database sibling had before the collector
     /// read each database on its own connection (<c>AzureSiblingDatabaseSize</c>), not a file, so it is left out. Both
     /// bounds on <c>collection_time</c> let the planner exclude every chunk outside the window.
+    ///
+    /// <para><c>collection_time</c> is <c>timestamp</c> without a time zone holding UTC, so the day bucket is a UTC day
+    /// whatever the session's time zone. Within a day a row with a used size sorts before a row whose used-space probe
+    /// failed, so the day keeps its last measured reading, and a file that never reports a used size (FILESTREAM, full
+    /// text) still comes back for the engine to name.</para>
     /// </summary>
     public const string FileDailySamplesSql = @"
 SELECT DISTINCT ON (s.database_name, s.file_id, date_trunc('day', s.collection_time))
@@ -41,14 +46,16 @@ SELECT DISTINCT ON (s.database_name, s.file_id, date_trunc('day', s.collection_t
     s.used_size_mb,
     s.total_size_mb,
     s.max_size_mb,
-    s.volume_free_mb
+    s.volume_free_mb,
+    s.auto_growth_mb,
+    s.growth_pct
 FROM v_database_size_stats AS s
 WHERE s.server_id = $1
 AND   s.collection_time > $2
 AND   s.collection_time <= $3
 AND   s.file_id IS NOT NULL
 AND   ($4::text IS NULL OR s.database_name = $4)
-ORDER BY s.database_name, s.file_id, date_trunc('day', s.collection_time), s.collection_time DESC";
+ORDER BY s.database_name, s.file_id, date_trunc('day', s.collection_time), (s.used_size_mb IS NULL), s.collection_time DESC";
 
     /// <summary>Each file's daily samples over the last <see cref="StorageHeadroomProjection.LongLineDays"/> days up to
     /// <paramref name="asOfUtc"/>, for one server or one of its databases. Files come back in database and file id
@@ -95,7 +102,9 @@ ORDER BY s.database_name, s.file_id, date_trunc('day', s.collection_time), s.col
                 UsedSizeMb: DecimalOrNull(reader, 6),
                 TotalSizeMb: DecimalOrNull(reader, 7),
                 MaxSizeMb: DecimalOrNull(reader, 8),
-                VolumeFreeMb: DecimalOrNull(reader, 9)));
+                VolumeFreeMb: DecimalOrNull(reader, 9),
+                AutoGrowthMb: DecimalOrNull(reader, 10),
+                GrowthPct: reader.IsDBNull(11) ? null : Convert.ToInt32(reader.GetValue(11), System.Globalization.CultureInfo.InvariantCulture)));
         }
         return series;
     }
