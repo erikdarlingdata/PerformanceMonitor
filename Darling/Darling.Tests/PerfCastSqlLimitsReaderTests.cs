@@ -21,8 +21,10 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10526: the store reader that feeds the PerfCast SQL Server and edition limits engine, on seeded store rows, plus its engine
-/// edition and edition text mapping. Own-store: each live fact seeds its own scratch database.
+/// edition and edition text mapping.
 /// </summary>
+/* #1776 own-store: each live fact mints its own scratch database through ScratchPostgres and touches nothing on
+   the shared one, so the class is not serialized against the live-postgres collection. */
 public sealed class PerfCastSqlLimitsReaderTests
 {
     private static readonly DateTime AsOf = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
