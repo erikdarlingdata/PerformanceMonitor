@@ -21,9 +21,18 @@ public sealed partial class PgFactCollector
     /// its own pooled connection. #9879: the anomaly read an on-demand pass runs beside the families, and every detector
     /// it runs at once, holds one of the same slots and one connection, and the I/O detector holds a second connection
     /// while it computes its write-latency baseline on a cache miss. So one on-demand pass holds at most this many
-    /// connections and one more at once. The service's pool is 24 wide and a pass that asks for more than this gets this.
+    /// connections and one more at once, which is 7 at this width. The MCP host reads through its own pool of 24 (the
+    /// collectors use another), so 3 on-demand passes fit in it at once, where the 5 connections a pass held at width 4
+    /// fitted 4. A pass that asks for more than this gets this.
+    ///
+    /// <para>#10446: 6, up from 4. At 4, <c>analyze_server</c> with <c>as_of</c> answered near the 5 second read bar
+    /// and sometimes past it, because the per-pass family budget cut the families that queue late. A load test over a
+    /// seeded store, with collector writes and the scheduled passes running, compared widths and picked 6: it leaves out
+    /// fewer families than 4 does and finishes the performance counter and plan-cache families inside the budget, with
+    /// no call over the bar. The query-stats, parameter-sensitivity, bad-actor, procedure-stats and plan-advisory
+    /// families, and plan regression over 24 hours, are still cut when the store is slow.</para>
     /// </summary>
-    internal const int MaxFamilyParallelism = 4;
+    internal const int MaxFamilyParallelism = 6;
 
     /// <summary>
     /// #9879: the families an on-demand pass queues for the gate after every other family. Each reads a large history
