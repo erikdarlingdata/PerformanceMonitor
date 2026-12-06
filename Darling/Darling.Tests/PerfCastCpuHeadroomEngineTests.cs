@@ -1150,4 +1150,85 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(10.0, result.Hours.Single(h => h.HourUtc == WindowAsOf.AddHours(1)).ProjectedP95, 2);
         Assert.DoesNotContain(result.Summary.Assumptions, a => a.Key == "edge_hours");
     }
+
+    /// <summary>A 28 day window ending at <paramref name="asOf"/> with a load row for every hour: <see cref="Load"/>, except
+    /// the hour of the week at <see cref="WindowAsOf"/>, which holds 300/sec four weeks back, then 140, 220 and 140/sec, and
+    /// 300/sec in the hour that holds the as-of time. CPU is 5% plus 0.2 points per batch request/sec, the 95th percentile 5
+    /// points over, so the multiplier check passes with a slope of 0.2. Edge minutes come from the as-of time.</summary>
+    private static (List<CpuHourSample> Cpu, List<LoadHourSample> Load) EdgeHalvesLoadHistory(DateTime asOf)
+    {
+        DateTime first = CpuHeadroomEngine.HourOf(asOf.AddDays(-28));
+        DateTime last = CpuHeadroomEngine.HourOf(asOf.AddTicks(-1));
+        double[] slot = { 300, 140, 220, 140, 300 };
+        var cpu = new List<CpuHourSample>();
+        var load = new List<LoadHourSample>();
+        for (DateTime h = first; h <= last; h = h.AddHours(1))
+        {
+            int minutes = 60;
+            if (h == first && asOf.AddDays(-28) > first)
+            {
+                minutes = 60 - asOf.Minute;
+            }
+            else if (h == last && asOf > last && asOf.Minute > 0)
+            {
+                minutes = asOf.Minute;
+            }
+
+            double rate = CpuHeadroomEngine.HourOfWeek(h) == CpuHeadroomEngine.HourOfWeek(WindowAsOf)
+                ? slot[(int)((h - WindowAsOf.AddDays(-28)).TotalDays / 7)]
+                : Load(h);
+            double mean = 5.0 + 0.2 * rate;
+            cpu.Add(new CpuHourSample(h, minutes, mean, mean + P95Lift));
+            load.Add(new LoadHourSample(h, rate));
+        }
+
+        return (cpu, load);
+    }
+
+    [Fact]
+    public void EdgeHalvesAtHalfPastTheHourShareOneLoadVoteInTheirHourOfTheWeek()
+    {
+        // As-of time 10:30: the edge hours of the 10:00 hour of the week hold 300/sec each (30 and 30 minutes), the three
+        // whole weeks between 140, 220 and 140/sec. As one vote of 300/sec the hour's load is the median of 140, 140, 220 and
+        // 300, 180/sec. Two votes would give 220/sec. Every other hour of the week is at most 125/sec, so 180/sec is the
+        // typical peak and the highest offered is 300 / 180, 1.66x (1.36x with two votes). At 1.25x the hour's 95th
+        // percentile, 46% (the median of 38, 38, 54 and the edges' one vote of 70), moves by 0.2 x 0.25 x 180, to 55% (57%
+        // with two load votes).
+        DateTime asOf = WindowAsOf.AddMinutes(30);
+        var (cpu, load) = EdgeHalvesLoadHistory(asOf);
+        Assert.Equal(28 * 24 + 1, cpu.Count);
+        Assert.Equal(30, cpu[0].SampledMinutes);
+        Assert.Equal(30, cpu[^1].SampledMinutes);
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, load, asOf, LookbackDays: 28, QueriesMultiplier: 1.25));
+
+        Assert.Equal(4, result.LookbackWeeksUsed);
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.Equal(300.0, result.Multiplier.HighestLoad, 2);
+        Assert.Equal(1.66, result.Multiplier.HighestMultiplier, 2);
+        Assert.Equal(1.25, result.QueriesMultiplierApplied, 2);
+        Assert.Equal(55.0, result.Hours.Single(h => h.HourUtc == WindowAsOf).ProjectedP95, 2);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "edge_hours" && a.Sentence.Contains("30 and 30 sampled minutes", StringComparison.Ordinal) && a.Sentence.Contains("load medians", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WholeHourEdgesAtTheHourKeepALoadVoteEach()
+    {
+        // As-of time 10:00: every hour of the window is whole, so the 10:00 hour of the week holds 300, 140, 220 and 140/sec,
+        // one vote per week. The median is 180/sec, 1.66x is offered, and at 1.25x the hour projects 46% + 9 points, 55%,
+        // with no edge_hours assumption.
+        var (cpu, load) = EdgeHalvesLoadHistory(WindowAsOf);
+        Assert.Equal(28 * 24, cpu.Count);
+        Assert.All(cpu, h => Assert.Equal(60, h.SampledMinutes));
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, load, WindowAsOf, LookbackDays: 28, QueriesMultiplier: 1.25));
+
+        Assert.Equal(4, result.LookbackWeeksUsed);
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.Equal(300.0, result.Multiplier.HighestLoad, 2);
+        Assert.Equal(1.66, result.Multiplier.HighestMultiplier, 2);
+        Assert.Equal(1.25, result.QueriesMultiplierApplied, 2);
+        Assert.Equal(55.0, result.Hours.Single(h => h.HourUtc == WindowAsOf).ProjectedP95, 2);
+        Assert.DoesNotContain(result.Summary.Assumptions, a => a.Key == "edge_hours");
+    }
 }

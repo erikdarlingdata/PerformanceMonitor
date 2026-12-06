@@ -247,7 +247,7 @@ public static class CpuHeadroomEngine
         {
             assumptions.Add(new("edge_hours", string.Create(
                 CultureInfo.InvariantCulture,
-                $"The partial hours at both edges of the lookback ({used[0].SampledMinutes} and {used[^1].SampledMinutes} sampled minutes) fall in the same hour of the week, so they are one sample in the fit: their mean and 95th percentile averaged, weighted by sampled minutes. The 95th percentile of both together lies between theirs, so that average is approximate.")));
+                $"The partial hours at both edges of the lookback ({used[0].SampledMinutes} and {used[^1].SampledMinutes} sampled minutes) fall in the same hour of the week, so they are one sample in the CPU fits and in the load medians: their mean, 95th percentile and batch requests/sec averaged, weighted by sampled CPU minutes (one hour's batch requests/sec when only one has a load row). The 95th percentile of both together lies between theirs, so that average is approximate.")));
         }
 
         var p95Model = HourOfWeekModel.Fit(fit, h => h.P95);
@@ -309,10 +309,10 @@ public static class CpuHeadroomEngine
             .Where(l => double.IsFinite(l.BatchRequestsPerSecond) && l.BatchRequestsPerSecond >= 0)
             .GroupBy(l => HourOf(l.HourUtc))
             .ToDictionary(g => g.Key, g => g.First().BatchRequestsPerSecond);
-        var check = CheckMultiplier(used, loadByHour);
-        var loadModel = HourOfWeekModel.Fit(
-            used.Where(h => loadByHour.ContainsKey(h.HourUtc)).ToList(),
-            h => loadByHour[h.HourUtc]);
+        // The load medians take the two edge halves as one vote when the CPU fits do (LoadVotes).
+        var loadVotes = LoadVotes(used, loadByHour, fit.Count < used.Count);
+        var check = CheckMultiplier(used, loadByHour, loadVotes);
+        var loadModel = HourOfWeekModel.Fit(loadVotes);
         // The multiplier applied: the requested one when the check passes, clamped to the highest offered, else 1. State,
         // date and sentence are all judged at it.
         double highestOffered = check.Passed ? check.HighestMultiplier : 1.0;
@@ -628,6 +628,33 @@ public static class CpuHeadroomEngine
         return oneVote;
     }
 
+    /// <summary>The load samples the hour-of-the-week load medians take, the load fit and the multiplier check's typical peak:
+    /// one per hour in <paramref name="hours"/> with a load row, and when the CPU fits take the two partial edge hours as one
+    /// vote (<paramref name="edgeVote"/>, <see cref="OneVoteForEdgeHalves"/>), those two as one vote too (#10524). The store
+    /// reads each load hour over the collections inside the window, so an edge hour's batch requests/sec is the rate over the
+    /// part of the hour the window holds, the part its CPU minutes were sampled in. A load row carries no minutes of its own,
+    /// so the vote is the two rates averaged, weighted by their hours' sampled CPU minutes, which stand for the time each rate
+    /// covers. When only one of the two has a load row, its rate is the vote. <paramref name="hours"/> is in time order.</summary>
+    private static List<(DateTime HourUtc, double Value)> LoadVotes(IReadOnlyList<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, bool edgeVote)
+    {
+        var votes = hours
+            .Where(h => loadByHour.ContainsKey(h.HourUtc))
+            .Select(h => (h.HourUtc, loadByHour[h.HourUtc]))
+            .ToList();
+        if (!edgeVote
+            || !loadByHour.TryGetValue(hours[0].HourUtc, out double older)
+            || !loadByHour.TryGetValue(hours[^1].HourUtc, out double newer))
+        {
+            return votes;
+        }
+
+        ScaledHour oldest = hours[0], newest = hours[^1];
+        double minutes = oldest.SampledMinutes + newest.SampledMinutes;
+        votes.RemoveAt(0);
+        votes[^1] = (newest.HourUtc, (older * oldest.SampledMinutes + newer * newest.SampledMinutes) / minutes);
+        return votes;
+    }
+
     private static int? CountAt(List<CpuCountSample> counts, DateTime hour) => CountBefore(counts, hour.AddHours(1));
 
     /// <summary>The newest CPU count sampled before <paramref name="end"/>, else the oldest sampled.</summary>
@@ -783,7 +810,10 @@ public static class CpuHeadroomEngine
         return w with { Inside = rawInside, Outside = rawOutside };
     }
 
-    private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour)
+    /// <summary>The (load, CPU) regression takes one pair per hour from <paramref name="hours"/>. The typical peak, the
+    /// highest hour-of-the-week median load, takes <paramref name="loadVotes"/>, which hold the two partial edge hours as one
+    /// vote (<see cref="LoadVotes"/>).</summary>
+    private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, IReadOnlyList<(DateTime HourUtc, double Value)> loadVotes)
     {
         var pairs = hours
             .Where(h => loadByHour.ContainsKey(h.HourUtc))
@@ -826,10 +856,9 @@ public static class CpuHeadroomEngine
         double p95Slope = p95Holds ? p95Line.Slope : Math.Max(slope, p95Line.Slope);
         double highestLoad = pairs[^1].Load;
 
-        var byHourOfWeek = hours
-            .Where(h => loadByHour.ContainsKey(h.HourUtc))
-            .GroupBy(h => HourOfWeek(h.HourUtc))
-            .Select(g => Median(g.Select(h => loadByHour[h.HourUtc])))
+        var byHourOfWeek = loadVotes
+            .GroupBy(v => HourOfWeek(v.HourUtc))
+            .Select(g => Median(g.Select(v => v.Value)))
             .ToList();
         double typicalPeak = byHourOfWeek.Count == 0 ? 0 : byHourOfWeek.Max();
         double highestMultiplier = typicalPeak > 0 ? Math.Max(1.0, Math.Floor(highestLoad / typicalPeak * 100 + 1e-9) / 100) : 1.0;
@@ -871,10 +900,13 @@ public static class CpuHeadroomEngine
         }
 
         public static HourOfWeekModel Fit(IReadOnlyList<ScaledHour> hours, Func<ScaledHour, double> value) =>
+            Fit(hours.Select(h => (h.HourUtc, value(h))).ToList());
+
+        public static HourOfWeekModel Fit(IReadOnlyList<(DateTime HourUtc, double Value)> samples) =>
             new(
-                hours.GroupBy(h => HourOfWeek(h.HourUtc)).ToDictionary(g => g.Key, g => Median(g.Select(value))),
-                hours.GroupBy(h => h.HourUtc.Hour).ToDictionary(g => g.Key, g => Median(g.Select(value))),
-                hours.Count == 0 ? 0 : Median(hours.Select(value)));
+                samples.GroupBy(s => HourOfWeek(s.HourUtc)).ToDictionary(g => g.Key, g => Median(g.Select(s => s.Value))),
+                samples.GroupBy(s => s.HourUtc.Hour).ToDictionary(g => g.Key, g => Median(g.Select(s => s.Value))),
+                samples.Count == 0 ? 0 : Median(samples.Select(s => s.Value)));
 
         public double Predict(DateTime hour) =>
             _byHourOfWeek.TryGetValue(HourOfWeek(hour), out double v) ? v
