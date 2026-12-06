@@ -34,8 +34,33 @@ public sealed class HeadroomCpuCountRuleTests
         var (counts, source) = DarlingHeadroomReader.ApplyCountRule(new[] { (At, 16), (At.AddHours(1), 16) }, 5, Vcores((At.AddDays(-1), 4)));
 
         Assert.Equal("vcore_count", source);
-        Assert.All(counts, c => Assert.Equal(4, c.CpuCount));
-        Assert.Equal(2, counts.Count);
+        var only = Assert.Single(counts);
+        Assert.Equal(4, only.CpuCount);
+        Assert.Equal(At.AddDays(-1), only.SampleTimeUtc);
+    }
+
+    /* A switch from 8 vCores to a DTU-model objective or an elastic pool inside the lookback: the newest capture names no vCores,
+       so no count applies, the same as an Azure SQL Database that never had vCores. */
+    [Fact]
+    public void AzureSwitchFromVcoresToDtuHasNoCount()
+    {
+        var samples = new[] { (At.AddDays(-2), 16), (At.AddDays(-1), 16), (At, 16) };
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(samples, 5, Vcores((At.AddDays(-10), 8), (At.AddDays(-1.5), null)));
+
+        Assert.Empty(counts);
+        Assert.Null(source);
+    }
+
+    /* A scale from 8 to 16 vCores captured after the last cpu_scheduler_stats row is a count change at its capture. */
+    [Fact]
+    public void AzureVcoreScaleAfterTheLastSchedulerRowIsACountChange()
+    {
+        var samples = new[] { (At.AddDays(-3), 16), (At.AddDays(-2), 16) };
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(samples, 5, Vcores((At.AddDays(-10), 8), (At.AddDays(-1), 16)));
+
+        Assert.Equal("vcore_count", source);
+        Assert.Equal(new[] { 8, 16 }, counts.Select(c => c.CpuCount).ToArray());
+        Assert.Equal(At.AddDays(-1), counts[^1].SampleTimeUtc);
     }
 
     [Fact]
@@ -56,7 +81,8 @@ public sealed class HeadroomCpuCountRuleTests
         Assert.Equal(new[] { 8, 16 }, counts.Select(c => c.CpuCount).ToArray());
     }
 
-    /* A 4 to 8 vCore scale between two captures: each count sample takes the vCores of the newest capture at or before it. */
+    /* A 4 to 8 vCore scale between two captures: the captures are the count samples, so the scale is a count change at its
+       capture. */
     [Fact]
     public void AzureVcoreScaleInsideTheWindowIsACountChange()
     {
@@ -64,7 +90,8 @@ public sealed class HeadroomCpuCountRuleTests
         var (counts, source) = DarlingHeadroomReader.ApplyCountRule(samples, 5, Vcores((At.AddDays(-3), 4), (At.AddDays(1.5), 8)));
 
         Assert.Equal("vcore_count", source);
-        Assert.Equal(new[] { 4, 4, 8 }, counts.Select(c => c.CpuCount).ToArray());
+        Assert.Equal(new[] { 4, 8 }, counts.Select(c => c.CpuCount).ToArray());
+        Assert.Equal(new[] { At.AddDays(-3), At.AddDays(1.5) }, counts.Select(c => c.SampleTimeUtc).ToArray());
     }
 
     /* An Azure SQL Database with vCores and no cpu_scheduler_stats row in the window is counted from its captures, not answered as
@@ -87,7 +114,7 @@ public sealed class HeadroomCpuCountRuleTests
         var (counts, source) = DarlingHeadroomReader.ApplyCountRule(
             Array.Empty<(DateTime, int)>(), 3, Vcores(), new (DateTime, int?)[] { (At.AddDays(-3), 4), (At, 8) });
 
-        Assert.Equal("cpu_count", source);
+        Assert.Equal("server_properties", source);
         Assert.Equal(new[] { 4, 8 }, counts.Select(c => c.CpuCount).ToArray());
         Assert.Equal(new[] { At.AddDays(-3), At }, counts.Select(c => c.SampleTimeUtc).ToArray());
     }
@@ -605,19 +632,103 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         }, async (postgres, ct) =>
         {
             var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
-            Assert.Equal("cpu_count", read.CpuCountSource);
+            Assert.Equal("server_properties", read.CpuCountSource);
             Assert.Equal(new[] { 4, 8 }, read.CpuCounts.Select(s => s.CpuCount).ToArray());
 
             var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
             Assert.False(root.TryGetProperty("status", out _), root.ToString());
             var cpu = root.GetProperty("cpu");
             Assert.Equal(8, cpu.GetProperty("today_cpu_count").GetInt32());
-            Assert.Equal("cpu_count", cpu.GetProperty("cpu_count_source").GetString());
+            Assert.Equal("server_properties", cpu.GetProperty("cpu_count_source").GetString());
             var countChange = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
             Assert.Equal(4, countChange.GetProperty("from").GetInt32());
             Assert.Equal(8, countChange.GetProperty("to").GetInt32());
             Assert.Equal(JsonValueKind.Null, cpu.GetProperty("level_step").ValueKind);
             Assert.All(cpu.GetProperty("days").EnumerateArray(), d => Assert.Equal(25.0, d.GetProperty("peak").GetProperty("projected_p95").GetDouble(), 2));
+        });
+    }
+
+    /* A box server on 8 CPUs before the window, with no cpu_scheduler_stats row in its first hour and 16 CPUs from the second: the
+       newest collection before the window carries the 8 in, so the first hour is counted on 8 and the scale is a change. */
+    [Fact]
+    public async Task CountBeforeTheWindowCarriesIntoHoursBeforeItsFirstCollection()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 50);
+            await CountsAsync(c, ct, BoxId, BoxServer, from.AddHours(-3), from.AddHours(-2), 8);
+            await CountsAsync(c, ct, BoxId, BoxServer, from.AddHours(1), AsOf, 16);
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            Assert.Equal("cpu_count", read.CpuCountSource);
+            Assert.Equal(from.AddHours(-3), read.CpuCounts[0].SampleTimeUtc);
+            Assert.Equal(8, read.CpuCounts[0].CpuCount);
+            Assert.All(read.CpuCounts.Skip(1), s => Assert.Equal(16, s.CpuCount));
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(16, cpu.GetProperty("today_cpu_count").GetInt32());
+            var countChange = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(8, countChange.GetProperty("from").GetInt32());
+            Assert.Equal(16, countChange.GetProperty("to").GetInt32());
+        });
+    }
+
+    /* An Azure SQL Database on 8 vCores that switches to a DTU-model objective mid-lookback, its scheduler rows still collected:
+       the newest capture names no vCores, so no count applies and the answer says why, as for a database that never had vCores. */
+    [Fact]
+    public async Task AzureSwitchFromVcoresToDtuMidLookbackAnswersNoCount()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, AzureId, AzureServer, from, AsOf, 50);
+            await CountsAsync(c, ct, AzureId, AzureServer, from, AsOf, 16);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'SQL Azure', 5, 16, 8), ($5, $6, $3, $4, 'SQL Azure', 5, 16, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), AzureId, AzureServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-7)));
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, AzureServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("today_cpu_count").ValueKind);
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("cpu_count_source").ValueKind);
+            var source = Assert.Single(cpu.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "cpu_count_source");
+            Assert.Equal("The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies.", source.GetProperty("sentence").GetString());
+        });
+    }
+
+    /* An Azure SQL Database scaled from 8 to 16 vCores a day before as_of, after its last cpu_scheduler_stats row, its cores used
+       unchanged: the capture is the count change, so today's count is 16. */
+    [Fact]
+    public async Task AzureVcoreScaleAfterTheLastSchedulerRowSetsTodaysCount()
+    {
+        var from = AsOf.AddDays(-14);
+        var scale = AsOf.AddDays(-1);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, AzureId, AzureServer, from, scale, 50);
+            await MinutesAsync(c, ct, AzureId, AzureServer, scale, AsOf, 25);
+            await CountsAsync(c, ct, AzureId, AzureServer, from, AsOf.AddDays(-2), 16);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'SQL Azure', 5, 16, 8), ($5, $6, $3, $4, 'SQL Azure', 5, 32, 16)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), AzureId, AzureServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(scale));
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, AzureServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(16, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("vcore_count", cpu.GetProperty("cpu_count_source").GetString());
+            var change = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(8, change.GetProperty("from").GetInt32());
+            Assert.Equal(16, change.GetProperty("to").GetInt32());
         });
     }
 

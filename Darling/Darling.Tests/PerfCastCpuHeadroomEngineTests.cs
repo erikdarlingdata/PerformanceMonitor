@@ -558,12 +558,44 @@ public sealed class PerfCastCpuHeadroomEngineTests
     }
 
     [Fact]
-    public void UtcHoursAssumptionSaysADaylightSavingChangeCanFlattenADailyPeak()
+    public void HourWhoseMeanIsOverItsNinetyFifthPercentileKeepsItsMeanAtOneTimes()
     {
-        var result = Project(Cpu((h, i) => Pattern(h) + Noise(i)));
+        // 58 minutes at 70% and 2 at 100%: the continuous 95th percentile is 70% and the mean 71%. At today's queries nothing
+        // is scaled, so every projected hour keeps the 71% mean over its 70% 95th percentile.
+        DateTime last = AsOf.AddHours(-1);
+        var minutes = Enumerable.Range(0, 60).Select(m => (last.AddMinutes(m), m < 58 ? 70.0 : 100.0)).ToList();
+        var hour = Assert.Single(CpuHourSample.FromMinutes(minutes));
+        Assert.Equal(71.0, hour.MeanPercent, 6);
+        Assert.Equal(70.0, hour.P95Percent, 6);
+        var cpu = LookbackHours().Select(h => hour with { HourUtc = h.Hour }).ToList();
 
-        var utc = Assert.Single(result.Summary!.Assumptions, a => a.Key == "utc_hours");
-        Assert.Equal("Hours are UTC. A daylight saving change inside the lookback moves local-time peaks by an hour, so it can flatten a daily peak by up to half its height.", utc.Sentence);
+        var result = Project(cpu);
+
+        Assert.NotEmpty(result.Hours);
+        Assert.All(result.Hours, h => Assert.Equal(71.0, h.ProjectedMean, 1));
+        Assert.All(result.Hours, h => Assert.Equal(70.0, h.ProjectedP95, 1));
+    }
+
+    [Fact]
+    public void MultiplierUnderTheRoundedUpReachHasNoDateAndTheReachHasOne()
+    {
+        // The same server as ReachJustPastTheAppliedMultiplierRoundsUpSoNoDateIsMissing: the unrounded reach is 1.204x, so
+        // reached_at_multiplier is 1.21x. At 1.205x the peak is just over 80%, but 1.205x is under the reach given, so no date
+        // is given. At 1.21x the first hour over is given.
+        double SpikeTo160(DateTime h) => h == SpikeHour ? 160.0 : Load(h);
+        var load = LookbackHours().Select(h => new LoadHourSample(h.Hour, SpikeTo160(h.Hour))).ToList();
+        var cpu = Cpu((h, i) => 14.8 + 0.4 * SpikeTo160(h));
+
+        var under = Project(cpu, load: load, multiplier: 1.205);
+
+        Assert.True(under.Multiplier!.Passed, under.Multiplier.Sentence);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, under.Summary!.Headroom.State);
+        Assert.Equal(1.21, under.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Null(under.Summary.Headroom.ReachedAtUtc);
+
+        var atReach = Project(cpu, load: load, multiplier: 1.21);
+        Assert.Equal(1.21, atReach.Summary!.Headroom.ReachedAtMultiplier);
+        Assert.NotNull(atReach.Summary.Headroom.ReachedAtUtc);
     }
 
     [Fact]

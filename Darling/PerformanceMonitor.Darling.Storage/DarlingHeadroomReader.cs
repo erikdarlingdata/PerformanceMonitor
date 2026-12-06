@@ -21,10 +21,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// What the PerfCast CPU projection reads for one server (#10524): hourly CPU from the minute samples, the CPU count samples under
 /// the CpuAttribution count rule, and hourly Batch Requests/sec.
 /// <list type="bullet">
-/// <item><see cref="CpuCountSource"/> is "cpu_count" (cpu_scheduler_stats, one value per collection, else the server_properties
-/// cpu_count captures when the window has no cpu_scheduler_stats row), "vcore_count" (an Azure SQL Database, where the stored
-/// cpu_count is the schedulers it can see and its service objective's vCores are what it is given), or null when no count applies
-/// (a DTU-model objective or an elastic pool on an Azure SQL Database, or no count collected).</item>
+/// <item><see cref="CpuCountSource"/> is "cpu_count" (cpu_scheduler_stats, one value per collection), "server_properties" (the
+/// server_properties cpu_count captures, when the window has no cpu_scheduler_stats row), "vcore_count" (an Azure SQL Database,
+/// where the stored cpu_count is the schedulers it can see and its service objective's vCores are what it is given), or null when
+/// no count applies (an Azure SQL Database whose newest capture names no vCores, a DTU-model objective or an elastic pool, or no
+/// count collected).</item>
 /// <item><see cref="LoadCollectionsWithoutInterval"/> counts the load collections left out of Batch Requests/sec because they carry
 /// no sample interval (rows written before the interval column).</item>
 /// </list>
@@ -69,15 +70,18 @@ AND   u.sqlserver_cpu_utilization IS NOT NULL
 GROUP BY date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time))
 ORDER BY hour_utc";
 
-    /// <summary>One CPU count per collection: a collection written before #5710 can be split over several rows, so the highest of
-    /// them stands for it.</summary>
+    /// <summary>One CPU count per collection, every collection inside [start, end) and the newest one before start, so the hours
+    /// before the window's first collection carry the count the server had going in. A collection written before #5710 can be
+    /// split over several rows, so the highest of them stands for it.</summary>
     internal const string CpuCountsSql = @"
 SELECT
     s.collection_time,
     max(s.cpu_count)::integer AS cpu_count
 FROM collect.cpu_scheduler_stats AS s
 WHERE s.server_id = $1
-AND   s.collection_time >= $2
+AND   s.collection_time >= coalesce(
+          (SELECT max(s2.collection_time) FROM collect.cpu_scheduler_stats AS s2 WHERE s2.server_id = $1 AND s2.collection_time < $2 AND s2.cpu_count > 0),
+          $2)
 AND   s.collection_time < $3
 AND   s.cpu_count > 0
 GROUP BY s.collection_time
@@ -219,9 +223,10 @@ ORDER BY b.bucket";
     /// <summary>
     /// The CPU count rule, CpuAttribution's (<see cref="ServerHardwareScope.OwnCpuCount"/>): the stored cpu_count, except on an Azure
     /// SQL Database, where the count is its vcore_count and a DTU-model objective or an elastic pool has none. On an Azure SQL
-    /// Database each count sample takes the vCores of the newest properties capture at or before it (the oldest capture before the
-    /// first one), so a vCore scale is a count change. When no count sample is left, each capture is a sample itself: its vCores on
-    /// an Azure SQL Database, its cpu_count on every other engine.
+    /// Database the properties captures are the count samples, each at its own time, so a vCore scale is a count change whenever
+    /// it was captured, and when the newest capture names no vCores (a switch to a DTU-model objective or an elastic pool) no count
+    /// applies. On every other engine the cpu_scheduler_stats counts are the samples, and when none is left the properties
+    /// captures' cpu_count are.
     /// </summary>
     /// <param name="samples">The cpu_scheduler_stats counts, one per collection.</param>
     /// <param name="engineEdition">The engine edition of the newest properties capture.</param>
@@ -234,18 +239,14 @@ ORDER BY b.bucket";
     {
         ArgumentNullException.ThrowIfNull(samples);
         ArgumentNullException.ThrowIfNull(vcores);
-        var counts = new List<CpuCountSample>(samples.Count);
-        foreach (var (at, count) in samples)
+        var counts = new List<CpuCountSample>(Math.Max(samples.Count, vcores.Count));
+        if (ServerHardwareScope.HardwareIsTheHosts(engineEdition))
         {
-            if (ServerHardwareScope.OwnCpuCount(engineEdition, count, VcoresAt(vcores, at)) is int own && own > 0)
+            if (vcores.Count == 0 || vcores[^1].Vcores is not > 0)
             {
-                counts.Add(new CpuCountSample(at, own));
+                return (counts, null);
             }
-        }
 
-        bool hosted = ServerHardwareScope.HardwareIsTheHosts(engineEdition);
-        if (counts.Count == 0 && hosted)
-        {
             foreach (var (at, v) in vcores)
             {
                 if (v is int own && own > 0)
@@ -253,42 +254,32 @@ ORDER BY b.bucket";
                     counts.Add(new CpuCountSample(at, own));
                 }
             }
+
+            return (counts, "vcore_count");
         }
-        else if (counts.Count == 0 && propertyCounts is not null)
+
+        foreach (var (at, count) in samples)
         {
-            foreach (var (at, n) in propertyCounts)
+            if (ServerHardwareScope.OwnCpuCount(engineEdition, count, null) is int own && own > 0)
             {
-                if (n is int own && own > 0)
-                {
-                    counts.Add(new CpuCountSample(at, own));
-                }
+                counts.Add(new CpuCountSample(at, own));
             }
         }
 
-        string? source = counts.Count == 0 ? null : hosted ? "vcore_count" : "cpu_count";
-        return (counts, source);
-    }
-
-    /// <summary>The vCores of the newest capture at or before <paramref name="at"/>, else the oldest capture's, else null.</summary>
-    private static int? VcoresAt(IReadOnlyList<(DateTime At, int? Vcores)> vcores, DateTime at)
-    {
-        if (vcores.Count == 0)
+        if (counts.Count > 0)
         {
-            return null;
+            return (counts, "cpu_count");
         }
 
-        var found = vcores[0].Vcores;
-        foreach (var (captured, v) in vcores)
+        foreach (var (at, n) in propertyCounts ?? Array.Empty<(DateTime, int?)>())
         {
-            if (captured > at)
+            if (n is int own && own > 0)
             {
-                break;
+                counts.Add(new CpuCountSample(at, own));
             }
-
-            found = v;
         }
 
-        return found;
+        return (counts, counts.Count == 0 ? null : "server_properties");
     }
 
     private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, int timeoutSeconds)

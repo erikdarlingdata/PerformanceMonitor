@@ -351,18 +351,23 @@ public static class CpuHeadroomEngine
                 // The multiplier is clamped to the highest load shown, so no hour asks past measured load.
                 double load = loadModel.Predict(hour);
                 double delta = P95Shift(hour, m);
+                bool meanAtOrUnderP95 = mean <= p95;
                 lo95 += delta;
                 lo80 += delta;
                 hi80 += delta;
                 hi95 += delta;
                 p95 += delta;
                 mean += check.Slope * (m - 1.0) * load;
-            }
 
-            // An hour's mean never exceeds its 95th percentile. The two move along separate slopes, so at a multiplier the
-            // mean's line can cross the 95th percentile's (a steeper mean above 1x, a steeper 95th percentile below it), and
-            // the mean is held at the 95th percentile. Headroom is judged on the 95th percentile, so it does not change.
-            mean = Math.Min(mean, p95);
+                // The two move along separate slopes, so at a multiplier the mean's line can cross the 95th percentile's (a
+                // steeper mean above 1x, a steeper 95th percentile below it), and the mean is then held at the 95th percentile.
+                // An hour whose own mean is over its 95th percentile (brief spikes above it) keeps its mean, and at 1x every
+                // hour keeps its own. Headroom is judged on the 95th percentile, so it does not change.
+                if (meanAtOrUnderP95)
+                {
+                    mean = Math.Min(mean, p95);
+                }
+            }
 
             return new CpuProjectionHour(
                 hour,
@@ -445,7 +450,8 @@ public static class CpuHeadroomEngine
                 // offered, which is floored to the hundredth.
                 double reach = Math.Max(1.01, Math.Ceiling(best * 100 - 1e-9) / 100);
                 reachedAt = reach;
-                reachedAtUtc = FirstHourOver(multiplier);
+                // The date comes with the reach given: a multiplier under it (1.205x under a 1.21x reach) has none.
+                reachedAtUtc = multiplier >= reach ? FirstHourOver(multiplier) : null;
                 headroomSentence = reachedAtUtc is DateTime r
                     ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} reaches the {limitPercent:0.#}% limit at {reach:0.0#}x queries. It is {peakAtMultiplier:0.#}% {atApplied}, first over the limit at {r:MM-dd HH:mm} UTC.")
                     : string.Create(CultureInfo.InvariantCulture, $"The {peakName} reaches the {limitPercent:0.#}% limit at {reach:0.0#}x queries. It is {peakAtMultiplier:0.#}% {atApplied}.");
