@@ -1056,6 +1056,9 @@ public sealed class DarlingMcpHostService : BackgroundService
             /* #7414: mcp.allowAgentMuteRules (default on), read once per start; the seat reads it per request. */
             builder.Services.AddSingleton(new AgentMuteRulesSetting(config.Mcp.AllowAgentMuteRules));
 
+            /* #10531: perfCast.guardrailToleranceCpuPoints, read once per start, which get_headroom_projection's guardrail reports. */
+            builder.Services.AddSingleton(new PerfCastGuardrailSetting(config.PerfCast.GuardrailToleranceCpuPoints));
+
             /* Register MCP server with the analysis tool class. */
             ConfigureMcpServices(
                 builder.Services, declaredPeers, _readLatency, _logger, _slowReads, writes,
@@ -1577,6 +1580,10 @@ public sealed class DarlingMcpHostService : BackgroundService
            is a service parameter of those tools. The real host registers its setting before this runs (Start), and TryAdd leaves it
            be; anywhere else the level is full, as the host filter passes through. */
         services.TryAddSingleton(new McpDataDetailSetting(McpDataDetail.Full));
+
+        /* #10531: get_headroom_projection's guardrail reports the tolerance, so the setting is a service parameter of that tool. The real host
+           registers it from darling.json before this runs, and TryAdd leaves it be; anywhere else it is the default. */
+        services.TryAddSingleton(new PerfCastGuardrailSetting(PerformanceMonitor.Analysis.PerfCast.PerfCastProjectionCheckRules.DefaultToleranceCpuPoints));
 
         /* #5915: the Level 2 mute and custom-rule tools read the served policy through this seat, so under the investigations
            arm they go through the agent_action gate and under the writes arm they write as before. A service parameter, so a

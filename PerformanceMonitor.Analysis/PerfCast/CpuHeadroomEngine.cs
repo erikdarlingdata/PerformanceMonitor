@@ -660,6 +660,15 @@ public static class CpuHeadroomEngine
 
     private static int? CountAt(List<CpuCountSample> counts, DateTime hour) => CountBefore(counts, hour.AddHours(1));
 
+    /// <summary>The CPU count the projection gives the hour starting <paramref name="hourUtc"/>: the last count sampled before the hour ends,
+    /// else the first, or null with no count. <paramref name="counts"/> are oldest first, as <c>ApplyCountRule</c> returns them. The saved
+    /// projection checks (#10531) convert an actual hour with it, so an actual and its projection count the hour the same way.</summary>
+    public static int? CpuCountForHour(IReadOnlyList<CpuCountSample> counts, DateTime hourUtc)
+    {
+        ArgumentNullException.ThrowIfNull(counts);
+        return CountBefore(counts as List<CpuCountSample> ?? counts.ToList(), hourUtc.AddHours(1));
+    }
+
     /// <summary>The newest CPU count sampled before <paramref name="end"/>, else the oldest sampled.</summary>
     private static int? CountBefore(List<CpuCountSample> counts, DateTime end)
     {
