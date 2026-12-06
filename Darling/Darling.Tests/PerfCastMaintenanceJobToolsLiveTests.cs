@@ -234,6 +234,68 @@ public sealed class PerfCastMaintenanceJobToolsLiveTests
         });
     }
 
+    /// <summary>The recent-run check after a committed write reads only the clock snapshots and the job's runs, not the sizes,
+    /// the unread databases, the job history probe or the server-wide backup job scan the projection reads.</summary>
+    [Fact]
+    public async Task TheRecentRunCheck_ReadsOnlyTheClocksAndTheJobsRuns()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var sent = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            DarlingPerfCastMaintenanceReader.CommandSeam.Value = (sql, _) =>
+            {
+                sent.Enqueue(sql);
+                return Task.CompletedTask;
+            };
+            try
+            {
+                var set = Parse(await AsCaller("named token ops", () =>
+                    DarlingMcpPerfCastMaintenanceTools.SetMaintenanceJobAsync(postgres, ServerName, IndexJob, "index_maintenance", "06:00", AsOf, null, ct)));
+                Assert.Equal("set", set.GetProperty("status").GetString());
+                Assert.True(set.GetProperty("ran_in_last_7_days").GetBoolean());
+            }
+            finally
+            {
+                DarlingPerfCastMaintenanceReader.CommandSeam.Value = null;
+            }
+
+            Assert.Equal(new[] { DarlingPerfCastMaintenanceReader.ClockSnapshotsSql, DarlingPerfCastMaintenanceReader.RunsSql }, sent.ToArray());
+        });
+    }
+
+    /// <summary>A recent-run check that fails after the tag is written answers the saved tag, with no run answer and a note,
+    /// never a tool error for a committed write. The hook throws on the check's first read, so nothing waits on a clock.</summary>
+    [Fact]
+    public async Task ARecentRunCheckThatFails_AfterTheWrite_AnswersTheSavedTag_WithANote()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            DarlingPerfCastMaintenanceReader.CommandSeam.Value = (_, _) => throw new TimeoutException("The recent-run check read timed out.");
+            JsonElement set;
+            try
+            {
+                set = Parse(await AsCaller("named token ops", () =>
+                    DarlingMcpPerfCastMaintenanceTools.SetMaintenanceJobAsync(postgres, ServerName, IndexJob, "index_maintenance", "06:00", AsOf, null, ct)));
+            }
+            finally
+            {
+                DarlingPerfCastMaintenanceReader.CommandSeam.Value = null;
+            }
+
+            Assert.Equal("set", set.GetProperty("status").GetString());
+            Assert.Equal(IndexJob, set.GetProperty("job").GetProperty("job_name").GetString());
+            Assert.Equal(JsonValueKind.Null, set.GetProperty("ran_in_last_7_days").ValueKind);
+            Assert.Contains(DarlingMcpPerfCastMaintenanceTools.RanCheckFailedNote, set.GetProperty("message").GetString());
+            Assert.Equal("remove_maintenance_job", set.GetProperty("undo").GetProperty("tool").GetString());
+
+            /* The row is in the table. */
+            var row = Assert.Single(await PerfCastMaintenanceJobStore.ReadAsync(postgres, ServerId, 30, ct));
+            Assert.Equal(IndexJob, row.JobName);
+            Assert.Equal(MaintenanceJobKind.IndexMaintenance, row.Kind);
+            Assert.Equal(new TimeOnly(6, 0), row.MustFinishBy);
+        });
+    }
+
     [Fact]
     public async Task AServersTags_GoWithTheServer()
     {

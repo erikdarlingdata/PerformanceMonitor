@@ -338,6 +338,25 @@ public sealed class MaintenanceWindowProjectionTests
     }
 
     [Fact]
+    public void WeakFit_PastTheWindowToday_SaysSo_AndProjectsNoDuration()
+    {
+        /* The same R squared 0.04 runs, about 10000 s at today's size, against a 01:00 to 03:00 window of 7200 s, at twice
+           the data. The status says the job is past the window today, and the weak fit gives no projected duration. */
+        var runs = GrowingRuns(size => 6000 + 4 * (long)size).Select((r, i) => r with { DurationSeconds = r.DurationSeconds + (i % 2 == 0 ? 300 : -300) }).ToList();
+
+        var job = One(runs, finishHour: 3, multiplier: 2m);
+
+        var fit = Assert.IsType<MaintenanceDurationFit>(job.Fit);
+        Assert.Equal(MaintenanceFitQuality.Weak, fit.Quality);
+        Assert.Equal("0.04", fit.RSquared.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        Assert.True(fit.SecondsPerMb > 0);
+        Assert.Equal(MaintenanceProjectionStatus.PastWindowToday, job.Status);
+        Assert.Null(job.CrossingGrowth);
+        Assert.Null(job.ProjectedSecondsAtMultiplier);
+        Assert.Contains("already ends past", job.Summary);
+    }
+
+    [Fact]
     public void CrossingInsideTheMeasuredSizes_IsNotBeyondMeasuredSize_AndTodaysSizeIsTheNewestTotal()
     {
         /* 10 s per MB: 9100 s to 10000 s over 910 MB to 1000 MB. Start 01:00, finish by 03:40 is 9600 s, which the line
