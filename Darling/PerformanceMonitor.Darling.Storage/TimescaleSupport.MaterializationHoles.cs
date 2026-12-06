@@ -307,7 +307,10 @@ public static partial class TimescaleSupport
     /// order decides which probe runs for a bucket whose source window is empty: every bucket past the source's
     /// retention, and the outage hours this scan exists for. There the source probe is one index seek that finds
     /// nothing, and the materialization probe, which on a compressed chunk scans the compressed heap with the
-    /// min/max filter, never runs. A bucket whose source holds rows runs both probes in either order.</para>
+    /// min/max filter, never runs. A bucket whose source holds rows runs both probes, the healthy case included: a
+    /// bucket the materialization already holds costs one source index seek more than a materialization-first
+    /// order spends on it, which is small next to the compressed-heap scans this order skips for every empty
+    /// source window.</para>
     ///
     /// <para><b>The materialization probe is a range pair, not an equality (#5521).</b> Every materialization has
     /// the default <c>bucket_idx</c> (<c>bucket DESC</c>), and the probe with <c>m.bucket = b.bucket</c> still did a
