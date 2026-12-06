@@ -27,26 +27,21 @@ public sealed class QueryStoreComposeStampLagLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        /* The row trigger reads the store's own clock, so an attempt that crosses the top of the hour sees its "own hour" row as late (#10575). */
-        await RunAcrossAnHourTurnAsync(thisHour => ARowWrittenAfterItsHourEndedAttemptAsync(thisHour, ct));
-    }
-
-    private static async Task ARowWrittenAfterItsHourEndedAttemptAsync(DateTime thisHour, CancellationToken ct)
-    {
         /* The seed ends one hour later than the default, so it holds rows of the store's current hour (the writer's own hour). */
-        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, at: thisHour.AddHours(1));
+        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, at: ThisHour().AddHours(1));
         var bodySucceeded = false;
         try
         {
             Assert.Equal(string.Empty, await StaleListAsync(connection, ct));
-            var previous = thisHour.AddHours(-1);
 
+            /* The trigger judges with the store's clock, so each row's hour comes from that clock inside the INSERT and the expectations are
+               written from the hour it returns, never from the test machine's clock at the start of the test (#10575). */
+            var previous = (await InsertRowAtStoreHourAsync(connection, 1, hoursBack: 1, minute: 10, 9_300_001, ct));
             /* Written now, in the hour after its own: marked. */
-            await InsertRowAsync(connection, 1, previous.AddMinutes(10), 9_300_001, ct);
             Assert.Equal($"1@{previous:yyyy-MM-dd HH}", await StaleListAsync(connection, ct));
 
             /* Written in its own hour: not marked (the tail reads it until its hour is built). */
-            await InsertRowAsync(connection, 2, thisHour.AddMinutes(5), 9_300_002, ct);
+            await InsertRowAtStoreHourAsync(connection, 2, hoursBack: 0, minute: 5, 9_300_002, ct);
             Assert.Equal($"1@{previous:yyyy-MM-dd HH}", await StaleListAsync(connection, ct));
 
             Assert.True(await MismatchesAsync(connection, previous, previous.AddHours(1), ct) > 0, "the rollup does not hold the late row yet");

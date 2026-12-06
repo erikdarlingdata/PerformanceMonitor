@@ -72,24 +72,18 @@ public sealed class QueryStoreComposeStampRaceLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        /* The store's clock decides the guard margin, so an attempt that crosses the top of the hour runs once more (#10575). */
-        await RunAcrossAnHourTurnAsync(thisHour => AnOpenWritingTransactionThatBeganInsideTheMarginWindow_DefersTheHour_AndTheHourBuildsAfterItCommitsAttemptAsync(thisHour, ct));
-    }
-
-    private static async Task AnOpenWritingTransactionThatBeganInsideTheMarginWindow_DefersTheHour_AndTheHourBuildsAfterItCommitsAttemptAsync(DateTime thisHour, CancellationToken ct)
-    {
-        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: thisHour.AddHours(1));
+        /* Two hours past this one: the store's clock can pass the top of the hour while the arrange step runs, so the seed also holds the hour after (#10575). */
+        var (scratch, connection, source, _) = await ArrangeAsync(ct, build: false, at: ThisHour().AddHours(2));
         var bodySucceeded = false;
         try
         {
-            /* The store's current hour (the seed ends one hour later than the default, see the Arrange call): its trigger margin (H + 1 h,
-               QueryStoreComposeStamp.WriterGuardSql) is still ahead, so a row written into it now is unmarked. From the hour before it the
-               writer would begin after H + 1 h and the guard would not defer. */
-            var hour = hourNow.AddHours(-1);
             await using var writer = await OpenAsync(scratch, ct);
             await using var builder = await source.OpenConnectionAsync(ct);
             await using var open = await writer.BeginTransactionAsync(ct);
-            await InsertRowAsync(writer, 1, hour.AddMinutes(10), 9_100_001, ct);
+            /* The store's current hour, taken from the store's own clock inside the INSERT: its trigger margin (H + 1 h,
+               QueryStoreComposeStamp.WriterGuardSql) is still ahead, so a row written into it now is unmarked, and the writer began before
+               this write, so before H + 1 h: the guard defers the hour. The test machine's clock decides neither (#10575). */
+            var hour = await InsertRowAtStoreHourAsync(writer, 1, hoursBack: 0, minute: 10, 9_100_001, ct);
             /* The row is inside the trigger's window, so nothing marked it: no pair of the hour exists, and nothing else is stale. */
             Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}'", ct));
             Assert.Equal(1, await CountAsync(connection, XidHolderSql(writer), ct));
