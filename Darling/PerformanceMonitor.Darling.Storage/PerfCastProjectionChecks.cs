@@ -491,6 +491,7 @@ LIMIT $2
     {
         var rows = new List<HourRow>();
         await using var command = postgres.CreateCommand(UncheckedHoursSql);
+        command.CommandTimeout = McpReadSeconds;
         command.Parameters.AddWithValue(projectionId);
         command.Parameters.Add(Stamp(latestHour));
         command.Parameters.Add(Stamp(now));
@@ -555,7 +556,7 @@ LIMIT $2
         return (used, latest);
     }
 
-    /// <summary>The statement timeout of the pass's reads, the MCP read deadline's 30 s.</summary>
+    /// <summary>The statement timeout of the pass's reads and writes, the MCP read deadline's 30 s. The pass's deadline token bounds them too.</summary>
     private const int McpReadSeconds = 30;
 
     private static PerfCastProjectionCheck? Check(
@@ -599,7 +600,7 @@ LIMIT $2
         }
 
         await using var connection = await postgres.OpenConnectionAsync(token);
-        await using var batch = new NpgsqlBatch(connection);
+        await using var batch = new NpgsqlBatch(connection) { Timeout = McpReadSeconds };
         foreach (var r in rows)
         {
             var command = new NpgsqlBatchCommand(InsertCheckSql);
@@ -638,6 +639,7 @@ LIMIT $2
         var waiting = false;
         await using (var command = postgres.CreateCommand(WindowSql))
         {
+            command.CommandTimeout = McpReadSeconds;
             command.Parameters.AddWithValue(p.ProjectionId);
             command.Parameters.AddWithValue(p.Decision.Metric);
             command.Parameters.Add(Stamp(p.SavedAt));
@@ -664,6 +666,7 @@ LIMIT $2
 
         var outcome = PerfCastProjectionCheckRules.Outcome(p.Decision, windowHours, measured);
         await using var update = postgres.CreateCommand(OutcomeSql);
+        update.CommandTimeout = McpReadSeconds;
         update.Parameters.AddWithValue(p.ProjectionId);
         update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = (object?)outcome.CalledRight ?? DBNull.Value });
         update.Parameters.Add(Stamp(now));
