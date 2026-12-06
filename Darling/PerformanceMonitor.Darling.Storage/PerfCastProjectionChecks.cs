@@ -487,7 +487,9 @@ LIMIT $2
         }
 
         var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, null, now, McpReadSeconds, token);
-        var latest = await DarlingPerfCastStorageReader.GetLatestCollectionAsync(postgres, serverId, now, McpReadSeconds, token);
+        /* The server's latest size collection is its newest file row, read in the same statement as the samples, so it is never newer than
+           the rows it is compared with. */
+        var latest = series.Max(static f => f.LastSeenUtc);
         var used = new Dictionary<(string, int, DateTime), double>();
         foreach (var file in series)
         {
