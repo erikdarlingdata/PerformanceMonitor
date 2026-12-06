@@ -216,6 +216,8 @@ public static partial class DarlingWebEndpoints
         "get_identity_capacity_exclusions",
         "set_identity_capacity_exclusion",
         "remove_identity_capacity_exclusion",
+        /* #10524: the headroom projection is read over MCP only; the web has no page for it. */
+        "get_headroom_projection",
         /* #6400: the web has its own routes for these seven (PUT /api/investigation-notes, .../approve, .../reject,
            /api/investigation-requests/{id}/close, /api/investigation-practice-requests/{id}, /api/environment-profiles and
            /api/investigation-feedback/{id}); the MCP tools are not dispatched through /api/read. */

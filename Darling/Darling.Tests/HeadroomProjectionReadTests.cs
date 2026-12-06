@@ -1,0 +1,809 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#10524: the CPU count rule the headroom read applies, CpuAttribution's, with no store.</summary>
+public sealed class HeadroomCpuCountRuleTests
+{
+    private static readonly DateTime At = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+
+    private static (DateTime At, int? Vcores)[] Vcores(params (DateTime At, int? Vcores)[] captures) => captures;
+
+    [Fact]
+    public void AzureSqlDatabaseUsesItsVcoresNotTheSchedulersItCanSee()
+    {
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(new[] { (At, 16), (At.AddHours(1), 16) }, 5, Vcores((At.AddDays(-1), 4)));
+
+        Assert.Equal("vcore_count", source);
+        var only = Assert.Single(counts);
+        Assert.Equal(4, only.CpuCount);
+        Assert.Equal(At.AddDays(-1), only.SampleTimeUtc);
+    }
+
+    /* A switch from 8 vCores to a DTU-model objective or an elastic pool inside the lookback: the newest capture names no vCores,
+       so no count applies, the same as an Azure SQL Database that never had vCores. */
+    [Fact]
+    public void AzureSwitchFromVcoresToDtuHasNoCount()
+    {
+        var samples = new[] { (At.AddDays(-2), 16), (At.AddDays(-1), 16), (At, 16) };
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(samples, 5, Vcores((At.AddDays(-10), 8), (At.AddDays(-1.5), null)));
+
+        Assert.Empty(counts);
+        Assert.Null(source);
+    }
+
+    /* A scale from 8 to 16 vCores captured after the last cpu_scheduler_stats row is a count change at its capture. */
+    [Fact]
+    public void AzureVcoreScaleAfterTheLastSchedulerRowIsACountChange()
+    {
+        var samples = new[] { (At.AddDays(-3), 16), (At.AddDays(-2), 16) };
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(samples, 5, Vcores((At.AddDays(-10), 8), (At.AddDays(-1), 16)));
+
+        Assert.Equal("vcore_count", source);
+        Assert.Equal(new[] { 8, 16 }, counts.Select(c => c.CpuCount).ToArray());
+        Assert.Equal(At.AddDays(-1), counts[^1].SampleTimeUtc);
+    }
+
+    [Fact]
+    public void DtuObjectiveOrElasticPoolHasNoCount()
+    {
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(new[] { (At, 16) }, 5, Vcores((At.AddDays(-1), null)));
+
+        Assert.Empty(counts);
+        Assert.Null(source);
+    }
+
+    [Fact]
+    public void BoxedServerUsesTheStoredCpuCount()
+    {
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(new[] { (At, 8), (At.AddDays(1), 16) }, 3, Vcores());
+
+        Assert.Equal("cpu_count", source);
+        Assert.Equal(new[] { 8, 16 }, counts.Select(c => c.CpuCount).ToArray());
+    }
+
+    /* A 4 to 8 vCore scale between two captures: the captures are the count samples, so the scale is a count change at its
+       capture. */
+    [Fact]
+    public void AzureVcoreScaleInsideTheWindowIsACountChange()
+    {
+        var samples = new[] { (At, 16), (At.AddDays(1), 16), (At.AddDays(2), 16) };
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(samples, 5, Vcores((At.AddDays(-3), 4), (At.AddDays(1.5), 8)));
+
+        Assert.Equal("vcore_count", source);
+        Assert.Equal(new[] { 4, 8 }, counts.Select(c => c.CpuCount).ToArray());
+        Assert.Equal(new[] { At.AddDays(-3), At.AddDays(1.5) }, counts.Select(c => c.SampleTimeUtc).ToArray());
+    }
+
+    /* An Azure SQL Database with vCores and no cpu_scheduler_stats row in the window is counted from its captures, not answered as
+       a DTU-model objective. */
+    [Fact]
+    public void AzureDatabaseWithNoSchedulerRowTakesItsCapturesAsTheCount()
+    {
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(Array.Empty<(DateTime, int)>(), 5, Vcores((At.AddDays(-3), 4), (At, 8)));
+
+        Assert.Equal("vcore_count", source);
+        Assert.Equal(new[] { 4, 8 }, counts.Select(c => c.CpuCount).ToArray());
+        Assert.Equal(new[] { At.AddDays(-3), At }, counts.Select(c => c.SampleTimeUtc).ToArray());
+    }
+
+    /* A box server with no cpu_scheduler_stats row in the window (that collector off or failing) is counted from its properties
+       captures' cpu_count, so a 4 to 8 CPU change is a count change, not a workload drop. */
+    [Fact]
+    public void BoxServerWithNoSchedulerRowTakesItsPropertiesCpuCount()
+    {
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(
+            Array.Empty<(DateTime, int)>(), 3, Vcores(), new (DateTime, int?)[] { (At.AddDays(-3), 4), (At, 8) });
+
+        Assert.Equal("server_properties", source);
+        Assert.Equal(new[] { 4, 8 }, counts.Select(c => c.CpuCount).ToArray());
+        Assert.Equal(new[] { At.AddDays(-3), At }, counts.Select(c => c.SampleTimeUtc).ToArray());
+    }
+}
+
+/// <summary>
+/// #10524: <c>get_headroom_projection</c> and <see cref="DarlingHeadroomReader"/> over a real store: hours from minute rows, one CPU
+/// count per collection, the Azure vCore count and the DTU-model answer, load rows with no interval skipped and stated, a store with
+/// no load source, every projected hour on include_hours, and a PostgreSQL target's answer.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class HeadroomProjectionReadLiveTests
+{
+    private const string BoxServer = "darling-headroom-box";
+    private const string AzureServer = "darling-headroom-azure";
+    private const string PostgresServer = "darling-headroom-pg";
+    private static readonly int BoxId = ServerIdHelper.GetDeterministicHashCode(BoxServer);
+    private static readonly int AzureId = ServerIdHelper.GetDeterministicHashCode(AzureServer);
+    private static readonly int PostgresId = ServerIdHelper.GetDeterministicHashCode(PostgresServer);
+
+    /* The clock: every read is anchored at as_of, never the wall clock. */
+    private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+    private static string AsOfText => AsOf.ToString("o", CultureInfo.InvariantCulture);
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the headroom read live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await EnsureLoadSourceAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, BoxId, BoxServer, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, AzureId, AzureServer, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await seed(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* A store without TimescaleDB gets the baseline as a plain view at service start, so the scratch store gets the same view here. */
+    private static async Task EnsureLoadSourceAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await using var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", c);
+        if (await probe.ExecuteScalarAsync(ct) is true)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
+        }
+    }
+
+    /// <summary>Minute CPU rows from <paramref name="from"/> to <paramref name="to"/>, one per minute at <paramref name="percent"/>.</summary>
+    private static Task MinutesAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, DateTime from, DateTime to, int percent) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, $5, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), percent);
+
+    /// <summary>CPU count rows every hour, two rows per collection (a pre-#5710 split), the higher one the count.</summary>
+    private static Task CountsAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, DateTime from, DateTime to, int cpuCount) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + part, t, $1, $2, 960, $5, CASE WHEN part = 0 THEN $5 ELSE 1 END, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (0), (1)) AS p(part)",
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), cpuCount);
+
+    private static Task PerfmonAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, DateTime at, long delta, int? interval) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.perfmon_stats
+    (collection_id, collection_time, server_id, server_name, object_name, counter_name, instance_name, cntr_value, delta_cntr_value, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5, $5, $6)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, server, delta, (object?)interval ?? DBNull.Value);
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+
+    [Fact]
+    public async Task MinuteRowsBecomeCountedHoursInTodaysBoxWithOneCountPerCollectionAndNullIntervalsSkipped()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            /* One load hour with a measured collection and one with no interval: the second is skipped and counted. */
+            await PerfmonAsync(c, ct, BoxId, BoxServer, AsOf.AddHours(-3).AddMinutes(10), 6000, 60);
+            await PerfmonAsync(c, ct, BoxId, BoxServer, AsOf.AddHours(-3).AddMinutes(20), 3000, null);
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            Assert.Equal(14 * 24, read.CpuHours.Count);
+            Assert.All(read.CpuHours, h => Assert.Equal(60, h.SampledMinutes));
+            Assert.All(read.CpuHours, h => Assert.Equal(60.0, h.P95Percent, 6));
+            Assert.Equal(14 * 24, read.CpuCounts.Count);
+            Assert.All(read.CpuCounts, s => Assert.Equal(8, s.CpuCount));
+            Assert.Equal("cpu_count", read.CpuCountSource);
+            Assert.Equal(1, read.LoadCollectionsWithoutInterval);
+            Assert.Equal(100.0, Assert.Single(read.LoadHours).BatchRequestsPerSecond, 6);
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(8, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("cpu_count", cpu.GetProperty("cpu_count_source").GetString());
+            Assert.Equal(336, cpu.GetProperty("counted_hours").GetInt32());
+            Assert.Equal("not_reached", cpu.GetProperty("state").GetString());
+            Assert.True(cpu.GetProperty("band_measured").GetBoolean());
+            Assert.Equal(80.0, cpu.GetProperty("limit").GetProperty("value").GetDouble());
+            var days = cpu.GetProperty("days").EnumerateArray().ToList();
+            Assert.Equal(28, days.Count);
+            Assert.All(days, d => Assert.Equal(60.0, d.GetProperty("peak").GetProperty("projected_p95").GetDouble(), 2));
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("hours").ValueKind);
+            Assert.Contains(cpu.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "load_without_interval");
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("storage").ValueKind);
+            Assert.Contains("projection, not a forecast of plan changes", root.GetProperty("note").GetString(), StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    [Fact]
+    public async Task AzureSqlDatabaseIsProjectedInItsVcoresNotItsSchedulerCount()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, AzureId, AzureServer, from, AsOf, 50);
+            await CountsAsync(c, ct, AzureId, AzureServer, from, AsOf, 16);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'SQL Azure', 5, 16, 4)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), AzureId, AzureServer);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, AzureServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(4, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("vcore_count", cpu.GetProperty("cpu_count_source").GetString());
+            Assert.Contains(cpu.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "cpu_count_source");
+        });
+    }
+
+    [Fact]
+    public async Task IncludeHoursAddsEveryProjectedHourBesideTheDailyPeaks()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, lookahead_days: 3, include_hours: true, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.True(cpu.GetProperty("band_measured").GetBoolean());
+            var hours = cpu.GetProperty("hours").EnumerateArray().ToList();
+            Assert.Equal(3 * 24, hours.Count);
+            for (int i = 0; i < hours.Count; i++)
+            {
+                Assert.Equal(AsOf.AddHours(i), hours[i].GetProperty("hour_utc").GetDateTime().ToUniversalTime());
+                Assert.Equal(60.0, hours[i].GetProperty("projected_p95").GetDouble(), 2);
+                Assert.Equal(JsonValueKind.Number, hours[i].GetProperty("lower_95").ValueKind);
+                Assert.Equal(JsonValueKind.Number, hours[i].GetProperty("upper_95").ValueKind);
+                Assert.False(hours[i].TryGetProperty("beyond_measured_load", out _));
+            }
+
+            /* Each day's peak hour is one of the hours listed. */
+            var days = cpu.GetProperty("days").EnumerateArray().ToList();
+            Assert.Equal(3, days.Count);
+            var listed = hours.Select(h => h.GetProperty("hour_utc").GetString()).ToHashSet(StringComparer.Ordinal);
+            Assert.All(days, d => Assert.Contains(d.GetProperty("peak").GetProperty("hour_utc").GetString(), listed));
+
+            var daysOnly = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, lookahead_days: 3, as_of: AsOfText, cancellationToken: ct)).GetProperty("cpu");
+            Assert.Equal(JsonValueKind.Null, daysOnly.GetProperty("hours").ValueKind);
+            Assert.Equal(3, daysOnly.GetProperty("days").GetArrayLength());
+        });
+    }
+
+    /* 28 days of hours are far over the response budget: paging from offset 0 by next_offset gives every day and every hour exactly
+       once, in order, and each page fits 32,768 bytes. */
+    [Fact]
+    public async Task IncludeHoursAtTwentyEightDaysPagesEveryHourOnceWithinTheBudget()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+        }, async (postgres, ct) =>
+        {
+            var hours = new System.Collections.Generic.List<string>();
+            var days = new System.Collections.Generic.List<string>();
+            int offset = 0;
+            int pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, include_hours: true, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, $"page at offset {offset} is {System.Text.Encoding.UTF8.GetByteCount(json)} bytes");
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                Assert.Equal(offset, root.GetProperty("offset").GetInt32());
+                var cpu = root.GetProperty("cpu");
+                Assert.Equal(28, cpu.GetProperty("days_total").GetInt32());
+                Assert.Equal(28 * 24, cpu.GetProperty("hours_total").GetInt32());
+                days.AddRange(cpu.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("day").GetString()!));
+                hours.AddRange(cpu.GetProperty("hours").EnumerateArray().Select(h => h.GetProperty("hour_utc").GetString()!));
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    Assert.Equal(JsonValueKind.Null, root.GetProperty("next_offset").ValueKind);
+                    break;
+                }
+
+                Assert.Contains("offset " + root.GetProperty("next_offset").GetInt32().ToString(CultureInfo.InvariantCulture), root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+                Assert.True(root.GetProperty("next_offset").GetInt32() > offset);
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 100, "paging does not end");
+            }
+
+            Assert.True(pages > 1, "28 days of hours fit one page, so the page cut is not exercised");
+            Assert.Equal(28, days.Count);
+            Assert.Equal(28, days.Distinct(StringComparer.Ordinal).Count());
+            Assert.Equal(28 * 24, hours.Count);
+            for (int i = 0; i < hours.Count; i++)
+            {
+                Assert.Equal(AsOf.AddHours(i), DateTime.Parse(hours[i], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime());
+            }
+        });
+    }
+
+    /* Rows exist but no hour holds 30 sampled minutes: the answer is the unavailable status the guide defines, not a normal answer. */
+    [Fact]
+    public async Task RawRowsWithNoCountedHourAnswerUnavailable()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, 50, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t
+WHERE extract(minute FROM t) < 20",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-2)), DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, AsOf.AddDays(-2), AsOf, 30, ct);
+            Assert.Equal(48, read.CpuHours.Count);
+            Assert.All(read.CpuHours, h => Assert.Equal(20, h.SampledMinutes));
+
+            var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 2, as_of: AsOfText, cancellationToken: ct);
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(json));
+            Assert.Contains("none has 30 sampled minutes", json, StringComparison.Ordinal);
+        });
+    }
+
+    /* A mid-hour as_of: the load read takes only the collections inside [start, end), so the first partial hour keeps its own
+       collection and drops the one before start, and the last hour drops the collection after as_of. The CPU hours at both ends
+       hold only the minutes inside the window. */
+    [Fact]
+    public async Task MidHourAsOfReadsOnlyTheWindowWithPartialFirstAndLastHours()
+    {
+        var asOf = AsOf.AddMinutes(35);
+        var start = asOf.AddDays(-1);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, start.AddHours(-2), asOf.AddHours(2), 60);
+            await PerfmonAsync(c, ct, BoxId, BoxServer, start.AddMinutes(-25), 600000, 60);
+            await PerfmonAsync(c, ct, BoxId, BoxServer, start.AddMinutes(5), 6000, 60);
+            await PerfmonAsync(c, ct, BoxId, BoxServer, asOf.AddMinutes(-15), 3000, 60);
+            await PerfmonAsync(c, ct, BoxId, BoxServer, asOf.AddMinutes(15), 300000, 60);
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, start, asOf, 30, ct);
+
+            Assert.Equal(25, read.CpuHours.Count);
+            Assert.Equal(start.AddMinutes(-35), read.CpuHours[0].HourUtc);
+            Assert.Equal(25, read.CpuHours[0].SampledMinutes);
+            Assert.Equal(AsOf, read.CpuHours[^1].HourUtc);
+            Assert.Equal(35, read.CpuHours[^1].SampledMinutes);
+            Assert.All(read.CpuHours.Skip(1).SkipLast(1), h => Assert.Equal(60, h.SampledMinutes));
+
+            Assert.Equal(2, read.LoadHours.Count);
+            Assert.Equal(start.AddMinutes(-35), read.LoadHours[0].HourUtc);
+            Assert.Equal(100.0, read.LoadHours[0].BatchRequestsPerSecond, 6);
+            Assert.Equal(AsOf, read.LoadHours[1].HourUtc);
+            Assert.Equal(50.0, read.LoadHours[1].BatchRequestsPerSecond, 6);
+        });
+    }
+
+    /* A ring-buffer catch-up: one collection carries the 60 minutes before it. Each minute lands in the hour it was sampled. */
+    [Fact]
+    public async Task RingBufferCatchUpLandsInTheHoursItSampled()
+    {
+        var collected = AsOf.AddHours(-1).AddMinutes(5);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, $4::timestamp, $1, $2, t, t, 40, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(collected.AddHours(-1)), DarlingMcpTestData.Naive(collected));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, AsOf.AddDays(-1), AsOf, 30, ct);
+
+            Assert.Equal(2, read.CpuHours.Count);
+            Assert.Equal(AsOf.AddHours(-2), read.CpuHours[0].HourUtc);
+            Assert.Equal(55, read.CpuHours[0].SampledMinutes);
+            Assert.Equal(AsOf.AddHours(-1), read.CpuHours[1].HourUtc);
+            Assert.Equal(5, read.CpuHours[1].SampledMinutes);
+        });
+    }
+
+    /* Azure SQL Database rows every 15 seconds: 8 sampled minutes are 32 rows, and they count as 8 minutes, so the hour does not
+       count. */
+    [Fact]
+    public async Task AzureFifteenSecondRowsCountOncePerMinute()
+    {
+        var hour = AsOf.AddHours(-5);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 15) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, t, 30, 0
+FROM generate_series($3::timestamp, $3::timestamp + interval '8 minutes' - interval '15 seconds', interval '15 seconds') AS t",
+                AzureId, AzureServer, DarlingMcpTestData.Naive(hour));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, AzureId, AsOf.AddDays(-1), AsOf, 30, ct);
+
+            var only = Assert.Single(read.CpuHours);
+            Assert.Equal(hour, only.HourUtc);
+            Assert.Equal(8, only.SampledMinutes);
+        });
+    }
+
+    /* An Azure SQL Database scaled from 4 to 8 vCores mid-lookback, its cores used unchanged: the scale is a CPU count change, the
+       pre-scale hours are shown in today's 8 vCores, and no level step is read from it. */
+    [Fact]
+    public async Task AzureVcoreScaleMidLookbackIsACountChangeNotAWorkloadStep()
+    {
+        var from = AsOf.AddDays(-14);
+        var scale = AsOf.AddDays(-7);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, AzureId, AzureServer, from, scale, 50);
+            await MinutesAsync(c, ct, AzureId, AzureServer, scale, AsOf, 25);
+            await CountsAsync(c, ct, AzureId, AzureServer, from, AsOf, 16);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'SQL Azure', 5, 16, 4), ($5, $6, $3, $4, 'SQL Azure', 5, 16, 8)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), AzureId, AzureServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(scale));
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, AzureServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(8, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("vcore_count", cpu.GetProperty("cpu_count_source").GetString());
+            var change = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(4, change.GetProperty("from").GetInt32());
+            Assert.Equal(8, change.GetProperty("to").GetInt32());
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("level_step").ValueKind);
+            Assert.All(cpu.GetProperty("days").EnumerateArray(), d => Assert.Equal(25.0, d.GetProperty("peak").GetProperty("projected_p95").GetDouble(), 2));
+        });
+    }
+
+    [Fact]
+    public async Task StoreWithNoBaselineViewAnswersCpuWithoutTheMultiplier()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await PerfmonAsync(c, ct, BoxId, BoxServer, AsOf.AddHours(-3).AddMinutes(10), 6000, 60);
+            await DropLoadSourceAsync(c, ct);
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            Assert.True(read.LoadSourceMissing);
+            Assert.Empty(read.LoadHours);
+            Assert.Equal(14 * 24, read.CpuHours.Count);
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, queries_multiplier: 1.5, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal("not_reached", cpu.GetProperty("state").GetString());
+            Assert.Equal(1.0, cpu.GetProperty("queries_multiplier_applied").GetDouble());
+            Assert.False(cpu.GetProperty("multiplier_check").GetProperty("passed").GetBoolean());
+            Assert.Contains(cpu.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "load_source_missing");
+        });
+    }
+
+    [Fact]
+    public async Task MultiplierCheckCarriesTheNinetyFifthPercentileSlopeAndWhetherItsFitHolds()
+    {
+        // Hour h of the day runs 10 + 5h batch requests/sec, 54 minutes at 5 + h% and 6 at 10 + 3h%, so the hourly 95th
+        // percentile is 10 + 3h (0.6 points per batch request/sec) and the hourly mean 5.5 + 1.2h (0.24).
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
+       CASE WHEN extract(minute FROM t) < 54 THEN 5 + extract(hour FROM t)::int ELSE 10 + 3 * extract(hour FROM t)::int END, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(AsOf));
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            for (DateTime hour = from; hour < AsOf; hour = hour.AddHours(1))
+            {
+                await PerfmonAsync(c, ct, BoxId, BoxServer, hour.AddMinutes(10), (10 + 5 * hour.Hour) * 60L, 60);
+            }
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var check = root.GetProperty("cpu").GetProperty("multiplier_check");
+            Assert.True(check.GetProperty("passed").GetBoolean(), check.ToString());
+            Assert.Equal(0.24, check.GetProperty("slope").GetDouble(), 3);
+            Assert.Equal(0.6, check.GetProperty("p95_slope").GetDouble(), 3);
+            Assert.True(check.GetProperty("p95_fit_holds").GetBoolean());
+        });
+    }
+
+    [Fact]
+    public async Task DtuModelAzureDatabaseUsesCpuPercentAsSampledAndSaysWhy()
+    {
+        const string dtuServer = "darling-headroom-dtu";
+        int dtuId = ServerIdHelper.GetDeterministicHashCode(dtuServer);
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, dtuId, dtuServer, ct);
+            await MinutesAsync(c, ct, dtuId, dtuServer, from, AsOf, 50);
+            await CountsAsync(c, ct, dtuId, dtuServer, from, AsOf, 16);
+            /* A DTU-model objective names no vCores. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'SQL Azure', 5, 16, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), dtuId, dtuServer);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, dtuServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("today_cpu_count").ValueKind);
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("cpu_count_source").ValueKind);
+            var assumptions = cpu.GetProperty("assumptions").EnumerateArray().ToList();
+            var source = Assert.Single(assumptions, a => a.GetProperty("key").GetString() == "cpu_count_source");
+            Assert.Equal("The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies.", source.GetProperty("sentence").GetString());
+            Assert.Contains(assumptions, a => a.GetProperty("key").GetString() == "cores_used" && a.GetProperty("sentence").GetString()!.Contains("CPU percent is used as it was sampled", StringComparison.Ordinal));
+            Assert.All(cpu.GetProperty("days").EnumerateArray(), d => Assert.Equal(50.0, d.GetProperty("peak").GetProperty("projected_p95").GetDouble(), 2));
+        });
+    }
+
+    /* Drops the hourly Batch Requests/sec source, a plain view or a continuous aggregate, as on a store whose baseline supply was never set up. */
+    private static async Task DropLoadSourceAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        const string view = "collect." + TimescaleSupport.PerfmonIntervalBaselineView;
+        try
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "DROP VIEW IF EXISTS " + view + " CASCADE");
+        }
+        catch (PostgresException)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "DROP MATERIALIZED VIEW IF EXISTS " + view + " CASCADE");
+        }
+
+        await using var probe = new NpgsqlCommand("SELECT to_regclass('" + view + "') IS NULL", c);
+        Assert.True(await probe.ExecuteScalarAsync(ct) is true, view + " is still present");
+    }
+
+    [Fact]
+    public async Task PostgreSqlTargetAnswersNotCollected()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, PostgresId, PostgresServer, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", PostgresId);
+        }, async (postgres, ct) =>
+        {
+            var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, PostgresServer, as_of: AsOfText, cancellationToken: ct);
+            Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(json));
+        });
+    }
+
+    /* A box server whose cpu_scheduler_stats collector is off (no row in the window) and whose properties captures go from 4 to 8
+       CPUs mid-lookback, its cores used unchanged: the count falls back to the captures' cpu_count, so the change is a CPU count
+       change, the hours before it are shown in today's 8 CPUs, and no level step is read from it. */
+    [Fact]
+    public async Task BoxServerWithNoSchedulerRowIsCountedFromItsPropertiesCaptures()
+    {
+        var from = AsOf.AddDays(-14);
+        var change = AsOf.AddDays(-7);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, change, 50);
+            await MinutesAsync(c, ct, BoxId, BoxServer, change, AsOf, 25);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL), ($5, $6, $3, $4, 'Enterprise Edition', 3, 8, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), BoxId, BoxServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(change));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            Assert.Equal("server_properties", read.CpuCountSource);
+            Assert.Equal(new[] { 4, 8 }, read.CpuCounts.Select(s => s.CpuCount).ToArray());
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(8, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("server_properties", cpu.GetProperty("cpu_count_source").GetString());
+            var countChange = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(4, countChange.GetProperty("from").GetInt32());
+            Assert.Equal(8, countChange.GetProperty("to").GetInt32());
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("level_step").ValueKind);
+            Assert.All(cpu.GetProperty("days").EnumerateArray(), d => Assert.Equal(25.0, d.GetProperty("peak").GetProperty("projected_p95").GetDouble(), 2));
+        });
+    }
+
+    /* A box server on 8 CPUs before the window, with no cpu_scheduler_stats row in its first hour and 16 CPUs from the second: the
+       newest collection before the window carries the 8 in, so the first hour is counted on 8 and the scale is a change. */
+    [Fact]
+    public async Task CountBeforeTheWindowCarriesIntoHoursBeforeItsFirstCollection()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 50);
+            await CountsAsync(c, ct, BoxId, BoxServer, from.AddHours(-3), from.AddHours(-2), 8);
+            await CountsAsync(c, ct, BoxId, BoxServer, from.AddHours(1), AsOf, 16);
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            Assert.Equal("cpu_count", read.CpuCountSource);
+            Assert.Equal(from.AddHours(-3), read.CpuCounts[0].SampleTimeUtc);
+            Assert.Equal(8, read.CpuCounts[0].CpuCount);
+            Assert.All(read.CpuCounts.Skip(1), s => Assert.Equal(16, s.CpuCount));
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(16, cpu.GetProperty("today_cpu_count").GetInt32());
+            var countChange = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(8, countChange.GetProperty("from").GetInt32());
+            Assert.Equal(16, countChange.GetProperty("to").GetInt32());
+        });
+    }
+
+    /* A box server whose cpu_scheduler_stats collector stopped before the window, its last row (4 CPUs) still stored, and whose
+       properties captures inside the window go from 4 to 8 CPUs: the window holds no scheduler row of its own, so the old row is
+       not carried, the captures are the count, and the resize is a count change to today's 8. */
+    [Fact]
+    public async Task SchedulerRowOnlyBeforeTheWindowLeavesTheCountToThePropertiesCaptures()
+    {
+        var from = AsOf.AddDays(-14);
+        var change = AsOf.AddDays(-7);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, change, 50);
+            await MinutesAsync(c, ct, BoxId, BoxServer, change, AsOf, 25);
+            await CountsAsync(c, ct, BoxId, BoxServer, AsOf.AddDays(-20), AsOf.AddDays(-20).AddHours(1), 4);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL), ($5, $6, $3, $4, 'Enterprise Edition', 3, 8, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-13)), BoxId, BoxServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(change));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            Assert.Equal("server_properties", read.CpuCountSource);
+            Assert.Equal(new[] { AsOf.AddDays(-13), change }, read.CpuCounts.Select(s => s.SampleTimeUtc).ToArray());
+            Assert.Equal(new[] { 4, 8 }, read.CpuCounts.Select(s => s.CpuCount).ToArray());
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(8, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("server_properties", cpu.GetProperty("cpu_count_source").GetString());
+            var countChange = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(4, countChange.GetProperty("from").GetInt32());
+            Assert.Equal(8, countChange.GetProperty("to").GetInt32());
+        });
+    }
+
+    /* An Azure SQL Database on 8 vCores that switches to a DTU-model objective mid-lookback, its scheduler rows still collected:
+       the newest capture names no vCores, so no count applies and the answer says why, as for a database that never had vCores. */
+    [Fact]
+    public async Task AzureSwitchFromVcoresToDtuMidLookbackAnswersNoCount()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, AzureId, AzureServer, from, AsOf, 50);
+            await CountsAsync(c, ct, AzureId, AzureServer, from, AsOf, 16);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'SQL Azure', 5, 16, 8), ($5, $6, $3, $4, 'SQL Azure', 5, 16, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), AzureId, AzureServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-7)));
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, AzureServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("today_cpu_count").ValueKind);
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("cpu_count_source").ValueKind);
+            var source = Assert.Single(cpu.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "cpu_count_source");
+            Assert.Equal("The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies.", source.GetProperty("sentence").GetString());
+        });
+    }
+
+    /* An Azure SQL Database scaled from 8 to 16 vCores a day before as_of, after its last cpu_scheduler_stats row, its cores used
+       unchanged: the capture is the count change, so today's count is 16. */
+    [Fact]
+    public async Task AzureVcoreScaleAfterTheLastSchedulerRowSetsTodaysCount()
+    {
+        var from = AsOf.AddDays(-14);
+        var scale = AsOf.AddDays(-1);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, AzureId, AzureServer, from, scale, 50);
+            await MinutesAsync(c, ct, AzureId, AzureServer, scale, AsOf, 25);
+            await CountsAsync(c, ct, AzureId, AzureServer, from, AsOf.AddDays(-2), 16);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'SQL Azure', 5, 16, 8), ($5, $6, $3, $4, 'SQL Azure', 5, 32, 16)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), AzureId, AzureServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(scale));
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, AzureServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(16, cpu.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal("vcore_count", cpu.GetProperty("cpu_count_source").GetString());
+            var change = Assert.Single(cpu.GetProperty("cpu_count_changes").EnumerateArray());
+            Assert.Equal(8, change.GetProperty("from").GetInt32());
+            Assert.Equal(16, change.GetProperty("to").GetInt32());
+        });
+    }
+
+    /* Each out-of-range argument is refused by name before anything is read, and a server_name the registry does not hold is
+       refused too. */
+    [Fact]
+    public async Task OutOfRangeArgumentsAndAnUnknownServerAreRefused()
+    {
+        await WithStoreAsync(static (_, _) => Task.CompletedTask, async (postgres, ct) =>
+        {
+            var cases = new (string Parameter, Func<Task<string>> Call)[]
+            {
+                ("lookback_days", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 0, as_of: AsOfText, cancellationToken: ct)),
+                ("lookback_days", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 29, as_of: AsOfText, cancellationToken: ct)),
+                ("lookahead_days", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookahead_days: 0, as_of: AsOfText, cancellationToken: ct)),
+                ("lookahead_days", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookahead_days: 29, as_of: AsOfText, cancellationToken: ct)),
+                ("queries_multiplier", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, queries_multiplier: 0, as_of: AsOfText, cancellationToken: ct)),
+                ("queries_multiplier", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, queries_multiplier: 10.5, as_of: AsOfText, cancellationToken: ct)),
+                ("queries_multiplier", () => DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, queries_multiplier: double.NaN, as_of: AsOfText, cancellationToken: ct)),
+            };
+            foreach (var (parameter, call) in cases)
+            {
+                var json = await call();
+                Assert.Equal("invalid", DarlingMcpTestData.StatusOf(json));
+                Assert.Contains(parameter, json, StringComparison.Ordinal);
+            }
+
+            var unknown = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, "darling-headroom-no-such-server", as_of: AsOfText, cancellationToken: ct);
+            Assert.Equal("invalid", DarlingMcpTestData.StatusOf(unknown));
+            Assert.Contains("server_name", unknown, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task InvalidLevelShiftIsRefused()
+    {
+        await WithStoreAsync(static (_, _) => Task.CompletedTask, async (postgres, ct) =>
+        {
+            var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, level_shift: "sideways", as_of: AsOfText, cancellationToken: ct);
+            Assert.Equal("invalid", DarlingMcpTestData.StatusOf(json));
+        });
+    }
+}
