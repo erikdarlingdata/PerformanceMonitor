@@ -203,17 +203,7 @@ jobs:
           sys.modules["ci_select"] = mod
           spec.loader.exec_module(mod)
           files = [ln.strip() for ln in open("changed.txt", encoding="utf-8") if ln.strip()]
-          areas = mod.Rules().areas(files)
-          run = (
-              os.environ["EVENT_NAME"] not in ("pull_request", "push")
-              or os.environ["PLAN_AREAS"] == "all"
-              or os.environ["BASE_REF"] != "dev"
-              or not files
-              or any(f.startswith("unknown/") for f in files)
-              or areas["exporter"]
-              or areas["root"]
-              or "Directory.Packages.props" in files
-          )
+          run = mod.exporter_run(os.environ["EVENT_NAME"], os.environ["BASE_REF"], os.environ["PLAN_AREAS"], files)
           print("exporter=" + ("true" if run else "false"))
           PY
 

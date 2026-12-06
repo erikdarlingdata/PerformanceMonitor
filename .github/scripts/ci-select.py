@@ -1178,10 +1178,32 @@ def restore_input(path: str) -> bool:
     return low.rsplit("/", 1)[-1] in _BUILD_INPUT_NAMES or low.endswith(_BUILD_INPUT_SUFFIXES)
 
 
+# #10543: pr.yml defines the plan's non-leg jobs, so a change to it runs each of them to test its own edit, whatever test classes
+# the plan narrows to.
+PR_WORKFLOW = ".github/workflows/pr.yml"
+
+
+def exporter_run(event: str, base_ref: str, plan_areas: str, files: list[str]) -> bool:
+    """Whether pr.yml's exporter job runs: an event that is not a pull request or a push, a plan of every area, a base other than
+    dev, an empty or untrusted file list, an exporter or root file, Directory.Packages.props, or a change to pr.yml itself."""
+    areas = Rules().areas(files)
+    return (
+        event not in ("pull_request", "push")
+        or plan_areas == "all"
+        or base_ref != "dev"
+        or not files
+        or any(f.startswith("unknown/") for f in files)
+        or bool(areas["exporter"])
+        or bool(areas["root"])
+        or "Directory.Packages.props" in files
+        or PR_WORKFLOW in files
+    )
+
+
 def harness_restore(event: str, base_ref: str, plan_areas: str, files: list[str]) -> bool:
     """Whether pr.yml's build job restores the WPF smoke harness in locked mode.
 
-    True when a changed file is a restore input or a file of the harness itself. Also true on every run whose file list
+    True when a changed file is a restore input, a file of the harness itself or pr.yml (the job is defined there, #10543). Also true on every run whose file list
     cannot narrow anything: an event that is not a pull request or a push, a plan of every area, a base other than dev,
     an empty list, and a list that cannot be trusted (an unknown/ path)."""
     return (
@@ -1191,6 +1213,7 @@ def harness_restore(event: str, base_ref: str, plan_areas: str, files: list[str]
         or not files
         or any(f.startswith("unknown/") for f in files)
         or any(restore_input(f) or f.startswith(HARNESS_DIR) for f in files)
+        or PR_WORKFLOW in files
     )
 
 
@@ -1607,31 +1630,86 @@ def compiled_names(shared: list[str], diff_text: "str | None") -> "set[str]":
     return {n for n in names if n}
 
 
+# A const or a static readonly field and its initializer: the value of `const int A = B / 2, C = 3;` is what a changed `B` moves.
+_VALUE_DECL = re.compile(r"\b(?:const|static\s+readonly)\s+[\w.:<>\[\]?]+\s+([^;]*);")
+_ENUM_BODY_START = re.compile(r"\benum\s+(\w+)[^{;]*\{")
+_TEST_ATTR_WORDS = ("Fact", "Theory")
+
+
+def derived_names(names: "set[str]", texts) -> "set[str]":
+    """`names` plus every const, static readonly field and enum whose initializer or body names one of them, to a fixed point
+    (#10543): `MaxSecretLength = MaxSecretBytes / 2` changes with `MaxSecretBytes`, and an enum member that reads a private
+    const changes the enum's value. `texts` is the source of the files that can declare them."""
+    decls: "list[tuple[str, set[str]]]" = []
+    for text in texts:
+        for m in _VALUE_DECL.finditer(text):
+            for seg in _split_top_level(m.group(1)):
+                if "=" in seg:
+                    nm, expr = seg.split("=", 1)
+                    if re.fullmatch(r"\w+", nm.strip()):
+                        decls.append((nm.strip(), set(re.findall(r"\w+", expr))))
+        for em in _ENUM_BODY_START.finditer(text):
+            depth, j = 1, em.end()
+            while j < len(text) and depth:
+                depth += (text[j] == "{") - (text[j] == "}")
+                j += 1
+            decls.append((em.group(1), set(re.findall(r"\w+", text[em.end():j]))))
+    out = set(names)
+    grew = True
+    while grew:
+        grew = False
+        for nm, words in decls:
+            if nm not in out and words & out:
+                out.add(nm)
+                grew = True
+    return out
+
+
 def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) -> "dict | None":
     """{"named": {suite: {Class, ...}}, "files": [repo paths]} for the changed compiled values `names` (#10543): every test
     class whose source names one of them as a whole word, with no cap (a value compiled into its caller has no call edge
-    to its file, so the map alone cannot find who reads it), and every product .cs file outside the test projects that
-    names one, so map_select also runs the classes that ran code from a file the value is compiled into. None when git
-    cannot list the files: map_select then keeps the change FULL."""
+    to its file, so the map alone cannot find who reads it), and every product .cs file that names one, so map_select also runs the
+    classes that ran code from a file the value is compiled into (a test helper that names one counts too, below). `names` first grows to the consts, static readonly fields
+    and enums derived from it (derived_names). A test-project file that names a value and holds no test (a fake, a helper)
+    adds the test classes whose source names one of its classes, and the helpers those name in turn. None when git cannot
+    list the files: map_select then keeps the change FULL."""
     out: dict = {"named": {}, "files": []}
     if not names:
         return out
     listing = _git(root, "ls-files", "--", "*.cs")
     if listing is None:
         return None
-    for suite, _rel, classes, _rig, words in (index if index is not None else test_file_index(root)):
-        if names & words:
-            out["named"].setdefault(suite, set()).update(classes)
-    pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
+    index = index if index is not None else test_file_index(root)
+    product: "dict[str, str]" = {}
     for rel in listing.splitlines():
         if not rel or _TEST_PROJECT_FILE.search(rel):
             continue
         try:
             with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
-                if pattern.search(fh.read()):
-                    out["files"].append(rel)
+                product[rel] = fh.read()
         except OSError:
             continue
+    names = derived_names(names, product.values())
+    pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
+    out["files"] = [rel for rel, text in product.items() if pattern.search(text)]
+    helpers: "set[str]" = set()
+    for suite, rel, classes, _rig, words in index:
+        if names & words:
+            out["named"].setdefault(suite, set()).update(classes)
+            if not any(w in words for w in _TEST_ATTR_WORDS):
+                helpers.update(classes)
+                out["files"].append(rel)
+    grew = bool(helpers)
+    while grew:
+        grew = False
+        for suite, rel, classes, _rig, words in index:
+            if helpers & words and not set(classes) <= out["named"].get(suite, set()):
+                out["named"].setdefault(suite, set()).update(classes)
+                if not any(w in words for w in _TEST_ATTR_WORDS):
+                    helpers.update(classes)
+                    out["files"].append(rel)
+                grew = True
+    out["files"] = list(dict.fromkeys(out["files"]))
     return out
 
 
@@ -2654,10 +2732,13 @@ def description_classes(files: "list[str]", root: str = ROOT,
 
 
 def with_description_classes(named: "dict[str, set[str]] | dict[str, list[str]] | None", files: "list[str]", root: str = ROOT,
-                             classes: "dict[str, dict[str, set[str]]] | None" = None) -> "dict[str, set[str]] | None":
+                             classes: "dict[str, dict[str, set[str]]] | None" = None,
+                             compiled: "dict | None" = None) -> "dict[str, set[str]] | None":
     """`named` (the classes a change names) joined with description_classes() of `files`; None stays None when nothing joins, so a
-    caller that could not read the change keeps saying so. Never removes a class."""
-    extra = description_classes(files, root, classes)
+    caller that could not read the change keeps saying so. Never removes a class.
+    `compiled` (#10543) is compiled_readers()' answer: a const a tool's `[Description(...)]` reads is copied into the attribute,
+    which runs no code, so the files the changed value is compiled into count as changed for the description rule too."""
+    extra = description_classes(list(files) + [f for f in (compiled or {}).get("files", ()) if f not in files], root, classes)
     if not extra:
         return None if named is None else {s: set(v) for s, v in named.items()}
     out = {s: set(v) for s, v in (named or {}).items()}

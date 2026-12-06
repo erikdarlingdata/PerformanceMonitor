@@ -1283,6 +1283,146 @@ with tempfile.TemporaryDirectory() as _qd:
     check("quarantine plan: the base's list leaves nothing honored for the pull request",
           cp.quarantine_for_run("pull_request", False, _own, _unrelated, _now)[0], "")
 
+# --- misses a code check found in the narrowing of #10543 --------------------------------------------------------------------------
+# A workflow changed alone still runs the classes that read it (the scripts-only plan used to hold the Guard classes alone).
+PR_YML, BUILD_YML = ".github/workflows/pr.yml", ".github/workflows/build.yml"
+WF_READERS = {PR_YML: {"darling": ["D3"], "lite": ["L2"]}, BUILD_YML: {"darling": ["D3", "D4"], "lite": []}}
+
+
+def readers_of_workflows(files):
+    out = {"darling": [], "lite": []}
+    for f in files:
+        for suite, names in WF_READERS.get(f, {}).items():
+            out[suite] += [n for n in names if n not in out[suite]]
+    return out
+
+
+def ci_only_plan(files, event="pull_request", cat=sc_cat, readers=readers_of_workflows):
+    return cp.plan(event, "dev", "feature/x", [], files, rules, cat, selection=None if event == "pull_request" else sel(),
+                   self_test_map=lambda: (sc_map, ""), now=NOW, readers_of=readers)
+
+
+r = ci_only_plan([PR_YML])
+check("misses: pr.yml alone runs the classes that read it, with the Guard classes",
+      (r["areas"], r["darling_classes"], r["lite_classes"], r["script_tests"]), ("classes", "D1,D3", "LG,L2", "true"))
+r = ci_only_plan([BUILD_YML, "README.md"])
+check("misses: build.yml with documentation runs the classes that read it, with the Guard classes",
+      (r["areas"], r["darling_classes"], r["lite_classes"]), ("classes", "D1,D3,D4", "LG"))
+r = ci_only_plan([".github/scripts/ci-map-helper.py"], readers=NO_READERS)
+check("misses: a script nothing reads is still the Guard classes", (r["darling_classes"], r["lite_classes"]), ("D1", "LG"))
+
+# pr.yml defines the plan's non-leg jobs, so a change to it runs the exporter and restores the WPF harness: an edit to a job is
+# exercised by its own run, whatever classes the plan narrows to.
+check("misses: a change to pr.yml runs the exporter job",
+      getattr(cs, "exporter_run", lambda *a: None)("pull_request", "dev", "classes", [PR_YML]), True)
+check("misses: a change to pr.yml restores the WPF harness", cs.harness_restore("pull_request", "dev", "classes", [PR_YML]), True)
+check("misses: a Lite file leaves the exporter job and the harness restore off",
+      (getattr(cs, "exporter_run", lambda *a: None)("pull_request", "dev", "classes", [LITE_SRC]),
+       cs.harness_restore("pull_request", "dev", "classes", [LITE_SRC])), (False, False))
+check("misses: a change to build.yml keeps the exporter job on (a root file)",
+      getattr(cs, "exporter_run", lambda *a: None)("pull_request", "dev", "classes", [BUILD_YML]), True)
+
+# A dev push with a workflow or a plan script runs every class and marks `CI full suite`, as before the narrowing.
+for f in (PR_YML, BUILD_YML, ".github/scripts/ci-plan.py"):
+    r = ci_only_plan([f], event="push")
+    check(f"misses: a dev push of {f} runs the full suite", (r["areas"], r["full_suite"]), ("all", "true"))
+r = ci_only_plan([".github/scripts/ci-map-helper.py"], event="push")
+check("misses: a dev push of a script that decides no selection still takes the scripts rule", (r["areas"], r["full_suite"]), ("classes", "false"))
+r = ci_only_plan([PR_YML])
+check("misses: a pull request of pr.yml is not the full suite", r["full_suite"], "false")
+
+# The self-test leg counts in MAX_LEGS: a CI file beside a product file in a suite of many classes plans 16 legs, not 17.
+big_guard = {**big, "classes": {"darling": classes([f"B{i}" for i in range(100)], guard={"B0"}), "lite": l_cls}}
+r = cp.plan("pull_request", "dev", "feature/x", [], [PR_YML, SERVICE], rules, big_guard, selection=None,
+            self_test_map=lambda: (None, "none"), readers_of=NO_READERS)
+check("misses: the self-test leg stays inside MAX_LEGS", (int(r["legs"]) <= cp.MAX_LEGS, r["legs"], r["self_test_note"] != ""), (True, str(cp.MAX_LEGS), True))
+
+# Readers of a changed const: a git repository with a shared const (and one derived from it), a private const an enum reads, a
+# const a tool's [Description] reads, and test classes that name each. build_selection reads the change as CI does (a dev push).
+MISS_SHARED = "PerformanceMonitor.Common/Shared.cs"
+MISS_HELPERS = "PerformanceMonitor.Common/Mcp/McpHelpers.cs"
+MISS_TOOL = "Darling/PerformanceMonitor.Darling.Service/Mcp/ToolsA.cs"
+MISS_USES = "Darling/PerformanceMonitor.Darling.Service/Uses.cs"
+MISS_HELPER_FILE = "Darling/Darling.Tests/LimitHelper.cs"
+MISS_FACT = "using Xunit;\npublic class %s { [Fact] public void Runs() { var x = %s; } }\n"
+
+
+def miss_sources(v):
+    return {
+        MISS_SHARED: ("namespace C;\npublic static class Shared\n{\n    public const int Limit = %d;\n    public const int LimitHalf = Limit / 2;\n"
+                      "    private const int Mask = %d;\n    public enum Kind { A = Mask }\n}\n" % (v, v)),
+        MISS_HELPERS: 'namespace C;\npublic static class McpHelpers\n{\n    public const string AsOfDescription = "v%d";\n}\n' % v,
+        MISS_TOOL: ("[McpServerToolType]\npublic static class ToolsA\n{\n    [McpServerTool, Description(McpHelpers.AsOfDescription)]\n"
+                    "    public static string Read() => \"x\";\n}\n"),
+        MISS_USES: "public static class Uses { public static int V = Shared.LimitHalf; }\n",
+        MISS_HELPER_FILE: "public sealed class LimitHelper { public int V = Shared.LimitHalf; }\n",
+        "Darling/Darling.Tests/LimitHalfTests.cs": MISS_FACT % ("LimitHalfTests", "Shared.LimitHalf"),
+        "Darling/Darling.Tests/HelperUserTests.cs": MISS_FACT % ("HelperUserTests", "new LimitHelper()"),
+        "Darling/Darling.Tests/KindTests.cs": MISS_FACT % ("KindTests", "Shared.Kind.A"),
+        "Darling/Darling.Tests/McpToolGuideTests.cs": MISS_FACT % ("McpToolGuideTests", "1"),
+        "Darling/Darling.Tests/McpToolsListBudgetTests.cs": MISS_FACT % ("McpToolsListBudgetTests", "1"),
+        "Darling/Darling.Tests/McpToolGuideHeadsFooTests.cs": MISS_FACT % ("McpToolGuideHeadsFooTests", "1"),
+        "Darling/Darling.Tests/OtherTests.cs": MISS_FACT % ("OtherTests", "1"),
+        "Darling/Darling.Tests/D2Tests.cs": MISS_FACT % ("D2", "new LimitHelper()"),
+        "Darling/Darling.Tests/D4Tests.cs": MISS_FACT % ("D4", "Shared.LimitHalf"),
+    }
+
+
+def miss_write(root, v):
+    for rel, text in miss_sources(v).items():
+        os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+        with open(os.path.join(root, rel), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+
+import subprocess as _sp
+
+
+def miss_git(root, *a):
+    return _sp.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *a],
+                   capture_output=True, text=True, check=True).stdout.strip()
+
+
+with tempfile.TemporaryDirectory() as miss_root, tempfile.TemporaryDirectory() as miss_dir:
+    miss_git(miss_root, "init", "-q")
+    miss_write(miss_root, 1)
+    miss_git(miss_root, "add", ".")
+    miss_git(miss_root, "commit", "-q", "-m", "one")
+    miss_write(miss_root, 2)
+    miss_git(miss_root, "add", ".")
+    miss_git(miss_root, "commit", "-q", "-m", "two")
+    miss_map = os.path.join(miss_dir, "map.json")
+    with open(miss_map, "w", encoding="utf-8") as fh:
+        json.dump(make_map(), fh)
+    got = cp.build_selection(miss_map, "", miss_root, "push", [MISS_SHARED, MISS_HELPERS])
+    check("misses: the selection is read", got["error"], "")
+    check("misses: a changed MCP description const selects the description classes through the tool files that name it",
+          sorted((got["named"] or {}).get("darling", ())), ["McpToolGuideHeadsFooTests", "McpToolGuideTests", "McpToolsListBudgetTests"])
+    comp = got["compiled"] or {"named": {}, "files": []}
+    check("misses: a const derived from the changed one, and a private const an enum reads, are followed to their readers",
+          sorted(comp["named"].get("darling", ())), ["D2", "D4", "HelperUserTests", "KindTests", "LimitHalfTests", "LimitHelper"])
+    check("misses: the product files that name a derived const are covered, and a test helper file that names one is kept",
+          (MISS_USES in comp["files"], MISS_HELPER_FILE in comp["files"], MISS_TOOL in comp["files"]), (True, True, True))
+    check("misses: a test file that holds a test is not a covered file", "Darling/Darling.Tests/LimitHalfTests.cs" in comp["files"], False)
+
+    # The replay passes the readers as the plan does, so a const change is narrowed there too, not FULL.
+    rspec = importlib.util.spec_from_file_location("mr_plan_test", os.path.join(here, "..", "ci-map-replay.py"))
+    mr = importlib.util.module_from_spec(rspec)
+    sys.modules["mr_plan_test"] = mr
+    rspec.loader.exec_module(mr)
+    old_root = mr.ROOT
+    mr.ROOT = miss_root
+    try:
+        rp = mr.Replay.__new__(mr.Replay)
+        rp.map, rp.tree_root = make_map(), miss_root
+        rp.found, rp.index, rp.extra = cc_cat["classes"], cs.test_file_index(miss_root), cs.selection_args(cs.Rules())
+        miss_head = miss_git(miss_root, "rev-parse", "HEAD")
+        rsel = rp.select([MISS_SHARED], miss_head, base_sha=miss_head + "^")
+        check("misses: the replay narrows a shared const change by its readers", (rsel["full"], {"D2", "D4"} <= set(rsel["selected"].get("darling", ()))),
+              (False, True))
+    finally:
+        mr.ROOT = old_root
+
 if failures:
     print("\\n".join(failures))
     sys.exit(1)
