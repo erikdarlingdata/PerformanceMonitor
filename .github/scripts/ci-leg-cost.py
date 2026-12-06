@@ -50,7 +50,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 LEG_SCRIPT = os.path.join(HERE, "run-ci-leg.ps1")
 WEIGHTS = {"darling": os.path.join(HERE, "darling-shard-weights.json"), "lite": os.path.join(HERE, "lite-shard-weights.json")}
-TESTS_DIR = {"darling": os.path.join(REPO_ROOT, "Darling", "Darling.Tests"), "lite": os.path.join(REPO_ROOT, "Lite.Tests")}
+TESTS_SUBDIR = {"darling": ("Darling", "Darling.Tests"), "lite": ("Lite.Tests",)}
 
 # Measured on the 12 legs of dev run 47640257980 and the 7 legs of pull request run 47641477877 (#10578):
 #  - Darling main: the raw test seconds of the part over its wall, 3.64 to 3.95 on the 12 full legs (mean 3.8). xunit runs
@@ -156,18 +156,21 @@ class Shape:
 _SHAPES = {}
 
 
-def load_shape(suite):
-    """A suite's Shape, read once per process (#10578). The scan reads every test source (class_collections alone is about 11
-    s on the Darling tree), and ci-plan.py asks for a shape on each plan() it counts legs for; a test file plans hundreds of
-    times, so the rescan on each call made the script tests 5 times slower. The shape reads only the checked-out tree and
-    run-ci-leg.ps1, neither of which changes while a process runs, and a Shape is never written to after it is built."""
-    if suite not in _SHAPES:
+def load_shape(suite, root=REPO_ROOT):
+    """A suite's Shape for the test tree under root, read once per process and tree (#10578). The scan reads every test source
+    (class_collections alone is about 11 s on the Darling tree), and ci-plan.py asks for a shape on each plan() it counts legs
+    for; a test file plans hundreds of times, so a rescan on each call made the script tests 5 times slower. A catalog built
+    over a small synthetic tree (a test's) reads that tree, not the checkout's. The shape reads only the tree and run-ci-leg.ps1,
+    neither of which changes while a process runs, and a Shape is never written to after it is built."""
+    key = (suite, os.path.normpath(root))
+    if key not in _SHAPES:
         pack = _load("darling_shard_pack", "darling-shard-pack.py")
-        uses, _ = pack.class_collections(TESTS_DIR[suite])
-        serial, unresolved = pack._lite_pack().serial_collection_names(TESTS_DIR[suite])
+        tests_dir = os.path.join(root, *TESTS_SUBDIR[suite])
+        uses, _ = pack.class_collections(tests_dir, root)
+        serial, unresolved = pack._lite_pack().serial_collection_names(tests_dir)
         sort, by_name = read_sort_tables()
-        _SHAPES[suite] = Shape(uses, set(serial) | {"?" + u for u in unresolved}, sort[suite], by_name[suite])
-    return _SHAPES[suite]
+        _SHAPES[key] = Shape(uses, set(serial) | {"?" + u for u in unresolved}, sort[suite], by_name[suite])
+    return _SHAPES[key]
 
 
 def load_weights(suite, path=None, declared=None, err=None):

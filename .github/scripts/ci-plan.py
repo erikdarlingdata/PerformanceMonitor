@@ -616,7 +616,7 @@ def load_catalog(root: str = ROOT) -> dict:
     # shape_of: how the leg cost model reads a suite's classes (collections, P and M sorts), asked only when a plan counts legs.
     return {"classes": classes, "files": _file_table(root, classes), "darling_weights": load_weights(DARLING_WEIGHTS),
             "lite_weights": load_weights(LITE_WEIGHTS), "listed": _CS.listed_checker(root),
-            "shape_of": lambda suite: leg_cost().load_shape(suite)}
+            "shape_of": lambda suite: leg_cost().load_shape(suite, root)}
 
 
 def _file_table(root: str, classes: "dict[str, dict[str, set[str]]]") -> "dict[str, dict]":
