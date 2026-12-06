@@ -394,7 +394,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::n
                 Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "database_size"), 1, DarlingMcpHeadroomLimits.DatabasesListed);
                 Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "identity_column"), 1, DarlingMcpHeadroomLimits.IdentityColumnsListed);
                 Assert.True(findings.Count < limits.GetProperty("findings_total").GetInt32());
-                Assert.True(limits.GetProperty("findings_total").GetInt32() > 2 * databaseCount, limits.GetProperty("findings_note").GetString());
+                Assert.True(limits.GetProperty("findings_total").GetInt32() > DarlingMcpHeadroomLimits.FilesListed + DarlingMcpHeadroomLimits.DatabasesListed + DarlingMcpHeadroomLimits.IdentityColumnsListed + 1, limits.GetProperty("findings_note").GetString());
                 Assert.Contains("and fewer here, because the storage and limits sections together would pass", limits.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
                 Assert.Single(findings, f => f.GetProperty("kind").GetString() == "worker_threads");
 
