@@ -295,11 +295,37 @@ public sealed class TimeRangeModelTests
     }
 
     [Fact]
+    public void DisplayText_FollowsTheCultureItIsGiven_AndTheEchoKeepsTheSharedForm()
+    {
+        var thread = System.Threading.Thread.CurrentThread;
+        var held = thread.CurrentCulture;
+        thread.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+        try
+        {
+            var result = TimeRangeParser.Parse("week to date", new DateTime(2026, 10, 8, 11, 1, 0), NewYork);
+            // #10559: the echo is the form the web module shares, whatever the machine's culture.
+            Assert.Equal("3d  Oct 5, 12:00 am - Oct 8, 7:01 am (UTC-04:00)", result.Echo);
+            Assert.Equal("3d  05.10.2026 00:00 - 08.10.2026 07:01 (UTC-04:00)", result.Range!.DisplayLabel(CultureInfo.CurrentCulture));
+            Assert.Equal("05/10/2026 00:00 - 08/10/2026 07:01 (UTC-04:00)", result.Range.DisplayRange(CultureInfo.GetCultureInfo("en-GB")));
+
+            // A fixed range shows its seconds in the culture's long time.
+            var spec = TimeRangeSpec.FixedRange(new DateTime(2026, 10, 1, 17, 0, 30), new DateTime(2026, 10, 1, 19, 0, 0));
+            Assert.True(spec.TryResolve(new DateTime(2026, 10, 8, 11, 1, 0), NewYork, out var fixedRange, out _));
+            Assert.Equal("01.10.2026 13:00:30 - 01.10.2026 15:00 (UTC-04:00)", fixedRange!.DisplayRange(CultureInfo.CurrentCulture));
+        }
+        finally
+        {
+            thread.CurrentCulture = held;
+        }
+    }
+
+    [Fact]
     public void DataStartNote_AppearsOnlyWhenTheRangeStartsWellBeforeTheData()
     {
         Assert.True(TimeRangeSpec.Relative(TimeSpan.FromDays(7)).TryResolve(Now, NewYork, out var week, out _));
-        // Data begins Oct 3 2:00 pm EDT = 18:00Z; the week starts Oct 1 7:01 am EDT.
-        Assert.Equal("Data starts Oct 3, 2:00 pm", TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 3, 18, 0, 0)));
+        // Data begins Oct 3 2:00 pm EDT = 18:00Z; the week starts Oct 1 7:01 am EDT. The note is written in the culture it is given (#10559).
+        Assert.Equal("Data starts 03/10/2026 14:00", TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 3, 18, 0, 0), CultureInfo.GetCultureInfo("en-GB")));
+        Assert.Equal("Data starts 03.10.2026 14:00", TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 3, 18, 0, 0), CultureInfo.GetCultureInfo("de-DE")));
         // Starting inside the 90 minute slack of the data's start says nothing.
         Assert.Null(TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 1, 12, 0, 0)));
         Assert.Null(TimeRangeNotes.DataStartNote(week!, null));
