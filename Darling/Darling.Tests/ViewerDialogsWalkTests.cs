@@ -361,12 +361,7 @@ public sealed class ViewerDialogsWalkTests
     private static (Size Design, Size Area) ShowAtDesignSize(Window window)
     {
         var design = new Size(window.Width, window.Height);
-        Show(window);
-        var client = (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
-        var area = new Size(design.Width - (window.ActualWidth - client.ActualWidth), design.Height - (window.ActualHeight - client.ActualHeight));
-        var root = (FrameworkElement)window.Content;
-        root.Width = area.Width - root.Margin.Left - root.Margin.Right;
-        root.Height = area.Height - root.Margin.Top - root.Margin.Bottom;
+        var (_, area) = StaTestThread.ShowAt(window, design);
         ClippedTextProbe.Settle(window);
         return (design, area);
     }
