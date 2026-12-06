@@ -167,8 +167,13 @@ public sealed record StorageHeadroomResult(
 /// end of the lookahead at that limit over the larger of today's used size and the projected size at the lookahead at
 /// 1x. That is <see cref="PerfCastHeadroom.ReachedAtMultiplier"/>, rounded up to the hundredth so projecting at it
 /// reaches the limit: at or below 1 is ReachedAtToday, up to <see cref="MaxDataMultiplier"/> is ReachedWithGrowth (at
-/// least 1.01), and above it NotReached. A file that is not growing is NotReached and a file with no date is NoDate,
-/// both with no multiplier.</para>
+/// least 1.01), and above it NotReached with no multiplier. A file that is not growing, flat or shrinking, has its
+/// highest point at today's used size, so its multiplier is the limit over that size: ReachedWithGrowth up to
+/// <see cref="MaxDataMultiplier"/> and NotReached above it. A file with no date is NoDate with no multiplier. A file
+/// already at its limit is ReachedAtToday at the limit over today's used size, with no slope. On ReachedWithGrowth the
+/// date is given when the applied multiplier is at least the reach: the day the projection at that multiplier reaches
+/// the limit, or the latest reading's time when it is already there. The shared sentence states the shared state and
+/// date, and the file's own summary stays the applied multiplier's.</para>
 /// </summary>
 public static class StorageHeadroomProjection
 {
@@ -364,35 +369,60 @@ public static class StorageHeadroomProjection
         var growthPerDay = shortLine is null ? 0 : Math.Max(shortLine.Slope, 0);
         var highestAtToday = (double)currentUsed + growthPerDay * (lookaheadDays - latestDay);
         double? exactReach = highestAtToday > 0 ? (double)first.LimitUsedMb / highestAtToday : null;
-        if (atToday.status is StorageProjectionStatus.AtLimit or StorageProjectionStatus.FullBy)
+        /* The shared sentence states the shared state and its date, so it starts from the 1x judgement, not the asked
+           multiplier's summary. */
+        var todaySentence = multiplier == 1m ? atToday.summary : $"At today's data: {atToday.summary}";
+        var sharedSentence = todaySentence;
+        if (atToday.status == StorageProjectionStatus.AtLimit)
         {
+            /* Today's used size is already at the limit, so the reach is the limit over it, with no slope: the 14-day
+               line may be one the date rules reject. At least 0.01, so a 0 MB limit still serves a multiplier. */
+            state = PerfCastHeadroomState.ReachedAtToday;
+            reach = currentUsed > 0m ? Math.Clamp(RoundUp((double)(first.LimitUsedMb / currentUsed)), 0.01, 1.0) : 1.0;
+            reachedAt = latest.CollectionTimeUtc;
+        }
+        else if (atToday.status == StorageProjectionStatus.FullBy)
+        {
+            /* A FullBy line passed the agreement test, so its highest point inside the lookahead sets the reach. */
             state = PerfCastHeadroomState.ReachedAtToday;
             reach = exactReach is double e ? Math.Min(1.0, RoundUp(e)) : 1.0;
-            reachedAt = atToday.status == StorageProjectionStatus.AtLimit ? latest.CollectionTimeUtc : atToday.fullBy;
+            reachedAt = atToday.fullBy;
         }
         else if (atToday.status is StorageProjectionStatus.TooLittleHistory or StorageProjectionStatus.GrowthUneven)
         {
             state = PerfCastHeadroomState.NoDate;
         }
-        else if (atToday.status == StorageProjectionStatus.NotGrowing
-            || exactReach is not double growthReach
-            || growthReach > (double)MaxDataMultiplier)
+        else if (exactReach is not double growthReach || growthReach > (double)MaxDataMultiplier)
         {
             state = PerfCastHeadroomState.NotReached;
+            sharedSentence = string.Create(CultureInfo.InvariantCulture,
+                $"{todaySentence} The {limitName} is not reached within {lookaheadDays} days at up to {MaxDataMultiplier:0}x data.");
         }
         else
         {
-            /* Over 1x, so never 1.0x, which means ReachedAtToday. The date is the applied multiplier's, given only when
-               that multiplier is at least the reach served, the same rule the CPU headroom follows. */
+            /* Over 1x, so never 1.0x, which means ReachedAtToday. A file that is not growing lands here too: the
+               multiplier scales today's used size, so it reaches the limit at the limit over that size. The date is the
+               applied multiplier's, given only when that multiplier is at least the reach served, the same rule the CPU
+               headroom follows. The state was judged at 1x, so the date is where the projection at the applied multiplier
+               reaches the limit, not a second agreement test at it, whose 1% floor shrinks with the room. */
             state = PerfCastHeadroomState.ReachedWithGrowth;
-            reach = Math.Max(1.01, RoundUp(growthReach));
-            reachedAt = (double)multiplier >= reach
-                ? status == StorageProjectionStatus.AtLimit ? latest.CollectionTimeUtc : fullBy
+            var served = Math.Max(1.01, RoundUp(growthReach));
+            reach = served;
+            reachedAt = (double)multiplier >= served
+                ? ReachDate(first.LimitUsedMb, currentUsed, multiplier, shortLine?.Slope ?? 0, latestDay, asOfUtc,
+                    latest.CollectionTimeUtc, lookaheadDays)
                 : null;
+            var dateClause = reachedAt is not DateTime r
+                ? ""
+                : scaledUsed >= first.LimitUsedMb
+                    ? string.Create(CultureInfo.InvariantCulture, $" At {multiplier:0.##}x data used size is already at it.")
+                    : string.Create(CultureInfo.InvariantCulture, $" At {multiplier:0.##}x data it is full by {r:yyyy-MM-dd}.");
+            sharedSentence = string.Create(CultureInfo.InvariantCulture,
+                $"{todaySentence} The {limitName} is reached within {lookaheadDays} days at {served:0.0#}x data.{dateClause}");
         }
         var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, latest));
         var sharedHeadroom = new PerfCastHeadroom(
-            state, "data", reach, (double)MaxDataMultiplier, reachedAt, summary);
+            state, "data", reach, (double)MaxDataMultiplier, reachedAt, sharedSentence);
         var lowConfidence = status is StorageProjectionStatus.TooLittleHistory or StorageProjectionStatus.GrowthUneven;
 
         return new StorageFileProjection(
@@ -445,6 +475,27 @@ public static class StorageHeadroomProjection
             return (StorageProjectionStatus.FullBy, fullBy, $"Full by {fullBy.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} at the {limitName}, {Mb(headroom)} left.");
         }
         return (StorageProjectionStatus.NotFullWithinLookahead, null, $"No limit reached within {lookaheadDays} days, {Mb(headroom)} left to the {limitName}.");
+    }
+
+    /// <summary>When the projection at <paramref name="multiplier"/>, a straight line from the latest reading along the
+    /// 14-day slope, reaches <paramref name="limitMb"/>: the latest reading's time when that reading times the multiplier
+    /// is already at the limit, else the day the line gets there, clipped to the lookahead, and null when the line does not
+    /// rise.</summary>
+    private static DateTime? ReachDate(
+        decimal limitMb, decimal currentUsed, decimal multiplier, double slope, double latestDay, DateTime asOfUtc,
+        DateTime latestUtc, int lookaheadDays)
+    {
+        var room = limitMb - currentUsed * multiplier;
+        if (room <= 0m)
+        {
+            return latestUtc;
+        }
+        if (slope <= 0)
+        {
+            return null;
+        }
+        var daysToLimit = latestDay + (double)room / ((double)multiplier * slope);
+        return asOfUtc.AddDays(Math.Min(Math.Max(daysToLimit, 0), lookaheadDays));
     }
 
     /// <summary>Up to the hundredth, so the multiplier served reaches the limit. The 1e-9 keeps an exact hundredth.</summary>

@@ -126,8 +126,9 @@ public sealed class StorageHeadroomProjectionTests
         var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
 
         Assert.Equal(StorageProjectionStatus.NotGrowing, p.Status);
-        Assert.Equal(PerfCastHeadroomState.NotReached, p.Headroom.State);
-        Assert.Null(p.Headroom.ReachedAtMultiplier);
+        /* The multiplier scales today's used size, so the 1500 MB limit is reached at 1500 / 1000 = 1.5x data. */
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, p.Headroom.State);
+        Assert.Equal(1.5, p.Headroom.ReachedAtMultiplier!.Value, 6);
         Assert.Null(p.Headroom.ReachedAtUtc);
     }
 
@@ -256,6 +257,10 @@ public sealed class StorageHeadroomProjectionTests
 
         Assert.Equal(StorageProjectionStatus.NotGrowing, p.Status);
         Assert.Null(p.FullByUtc);
+        /* The projection's highest point is today's 1000 MB, so the 1500 MB limit is reached at 1.5x data. */
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, p.Headroom.State);
+        Assert.Equal(1.5, p.Headroom.ReachedAtMultiplier!.Value, 6);
+        Assert.Null(p.Headroom.ReachedAtUtc);
     }
 
     [Fact]
@@ -526,6 +531,132 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Null(p.Headroom.ReachedAtUtc);
         Assert.Equal(1000.0, p.Headroom.HighestMultiplierOffered);
     }
+
+    [Fact]
+    public void StaticFile_AtSixtyPercentOfItsLimit_IsReachedWithGrowth_AtTheLimitOverItsUsedSize()
+    {
+        /* 600 MB used, flat, against a 1000 MB max size: the data multiplier scales today's used size, so the file reaches
+           its limit at 1000 / 600 = 1.6667, served as 1.67, whatever multiplier is asked. */
+        var file = Series("ROWS", 1, 60, d => 600m, 1000m, 102400m);
+
+        var at1 = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+        var at2 = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 2m).Files);
+
+        Assert.Equal(StorageProjectionStatus.NotGrowing, at1.Status);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, at1.Headroom.State);
+        Assert.Equal(1.67, at1.Headroom.ReachedAtMultiplier!.Value, 6);
+        Assert.Null(at1.Headroom.ReachedAtUtc);
+        /* At 2x the file is at its limit, over the 1.67x reach, so the date is the latest collection's. */
+        Assert.Equal(StorageProjectionStatus.AtLimit, at2.Status);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, at2.Headroom.State);
+        Assert.Equal(1.67, at2.Headroom.ReachedAtMultiplier!.Value, 6);
+        Assert.Equal(AsOf, at2.Headroom.ReachedAtUtc);
+    }
+
+    [Fact]
+    public void StaticFile_ReachedAtMultiplier_RoundTrips_ProjectingAtItPutsTheFileAtItsLimit()
+    {
+        /* Projecting the static 600 MB file at the multiplier served puts it at or over its 1000 MB limit, and a
+           hundredth less leaves it under. */
+        var file = Series("ROWS", 1, 60, d => 600m, 1000m, 102400m);
+        var at1 = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+        var reach = (decimal)at1.Headroom.ReachedAtMultiplier!.Value;
+
+        var atReach = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, reach).Files);
+        var under = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, reach - 0.01m).Files);
+
+        Assert.Equal(StorageProjectionStatus.AtLimit, atReach.Status);
+        Assert.True(atReach.ProjectedUsedMbAtLookahead >= 1000.0);
+        Assert.Equal(StorageProjectionStatus.NotGrowing, under.Status);
+        Assert.True(under.ProjectedUsedMbAtLookahead < 1000.0);
+    }
+
+    [Fact]
+    public void StaticFile_FarBelowItsLimit_ReachesItAboveTheHighestOffered_AndIsNotReached()
+    {
+        /* 10 MB used, flat, with 100 GB free: 102,410 MB over 10 MB is about 10,241, over the 1,000 offered, at 1x and at
+           the highest multiplier taken. */
+        var file = Series("ROWS", 1, 60, d => 10m, -1m, 102400m);
+
+        foreach (var multiplier in new[] { 1m, 1000m })
+        {
+            var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, multiplier).Files);
+
+            Assert.Equal(StorageProjectionStatus.NotGrowing, p.Status);
+            Assert.Equal(PerfCastHeadroomState.NotReached, p.Headroom.State);
+            Assert.Null(p.Headroom.ReachedAtMultiplier);
+            Assert.Null(p.Headroom.ReachedAtUtc);
+        }
+    }
+
+    [Fact]
+    public void AtTheReach_TheDateIsWhereTheProjectionReachesTheLimit_ThoughTheLinesNoLongerAgreeThere()
+    {
+        /* 10 MB a day for the last 14 days up to 1000 MB today, the older days 16 MB lower. The 60-day line misses the
+           14-day one by about 4.2 MB at day 28, inside 1% of the 500 MB room at 1x, so 1x is not full inside the 28 days
+           and the reach is 1500 / 1280 = 1.1719, served as 1.18. At 1.18x the room is 320 MB and its 1% floor 3.2 MB, under
+           the miss scaled to 1.18x, so the asked multiplier's own status is growth uneven. The date comes from the
+           projection at 1.18x: 1.18 x (1000 + 10 d) reaches 1500 at d = 27.12. */
+        var file = Series("ROWS", 1, 60, d => d >= -13 ? 1000m + 10m * d : 984m + 10m * d, -1m, 500m);
+
+        var at1 = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 28, 1m).Files);
+        var atReach = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 28, 1.18m).Files);
+
+        Assert.Equal(StorageProjectionStatus.NotFullWithinLookahead, at1.Status);
+        Assert.Equal(1.18, at1.Headroom.ReachedAtMultiplier!.Value, 6);
+        Assert.Equal(StorageProjectionStatus.GrowthUneven, atReach.Status);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, atReach.Headroom.State);
+        Assert.NotNull(atReach.Headroom.ReachedAtUtc);
+        Assert.InRange((atReach.Headroom.ReachedAtUtc!.Value - AsOf).TotalDays, 27.11, 27.13);
+    }
+
+    [Fact]
+    public void SharedSentence_AtAnAskedMultiplier_StatesTheSharedStateAndDate()
+    {
+        /* 1000 MB used growing 10 MB a day toward a 1500 MB limit. Over 90 days it is full at 1x on 2027-01-19 and at 1.2x
+           sooner, but the shared state and date are 1x's, so the shared sentence names the 1x date. Over 28 days it is
+           reached with growth at 1.18x: at 1.175x no date is given and the sentence names none, at 1.2x it names the 1.2x
+           date. The file's own summary stays the asked multiplier's. */
+        var file = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);
+
+        var fullAt12 = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1.2m).Files);
+        var growthAt1175 = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 28, 1.175m).Files);
+        var growthAt12 = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 28, 1.2m).Files);
+
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, fullAt12.Headroom.State);
+        Assert.Contains(Day(fullAt12.Headroom.ReachedAtUtc!.Value), fullAt12.Headroom.Sentence);
+        Assert.DoesNotContain(Day(fullAt12.FullByUtc!.Value), fullAt12.Headroom.Sentence);
+        Assert.Contains(Day(fullAt12.FullByUtc!.Value), fullAt12.Summary);
+
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, growthAt1175.Headroom.State);
+        Assert.Null(growthAt1175.Headroom.ReachedAtUtc);
+        Assert.Contains("1.18x", growthAt1175.Headroom.Sentence);
+        Assert.DoesNotContain(Day(growthAt1175.FullByUtc!.Value), growthAt1175.Headroom.Sentence);
+
+        Assert.Contains(Day(growthAt12.Headroom.ReachedAtUtc!.Value), growthAt12.Headroom.Sentence);
+    }
+
+    [Fact]
+    public void AtLimitFile_ReachIsTheLimitOverTodaysUsedSize_NotAnUntrustedSlope()
+    {
+        /* A file that cannot grow (max size 0), allocated 1000 MB and using all of it, with 3 samples over 8 days at 800,
+           900 and 1000 MB: too few for a date. It is at its limit today, so the reach is 1000 / 1000 = 1.0, not the
+           1000 / 3250 = 0.31 that the untrusted 25 MB a day slope gives at day 90. */
+        var samples = new[] { (Offset: -8, Used: 800m), (Offset: -4, Used: 900m), (Offset: 0, Used: 1000m) }
+            .Select(s => new StorageFileSample(AsOf.AddDays(s.Offset), s.Used, s.Used, 0m, 102400m, 64m))
+            .ToList();
+        var file = new StorageFileSeries("SalesDb", 1, "file1", "ROWS", "D:\\", samples);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+
+        Assert.Equal(StorageProjectionStatus.AtLimit, p.Status);
+        Assert.Equal(StorageLimitKind.AllocatedSize, p.FirstLimit.Kind);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, p.Headroom.State);
+        Assert.Equal(1.0, p.Headroom.ReachedAtMultiplier!.Value, 6);
+        Assert.Equal(AsOf, p.Headroom.ReachedAtUtc);
+    }
+
+    private static string Day(DateTime t) => t.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     [Fact]
     public void RoomUnderHalfAMegabyte_ReadsAsUnderOneMb_NotZero()
