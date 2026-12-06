@@ -193,12 +193,14 @@ public static class SqlLimitsEngine
             "Worker threads scale with the queries multiplier along a straight line. No lab window has scored that yet, so the worker thread limit is labeled untested."));
 
         var used = peak * applied;
+        // The product carries binary rounding noise (800 x 1.1 is 880.0000000000001), which a bare ceiling would show as 881.
+        var shown = Math.Ceiling(Math.Round(used, 6));
         string sentence;
         if (crossing.Count == 0)
         {
             sentence = applied == 1d
                 ? $"Worker threads peaked at {N(peak)} of the {N(max)} max worker threads (untested)."
-                : $"At {Multiplier(applied)} queries, the peak of {N(peak)} worker threads becomes {N(Math.Ceiling(used))} of the {N(max)} max worker threads (untested).";
+                : $"At {Multiplier(applied)} queries, the peak of {N(peak)} worker threads becomes {N(shown)} of the {N(max)} max worker threads (untested).";
         }
         else
         {
@@ -206,7 +208,7 @@ public static class SqlLimitsEngine
             // it need not be the window's highest. Above 1 it is the window's highest, and its sentence says whether a task waited in it.
             // When none did and a task waited at the max today in a lower sample, a second sentence names that sample.
             var at = $"At {Multiplier(applied)} queries, the {N(peak)} worker threads of a sample";
-            var to = $"{N(Math.Ceiling(used))} of the {N(max)} max worker threads (untested).";
+            var to = $"{N(shown)} of the {N(max)} max worker threads (untested).";
             sentence = applied == 1d
                 ? $"Worker threads reached {N(peak)} of the {N(max)} max worker threads in a sample with a task waiting for a worker (untested)."
                 : Waited(pick)
