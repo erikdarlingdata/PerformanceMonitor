@@ -191,7 +191,7 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
     }
 }
 
-/// <summary>#5582 part 3, lane 4, for the max-duration aggregates: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
+/// <summary>#5582 part 3, for the max-duration aggregates: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its
    own database through ScratchPostgres and works entirely inside it, so it never touches the shared database and cannot race the
    live collection. */
@@ -202,7 +202,7 @@ public sealed class ComposeQueryStoreStampExactnessMaxDurationLiveTests
         ComposeQueryStoreStampExactnessLiveTests.RunMatrixForAsync(ComposeQueryStoreStampExactnessLiveTests.MaxDuration);
 }
 
-/// <summary>#5582 part 3, lane 4, for the max-CPU aggregates: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
+/// <summary>#5582 part 3, for the max-CPU aggregates: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its
    own database through ScratchPostgres and works entirely inside it, so it never touches the shared database and cannot race the
    live collection. */
@@ -213,7 +213,7 @@ public sealed class ComposeQueryStoreStampExactnessMaxCpuLiveTests
         ComposeQueryStoreStampExactnessLiveTests.RunMatrixForAsync(ComposeQueryStoreStampExactnessLiveTests.MaxCpu);
 }
 
-/// <summary>#5582 part 3, lane 4, for the four ratios: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
+/// <summary>#5582 part 3, for the four ratios: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its
    own database through ScratchPostgres and works entirely inside it, so it never touches the shared database and cannot race the
    live collection. */
