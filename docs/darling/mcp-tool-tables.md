@@ -163,6 +163,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_resource_semaphore` | `collect.memory_grant_stats` (through the view `collect.v_memory_grant_stats`) |
 | `get_resource_use_by_tag` | `config.query_tags`<br>`config.query_tag_map`<br>`collect.query_stats`<br>`collect.query_stats` (through the continuous aggregate `collect.query_stats_io_hourly`)<br>`collect.query_store_interval_wide`<br>`collect.query_store_hash_hourly`<br>`collect.query_store_hash_daily`<br>`collect.procedure_stats`<br>`collect.procedure_stats` (through the continuous aggregate `collect.procedure_stats_io_hourly`)<br>`collect.blocked_process_reports`<br>`collect.dmv_blocking_snapshots`<br>`collect.deadlocks` |
 | `get_running_jobs` | `collect.running_jobs` (through the view `collect.v_running_jobs`)<br>`collect.collection_log` (through the view `collect.v_collection_log`) |
+| `get_saved_perfcast_projections` | `config.perfcast_saved_projections`<br>`config.perfcast_projection_hours`<br>`config.perfcast_projection_consumers`<br>`config.perfcast_projection_headroom`<br>`config.perfcast_problem_marks` |
 | `get_schema_changes` | `collect.schema_objects`<br>`collect.schema_columns`<br>`collect.schema_indexes`<br>`collect.schema_constraints`<br>`collect.schema_triggers`<br>`collect.schema_capture_state`<br>`collect.ag_database_replica_states`<br>`collect.servers` |
 | `get_server_config` | `collect.server_config`<br>`collect.v_server_config` |
 | `get_server_config_changes` | `collect.server_config`<br>`collect.v_server_config` |
@@ -288,6 +289,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `disable_collector` | `config.config_collector_schedules` |
 | `disable_server` | `config.config_monitored_servers` |
 | `dismiss_alert_history` | `config.config_alert_log` |
+| `dismiss_perfcast_problem` | `config.perfcast_problem_marks` (update) |
 | `drop_plan_guide` | No collected data. It acts on the monitored server and records the change in the agent change list. |
 | `edit_server` | `config.config_monitored_servers`<br>`config.edit_monitored_server` |
 | `enable_collector` | `config.config_collector_schedules` |
@@ -296,6 +298,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `force_query_store_plan` | No collected data. It acts on the monitored server and records the change in the agent change list. |
 | `generate_webhook_signing_key` | `config.config_notification`<br>`config.config_notification_routes` |
 | `kill_session` | `collect.server_properties`<br>`collect.dmv_blocking_snapshots` (through the view `collect.v_dmv_blocking_snapshots`)<br>`collect.blocked_process_reports` |
+| `mark_perfcast_problem_resolved` | `config.perfcast_problem_marks` (insert) |
 | `merge_deadlock_signatures` | `config.investigation_signature_merges`<br>`config.investigation_signature_days` |
 | `mint_personal_token` | `config.mcp_personal_token` (insert)<br>`config.investigation_journal` |
 | `mute_analysis_finding` | `config.analysis_muted`<br>`collect.analysis_findings` |

@@ -1589,6 +1589,10 @@ GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {mcp};
 -- config.identity_capacity_exclusions and remove_identity_capacity_exclusion deletes one (DELETE). The reads that apply them run on
 -- SELECT on all of config. Created by V336, so provisioning runs after migration. Nothing wider, and no grant to web (no web editor).
 GRANT INSERT, UPDATE, DELETE ON {config}.identity_capacity_exclusions TO {mcp};
+-- The MCP PerfCast mark tools (#10531): mark_perfcast_problem_resolved inserts one config.perfcast_problem_marks row and
+-- dismiss_perfcast_problem updates one. get_saved_perfcast_projections runs on SELECT on all of config. Created by V337, so
+-- provisioning runs after migration. Nothing wider, and no grant to web (no web editor). The retention purge runs as the owner.
+GRANT INSERT, UPDATE ON {config}.perfcast_problem_marks TO {mcp};
 
 -- 8. Alert tuning (the MCP alert-tuning write tools): the mcp role's alert-config writes, mirroring section 7's
 --    custom_views grant model (EXPLICIT single-table statements, NO ALTER DEFAULT PRIVILEGES). update_alert_settings

@@ -3099,6 +3099,21 @@ BEGIN
    GRANT INSERT, UPDATE, DELETE ON config.identity_capacity_exclusions TO mcp;
 END $do$;
 
+-- 3e4. PerfCast marks of resolved (#10531): the MCP mark_perfcast_problem_resolved tool inserts one
+--      config.perfcast_problem_marks row and dismiss_perfcast_problem updates one. Their read, get_saved_perfcast_projections,
+--      runs on SELECT on all of config (step 2). The table is created by V337: on a store below it the block warns and skips, so
+--      the rest of the script still runs. Re-run the script once the service has migrated the store. Until then the two writes
+--      answer a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_problem_marks') IS NULL THEN
+      RAISE WARNING 'The PerfCast marks table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT, UPDATE ON config.perfcast_problem_marks TO mcp;
+END $do$;
+
 -- 3f. The rest of the MCP tools' writes, mirroring managed provisioning's grants exactly:
 --     analyze_server persists its findings and mute_analysis_finding records a mute (INSERT, and DELETE for
 --     unmute_analysis_finding, #6383); update_alert_settings writes the singleton alert-settings row and the ONE non-secret

@@ -1,0 +1,331 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.ComponentModel;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using ModelContextProtocol.Server;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+
+#pragma warning disable CA1707 // MCP tools use snake_case naming convention
+
+namespace PerformanceMonitor.Darling.Service.Mcp;
+
+/// <summary>
+/// The saved PerfCast projections and the marks of resolved (#10531). <c>get_saved_perfcast_projections</c> lists a server's saved projections
+/// with its marks, or one projection in full. <c>mark_perfcast_problem_resolved</c> marks a problem resolved and <c>dismiss_perfcast_problem</c>
+/// dismisses one that came back. Both writes run <see cref="PerfCastSavedProjectionStore"/>, are served only with <c>mcp.allowWrites</c>, record
+/// who made the call from the caller's token identity (<see cref="DarlingMcpServerActionTools.ActorOf"/>), never from an argument, and are on
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: a mark hides a problem's highlight, so an agent working an alert never sets one.
+/// A mark never changes what a projection holds or computes.
+/// </summary>
+[McpServerToolType]
+public sealed class DarlingMcpPerfCastSavedTools
+{
+    private static readonly Regex ProblemKeyShape = new("^[A-Za-z0-9._:/-]{1,200}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>The most saved projections the list returns.</summary>
+    internal const int MaxListed = 50;
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_saved_perfcast_projections"), Description(
+        "Lists one server's saved PerfCast projections, newest first, with the server's marks of resolved, or with projection_id one saved projection in full: its inputs, its hourly band, per hour the top consumers and per limit the headroom it reported. " +
+        "<<GUIDE>>" +
+        "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database, multipliers, detail). " +
+        "With projection_id the answer adds hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
+        "Each mark: problem_key, marked_at, marked_by, reason, and state, which is hidden while the problem has not been in the data 7 days after the mark, came_back once it has (with the sentence marked resolved on MM-DD, still in the data since MM-DD), or dismissed_again after a second dismissal with a reason. " +
+        "marks_summary counts the marks the data confirms (7 days on and the problem not seen since) apart from the ones it has not confirmed yet. " +
+        "A mark changes only what is highlighted. A saved projection keeps every problem's effect. Reads only the store's configuration.")]
+    public static Task<string> GetSavedPerfCastProjections(
+        NpgsqlDataSource postgres,
+        [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
+        [Description("Optional: one saved projection's id, for it in full. Omit to list the server's saved projections.")] long? projection_id = null,
+        CancellationToken cancellationToken = default) =>
+        GetSavedPerfCastProjectionsAsync(postgres, server_name, projection_id, DateTime.UtcNow, cancellationToken);
+
+    internal static async Task<string> GetSavedPerfCastProjectionsAsync(
+        NpgsqlDataSource postgres, string server_name, long? projection_id, DateTime now, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            var marks = await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var marksNode = marks.Select(m => MarkNode(m, now)).ToList();
+            var marksSummary = new
+            {
+                confirmed_by_data = marks.Count(m => m.ConfirmedByDataAt(now)),
+                not_confirmed_yet = marks.Count(m => !m.ConfirmedByDataAt(now)),
+            };
+
+            if (projection_id is { } id)
+            {
+                var detail = await PerfCastSavedProjectionStore.GetAsync(postgres, resolved.ServerId, id, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                if (detail is null)
+                {
+                    return DarlingMcpAlertTools.Outcome("empty", $"Server '{resolved.DisplayName}' has no saved projection {id}.");
+                }
+
+                return JsonSerializer.Serialize(new
+                {
+                    server = resolved.DisplayName,
+                    projection = HeaderNode(detail.Header),
+                    hours = detail.Hours.Select(h => new
+                    {
+                        metric = h.Metric,
+                        hour_start = h.HourStart,
+                        point = h.Point,
+                        inner_low = h.InnerLow,
+                        inner_high = h.InnerHigh,
+                        outer_low = h.OuterLow,
+                        outer_high = h.OuterHigh,
+                    }),
+                    consumers = detail.Consumers.Select(c => new
+                    {
+                        hour_start = c.HourStart,
+                        kind = c.Kind,
+                        rank = c.Rank,
+                        name = c.Name,
+                        value = c.Value,
+                        share = c.Share,
+                    }),
+                    headroom = detail.Headroom.Select(l => new
+                    {
+                        limit = l.LimitName,
+                        unit = l.Unit,
+                        today_use = l.TodayUse,
+                        limit_value = l.LimitValue,
+                        reached_at_multiplier = l.ReachedAtMultiplier,
+                        not_reached_up_to = l.NotReachedUpTo,
+                        reached_on = l.ReachedOn,
+                    }),
+                    marks = marksNode,
+                    marks_summary = marksSummary,
+                }, McpHelpers.JsonOptions);
+            }
+
+            var projections = await PerfCastSavedProjectionStore.ListAsync(postgres, resolved.ServerId, MaxListed, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (projections.Count == 0 && marks.Count == 0)
+            {
+                return DarlingMcpAlertTools.Outcome("empty", $"Server '{resolved.DisplayName}' has no saved PerfCast projection and no mark of resolved.");
+            }
+
+            return JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                count = projections.Count,
+                projections = projections.Select(HeaderNode),
+                marks = marksNode,
+                marks_summary = marksSummary,
+            }, McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_saved_perfcast_projections", ex);
+        }
+    }
+
+    [DarlingToolAccess(ToolAccess.Write)]
+    [McpServerTool(Name = "mark_perfcast_problem_resolved"), Description(
+        "Marks one PerfCast problem on one server resolved, with an optional reason (fixed, accepted risk, known batch job): its highlight is hidden, and who marked it comes from the token the call was made with. Changes shared configuration. Returns the mark." +
+        "<<GUIDE>>" +
+        "The projection still uses the data and keeps the problem's effect. PerfCast keeps checking with the rule that raised the problem, and when it is still in the data 7 days after the mark it comes back once, as marked resolved on MM-DD, still in the data since MM-DD. " +
+        "dismiss_perfcast_problem with a reason then dismisses it for good. One mark per problem: marking a problem already marked changes nothing and answers the mark as it stands. " +
+        "Writes only config.perfcast_problem_marks, one row. Answer: {status:\"marked\"|\"unchanged\", mark}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
+    public static Task<string> MarkPerfCastProblemResolved(
+        NpgsqlDataSource postgres,
+        [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
+        [Description("The problem's key, as the projection names it. 1-200 of A-Za-z0-9._:/-")] string problem_key,
+        [Description("Optional: why it is resolved, e.g. 'fixed', 'accepted risk' or 'known batch job'. At most 500 characters.")] string? reason = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        MarkPerfCastProblemResolvedAsync(postgres, server_name, problem_key, reason, DateTime.UtcNow, logger, cancellationToken);
+
+    internal static async Task<string> MarkPerfCastProblemResolvedAsync(
+        NpgsqlDataSource postgres, string server_name, string problem_key, string? reason, DateTime now, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var key = problem_key?.Trim() ?? "";
+            if (!ProblemKeyShape.IsMatch(key))
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be 1-200 of A-Za-z0-9._:/- as the projection names it. Nothing was changed.");
+            }
+
+            var why = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+            if (why is not null && why.Length > PerfCastSavedProjectionStore.MaxReasonLength)
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", $"reason is at most {PerfCastSavedProjectionStore.MaxReasonLength} characters. Nothing was changed.");
+            }
+
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken, NameClash.Refuse);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            var by = DarlingMcpServerActionTools.ActorOf();
+            var marked = await PerfCastSavedProjectionStore.MarkAsync(
+                postgres, resolved.ServerId, key, now, by, why, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (marked)
+            {
+                logger?.LogInformation("MCP write mark_perfcast_problem_resolved by {Identity}: {Server} {Problem}", ReadCaller.WriteIdentity(), resolved.DisplayName, key);
+            }
+
+            var mark = (await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken))
+                .FirstOrDefault(m => m.ProblemKey == key);
+            return JsonSerializer.Serialize(new
+            {
+                status = marked ? "marked" : "unchanged",
+                server = resolved.DisplayName,
+                mark = mark is null ? null : MarkNode(mark, now),
+                message = marked
+                    ? "The problem's highlight is hidden. The projection keeps its effect, and it comes back once if it is still in the data 7 days from now."
+                    : "The problem was already marked. Nothing changed.",
+            }, McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("mark_perfcast_problem_resolved", ex);
+        }
+    }
+
+    [DarlingToolAccess(ToolAccess.Write)]
+    [McpServerTool(Name = "dismiss_perfcast_problem"), Description(
+        "Dismisses a marked PerfCast problem that came back (still in the data 7 days after its mark), with a reason: it stays dismissed and does not come back again. Who dismissed it comes from the token the call was made with. Changes shared configuration. Returns the mark." +
+        "<<GUIDE>>" +
+        "Only a mark in the came_back state is dismissed. A mark still hidden, one already dismissed again, or a problem with no mark changes nothing and the answer says why. The projection still keeps the problem's effect. " +
+        "Writes only config.perfcast_problem_marks, one row. Answer: {status:\"dismissed\"|\"unchanged\", mark}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
+    public static Task<string> DismissPerfCastProblem(
+        NpgsqlDataSource postgres,
+        [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
+        [Description("The problem's key, as the mark shows it.")] string problem_key,
+        [Description("Why it stays dismissed. Required, at most 500 characters.")] string reason,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        DismissPerfCastProblemAsync(postgres, server_name, problem_key, reason, DateTime.UtcNow, logger, cancellationToken);
+
+    internal static async Task<string> DismissPerfCastProblemAsync(
+        NpgsqlDataSource postgres, string server_name, string problem_key, string reason, DateTime now, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var key = problem_key?.Trim() ?? "";
+            if (!ProblemKeyShape.IsMatch(key))
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", "problem_key must be 1-200 of A-Za-z0-9._:/- as the mark shows it. Nothing was changed.");
+            }
+
+            var why = reason?.Trim() ?? "";
+            if (why.Length == 0 || why.Length > PerfCastSavedProjectionStore.MaxReasonLength)
+            {
+                return DarlingMcpAlertTools.Outcome("invalid",
+                    $"reason is required, at most {PerfCastSavedProjectionStore.MaxReasonLength} characters: a second dismissal keeps the problem dismissed for good. Nothing was changed.");
+            }
+
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken, NameClash.Refuse);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            var before = (await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken))
+                .FirstOrDefault(m => m.ProblemKey == key);
+            if (before is null)
+            {
+                return DarlingMcpAlertTools.Outcome("unchanged", $"Problem '{key}' on server '{resolved.DisplayName}' has no mark. Mark it with mark_perfcast_problem_resolved. Nothing was changed.");
+            }
+
+            var state = before.StateAt(now);
+            if (state != PerfCastMarkState.CameBack)
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    status = "unchanged",
+                    server = resolved.DisplayName,
+                    mark = MarkNode(before, now),
+                    message = state == PerfCastMarkState.DismissedAgain
+                        ? "The problem was already dismissed a second time. Nothing changed."
+                        : "The mark has not come back, so its highlight is already hidden. Nothing changed.",
+                }, McpHelpers.JsonOptions);
+            }
+
+            var dismissed = await PerfCastSavedProjectionStore.DismissAgainAsync(
+                postgres, resolved.ServerId, key, now, DarlingMcpServerActionTools.ActorOf(), why, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (dismissed)
+            {
+                logger?.LogInformation("MCP write dismiss_perfcast_problem by {Identity}: {Server} {Problem}", ReadCaller.WriteIdentity(), resolved.DisplayName, key);
+            }
+
+            var after = (await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken))
+                .FirstOrDefault(m => m.ProblemKey == key);
+            return JsonSerializer.Serialize(new
+            {
+                status = dismissed ? "dismissed" : "unchanged",
+                server = resolved.DisplayName,
+                mark = after is null ? null : MarkNode(after, now),
+                message = dismissed ? "The problem stays dismissed. The projection keeps its effect." : "Nothing changed.",
+            }, McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("dismiss_perfcast_problem", ex);
+        }
+    }
+
+    private static object HeaderNode(PerfCastSavedProjection p) => new
+    {
+        projection_id = p.ProjectionId,
+        saved_at = p.SavedAt,
+        saved_by = p.SavedBy,
+        model = p.Inputs.Model,
+        lookback_days = p.Inputs.LookbackDays,
+        lookahead_days = p.Inputs.LookaheadDays,
+        level_shift = p.Inputs.LevelShift,
+        queries_multiplier = p.Inputs.QueriesMultiplier,
+        cpu_count = p.Inputs.CpuCount,
+        memory_mb = p.Inputs.MemoryMb,
+        database = p.Inputs.DatabaseName,
+        multipliers = JsonDocument.Parse(p.Inputs.Multipliers).RootElement.Clone(),
+        detail = JsonDocument.Parse(p.Inputs.Detail).RootElement.Clone(),
+    };
+
+    internal static string StateWord(PerfCastMarkState state) => state switch
+    {
+        PerfCastMarkState.CameBack => "came_back",
+        PerfCastMarkState.DismissedAgain => "dismissed_again",
+        _ => "hidden",
+    };
+
+    private static object MarkNode(PerfCastProblemMark m, DateTime now) => new
+    {
+        problem_key = m.ProblemKey,
+        state = StateWord(m.StateAt(now)),
+        text = m.CameBackText(now),
+        marked_at = m.MarkedAt,
+        marked_by = m.MarkedBy,
+        reason = m.Reason,
+        seen_since = m.SeenSince,
+        last_seen_at = m.LastSeenAt,
+        dismissed_again_at = m.DismissedAgainAt,
+        dismissed_again_by = m.DismissedAgainBy,
+        dismissed_again_reason = m.DismissedAgainReason,
+        confirmed_by_data = m.ConfirmedByDataAt(now),
+    };
+}

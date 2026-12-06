@@ -1,0 +1,277 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10531: a mark of resolved hides a problem's highlight. When the rule that raised the problem still sees it in the data 7 days after the mark,
+/// it comes back once, and a second dismissal with a reason keeps it dismissed. The pure rule, and the write tools' gating.
+/// </summary>
+public sealed class PerfCastProblemMarkTests
+{
+    private static readonly DateTime MarkedAt = new(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
+
+    private static PerfCastProblemMark Mark(DateTime? seenSince = null, DateTime? lastSeen = null, DateTime? dismissedAgain = null) =>
+        new(1, 7, "cpu:crossed", MarkedAt, "mcp:named token ops, client says: test", "fixed", seenSince, lastSeen,
+            dismissedAgain, dismissedAgain is null ? null : "mcp:named token ops, client says: test", dismissedAgain is null ? null : "known batch job");
+
+    [Fact]
+    public void AMarkNotSeenSince_StaysHidden_AndTheDataConfirmsItAfter7Days()
+    {
+        var mark = Mark();
+        Assert.Equal(PerfCastMarkState.Hidden, mark.StateAt(MarkedAt.AddDays(3)));
+        Assert.False(mark.ConfirmedByDataAt(MarkedAt.AddDays(3)));
+        Assert.Equal(PerfCastMarkState.Hidden, mark.StateAt(MarkedAt.AddDays(30)));
+        Assert.True(mark.ConfirmedByDataAt(MarkedAt.AddDays(30)));
+        Assert.Null(mark.CameBackText(MarkedAt.AddDays(30)));
+    }
+
+    [Fact]
+    public void AProblemSeenOnlyInsideTheFirst7Days_StaysHidden()
+    {
+        var mark = Mark(MarkedAt.AddDays(1), MarkedAt.AddDays(6));
+        Assert.Equal(PerfCastMarkState.Hidden, mark.StateAt(MarkedAt.AddDays(10)));
+        Assert.True(mark.ConfirmedByDataAt(MarkedAt.AddDays(10)));
+    }
+
+    [Fact]
+    public void AProblemStillInTheData7DaysLater_ComesBack_WithTheMarkDateAndTheFirstSightingSince()
+    {
+        var mark = Mark(MarkedAt.AddDays(1), MarkedAt.AddDays(8));
+        var asOf = MarkedAt.AddDays(8);
+        Assert.Equal(PerfCastMarkState.CameBack, mark.StateAt(asOf));
+        Assert.False(mark.ConfirmedByDataAt(asOf));
+        Assert.Equal("marked resolved on 12-03, still in the data since 12-04", mark.CameBackText(asOf));
+    }
+
+    [Fact]
+    public void ASecondDismissalWithAReason_StaysDismissed_EvenWhileTheProblemIsStillInTheData()
+    {
+        var mark = Mark(MarkedAt.AddDays(1), MarkedAt.AddDays(40), MarkedAt.AddDays(9));
+        Assert.Equal(PerfCastMarkState.DismissedAgain, mark.StateAt(MarkedAt.AddDays(40)));
+        Assert.Null(mark.CameBackText(MarkedAt.AddDays(40)));
+    }
+
+    [Theory]
+    [InlineData("mark_perfcast_problem_resolved")]
+    [InlineData("dismiss_perfcast_problem")]
+    public void TheMarkWrites_AreServedOnlyWithWritesOn_AndNeverToAnAgent(string tool)
+    {
+        Assert.True(DarlingMcpWritePolicy.IsWrite(tool));
+        Assert.Contains(tool, DarlingMcpWritePolicy.NeverAgentTools);
+        Assert.False(DarlingMcpWritePolicy.Effective.Off.Offers(tool, DarlingMcpWritePolicy.AgentActionTools));
+        Assert.False(new DarlingMcpWritePolicy.Effective(Writes: false, ServerAdmin: false, Investigations: true).Offers(tool, DarlingMcpWritePolicy.AgentActionTools));
+        Assert.True(new DarlingMcpWritePolicy.Effective(Writes: true, ServerAdmin: false).Offers(tool, DarlingMcpWritePolicy.AgentActionTools));
+    }
+
+    [Fact]
+    public void TheSavedProjectionsRead_IsServedWithWritesOff()
+    {
+        Assert.False(DarlingMcpWritePolicy.IsWrite("get_saved_perfcast_projections"));
+        Assert.True(DarlingMcpWritePolicy.Effective.Off.Offers("get_saved_perfcast_projections", DarlingMcpWritePolicy.AgentActionTools));
+    }
+}
+
+/// <summary>
+/// #10531 on a migrated store: a saved projection round-trips with its hours, consumers and headroom, a mark never changes it, who marked a
+/// problem comes from the caller's token, the come-back-once rule on store rows, and the retention purge.
+/// #1776 own-store: each test mints its own scratch database through <see cref="ScratchPostgres"/>.
+/// </summary>
+public sealed class PerfCastSavedProjectionLiveTests
+{
+    private const string Server = "darling-perfcast-saved";
+    private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(Server);
+    private static readonly DateTime T0 = new(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static async Task WithStoreAsync(Func<NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast saved projection live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Server, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", ServerId, Server);
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+
+    private static Task<long> SaveAsync(NpgsqlDataSource postgres, DateTime savedAt, CancellationToken ct) =>
+        PerfCastSavedProjectionStore.SaveAsync(
+            postgres, ServerId, savedAt, "mcp:named token ops, client says: test",
+            new PerfCastProjectionInputs("hour_of_week_median", 28, 28, "keep_both", 1.5, 8, 65536, Detail: "{\"cpu_count_changes\": []}"),
+            [
+                new PerfCastProjectionHour("cpu_p95", T0.AddHours(1), 62.5, 55, 70, 50, 78),
+                new PerfCastProjectionHour("cpu_p95", T0.AddHours(2), 81.0, 74, 88, 70, 93),
+            ],
+            [
+                new PerfCastProjectionConsumer(T0.AddHours(2), "query", 1, "0x1A2B", 120000, 0.42),
+                new PerfCastProjectionConsumer(T0.AddHours(2), "other_cpu", 1, "other processes", 9000, null),
+            ],
+            [
+                new PerfCastProjectionHeadroom("cpu", "percent", 62.5, 80, 1.3, null, T0.AddDays(17)),
+                new PerfCastProjectionHeadroom("storage:data", "MB", 400000, 500000, null, 1.5, null),
+            ],
+            30, ct);
+
+    [Fact]
+    public async Task ASavedProjection_RoundTripsWithItsHoursConsumersAndHeadroom_AndAMarkLeavesItAsSaved()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var id = await SaveAsync(postgres, T0, ct);
+            var before = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, id, T0, ct));
+            Assert.Equal(2, before.GetProperty("hours").GetArrayLength());
+            Assert.Equal(2, before.GetProperty("consumers").GetArrayLength());
+            Assert.Equal(1.3, before.GetProperty("headroom").EnumerateArray().Single(h => h.GetProperty("limit").GetString() == "cpu").GetProperty("reached_at_multiplier").GetDouble());
+            Assert.Equal(8, before.GetProperty("projection").GetProperty("cpu_count").GetInt32());
+            Assert.Equal(0, before.GetProperty("projection").GetProperty("detail").GetProperty("cpu_count_changes").GetArrayLength());
+
+            Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, "cpu:crossed", "fixed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            /* The mark hides a highlight only: every hour, consumer and limit the projection saved is still there, unchanged. */
+            var after = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, id, T0, ct));
+            Assert.Equal(before.GetProperty("hours").GetRawText(), after.GetProperty("hours").GetRawText());
+            Assert.Equal(before.GetProperty("consumers").GetRawText(), after.GetProperty("consumers").GetRawText());
+            Assert.Equal(before.GetProperty("headroom").GetRawText(), after.GetProperty("headroom").GetRawText());
+            Assert.Equal("hidden", after.GetProperty("marks")[0].GetProperty("state").GetString());
+
+            var list = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0, ct));
+            Assert.Equal(1, list.GetProperty("count").GetInt32());
+            Assert.Equal(id, list.GetProperty("projections")[0].GetProperty("projection_id").GetInt64());
+        });
+    }
+
+    [Fact]
+    public async Task WhoMarked_ComesFromTheCallersToken()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            try
+            {
+                ReadCaller.SetAmbientMcpCaller("claude-desktop 1.2.3");
+                ReadCaller.SetAmbientMcpToken("named token ops");
+                var marked = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                    postgres, Server, "cpu:crossed", "accepted risk", T0, NullLogger.Instance, ct));
+                Assert.Equal("mcp:named token ops, client says: claude-desktop 1.2.3", marked.GetProperty("mark").GetProperty("marked_by").GetString());
+
+                ReadCaller.SetAmbientMcpToken(ReadCaller.OfMcpToken("a-legacy-bearer-token"));
+                await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:crossed", T0.AddDays(8), 30, ct);
+                var dismissed = Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                    postgres, Server, "cpu:crossed", "known batch job", T0.AddDays(8), NullLogger.Instance, ct));
+                Assert.Equal("dismissed", dismissed.GetProperty("status").GetString());
+                Assert.Equal("mcp:legacy token, client says: claude-desktop 1.2.3", dismissed.GetProperty("mark").GetProperty("dismissed_again_by").GetString());
+            }
+            finally
+            {
+                ReadCaller.SetAmbientMcpToken(null);
+                ReadCaller.SetAmbientMcpCaller(null);
+            }
+        });
+    }
+
+    [Fact]
+    public async Task AMarkedProblemStillInTheData_ComesBackOnce_AndASecondDismissalWithAReasonStaysDismissed()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "cpu:crossed";
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, Key, null, T0, NullLogger.Instance, ct);
+
+            /* A sighting before the mark changes nothing, and one inside the first 7 days keeps the highlight hidden. */
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(-1), 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(1), 30, ct);
+            JsonElement MarkAt(JsonElement root) => root.GetProperty("marks").EnumerateArray().Single(m => m.GetProperty("problem_key").GetString() == Key);
+            var early = MarkAt(Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(3), ct)));
+            Assert.Equal("hidden", early.GetProperty("state").GetString());
+
+            /* A dismissal while the mark is still hidden changes nothing. */
+            Assert.Equal("unchanged", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Server, Key, "known batch job", T0.AddDays(3), NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            /* Still in the data 8 days on: it comes back once, dated from the mark and the first sighting after it. */
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(8), 30, ct);
+            var back = MarkAt(Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(8), ct)));
+            Assert.Equal("came_back", back.GetProperty("state").GetString());
+            Assert.Equal("marked resolved on 12-03, still in the data since 12-04", back.GetProperty("text").GetString());
+
+            /* A second dismissal needs a reason, and with one it stays dismissed while the problem stays in the data. */
+            Assert.Equal("invalid", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Server, Key, "  ", T0.AddDays(8), NullLogger.Instance, ct)).GetProperty("status").GetString());
+            Assert.Equal("dismissed", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Server, Key, "known batch job", T0.AddDays(8), NullLogger.Instance, ct)).GetProperty("status").GetString());
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(30), 30, ct);
+            var later = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct));
+            Assert.Equal("dismissed_again", MarkAt(later).GetProperty("state").GetString());
+            Assert.Equal("known batch job", MarkAt(later).GetProperty("dismissed_again_reason").GetString());
+
+            /* The success count keeps the data's confirmations apart from marks the data has not confirmed. */
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "storage:data", "fixed", T0, NullLogger.Instance, ct);
+            var summary = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct)).GetProperty("marks_summary");
+            Assert.Equal(1, summary.GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(1, summary.GetProperty("not_confirmed_yet").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task TheRetentionPurge_RemovesSavedProjectionsAndMarksPastTheirYear_AndKeepsTheRest()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var sweepNow = T0.AddDays(400);
+            var old = await SaveAsync(postgres, T0, ct);
+            var recent = await SaveAsync(postgres, sweepNow.AddDays(-10), ct);
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:old", T0, "mcp:test", null, 30, ct);
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:seen", T0, "mcp:test", null, 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:seen", sweepNow.AddDays(-5), 30, ct);
+
+            await DarlingRetention.PurgeWithPacerAsync(postgres, timescaleAvailable: false, NullLogger.Instance, ct, nowUtc: sweepNow);
+
+            Assert.Null(await PerfCastSavedProjectionStore.GetAsync(postgres, ServerId, old, 30, ct));
+            Assert.NotNull(await PerfCastSavedProjectionStore.GetAsync(postgres, ServerId, recent, 30, ct));
+            await using var count = postgres.CreateCommand("SELECT count(*) FROM config.perfcast_projection_hours WHERE projection_id = $1");
+            count.Parameters.AddWithValue(old);
+            Assert.Equal(0L, (long)(await count.ExecuteScalarAsync(ct))!);
+            var marks = await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, ServerId, 30, ct);
+            Assert.Equal(new[] { "cpu:seen" }, marks.Select(m => m.ProblemKey).ToArray());
+        });
+    }
+}
