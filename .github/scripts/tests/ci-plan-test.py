@@ -701,12 +701,12 @@ with tempfile.TemporaryDirectory() as groot:
     # files that name it (a test project's file is not one of them).
     os.makedirs(os.path.join(groot, "Lite.Tests"))
     os.makedirs(os.path.join(groot, "Lite"))
-    put("Lite.Tests/FooTests.cs", "class FooTests { int x = Foo.Limit; }\n")
+    put("Lite.Tests/FooTests.cs", "class FooTests { [Fact] public void T() { int x = Foo.Limit; } }\n")
     put("Lite/User.cs", "class User { int y = Foo.Limit; }\n")
     put("Lite/Other.cs", "class Other { int Limitless = 1; }\n")
     run_git("add", "-A")
     run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "three")
-    idx = [("lite", "Lite.Tests/FooTests.cs", ["FooTests"], False, {"FooTests", "Foo", "Limit"}),
+    idx = [("lite", "Lite.Tests/FooTests.cs", ["FooTests"], False, {"FooTests", "Foo", "Limit", "Fact"}),
            ("darling", "Darling/Darling.Tests/OtherTests.cs", ["OtherTests"], False, {"OtherTests", "Other"})]
     got = cs.compiled_readers(groot, {"Limit"}, idx)
     check("compiled: the readers of a changed const are the classes and the product files that name it",
