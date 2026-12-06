@@ -370,7 +370,7 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
         sel = _CS.map_select(test_map, files, [], catalog["classes"], event="pull_request", base_ref=base,
                              now=selection.get("now"), max_age_days=MAP_MAX_AGE_HOURS / 24.0, named=selection.get("named"),
                              shared_diff=selection.get("shared_diff"), listed=catalog.get("listed"), quiet=set(quiet or ()),
-                             compiled=selection.get("compiled"), **_CS.selection_args(rules))
+                             compiled=selection.get("compiled"), hubs=selection.get("hubs"), **_CS.selection_args(rules))
         selection["sel"] = sel  # #10400: the quarantine decision reads which classes the change reaches, and why
         if sel["full"]:
             return None, f"{sel['reason']} ({age})"
@@ -828,7 +828,7 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
     leaves `map` None: the run is FULL. `files` (the change's file list) adds to `named` the classes that measure served MCP tool
     descriptions when a changed file declares MCP tools (#9779)."""
     out: dict = {"map": None, "error": map_error or "no test map was downloaded", "now": None, "shared_diff": None, "named": None,
-                 "compiled": None}
+                 "compiled": None, "hubs": None}
     if not map_path or not os.path.isfile(map_path):
         return out
     loaded = _CS.load_map(map_path)
@@ -852,6 +852,8 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
         # #10543: the readers of a shared const or enum the change edits, so map_select narrows that change instead of FULL.
         shared = [f for f in files or [] if f.startswith(_CS.SHARED_PROJECT_DIRS)]
         out["compiled"] = _CS.compiled_readers(root, _CS.compiled_names(shared, text), index)
+        # #10614: a store setup file most classes cover selects by the names its hunks change, not by its file edges.
+        out["hubs"] = _CS.hub_readers(root, loaded, text, index)
         # The files a changed const is compiled into count as changed for the description rule: a tool's [Description(...)]
         # copies the value and runs no code, so no coverage edge reaches the classes that measure the descriptions.
         out["named"] = _CS.with_description_classes(

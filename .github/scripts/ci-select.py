@@ -1985,6 +1985,169 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     return out
 
 
+# #10614: a hub is a product .cs file that more than HUB_SHARE of a HUB_SUITES suite's classes covered in the nightly map. The
+# map keeps one edge per class and file, so a change to any line of PgMigrations.cs (2112 of 4398 Darling classes on the map of
+# 2026-12-06), TimescaleSupport.cs (1409) or ViewerDataService.cs (1156) selected every class whose store setup ran it. For a
+# hub, the pull request's hunks choose instead: the names a hunk adds or removes select the classes whose test source names one,
+# and the classes that covered a non-hub product file that names one. Dropping the hub edges outright missed 356 of 1864
+# failing classes in the failure history, against 12, so a hunk the names cannot narrow keeps the whole file's edges.
+HUB_SHARE = 0.1
+HUB_REASON = "reaches a name a changed hub hunk adds or removes"
+# Lite's store setup is DuckDbInitializer, which nearly every Lite class runs to build its own store, so Lite keeps file edges.
+HUB_SUITES = ("darling",)
+# A name more than this share of the suite's test files hold (`collect`, `server_id`, `MigrateAsync`) is set-up every live class
+# spells. A hunk whose every name is that common selects as the whole file does.
+HUB_NOISY_SHARE = 0.1
+# What proves the store still builds: test-map.py's BOOTSTRAP_CLASSES, which run every setup file, plus the classes that check
+# the migration ladder (they name MigrationLadderPins or PgMigrations.Scripts). They run for every hub change.
+HUB_BUILDER_CLASSES = ("CollectorTableCatalogShadowTests", "LivePostgresStoreFixtureTests", "MigrationUpgradeLadderLiveTests",
+                       "ScratchPostgresTemplateLiveTests", "TimescaleSupportTests")
+_HUB_LADDER = re.compile(r"\bMigrationLadderPins\b|\bPgMigrations\s*\.\s*Scripts\b")
+# Keywords, types and catalog names of the store's SQL: a hunk inside a migration's SQL spells them on every line.
+_SQL_WORDS = frozenset("""
+select from where join left right inner outer full cross and not null exists between like ilike case when then else end group
+order having limit offset union distinct with recursive insert into values update delete returning create alter drop table view
+materialized function procedure trigger index unique primary foreign references constraint check default column rename schema
+begin commit rollback declare language plpgsql returns return execute perform raise notice exception grant revoke usage cascade
+restrict bigint integer smallint numeric decimal real double precision boolean text varchar char timestamptz timestamp date
+interval jsonb json serial bigserial uuid true false coalesce count min max avg now cast extract epoch lateral over partition
+window filter array unnest generated always identity stored owner nulls first last asc desc only concurrently pg_catalog
+to_regclass regclass relname nspname tablespace using conflict nothing least greatest format quote_ident
+""".split())
+_HUB_LINE_COMMENT = re.compile(r"//.*$|--.*$")
+_HUB_BLOCK = re.compile(r"/\*.*?\*/")
+
+
+def hub_files(test_map: object, suite: str, share: float = HUB_SHARE) -> "set[str]":
+    """The hub files of `suite` in `test_map` (#10614): product .cs files (not under a test project) that more than `share` of
+    the suite's classes cover. Empty for a map that cannot be read."""
+    if not isinstance(test_map, dict):
+        return set()
+    universe = test_map.get("files")
+    entries = (test_map.get("classes") or {}).get(suite)
+    if not isinstance(universe, list) or not isinstance(entries, dict) or not entries:
+        return set()
+    counts: "dict[str, int]" = {}
+    for e in entries.values():
+        if isinstance(e, dict):
+            for f in _ids(e.get("files"), universe):
+                counts[f] = counts.get(f, 0) + 1
+    return {f for f, n in counts.items()
+            if n > share * len(entries) and f.endswith(".cs") and not _TEST_PROJECT_FILE.search(f)}
+
+
+def hub_hunk_names(diff_text: str, paths: "set[str]") -> "dict[str, list[tuple[set[str], set[str]]]]":
+    """{path: [(header names, line names) of each hunk of code]} for the files of `paths` in `-U0` diff text (#10614). The
+    line names are the words of the hunk's added and removed lines, comments left out, and the header names the member its
+    header declares. A hunk whose lines are comments or blank is not listed, and a file of only such hunks maps to [].
+    Keywords and SQL words are dropped here, common names by hub_readers()."""
+    out: "dict[str, list[tuple[set[str], set[str]]]]" = {}
+    path = ""
+    hunk: "set[str] | None" = None
+    header: "set[str]" = set()
+    code = False
+    block = False
+    for raw in diff_text.split("\n"):
+        line = raw.rstrip("\r")
+        if line.startswith(_SRC_MARK):
+            continue
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
+            path = m.group(2) if m and m.group(2) in paths else ""
+            hunk = None
+            continue
+        if not path or line.startswith(("--- ", "+++ ")):
+            continue
+        head = _HUNK.match(line)
+        if head:
+            # The member the hunk sits in (git's csharp header) adds its callers. It never narrows a hunk on its own: in a
+            # long SQL string the header is whatever line above matched, so the lines' own names must hold a rare one.
+            hunk = set()
+            header = {w for w in _declared(path, head.group(1)) if len(w) >= SYMBOL_MIN_LEN and w not in STOP_WORDS}
+            code, block = False, False
+            continue
+        if hunk is None or line[:1] not in ("+", "-"):
+            continue
+        body = line[1:]
+        if block:
+            closing = body.find("*/")
+            if closing < 0:
+                continue
+            body, block = body[closing + 2:], False
+        body = _HUB_BLOCK.sub(" ", body)
+        opening = body.find("/*")
+        if opening >= 0:
+            body, block = body[:opening], True
+        body = _HUB_LINE_COMMENT.sub("", body)
+        if body.strip():
+            if not code:
+                code = True
+                # A hunk is listed on its first line of code, so a comment-only hunk narrows to the store builders alone.
+                out.setdefault(path, []).append((header, hunk))
+            hunk.update(w for w in _WORD.findall(body)
+                        if len(w) >= SYMBOL_MIN_LEN and w not in STOP_WORDS and w.lower() not in _SQL_WORDS)
+        elif not code:
+            out.setdefault(path, [])
+    return out
+
+
+def hub_readers(root: str, test_map: object, diff_text: "str | None", index: "list | None" = None,
+                noisy_share: float = HUB_NOISY_SHARE) -> "dict | None":
+    """map_select()'s `hubs` (#10614): {"files": {hub path: {"names": [...], "named": {suite: [Class, ...]},
+    "readers": [product paths]}}, "builders": {suite: [Class, ...]}} for the hub files the diff changes. A hub is
+    listed only when every hunk of its change that holds code names a word at most `noisy_share` of the suite's test files
+    hold. `named` is every test class whose file holds one of the hub's names, `readers` every non-hub product .cs file that
+    does. A hub that is not listed keeps its file edges. None when nothing is narrowed (no diff, no map, no hub changed)."""
+    if diff_text is None:
+        return None
+    out: dict = {"files": {}, "builders": {}}
+    hubs = {s: hub_files(test_map, s) for s in HUB_SUITES}
+    every_hub = set().union(*hubs.values()) if hubs else set()
+    hunks = hub_hunk_names(diff_text, every_hub)
+    if not hunks:
+        return None
+    index = index if index is not None else test_file_index(root)
+    listing = _git(root, "ls-files", "--", "*.cs")
+    if listing is None:
+        return None
+    product: "dict[str, set[str]]" = {}
+    for rel in listing.splitlines():
+        if rel and not _TEST_PROJECT_FILE.search(rel):
+            try:
+                product[rel] = set(_WORD.findall(read_source(os.path.join(root, rel), "replace")))
+            except OSError:
+                continue
+    for suite in HUB_SUITES:
+        files = [e for e in index if e[0] == suite]
+        if not files:
+            continue
+        cap = max(SYMBOL_CAP, noisy_share * len(files))
+        common: "dict[str, int]" = {}
+        builders = set(HUB_BUILDER_CLASSES)
+        for _s, rel, classes, _rig, words in files:
+            for w in words:
+                common[w] = common.get(w, 0) + 1
+            if "MigrationLadderPins" in words or ("PgMigrations" in words and "Scripts" in words):
+                try:
+                    if _HUB_LADDER.search(read_source(os.path.join(root, rel), "replace")):
+                        builders.update(classes)
+                except OSError:
+                    builders.update(classes)
+        for path, path_hunks in hunks.items():
+            if path not in hubs[suite]:
+                continue
+            rare = [{w for w in h if common.get(w, 0) <= cap} for _head, h in path_hunks]
+            if any(not r for r in rare):
+                # A hunk of code with no name (a changed number), or only common ones, could change anything the file does.
+                continue
+            names = set().union(*rare, *({w for w in head if common.get(w, 0) <= cap} for head, _h in path_hunks))
+            named = sorted({c for _s, _rel, classes, _rig, words in files if names & words for c in classes})
+            readers = sorted(rel for rel, words in product.items() if rel not in hubs[suite] and names & words)
+            out["files"][path] = {"names": sorted(names), "named": {suite: named} if named else {}, "readers": readers}
+        out["builders"][suite] = sorted(builders)
+    return out if out["files"] else None
+
+
 # map_select()'s `reason` for a change that holds documentation files only (#5894).
 DOCS_ONLY_REASON = ("documentation-only change: only a class that reads a changed document as text is selected "
                     "(CI's docs fast path runs no test)")
@@ -2098,7 +2261,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
                named: "dict[str, set[str]] | None" = None, guard_stage_separate: bool = False,
                shared_diff: "str | None" = None, shared_dirs: "tuple[str, ...]" = SHARED_PROJECT_DIRS,
                listed: "Callable[[str, str], bool] | None" = None, quiet: "set[str] | None" = None,
-               compiled: "dict | None" = None) -> dict:
+               compiled: "dict | None" = None, hubs: "dict | None" = None) -> dict:
     """Which test classes a pull request runs, from a class-to-file map. Pure: no file, git or clock access
     (`now` is the clock; `max_age_days=None` turns the age check off, for a replay of old runs).
 
@@ -2145,6 +2308,10 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     change is not FULL: it selects by the map's edges as any shared change does, plus every class `compiled` names and every
     class that covers a file in `compiled["files"]` (a file the value is compiled into). A registration file or a diff that
     cannot be read stays FULL. None keeps the const and enum rule FULL.
+    `hubs` (#10614) is hub_readers()' answer. A class of a HUB_SUITES suite whose only changed covered files are hubs it lists
+    is selected only when its source names one of a changed hub's names, it covers one of the hub's `readers`, or it is one of
+    the suite's `builders`. A hub it does not list, and every other file, selects through the map's edges as before. None
+    keeps every edge.
 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
     "reach": {suite: {Class: reason}} (#10590: the first QUARANTINE_REACH reason that reaches each class, kept whatever `why` shows, so a class `why` explains by "reads the tree", the guard stage or the environment gate still shows the change that reaches it),
@@ -2278,6 +2445,8 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
             return _full(f"no test class was found in the tree for suite {suite}")
 
     live_set = set(live)
+    hub_info = {f: {"named": {s: set(v) for s, v in (e.get("named") or {}).items()}, "readers": set(e.get("readers") or ())}
+                for f, e in ((hubs or {}).get("files") or {}).items()}
     via: dict[str, dict[str, str]] = {}
     selected: dict[str, list[str]] = {}
     why: dict[str, dict[str, str]] = {}
@@ -2298,15 +2467,31 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
             if reason in QUARANTINE_REACH:
                 hits.setdefault(cls, reason)
 
+        hub_set = set(hub_info) if suite in HUB_SUITES else set()
+        hub_builders = set(((hubs or {}).get("builders") or {}).get(suite, ()))
         for cls, (own, covered) in mapped.items():
+            reached = live_set & covered
+            if reached and hub_set and reached <= hub_set:
+                # #10614: a hub's edge is store setup for most classes, so the hub pass below decides, from the hub's names.
+                reached = set()
             if live_set & own:
                 give(cls, "own file changed")
-            elif live_set & covered:
+            elif reached:
                 give(cls, "covers a changed file")
                 # #5872: the changed file (a shared base class, fixture or product file) the dependency walk came from.
                 via.setdefault(suite, {})[cls] = sorted(live_set & covered)[0]
             elif text_hit(cls):
                 give(cls, "reads the tree" if globs.get(cls) == "tree" else "text pattern")
+        # #10614: a changed hub runs the store builders, the classes whose source names one of its changed names, and the
+        # classes that ran a non-hub product file naming one, whether or not the map kept their edge to the hub (#10401 drops
+        # it for most live-postgres classes).
+        for f in sorted(live_set & hub_set):
+            for cls in sorted(hub_info[f]["named"].get(suite, set()) | hub_builders):
+                if cls in mapped or cls in found:
+                    give(cls, HUB_REASON)
+            for cls, (_own, covered) in mapped.items():
+                if covered & hub_info[f]["readers"]:
+                    give(cls, HUB_REASON)
         for cls, traits in ([] if docs_only else found.items()):
             if cls not in mapped:
                 # #5872: a helper type (a fake, a logger, a harness) declares no test, so the map never has it and the
@@ -2456,8 +2641,11 @@ def map_replay(test_map: "dict | None", corpus: str = CORPUS, root: str = ROOT, 
             row = json.loads(line)
             rows += 1
             sdiff = commit_diff_text(root, symbols_base, row["head_sha"]) if symbols_base else None
+            # #10614: the hub rule reads the row's hunks, so a row without its head commit keeps the hub's file edges.
+            hubs = hub_readers(root, test_map, sdiff, index) if sdiff is not None else None
+            extra_row = {**extra, "hubs": hubs} if hubs else extra
             sel = map_select(test_map, row["changed_files"], [], tree, event=row["event"], max_age_days=None,
-                             shared_diff=sdiff, **extra)
+                             shared_diff=sdiff, **extra_row)
             full_rows += bool(sel["full"])
             if symbols_base:
                 named = symbol_classes(root, symbols_base, head=row["head_sha"], index=index)
@@ -2465,9 +2653,9 @@ def map_replay(test_map: "dict | None", corpus: str = CORPUS, root: str = ROOT, 
                     no_commit += 1
                 else:
                     with_named = map_select(test_map, row["changed_files"], [], tree_sel, event=row["event"],
-                                            max_age_days=None, named=named, shared_diff=sdiff, **extra)
+                                            max_age_days=None, named=named, shared_diff=sdiff, **extra_row)
                     without = map_select(test_map, row["changed_files"], [], tree_sel, event=row["event"],
-                                         max_age_days=None, shared_diff=sdiff, **extra)
+                                         max_age_days=None, shared_diff=sdiff, **extra_row)
                     b, a = _selected_count(without, size), _selected_count(with_named, size)
                     before.append(b)
                     after.append(a)
@@ -3276,7 +3464,7 @@ QUARANTINE_HOURS = 72
 # nearly every change, and an unrelated pull request failing on one of them is the case this list exists for.
 QUARANTINE_REACH = ("own file changed", "covers a changed file", "text pattern", "names a changed symbol",
                     "shares a collection with a changed class", "names a changed shared const or enum",
-                    "covers a file a changed shared const or enum is compiled into")
+                    "covers a file a changed shared const or enum is compiled into", HUB_REASON)
 # A test runner's name prefix says which suite a test belongs to.
 QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("Lite.Tests.", "lite"))
 # One line of the runner's own log (the xUnit.net v3 in-process runner, as run-ci-leg.ps1 and run-darling-pg-shard.ps1 Tee it

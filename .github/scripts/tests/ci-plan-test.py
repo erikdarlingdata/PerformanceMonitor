@@ -1665,6 +1665,60 @@ with tempfile.TemporaryDirectory() as miss_root, tempfile.TemporaryDirectory() a
     finally:
         mr.ROOT = old_root
 
+# --- #10614: a store setup file most classes cover (a hub) selects by the names its hunks add or remove ----------------------
+HUB = "Darling/PerformanceMonitor.Darling.Storage/Hub.cs"
+HUB_READER = "Darling/PerformanceMonitor.Darling.Service/Reader.cs"
+HUB_V1 = {HUB: 'class Hub\n{\n    const string Sql = @"\nCREATE TABLE collect.waits (id bigint);\n";\n}\n',
+          HUB_READER: "class Reader\n{\n    void Read() { }\n}\n",
+          DT + "H1Tests.cs": "public class H1\n{\n    [Fact] public void A() { }\n}\n",
+          DT + "H2Tests.cs": "public class H2\n{\n    [Fact] public void A() { }\n}\n"}
+# v2: the hub's migration adds a column, H1's source names it and the reader starts to read it.
+HUB_V2 = {**HUB_V1,
+          HUB: HUB_V1[HUB].replace("(id bigint);", "(id bigint);\nALTER TABLE collect.waits ADD COLUMN queue_depth bigint;"),
+          HUB_READER: 'class Reader\n{\n    void Read() { var s = "SELECT queue_depth FROM collect.waits"; }\n}\n',
+          DT + "H1Tests.cs": 'public class H1\n{\n    [Fact] public void A() { var c = "queue_depth"; }\n}\n'}
+HUB_FILES = [HUB, HUB_READER, DT + "H1Tests.cs", DT + "H2Tests.cs"]
+
+
+def hub_map():
+    """H2 and H4 ran the hub only (store setup), H3 ran the hub and the reader, H1 ran neither, and 20 classes ran nothing, so
+    the hub is above HUB_SHARE and the reader is not."""
+    d = {"H1": {"own": 2, "files": [], "seconds": 60.0}, "H2": {"own": 3, "files": [0], "seconds": 60.0},
+         "H3": {"own": 3, "files": [0, 1], "seconds": 60.0}, "H4": {"own": 3, "files": [0], "seconds": 60.0}}
+    d.update({f"F{i}": {"own": 3, "files": [], "seconds": 1.0} for i in range(20)})
+    return {"schema": 1, "sha": "abc", "built_at": "2026-12-06T06:00:00Z", "tool": "ci-plan-test", "files": HUB_FILES,
+            "classes": {"darling": d}, "text_patterns": {}}
+
+
+def hub_select(files, hubs):
+    found = {"darling": {c: set() for c in hub_map()["classes"]["darling"]}}
+    sel = cs.map_select(hub_map(), files, [], found, max_age_days=None, keep_full=(), **({"hubs": hubs} if hubs else {}))
+    return sorted(sel["selected"].get("darling", []))
+
+
+with tempfile.TemporaryDirectory() as hub_root:
+    miss_git(hub_root, "init", "-q")
+    for version, msg in ((HUB_V1, "one"), (HUB_V2, "two")):
+        for rel, text in version.items():
+            os.makedirs(os.path.dirname(os.path.join(hub_root, rel)), exist_ok=True)
+            with open(os.path.join(hub_root, rel), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        miss_git(hub_root, "add", ".")
+        miss_git(hub_root, "commit", "-q", "-m", msg)
+    hub_diff = cs.symbol_diff_text(hub_root, "HEAD^", "HEAD")
+    hubs = getattr(cs, "hub_readers", lambda *a: None)(hub_root, hub_map(), hub_diff)
+    got = hub_select([HUB], hubs)
+    check("hubs: a hub hunk that adds a column selects the class whose source names it", "H1" in got, True)
+    check("hubs: a hub hunk selects the class that ran a non-hub product file naming the column", "H3" in got, True)
+    check("hubs: a hub hunk selects no class that only ran the hub for store setup", ("H2" in got, "H4" in got), (False, False))
+    # The reader is below HUB_SHARE, so it keeps the class edges the map records: H3 runs for it, whatever its hunk names.
+    check("hubs: a non-hub file keeps its file edges beside a narrowed hub", hub_select([HUB, HUB_READER], hubs), ["H1", "H3"])
+    # A hunk of code with no name a rare test file holds (a changed number) could change anything, so the hub keeps its edges.
+    num = cs.symbol_diff_text(hub_root, "HEAD^", "HEAD").replace("+ALTER TABLE collect.waits ADD COLUMN queue_depth bigint;",
+                                                                  "+        30,")
+    check("hubs: a hunk with no rare name keeps the hub's file edges",
+          getattr(cs, "hub_readers", lambda *a: "absent")(hub_root, hub_map(), num), None)
+
 if failures:
     print("\\n".join(failures))
     sys.exit(1)
