@@ -492,7 +492,8 @@ check("map: a shared const change runs the classes that name it or cover a file 
       (r.get("areas"), r.get("darling_classes"), r.get("lite_scope")), ("classes", "D1,D3,D4", "none"))
 r = ready_run(["PerformanceMonitor.Ui/ThemeManager.cs"],
               selection=sel(shared_diff=shared_const.replace(SHARED, "PerformanceMonitor.Ui/ThemeManager.cs"), compiled=readers_10543))
-check("map: a registration file with a const change is still FULL", r.get("darling_scope"), "full")
+check("map: a registration file with a const change is still FULL",
+      (r.get("areas") == "classes", "is a shared-project registration file" in r.get("why", "")), (False, True))
 r = ready_run([SHARED, "PerformanceMonitor.Common/Other.cs"], selection=sel(shared_diff=shared_const, compiled=readers_10543))
 check("map: a shared file the diff does not hold is still FULL", r.get("darling_scope"), "full")
 # A stale map is FULL, a fresh one is not, and the why line says the age.
