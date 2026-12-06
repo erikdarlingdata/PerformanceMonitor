@@ -189,4 +189,75 @@ public sealed class UiWalkRulesTests
 
         Assert.Equal(new[] { "10px past the right", "10px past the left" }, parts);
     }
+
+    // #10505: the window and the grid are the visible areas, as Analysis collects them from the cell's ancestors.
+    private static readonly Rectangle s_window = new(0, 0, 1920, 1080);
+    private static readonly Rectangle s_grid = new(1000, 200, 920, 600);
+
+    [Fact]
+    public void A_cell_below_the_grids_last_visible_row_and_past_the_window_edge_is_not_a_finding()
+    {
+        // The Index Analysis Recommendations grid: a realized row below the grid's bottom (800), its cell reaching past the window's
+        // right edge (1920), and a value 157px wider than its 220px column, which a DataGridCell clips by design.
+        var cell = new Rectangle(1850, 820, 220, 24);
+        var text = new Rectangle(1856, 824, 220 + 157, 16);
+
+        Assert.NotEmpty(CutOffGeometry.Parts(text, cell));
+        Assert.Empty(CutOffGeometry.Parts(text, cell, new[] { s_window, s_grid }));
+    }
+
+    [Fact]
+    public void A_cell_past_the_window_edge_inside_the_grid_rows_is_not_a_finding()
+    {
+        // Wholly right of the window: nothing of the cell shows, whatever the grid says.
+        var cell = new Rectangle(1930, 300, 220, 24);
+        var text = new Rectangle(1936, 304, 220 + 157, 16);
+
+        Assert.Empty(CutOffGeometry.Parts(text, cell, new[] { s_window, new Rectangle(1000, 200, 1200, 600) }));
+    }
+
+    [Fact]
+    public void A_visible_cell_whose_text_runs_past_its_bottom_edge_is_still_a_finding()
+    {
+        // The #10504 shape: the cell is inside the grid and the window, and its text reaches 9px past the cell's bottom.
+        var cell = new Rectangle(1100, 300, 220, 24);
+        var text = new Rectangle(1106, 306, 120, 27);
+
+        var parts = CutOffGeometry.Parts(text, cell, new[] { s_window, s_grid });
+
+        Assert.Equal(new[] { "9px past the bottom" }, parts);
+    }
+
+    [Fact]
+    public void A_cell_cut_by_the_window_edge_is_judged_on_what_shows()
+    {
+        // The cell starts inside the window and runs 100px past its right edge, and its text runs 157px past the cell. Clipped to
+        // the window both end at the window's edge, so the part the user cannot see gives no finding.
+        var cell = new Rectangle(1820, 300, 200, 24);
+        var text = new Rectangle(1826, 304, 200 + 157, 16);
+
+        Assert.Empty(CutOffGeometry.Parts(text, cell, new[] { s_window, s_grid }));
+    }
+
+    [Theory]
+    [InlineData("Loading the fleet.", true)]
+    [InlineData("Loading...", true)]
+    [InlineData("Loading recommendations.", true)]
+    [InlineData("  loading data", true)]
+    [InlineData("Loaded 3 servers", false)]
+    [InlineData("Download queue", false)]
+    [InlineData("", false)]
+    public void A_text_starting_with_Loading_means_the_page_is_still_loading(string text, bool expected)
+    {
+        // #10506: the walker waits while this is true, so it must not wait on "Loaded 3 servers" nor stop at "Loading...".
+        Assert.Equal(expected, LoadingRule.StillLoading(new[] { "Servers", text }));
+    }
+
+    [Fact]
+    public void A_page_with_no_texts_or_a_Loading_text_among_others_reads_as_expected()
+    {
+        Assert.False(LoadingRule.StillLoading(new string[0]));
+        Assert.True(LoadingRule.StillLoading(new[] { "Overview", "Loading the fleet.", "Refresh" }));
+        Assert.False(LoadingRule.StillLoading(new[] { "Overview", "Loaded 3 servers" }));
+    }
 }

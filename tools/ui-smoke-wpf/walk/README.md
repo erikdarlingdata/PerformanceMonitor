@@ -114,6 +114,10 @@ The checks are plain geometry on the rectangles that UI Automation reports. A fl
 
 A tooltip or popup is skipped because it is sized to its text and floats over the window. A parent counts as one when its control type is ToolTip or its class name contains `ToolTip` or `Popup`.
 
+The cut-off check compares an element with what the user can see of its parent: both rectangles are clipped to the window and to every ancestor that scrolls or frames its content, so a cell below a grid's last visible row, or past the window's edge, is not flagged, and a visible cell that cuts its own text still is.
+
+Before UiWalk saves a tab's top frame it waits, for up to 30 seconds, while any visible Text on the page starts with "Loading" (ignoring case). A page that has loaded adds no time. When the wait runs out the frame is saved anyway, its row in the Frames table and the Notes say it was saved while the page still read Loading, and the summary counts those frames. `--max-minutes` still ends the wait.
+
 The report also lists unexpected windows, servers it failed to open, tabs it skipped, and the point where `--max-minutes` stopped it.
 
 ## What it touches

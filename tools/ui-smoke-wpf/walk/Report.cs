@@ -23,6 +23,10 @@ internal sealed class FrameRecord
     public string Screenshot { get; init; } = "ok";
     public List<string> Findings { get; init; } = new();
     public int UncoveredBandPx { get; init; }
+
+    /// <summary>The page still had a visible text starting with "Loading" when the wait for it ran out (#10506), so the layout checks
+    /// ran on a page without its data.</summary>
+    public bool SavedWhileLoading { get; init; }
 }
 
 /// <summary>How far one server's walk at one size got. <see cref="ServerTab"/> is "opened" (the server's own tab was not in the strip
@@ -56,7 +60,7 @@ internal static class Report
         sb.AppendLine("- App: " + o.App + (o.AttachPid is { } pid ? " (attached to pid " + pid + ")" : " (started by the tool)"));
         sb.AppendLine("- Started (UTC): " + startedUtc.ToString("yyyy-MM-dd HH:mm:ss"));
         sb.AppendLine("- Frames: " + log.Frames.Count + " in " + log.Frames.Select(f => f.Server + "/" + f.Size + "/" + f.TabPath).Distinct().Count()
-            + " tab views, " + log.Frames.Count(f => f.Findings.Count > 0) + " with findings");
+            + " tab views, " + log.Frames.Count(f => f.Findings.Count > 0) + " with findings, " + log.Frames.Count(f => f.SavedWhileLoading) + " saved while the page still read Loading");
         if (fatal is not null) sb.AppendLine("- The walk ended early: " + fatal);
         sb.AppendLine();
 
@@ -99,6 +103,7 @@ internal static class Report
             var flags = new List<string>();
             if (!f.Stable) flags.Add("layout still moving");
             if (f.Capped) flags.Add("element cap reached");
+            if (f.SavedWhileLoading) flags.Add("saved while the page still read Loading");
             if (f.Screenshot != "ok") flags.Add(f.Screenshot);
             sb.AppendLine("| " + f.Png + " | " + Cell(f.Server) + " | " + f.Size + " | " + Cell(f.TabPath) + " | " + Cell(f.Scroll) + " | "
                 + f.Screen.Width + "x" + f.Screen.Height + " | " + f.Window.Width + "x" + f.Window.Height + " | " + f.Elements + " | " + f.UncoveredBandPx + "px | "

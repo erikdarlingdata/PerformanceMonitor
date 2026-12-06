@@ -554,7 +554,8 @@ internal sealed class Walker : IDisposable
         _tabFindings.Clear();
 
         var nodes = SettleAndDump(6);
-        SaveFrame(dir, "top", tabPath, "", nodes);
+        nodes = WaitWhileLoading(nodes, out var stillLoading);
+        SaveFrame(dir, "top", tabPath, "", nodes, stillLoading);
 
         foreach (var (scroller, index) in FindScrollers(nodes).Select((s, i) => (s, i + 1)))
         {
@@ -562,6 +563,25 @@ internal sealed class Walker : IDisposable
             ScrollFrames(dir, tabPath, scroller, index);
         }
     }
+
+    /// <summary>Reads the page again while a visible Text on it starts with "Loading", for at most <see cref="LoadingRule.MaxWait"/>
+    /// (#10506). A loaded page returns at once. <see cref="Expired"/> ends the wait too, so --max-minutes still bounds the walk.
+    /// <paramref name="stillLoading"/> says whether the page still read Loading when the wait ended.</summary>
+    private List<Node> WaitWhileLoading(List<Node> nodes, out bool stillLoading)
+    {
+        var sw = Stopwatch.StartNew();
+        while (ReadsLoading(nodes) && sw.Elapsed < LoadingRule.MaxWait && !Expired)
+        {
+            Thread.Sleep(_o.SettleMs);
+            nodes = SettleAndDump(2, pause: false);
+        }
+
+        stillLoading = ReadsLoading(nodes);
+        return nodes;
+    }
+
+    private static bool ReadsLoading(List<Node> nodes) =>
+        LoadingRule.StillLoading(nodes.Where(n => n.ControlType == "Text").Select(n => n.Name));
 
     /// <summary>Reads the window's elements until two reads in a row give the same rectangles, at most <paramref name="attempts"/> reads.</summary>
     private List<Node> SettleAndDump(int attempts, bool pause = true)
@@ -585,7 +605,7 @@ internal sealed class Walker : IDisposable
     private bool _lastStable;
     private readonly HashSet<string> _tabFindings = new();
 
-    private void SaveFrame(string dir, string stem, string tabPath, string scroll, List<Node> nodes)
+    private void SaveFrame(string dir, string stem, string tabPath, string scroll, List<Node> nodes, bool stillLoading = false)
     {
         var stable = _lastStable;
         try { _main.SetForeground(); }
@@ -631,8 +651,10 @@ internal sealed class Walker : IDisposable
             Screenshot = shot,
             Findings = findings,
             UncoveredBandPx = band,
+            SavedWhileLoading = stillLoading,
         };
         _log.Frames.Add(frame);
+        if (stillLoading) _log.Notes.Add(Where() + " / " + tabPath + ": saved while the page still read Loading");
 
         var doc = new
         {
@@ -645,6 +667,7 @@ internal sealed class Walker : IDisposable
             window = new { x = rect.X, y = rect.Y, width = rect.Width, height = rect.Height },
             layoutStable = stable,
             elementCapReached = frame.Capped,
+            savedWhileLoading = stillLoading,
             findings,
             elements = nodes.Select(n => new
             {

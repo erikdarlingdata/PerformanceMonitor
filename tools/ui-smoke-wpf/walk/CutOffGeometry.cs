@@ -25,4 +25,20 @@ internal static class CutOffGeometry
         if (parent.Top - child.Top > TolerancePx) parts.Add((parent.Top - child.Top) + "px past the top");
         return parts;
     }
+
+    /// <summary>The same rule as <see cref="Parts(Rectangle, Rectangle)"/> on the part of both rectangles the user can see: each is
+    /// clipped to every rectangle in <paramref name="visibleAreas"/> (the window and each scrolling or framing ancestor, #10505).
+    /// A parent with nothing left visible gives no finding, so a cell below a grid's last visible row, or past the window's edge,
+    /// is not reported for text a DataGridCell clips by design. A cell that is on screen and cuts its text is still listed.</summary>
+    public static List<string> Parts(Rectangle child, Rectangle parent, IEnumerable<Rectangle> visibleAreas)
+    {
+        foreach (var area in visibleAreas)
+        {
+            parent = Rectangle.Intersect(parent, area);
+            if (parent.Width <= 0 || parent.Height <= 0) return new List<string>();
+            child = Rectangle.Intersect(child, area);
+        }
+
+        return Parts(child, parent);
+    }
 }
