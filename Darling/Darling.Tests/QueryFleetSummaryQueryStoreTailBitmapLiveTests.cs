@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -103,9 +104,10 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
     }
 
     /// <summary>One Query Store snapshot of one interval, collected ten minutes after it starts. A null <paramref name="intervalStart"/> is a legacy row:
-    /// no interval start, collected at <paramref name="collectedAt"/>. Whole-number averages, so every weighted sum is exact in double precision.</summary>
+    /// no interval start, collected at <paramref name="collectedAt"/>. Whole-number averages, so every weighted sum is exact in double precision. A null
+    /// average is a row that stored none.</summary>
     private static Task Snapshot(
-        NpgsqlConnection c, CancellationToken ct, int serverIndex, string? db, DateTime? intervalStart, long executions, long avgCpuUs, long avgDurationUs,
+        NpgsqlConnection c, CancellationToken ct, int serverIndex, string? db, DateTime? intervalStart, long executions, long? avgCpuUs, long? avgDurationUs,
         string hash = Hash, DateTime? collectedAt = null)
     {
         var interval = Interlocked.Increment(ref _intervalId);
@@ -118,7 +120,7 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
                    execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us, interval_end_time_utc)
               VALUES ($1, $2, $3, $4, $5, 'dbo.Proc', $6, $7, $7, 'Regular', 'PRIMARY', $7, $8::timestamp, $9, $10, $11, $12, 900, 400, $8::timestamp + interval '1 hour')",
             CollectionIdGenerator.Next(), collected, Servers[serverIndex].Id, Servers[serverIndex].Name, (object?)db ?? DBNull.Value, hash, interval,
-            (object?)intervalStart ?? DBNull.Value, intervalStart ?? collected, executions, avgDurationUs, avgCpuUs);
+            (object?)intervalStart ?? DBNull.Value, intervalStart ?? collected, executions, (object?)avgDurationUs ?? DBNull.Value, (object?)avgCpuUs ?? DBNull.Value);
     }
 
     /// <summary>One pair (one, Alpha) every hour of the window, the raw tail's hours included, with a second interval in each tail hour. Pairs seen only in the mid days on every server, one with a NULL database name, so the probes decide their first and last hour.
@@ -173,9 +175,9 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
         return (plan!, route.RawStartUtc);
     }
 
-    private static async Task<int> TailRowCountAsync(NpgsqlDataSource pg, bool byServerIndex, Timeline t, DateTime rawFrom, CancellationToken ct)
+    private static async Task<int> TailRowCountAsync(NpgsqlDataSource pg, bool byServerIndex, Timeline t, DateTime rawFrom, CancellationToken ct, string where = "")
     {
-        await using var command = pg.CreateCommand($"SELECT count(*) FROM ({DarlingMcpQueryFleetSummaryTools.BuildQueryStoreTailSql(byServerIndex)}) AS t");
+        await using var command = pg.CreateCommand($"SELECT count(*) FROM ({DarlingMcpQueryFleetSummaryTools.BuildQueryStoreTailSql(byServerIndex)}) AS t{where}");
         command.Parameters.AddWithValue(NpgsqlDbType.Text, Hash);
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(t.Start, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(t.End, DateTimeKind.Unspecified));
@@ -294,6 +296,314 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
                     (DarlingMcpQueryFleetSummaryTools.QueryStoreRestStage, "on", "on"),
                 },
                 seen);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            DarlingMcpQueryFleetSummaryTools.TestOnlyBeforeQueryStoreStatement.Value = null;
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The route the tool takes for the window: the rollup's boundary, and the daily mid when its guards hold.</summary>
+    private static async Task<(DarlingMcpQueryFleetSummaryTools.DailyMidPlan? Plan, QueryStoreTrendRouting.QueryStoreTrendRoute Route)> RouteAsync(
+        NpgsqlDataSource pg, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var route = await QueryStoreTrendRouting.ResolveAsync(coverage, pg, ct);
+        var plan = route.UseRollup ? DarlingMcpQueryFleetSummaryTools.PlanQueryStoreDailyMid(coverage, start, end, route.RawStartUtc, LiveClock.Now()) : null;
+        if (plan is not null && !await DarlingMcpQueryFleetSummaryTools.DailyHasNoHoleAsync(pg, plan, ct))
+        {
+            plan = null;
+        }
+
+        return (plan, route);
+    }
+
+    /// <summary>Calls the tool for the window ending at <paramref name="end"/>, and names each Query Store statement stage the read ran.</summary>
+    private static async Task<(string Json, List<string> Stages)> CallToolAsync(NpgsqlDataSource pg, DateTime end, int hoursBack, CancellationToken ct)
+    {
+        var stages = new List<string>();
+        DarlingMcpQueryFleetSummaryTools.TestOnlyBeforeQueryStoreStatement.Value = (_, _, stage, _) =>
+        {
+            lock (stages)
+            {
+                stages.Add(stage);
+            }
+
+            return Task.CompletedTask;
+        };
+        try
+        {
+            var asOf = end.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) + "Z";
+            var json = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(pg, Hash, hoursBack, as_of: asOf, limit: 200, cancellationToken: ct);
+            return (json, stages);
+        }
+        finally
+        {
+            DarlingMcpQueryFleetSummaryTools.TestOnlyBeforeQueryStoreStatement.Value = null;
+        }
+    }
+
+    private static List<(string Server, string Database, long Executions, double CpuMs, double ElapsedMs, string First, string Last)> Ordered(
+        IEnumerable<(string Server, string Database, long Executions, double CpuMs, double ElapsedMs, string First, string Last)> rows) =>
+        rows.OrderBy(r => r.Server, StringComparer.Ordinal).ThenBy(r => r.Database, StringComparer.Ordinal).ToList();
+
+    /// <summary>The (one, Alpha) pair's sums from the seed itself, over the hours from <paramref name="from"/> to the window end: one interval every hour
+    /// and a second one in each tail hour.</summary>
+    private static (long Executions, long CpuUs, long ElapsedUs) AlphaSums(Timeline t, DateTime from)
+    {
+        long executions = 0, cpuUs = 0, elapsedUs = 0;
+        var seedFrom = t.Start.Date;
+        for (var at = seedFrom; at < t.End; at = at.AddHours(1))
+        {
+            if (at < from)
+            {
+                continue;
+            }
+
+            var h = (long)(at - seedFrom).TotalHours;
+            foreach (var n in at >= t.RollupCeiling ? new[] { 1 + h % 5, 3 + h % 5 } : new[] { 1 + h % 5 })
+            {
+                executions += n;
+                cpuUs += n * (100 + h % 7);
+                elapsedUs += n * (200 + h % 11);
+            }
+        }
+
+        return (executions, cpuUs, elapsedUs);
+    }
+
+    /// <summary>The tool's Query Store rows are the one statement's rows for the same window and boundary, every column, with the same pair count, and the
+    /// (one, Alpha) and TailOnly pairs carry the sums the seed gives, so an hour counted twice or left out is red.</summary>
+    private static void AssertToolMatches(string json, (List<DarlingMcpQueryFleetSummaryTools.FleetRow> Rows, int Pairs) one, Timeline t, DateTime from)
+    {
+        using var doc = JsonDocument.Parse(json);
+        Assert.False(doc.RootElement.TryGetProperty("error", out _), json);
+        var tool = Ordered(doc.RootElement.GetProperty("servers").EnumerateArray()
+            .Where(r => r.GetProperty("source").GetString() == DarlingMcpQueryFleetSummaryTools.QueryStoreSource)
+            .Select(r => (r.GetProperty("server_name").GetString()!, r.GetProperty("database_name").GetString()!, r.GetProperty("execution_count").GetInt64(),
+                r.GetProperty("cpu_ms").GetDouble(), r.GetProperty("elapsed_ms").GetDouble(), r.GetProperty("first_hour").GetString()!,
+                r.GetProperty("last_hour").GetString()!)));
+        var expected = Ordered(one.Rows.Select(r => (r.Server, r.Database, r.Executions, Math.Round(r.CpuUs / 1000.0, 2), Math.Round(r.ElapsedUs / 1000.0, 2),
+            r.First.ToString("o", CultureInfo.InvariantCulture), r.Last.ToString("o", CultureInfo.InvariantCulture))));
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, tool);
+        Assert.Equal(one.Pairs, doc.RootElement.GetProperty("server_database_pairs").GetInt32());
+        Assert.Equal(one.Rows.Count, doc.RootElement.GetProperty("query_store").GetProperty("rows").GetInt32());
+
+        var (executions, cpuUs, elapsedUs) = AlphaSums(t, from);
+        var alpha = tool.Single(r => r.Server == Servers[0].Name && r.Database == "Alpha");
+        Assert.Equal(executions, alpha.Executions);
+        Assert.Equal(Math.Round(cpuUs / 1000.0, 2), alpha.CpuMs);
+        Assert.Equal(Math.Round(elapsedUs / 1000.0, 2), alpha.ElapsedMs);
+        Assert.StartsWith(from.ToString("yyyy-MM-ddTHH:00:00", CultureInfo.InvariantCulture), alpha.First);
+        Assert.StartsWith(t.End.AddHours(-1).ToString("yyyy-MM-ddTHH:00:00", CultureInfo.InvariantCulture), alpha.Last);
+        var tailOnly = tool.Single(r => r.Server == Servers[2].Name && r.Database == "TailOnly");
+        Assert.Equal((16L, 17.6, 19.2), (tailOnly.Executions, tailOnly.CpuMs, tailOnly.ElapsedMs));
+    }
+
+    /// <summary>Through the tool, on the daily-mid route (167 hours) and the one-relation route (24 hours, too short for a mid), the split read returns the
+    /// sums the seed gives and the one statement's rows. Red when the call site hands the rest the window start as its raw boundary: the daily mid's
+    /// days are then read again from the raw rows.</summary>
+    [Theory]
+    [InlineData(167, true)]
+    [InlineData(24, false)]
+    public async Task TheTool_ReturnsTheSeedsSums_AndTheOneStatementsRows_OnTheDailyMidAndOneRelationRoutes(int hoursBack, bool mid)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var c = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            var t = NewTimeline();
+            await SeedAsync(c, ct, t);
+            await RefreshAllAsync(c, ct, t);
+            await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var start = t.End.AddHours(-hoursBack);
+            var (plan, route) = await RouteAsync(pg, start, t.End, ct);
+            Assert.True(route.UseRollup);
+            Assert.Equal(mid, plan is not null);
+
+            var one = await DarlingMcpQueryFleetSummaryTools.ReadFleetAsync(
+                pg, await DarlingMcpQueryFleetSummaryTools.BuildQueryStoreStatementAsync(pg, useRollup: true, mid, ct), DarlingMcpQueryFleetSummaryTools.QueryStoreSource,
+                Hash, start, t.End, route.RawStartUtc, 200, ct, plan);
+            var (json, stages) = await CallToolAsync(pg, t.End, hoursBack, ct);
+            Assert.Equal(new[] { DarlingMcpQueryFleetSummaryTools.QueryStoreTailStage, DarlingMcpQueryFleetSummaryTools.QueryStoreRestStage }, stages);
+            AssertToolMatches(json, one, t, start);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>A store whose corrected hourly rollup holds no bucket routes raw only. Through the tool its Query Store read is one statement over the whole
+    /// window: no tail stage and no rest stage run, and the rows are the raw statement's, with the sums the seed gives. Red when a store with no rollup
+    /// takes the split read.</summary>
+    [Fact]
+    public async Task TheTool_OnAStoreWithNoRollup_ReadsTheWindowAsOneStatement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var c = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            var t = NewTimeline();
+            await SeedAsync(c, ct, t);
+            await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (_, route) = await RouteAsync(pg, t.Start, t.End, ct);
+            Assert.False(route.UseRollup);
+
+            var one = await DarlingMcpQueryFleetSummaryTools.ReadFleetAsync(
+                pg, await DarlingMcpQueryFleetSummaryTools.BuildQueryStoreStatementAsync(pg, useRollup: false, mid: false, ct),
+                DarlingMcpQueryFleetSummaryTools.QueryStoreSource, Hash, t.Start, t.End, t.Start, 200, ct);
+            var (json, stages) = await CallToolAsync(pg, t.End, t.HoursBack, ct);
+            Assert.Empty(stages);
+            AssertToolMatches(json, one, t, t.Start);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>A tail pair with a NULL database and no stored averages (NULL cpu and elapsed in the tail's arrays) on the server whose NULL database pair
+    /// is also in the mid days: the split read returns the one statement's rows, daily-mid and one-relation, and the tail's executions join that one
+    /// pair. Red when the tail's NULL database reaches the rest as another value.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATailWithANullDatabaseAndNullMeasures_ReturnsTheOneStatementsRows(bool byServerIndex)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var c = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            var t = NewTimeline();
+            await SeedAsync(c, ct, t);
+            await Snapshot(c, ct, 2, null, t.RollupCeiling, 6, null, null);
+            await Snapshot(c, ct, 2, null, t.RollupCeiling.AddHours(1), 6, null, null);
+            await RefreshAllAsync(c, ct, t);
+            await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (plan, rawFrom) = await PlanAsync(pg, t, ct);
+            Assert.Equal(1, await TailRowCountAsync(pg, byServerIndex, t, rawFrom, ct, " WHERE database_name IS NULL AND cpu_us IS NULL AND elapsed_us IS NULL"));
+
+            foreach (var mid in new[] { true, false })
+            {
+                await AssertSplitEqualsOneStatementAsync(pg, byServerIndex, mid, t, rawFrom, plan, 200, ct);
+            }
+
+            var split = await DarlingMcpQueryFleetSummaryTools.ReadQueryStoreSplitAsync(
+                pg, DarlingMcpQueryFleetSummaryTools.BuildQueryStoreTailSql(byServerIndex), DarlingMcpQueryFleetSummaryTools.BuildQueryStoreRestSql(mid: true), Hash, t.Start, t.End,
+                rawFrom, 200, ct, plan);
+            var nullPair = split.Rows.Single(r => r.Server == Servers[2].Name && r.Database == "");
+            Assert.Equal((32L, 22_000L, 23_000L), (nullPair.Executions, nullPair.CpuUs, nullPair.ElapsedUs));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static async Task<(int Pid, string IndexScan, string IndexOnlyScan, string StatementTimeout)> SessionAsync(NpgsqlDataSource pg, CancellationToken ct)
+    {
+        await using var command = pg.CreateCommand(
+            "SELECT pg_backend_pid(), current_setting('enable_indexscan'), current_setting('enable_indexonlyscan'), current_setting('statement_timeout')");
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        return (reader.GetInt32(0), reader.GetString(1), reader.GetString(2), reader.GetString(3));
+    }
+
+    /// <summary>A tail statement that fails mid-read leaves the pool's next read on the same connection with the session's own settings: index scans on and
+    /// the session's statement timeout. The raw table is held under an exclusive lock, so the tail waits on it until its statement timeout (set inside the
+    /// tail's savepoint) ends it, or until the call is cancelled once the tail is seen waiting. The pool holds one connection and does not reset it on
+    /// return, so the next read is the same session and sees only what the read itself left. Red when the read changes the session's settings outside
+    /// its transaction.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATailThatTimesOutOrIsCancelled_LeavesTheNextReadOnThePoolWithTheSessionsSettings(bool cancel)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var c = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            var t = NewTimeline();
+            await SeedAsync(c, ct, t);
+            await RefreshAllAsync(c, ct, t);
+            var oneSession = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { MaxPoolSize = 1, NoResetOnClose = true };
+            await using var pg = NpgsqlDataSource.Create(oneSession.ConnectionString);
+            var (plan, rawFrom) = await PlanAsync(pg, t, ct);
+            var before = await SessionAsync(pg, ct);
+            Assert.Equal(("on", "on"), (before.IndexScan, before.IndexOnlyScan));
+
+            await using var locker = new NpgsqlConnection(scratch.ConnectionString);
+            await locker.OpenAsync(ct);
+            await using var hold = await locker.BeginTransactionAsync(ct);
+            await using (var lockTable = new NpgsqlCommand("LOCK TABLE collect.query_store_stats IN ACCESS EXCLUSIVE MODE", locker) { Transaction = hold })
+            {
+                await lockTable.ExecuteNonQueryAsync(ct);
+            }
+
+            var readPid = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpQueryFleetSummaryTools.TestOnlyBeforeQueryStoreStatement.Value = async (connection, transaction, stage, token) =>
+            {
+                if (!cancel)
+                {
+                    await using var timeout = new NpgsqlCommand("SET LOCAL statement_timeout = '300ms'", connection) { Transaction = transaction };
+                    await timeout.ExecuteNonQueryAsync(token);
+                }
+
+                await using var backend = new NpgsqlCommand("SELECT pg_backend_pid()", connection) { Transaction = transaction };
+                readPid.TrySetResult((int)(await backend.ExecuteScalarAsync(token))!);
+            };
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var read = DarlingMcpQueryFleetSummaryTools.ReadQueryStoreSplitAsync(
+                pg, DarlingMcpQueryFleetSummaryTools.BuildQueryStoreTailSql(false), DarlingMcpQueryFleetSummaryTools.BuildQueryStoreRestSql(mid: true), Hash, t.Start, t.End,
+                rawFrom, 200, cts.Token, plan);
+            if (cancel)
+            {
+                var pid = await readPid.Task.WaitAsync(ct);
+                while (true)
+                {
+                    await using var waiting = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)", locker) { Transaction = hold };
+                    waiting.Parameters.AddWithValue(pid);
+                    if (await waiting.ExecuteScalarAsync(ct) is true)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(20, ct);
+                }
+
+                await cts.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            }
+            else
+            {
+                var timedOut = await Assert.ThrowsAsync<PostgresException>(() => read);
+                Assert.Equal(PostgresErrorCodes.QueryCanceled, timedOut.SqlState);
+            }
+
+            DarlingMcpQueryFleetSummaryTools.TestOnlyBeforeQueryStoreStatement.Value = null;
+            await hold.RollbackAsync(ct);
+            Assert.Equal(before.Pid, await readPid.Task);
+            Assert.Equal(before, await SessionAsync(pg, ct));
             bodySucceeded = true;
         }
         finally
