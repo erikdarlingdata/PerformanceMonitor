@@ -604,12 +604,10 @@ LIMIT $3";
         longBudget.CancelAfter(budget);
         var clock = Stopwatch.StartNew();
         QueryStoreDailyCopyOutcome outcome;
-        var committed = false;
         try
         {
             outcome = await CopyLegacyQueryStoreDailyAsync(
-                connection, logger, utcNow, longBudget.Token, passToken: stoppingToken, afterBatch: _ => committed = true,
-                beforeCommit: beforeCommit, longBatch: true);
+                connection, logger, utcNow, longBudget.Token, passToken: stoppingToken, beforeCommit: beforeCommit, longBatch: true);
         }
         catch (OperationCanceledException) when (longBudget.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
         {
@@ -638,16 +636,10 @@ LIMIT $3";
             logger?.LogDebug("Could not read the Query Store corrected daily copy's marker after the long-batch step (#10580): {Message}", ex.Message);
         }
 
-        if (after is not null && after.LongDay != day && committed)
+        if (after is not null && after.LongDay != day)
         {
             logger?.LogInformation(
                 "The Query Store corrected daily copy's long-batch step (#10580) copied {Day:yyyy-MM-dd} in {Seconds:F1} s.", day, clock.Elapsed.TotalSeconds);
-        }
-        else if (after is not null && after.LongDay != day)
-        {
-            /* The pass cleared the day with no copy (it logged why): the copy no longer needs it. */
-            logger?.LogInformation(
-                "The Query Store corrected daily copy's long-batch step (#10580) copied nothing for {Day:yyyy-MM-dd}: the copy no longer needs it ({Seconds:F1} s).", day, clock.Elapsed.TotalSeconds);
         }
         else
         {
@@ -792,9 +784,7 @@ LIMIT $3";
                and a min(bucket) with no bound is planned over every chunk, which the session's first plan of it opens one by one. */
             /* #10560: a heal with a day's slices under way, or a boundary day's rewrite owed, never takes this shortcut, so the next
                pass finishes that day. */
-            /* #10580: a marker that owes a long day never takes it either: the pass (or the long-batch step) checks that the copy still
-               needs that day, and clears it when it does not. */
-            if (marker is { IsDone: true, AnalyzeFrom: null, SliceDay: null, BoundaryRewrite: null, LongDay: null } && marker.HealedDay == utcNow.Date
+            if (marker is { IsDone: true, AnalyzeFrom: null, SliceDay: null, BoundaryRewrite: null } && marker.HealedDay == utcNow.Date
                 && await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } current
                 && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current))
                 && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken))
@@ -1264,34 +1254,6 @@ LIMIT 1";
             shortDay = boundaryDay;
         }
 
-        /* #10580: a long day the copy no longer needs is cleared with no copy, the way an owed boundary day the range has left is cleared
-           above (a key that stayed set would stop the hourly pass at that day, make the long-batch step run it every UTC day, and
-           keep the heal check's done shortcut from firing). The copy needs the day when it is the owed or short day above, or when the
-           day list would hold it: a day the legacy daily holds inside the copy's range (the first copy's next days below the low edge,
-           or the heal's range below its upper edge) that the corrected daily lacks, the way the batches below read it. Read here, after the
-           cut: a cut over a range that holds an invalidation empties the day, which is what makes a heal owe it. */
-        if (marker.LongDay is DateTime owedLongDay)
-        {
-            var longNeeded = shortDay == owedLongDay;
-            if (!longNeeded)
-            {
-                var rangeFrom = legacyFirst ?? marker.Floor;
-                var rangeTo = marker.IsDone ? healUpper : marker.Low;
-                var dayFrom = owedLongDay > rangeFrom ? owedLongDay : rangeFrom;
-                var dayTo = owedLongDay.AddDays(1) < rangeTo ? owedLongDay.AddDays(1) : rangeTo;
-                longNeeded = (await CopyDaysAsync(connection, materialization, dayFrom, dayTo, onlyMissing: marker.IsDone, 1, cancellationToken)).Count > 0;
-            }
-
-            if (!longNeeded)
-            {
-                marker = marker with { LongDay = null };
-                await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
-                logger?.LogInformation(
-                    "The Query Store corrected daily copy (#10580) clears {Day:yyyy-MM-dd} from its long-batch marker with no copy: the copy no longer needs that day (the legacy daily lacks it, it lies outside the copy's range, or the corrected daily holds it).",
-                    owedLongDay);
-            }
-        }
-
         var written = new List<DateTime>();
         var healed = false;
 
@@ -1300,10 +1262,7 @@ LIMIT 1";
         var batches = 0;
         var commits = 0;
         var complete = false;
-
-        /* #10580: the long-batch step has nothing to copy once the marker owes no long day (the check above found the copy no longer
-           needs it): it runs no ordinary batch. */
-        while (batches < maxBatches && (!longBatch || marker.LongDay is not null))
+        while (batches < maxBatches)
         {
             /* The cap stops new batches only: the first batch of a pass always runs, so a pass always moves the copy on. */
             if (commits > 0 && capSpent?.Invoke() == true)
@@ -1320,11 +1279,9 @@ LIMIT 1";
                first copy's cursor day is always the next day below the low edge, since the low edge moves only with a day's last slice. */
             var sliced = marker.BatchDays == 1 && marker.Slices > 1;
             var slice = 0;
-            var onHeldDay = false;
             List<DateTime> days;
             if (sliced && marker.SliceDay is DateTime held && held < upper && held >= (legacyFirst ?? marker.Floor))
             {
-                onHeldDay = true;
                 /* #10560: the cursor's slices are in the materialization it names. A corrected daily rebuilt since then (another
                    materialization, or a cursor that names none) holds none of them, so the day starts again at slice 0. */
                 days = [held];
@@ -1353,29 +1310,7 @@ LIMIT 1";
             /* #10580: the day the marker owes the long-batch step is left alone by every other pass: it ran out of the copy's budget as one
                server's day, and the hourly pass has no longer budget to give it. This pass stops its batches here, counts no failure and
                leaves the steps after the copy their time. The long-batch step's own pass copies that day and nothing else. */
-            /* The long day is a batch of its own wherever it sits in the day list. In another pass the days newer than it go first and
-               the list stops at it, so a long day inside a longer batch (the batch size is not 1 when the heal's short day outran the
-               budget) is not run on the hourly pass's budget again. The long-batch step goes straight to it: the days before it wait for
-               the hourly pass, which is no longer stopped at the long day once its commit clears it. A slice cursor under way on another
-               day is finished first, as it is in every pass. */
-            if (marker.LongDay is DateTime owedLong)
-            {
-                var at = days.IndexOf(owedLong);
-                if (longBatch && !onHeldDay)
-                {
-                    days = [owedLong];
-                }
-                else if (at > 0)
-                {
-                    days = days.GetRange(0, at);
-                }
-                else if (at == 0)
-                {
-                    days = [owedLong];
-                }
-            }
-
-            var isLongDay = days.Count == 1 && marker.LongDay is DateTime ownedLong && days[0] == ownedLong;
+            var isLongDay = days.Count == 1 && marker.LongDay is DateTime owedLong && days[0] == owedLong;
             if (isLongDay && !longBatch)
             {
                 logger?.LogInformation(
@@ -1569,8 +1504,8 @@ LIMIT 1";
 
             afterBatch?.Invoke(commits);
 
-            /* #10580: the long-batch step's pass ends with the long day's commit (a slice cursor under way on another day is finished
-               first, an ordinary batch of the same pass). */
+            /* #10580: the long-batch step's pass ends with the long day's commit. A batch before it (a heal's newer missing day) is an
+               ordinary batch of the same pass. */
             if (longBatch && isLongDay && lastSlice)
             {
                 break;
