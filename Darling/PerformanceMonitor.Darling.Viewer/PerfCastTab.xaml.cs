@@ -49,12 +49,34 @@ public partial class PerfCastTab : UserControl
     private bool _binding;
     private LevelShiftChoice _levelShift = LevelShiftChoice.Unresolved;
 
+    /// <summary>The projection and note the chart last drew, so a theme change redraws them with no new read.</summary>
+    private CpuProjection? _chartProjection;
+    private string? _chartMessage;
+
+    /// <summary>The theme the chart was last drawn under.</summary>
+    private string _drawnTheme = ThemeManager.CurrentTheme;
+
     /// <summary>Raised with a short status message on load outcomes so the shell can show it.</summary>
     public event Action<string>? StatusChanged;
 
     public PerfCastTab()
     {
         InitializeComponent();
+
+        /* The chart takes the theme when it is drawn, so a theme change redraws it from the last result. The static event is held
+           only while the tab is loaded, the way AvailabilityGroupsTab holds it, and a tab loaded again after a theme change while it
+           was away redraws then. */
+        Loaded += (_, _) =>
+        {
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+            ThemeManager.ThemeChanged += OnThemeChanged;
+            if (_drawnTheme != ThemeManager.CurrentTheme)
+            {
+                RedrawChart();
+            }
+        };
+        Unloaded += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
+
         _binding = true;
         try
         {
@@ -289,8 +311,30 @@ public partial class PerfCastTab : UserControl
         }
     }
 
+    private void OnThemeChanged(string _) => RedrawChart();
+
+    /// <summary>Draws the last result again in the current theme, with no new read.</summary>
+    internal void RedrawChart() => ShowChart(_chartProjection, _chartMessage);
+
+    /// <summary>
+    /// The X axis of a chart with a level step: the step is in the lookback, left of the projection, so the axis starts at the later of
+    /// the step's start and now minus the lookahead's length, and ends at the lookahead's end, and a step far back cannot squeeze the
+    /// projection. Now is the first projected hour and the lookahead's end is the end of the last projected hour, so the lookahead's
+    /// length is the projected hours' span.
+    /// </summary>
+    internal static (DateTime Start, DateTime End) StepAxisSpan(CpuLevelStep step, IReadOnlyList<CpuProjectionHour> hours)
+    {
+        DateTime now = hours[0].HourUtc;
+        DateTime end = hours[^1].HourUtc.AddHours(1);
+        DateTime earliest = now - (end - now);
+        return (step.StartUtc > earliest ? step.StartUtc : earliest, end);
+    }
+
     private void ShowChart(CpuProjection? projection, string? message)
     {
+        _chartProjection = projection;
+        _chartMessage = message;
+        _drawnTheme = ThemeManager.CurrentTheme;
         var plot = ProjectionChart.Plot;
         plot.Clear();
         if (projection is null)
@@ -327,19 +371,45 @@ public partial class PerfCastTab : UserControl
         limit.LinePattern = ScottPlot.LinePattern.Dashed;
         limit.LegendText = "Limit: " + projection.Summary.Limit.Basis;
 
+        (DateTime Start, DateTime End)? axis = null;
         if (projection.LevelStep is { } step && xs.Length > 0)
         {
-            double from = step.StartUtc.ToOADate();
-            double to = (step.EndUtc ?? hours[0].HourUtc).ToOADate();
-            var span = plot.Add.HorizontalSpan(Math.Min(from, to), Math.Max(from, to));
-            span.FillStyle.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Threshold")).WithAlpha(0.15);
-            span.LegendText = "Level step";
+            /* The engine's result carries no measured lookback hours, so the part left of now holds only the step. A step that starts
+               before the axis start is drawn from the left edge, marked there, and its label gives its start date. */
+            var span = StepAxisSpan(step, hours);
+            axis = span;
+            DateTime stepEnd = step.EndUtc ?? hours[0].HourUtc;
+            DateTime from = step.StartUtc < span.Start ? span.Start : step.StartUtc;
+            DateTime to = stepEnd < from ? from : stepEnd;
+            string stepColor = ChartPalette.SeriesColor("Threshold");
+            var stepSpan = plot.Add.HorizontalSpan(from.ToOADate(), to.ToOADate());
+            stepSpan.FillStyle.Color = ScottPlot.Color.FromHex(stepColor).WithAlpha(0.15);
+            if (step.StartUtc < span.Start)
+            {
+                string started = ViewerTimeHelper.FormatForDisplay(step.StartUtc, ViewerTimeHelper.CurrentDisplayZone(), "yyyy-MM-dd");
+                stepSpan.LegendText = "Level step, started " + started;
+                var edge = plot.Add.VerticalLine(span.Start.ToOADate());
+                edge.Color = ScottPlot.Color.FromHex(stepColor);
+                edge.LinePattern = ScottPlot.LinePattern.Dotted;
+            }
+            else
+            {
+                stepSpan.LegendText = "Level step";
+            }
         }
 
         plot.Title("CPU projection, percent of today's CPUs");
         plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
         plot.ShowLegend();
         ChartStyle.ApplyThemeToChart(ProjectionChart);
+
+        /* Every draw scales to its own plottables, so a step axis from an earlier draw never stays on a draw without a step. */
+        plot.Axes.AutoScale();
+        if (axis is { } x)
+        {
+            plot.Axes.SetLimitsX(x.Start.ToOADate(), x.End.ToOADate());
+        }
+
         ProjectionChart.Refresh();
     }
 

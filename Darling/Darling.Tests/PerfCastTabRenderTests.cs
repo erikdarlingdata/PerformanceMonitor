@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -153,7 +154,7 @@ public sealed class PerfCastTabRenderTests
             Assert.Equal(LevelShiftChoice.Unresolved, Assert.Single(queries).LevelShift);
             Assert.Equal(Visibility.Visible, Named<Border>(tab, "LevelStepPanel").Visibility);
             Assert.Equal(step.Sentence, Named<TextBlock>(tab, "LevelStepSentence").Text);
-            Assert.Contains(Plottables(tab), p => p is ScottPlot.Plottables.HorizontalSpan s && s.LegendText == "Level step");
+            Assert.Contains(Plottables(tab), p => p is ScottPlot.Plottables.HorizontalSpan s && s.LegendText.StartsWith("Level step", StringComparison.Ordinal));
 
             Named<RadioButton>(tab, "ExcludeChoice").IsChecked = true;
             await Task.Yield();
@@ -165,6 +166,86 @@ public sealed class PerfCastTabRenderTests
             await Task.Yield();
             Assert.Equal(3, queries.Count);
             Assert.Equal(LevelShiftChoice.KeepBoth, queries[2].LevelShift);
+        });
+    }
+
+    [Fact]
+    public void APickerChange_CancelsTheReadInFlight_AndOnlyTheNewReadIsDrawn()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var tab = new PerfCastTab();
+            var held = new TaskCompletionSource<ViewerPerfCastRead>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tokens = new List<CancellationToken>();
+            var queries = new List<ViewerPerfCastQuery>();
+            tab.InitializeWith(
+                new[] { new DarlingServer(5, "srv-a", "srv-a", true, null) },
+                (query, token) =>
+                {
+                    tokens.Add(token);
+                    queries.Add(query);
+                    return tokens.Count == 1 ? held.Task : Task.FromResult(Read(Seed(PerfCastHeadroomState.NotReached)));
+                });
+
+            /* Read 1 starts and waits on the held hook. */
+            var first = tab.LoadProjectionAsync();
+            Assert.False(Assert.Single(tokens).IsCancellationRequested);
+
+            /* A picker change starts read 2, which answers at once and is drawn. */
+            Named<ComboBox>(tab, "LookaheadComboBox").SelectedIndex = 0;
+            await Task.Yield();
+            Assert.Equal(2, tokens.Count);
+            Assert.Equal(PerfCastTab.LookaheadDays[0], queries[1].LookaheadDays);
+            Assert.True(tokens[0].IsCancellationRequested, "read 1's token was not cancelled by the picker change");
+            Assert.False(tokens[1].IsCancellationRequested);
+
+            /* Read 1 is released after read 2 is drawn, with a different answer, and does not paint over it. */
+            held.SetResult(Read(Seed(PerfCastHeadroomState.ReachedAtToday)));
+            await first;
+
+            Assert.Equal("Projection: Headroom sentence for NotReached.", Named<TextBlock>(tab, "StateLine").Text);
+            Assert.Equal("not reached", Assert.Single((IReadOnlyList<PerfCastLimitRow>)Named<DataGrid>(tab, "LimitsDataGrid").ItemsSource).State);
+            Assert.Single(Plottables(tab).OfType<ScottPlot.Plottables.Scatter>());
+        });
+    }
+
+    [Fact]
+    public void ALevelStepOlderThanTheLookahead_IsMarkedAtTheLeftEdge_AndTheAxisSpansTheLookaheadEachSideOfNow()
+    {
+        StaTestThread.Run(() =>
+        {
+            var tab = new PerfCastTab();
+            var chart = Named<WpfPlot>(tab, "ProjectionChart");
+
+            /* 48 projected hours from AsOf: the lookahead ends at AsOf plus 48 hours, so the axis can start no earlier than AsOf minus 48
+               hours. A step 20 days back, still running, starts before that and is drawn from the left edge to now. */
+            var old = new CpuLevelStep(AsOf.AddDays(-20), null, 20, 45, LevelShiftChoice.SinceStep, "CPU stepped up 20 days ago.");
+            tab.Show(Read(Seed(PerfCastHeadroomState.NotReached, step: old)));
+
+            double left = AsOf.AddHours(-48).ToOADate();
+            var limits = chart.Plot.Axes.GetLimits();
+            Assert.Equal(left, limits.Left, 9);
+            Assert.Equal(AsOf.AddHours(48).ToOADate(), limits.Right, 9);
+            var span = Assert.Single(Plottables(tab).OfType<ScottPlot.Plottables.HorizontalSpan>());
+            Assert.Equal(left, span.X1, 9);
+            Assert.Equal(AsOf.ToOADate(), span.X2, 9);
+            string started = ViewerTimeHelper.FormatForDisplay(old.StartUtc, ViewerTimeHelper.CurrentDisplayZone(), "yyyy-MM-dd");
+            Assert.Equal("Level step, started " + started, span.LegendText);
+            Assert.Equal(left, Assert.Single(Plottables(tab).OfType<ScottPlot.Plottables.VerticalLine>()).X, 9);
+
+            /* A step a day back is inside that reach: the axis starts at the step's start and nothing marks the edge. */
+            var recent = old with { StartUtc = AsOf.AddDays(-1) };
+            tab.Show(Read(Seed(PerfCastHeadroomState.NotReached, step: recent)));
+
+            limits = chart.Plot.Axes.GetLimits();
+            Assert.Equal(AsOf.AddDays(-1).ToOADate(), limits.Left, 9);
+            Assert.Equal(AsOf.AddHours(48).ToOADate(), limits.Right, 9);
+            Assert.Equal("Level step", Assert.Single(Plottables(tab).OfType<ScottPlot.Plottables.HorizontalSpan>()).LegendText);
+            Assert.Empty(Plottables(tab).OfType<ScottPlot.Plottables.VerticalLine>());
+
+            /* A draw with no step scales to the projection again and keeps no step's axis. */
+            tab.Show(Read(Seed(PerfCastHeadroomState.NotReached)));
+            Assert.True(chart.Plot.Axes.GetLimits().Left > AsOf.AddHours(-12).ToOADate(), "a draw with no step kept the step's axis");
         });
     }
 
