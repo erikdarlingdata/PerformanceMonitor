@@ -1604,6 +1604,10 @@ GRANT DELETE ON {config}.perfcast_problem_marks TO {mcp};
 $v337m$;
    END IF;
 END $$;
+-- The MCP PerfCast maintenance job tools (#10527): set_maintenance_job upserts (INSERT, UPDATE) one row of
+-- config.perfcast_maintenance_jobs and remove_maintenance_job deletes one (DELETE). get_maintenance_jobs and the projection that reads
+-- the tags run on SELECT on all of config. Created by V339, so provisioning runs after migration. Nothing wider, and no grant to web.
+GRANT INSERT, UPDATE, DELETE ON {config}.perfcast_maintenance_jobs TO {mcp};
 
 -- 8. Alert tuning (the MCP alert-tuning write tools): the mcp role's alert-config writes, mirroring section 7's
 --    custom_views grant model (EXPLICIT single-table statements, NO ALTER DEFAULT PRIVILEGES). update_alert_settings

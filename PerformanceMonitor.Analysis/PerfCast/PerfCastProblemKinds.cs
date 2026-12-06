@@ -125,13 +125,14 @@ public static class PerfCastProblemKinds
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         ArgumentNullException.ThrowIfNull(parts);
-        if (parts.Length == 0 || parts.Any(string.IsNullOrEmpty))
+        // Escape keeps an empty name empty and a non-empty one non-empty, so HasDetail is the one rule for an empty part, here and at the tools.
+        var detail = string.Join(':', parts.Select(part => Escape(part ?? "")));
+        var key = kind + ":" + detail;
+        if (!HasDetail(key))
         {
             throw new ArgumentException("A problem key has a detail of one or more names, none empty.", nameof(parts));
         }
 
-        var detail = string.Join(':', parts.Select(Escape));
-        var key = kind + ":" + detail;
         return key.Length <= MaxKeyLength
             ? key
             : kind + HashMarker + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(detail))).ToLowerInvariant();
@@ -148,21 +149,23 @@ public static class PerfCastProblemKinds
     /// <summary>True when the key's kind is one of <see cref="All"/>, matched exactly.</summary>
     public static bool IsKnown(string problemKey) => All.Contains(KindOf(problemKey), StringComparer.Ordinal);
 
-    /// <summary>True when the key has a detail after its kind: a colon, then at least one character.</summary>
+    /// <summary>True when the key has a detail after its kind: a colon, then one or more parts separated by colons, none empty. It is the
+    /// rule <see cref="Key"/> builds by, so <c>cpu:</c>, <c>cpu::</c> and <c>cpu:crossed:</c>, which no call of <see cref="Key"/> gives and
+    /// no projection names, are refused.</summary>
     public static bool HasDetail(string problemKey)
     {
         ArgumentNullException.ThrowIfNull(problemKey);
         var colon = problemKey.IndexOf(':', StringComparison.Ordinal);
-        return colon >= 0 && colon < problemKey.Length - 1;
+        return colon >= 0 && problemKey[(colon + 1)..].Split(':').All(part => part.Length > 0);
     }
 
     /// <summary>The answer to a key whose kind is not one of <see cref="All"/>: it names the kind it read and every allowed kind.</summary>
     public static string RefusalOf(string problemKey) =>
         $"problem_key's kind '{KindOf(problemKey)}' is not a PerfCast problem kind. The kinds are {Listed}. A key is kind:detail. Nothing was changed.";
 
-    /// <summary>The answer to a key that is a bare kind or a kind with an empty detail.</summary>
+    /// <summary>The answer to a key that is a bare kind, a kind with an empty detail, or a detail with an empty part.</summary>
     public static string NoDetailRefusalOf(string problemKey) =>
-        $"problem_key '{problemKey}' has no detail. A key is kind:detail, the kind, a colon and what the problem is about (e.g. cpu:crossed or worker_threads:instance). Nothing was changed.";
+        $"problem_key '{problemKey}' has no detail, or an empty part in it. A key is kind:detail, the kind, a colon and what the problem is about, its parts separated by colons and none empty (e.g. cpu:crossed or worker_threads:instance). Nothing was changed.";
 
     private const string HexUpper = "0123456789ABCDEF";
 

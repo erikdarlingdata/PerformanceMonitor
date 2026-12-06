@@ -3117,6 +3117,21 @@ BEGIN
    GRANT DELETE ON config.perfcast_problem_marks TO mcp;
 END $do$;
 
+-- 3e5. PerfCast maintenance job tags (#10527): the MCP set_maintenance_job tool upserts (INSERT, UPDATE) one
+--      config.perfcast_maintenance_jobs row and remove_maintenance_job deletes one (DELETE). get_maintenance_jobs and the
+--      projection that reads the tags run on SELECT on all of config (step 2). The table is created by V339: on a store below
+--      it the block warns and skips, so the rest of the script still runs. Run the script again once the service has migrated
+--      the store. Until then the two writes answer a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_maintenance_jobs') IS NULL THEN
+      RAISE WARNING 'The PerfCast maintenance jobs table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT, UPDATE, DELETE ON config.perfcast_maintenance_jobs TO mcp;
+END $do$;
+
 -- 3f. The rest of the MCP tools' writes, mirroring managed provisioning's grants exactly:
 --     analyze_server persists its findings and mute_analysis_finding records a mute (INSERT, and DELETE for
 --     unmute_analysis_finding, #6383); update_alert_settings writes the singleton alert-settings row and the ONE non-secret
