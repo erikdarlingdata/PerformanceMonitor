@@ -45,6 +45,14 @@ public sealed class McpDatabaseNameResolutionLiveTests
     private const string Clash = "dbn-clash";
     private const string ClashOther = "dbn-clash-other";
 
+    /// <summary>
+    /// The host's <c>database_name</c> lookup deadline here (#10556). These tests check which spelling a call resolves to, so each lookup has to
+    /// answer. The host's own three seconds is waited out by a lookup whose first connection or statement is slowed by other jobs on the box,
+    /// and the call then runs as given with no resolved name. Two minutes is far above any slow box and still well inside the class's run.
+    /// The expiry itself is McpDatabaseNameResolverTests' to check.
+    /// </summary>
+    private static readonly TimeSpan LookupDeadline = TimeSpan.FromMinutes(2);
+
     /// <summary>When the only lists of <see cref="Old"/> and <see cref="PgOld"/> were taken: days ago, inside the look-back, on a whole second.</summary>
     private static readonly DateTime OldListTaken = DateTime.UtcNow.Date.AddDays(-3).AddHours(4).AddMinutes(5).AddSeconds(6);
 
@@ -224,7 +232,8 @@ public sealed class McpDatabaseNameResolutionLiveTests
         }
 
         await using var postgres = NpgsqlDataSource.Create(storeString);
-        using var host = await StatementFilterCensus.BuildLiveHostAsync(storeString, McpDataDetail.Full, allowWrites: allowWrites);
+        using var host = await StatementFilterCensus.BuildLiveHostAsync(
+            storeString, McpDataDetail.Full, allowWrites: allowWrites, databaseNameLookupDeadline: LookupDeadline);
         try
         {
             await body(host, postgres, ct);
