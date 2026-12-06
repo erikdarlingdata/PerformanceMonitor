@@ -1400,7 +1400,7 @@ with tempfile.TemporaryDirectory() as _qd:
     # A reached class of one suite does not refuse a same-named quarantined test of the other suite.
     _scoped = {"sel": {"full": False, "why": {"lite": {"OwnTests": "run in the guard stage"}}, "reach": {"lite": {"OwnTests": "own file changed"}}}}
     check("quarantine plan: a reached Lite class does not refuse a same-named Darling test (#10590)",
-          [h["name"] for h in json.loads(cp.quarantine_for_run("pull_request", False, "Darling.Tests.OwnTests.Runs | 1 | 2026-12-04T10:00:00Z | #6004\n", _scoped, _now)[0])["honored"]],
+          [h["name"] for h in json.loads(_dec)["honored"]] if (_dec := cp.quarantine_for_run("pull_request", False, "Darling.Tests.OwnTests.Runs | 1 | 2026-12-04T10:00:00Z | #6004\n", _scoped, _now)[0]) else [],
           ["Darling.Tests.OwnTests.Runs"])
     check("quarantine plan: a reached Lite class still runs its own quarantined test (#10590)",
           cp.quarantine_for_run("pull_request", False, "Lite.Tests.OwnTests.Runs | 1 | 2026-12-04T10:00:00Z | #6004\n", _scoped, _now)[0], "")
