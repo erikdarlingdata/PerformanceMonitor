@@ -246,18 +246,41 @@ function Get-LiteClasses {
     return @($names | Where-Object { $reads -contains $_ })
 }
 
-# darling-shard-pack.py pack: the same packer, weights and proof run-darling-pg-shard.ps1 uses. Returns the header line
-# and this shard's classes. A packer failure stops the leg: guessing a cut here could run a class twice or never.
-function Get-Slice([string[]] $classes, [string] $weightsFile, [int] $shard, [string] $label) {
-    if ($classes.Count -eq 0) { throw "$label has no classes to cut" }
-    $file = Join-Path $tmp "$label-classes.txt"
-    [System.IO.File]::WriteAllLines($file, [string[]]$classes)
-    $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') pack --classes $file --shards $LegCount --shard $shard --weights $weightsFile)
-    if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py failed for $label with exit code $LASTEXITCODE" }
-    return [pscustomobject]@{
-        Header  = ($packed | Where-Object { $_ -like '#*' }) -join ' '
-        Classes = @($packed | Where-Object { $_ -and $_ -notlike '#*' })
+# #10578: ci-leg-cost.py pack cuts both suites at once, by the cost of the leg's concurrent shape (the longest of Darling main,
+# Darling P and Lite, plus the M parts), and sorts each class into its part by the $serialSort and $classSort tables below. It
+# proves every class lands in exactly one leg. A packer failure stops the leg: guessing a cut here could run a class twice or never.
+# Returns the leg's Darling and Lite slices and parts, and the predicted cost lines. The tree-guards flag is the same on every leg, so
+# every leg computes the same cut.
+function Get-LegCut([string[]] $darling, [string[]] $lite, [int] $leg, [string] $label, [switch] $compare) {
+    if ($runDarling -and $darling.Count -eq 0) { throw "$label has no Darling classes to cut" }
+    if ($runLite -and $lite.Count -eq 0) { throw "$label has no Lite classes to cut" }
+    $dFile = Join-Path $tmp "$label-darling-classes.txt"
+    $lFile = Join-Path $tmp "$label-lite-classes.txt"
+    [System.IO.File]::WriteAllLines($dFile, [string[]]$darling)
+    [System.IO.File]::WriteAllLines($lFile, [string[]]$lite)
+    $extra = @()
+    if ($compare) { $extra += '--compare' }
+    if ($runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) { $extra += '--tree-guards' }
+    $packed = @(python -I (Join-Path $scripts 'ci-leg-cost.py') pack --darling $dFile --lite $lFile --legs $LegCount --leg $leg @extra)
+    if ($LASTEXITCODE -ne 0) { throw "ci-leg-cost.py failed for $label with exit code $LASTEXITCODE" }
+    $parts = @{}
+    foreach ($s in 'D', 'L') { $parts[$s] = @{ main = [System.Collections.Generic.List[string]]::new(); P = [System.Collections.Generic.List[string]]::new(); M = [System.Collections.Generic.List[string]]::new() } }
+    foreach ($line in $packed) {
+        $f = @($line -split "`t")
+        if ($f.Count -eq 3 -and $parts.ContainsKey($f[0])) { $parts[$f[0]][$f[1]].Add($f[2]) }
+        elseif ($f.Count -eq 2 -and $f[0] -eq 'warn') { Write-Host "::warning title=Serial collection not sorted (#10541)::$($f[1])" }
     }
+    $header = @($packed | Where-Object { $_ -like '#*' })
+    $slice = {
+        param($s)
+        $all = @($parts[$s].main) + @($parts[$s].P) + @($parts[$s].M) | Sort-Object
+        [pscustomobject]@{
+            Header  = "method=concurrent-shape leg=$leg of $LegCount"
+            Classes = @($all)
+            Split   = [pscustomobject]@{ Main = $parts[$s].main.ToArray(); P = $parts[$s].P.ToArray(); M = $parts[$s].M.ToArray() }
+        }
+    }
+    return [pscustomobject]@{ Darling = (& $slice 'D'); Lite = (& $slice 'L'); Predicted = $header }
 }
 
 function Write-Slice([string] $title, $slice, [int] $total) {
@@ -323,49 +346,6 @@ $classSort = @{
     lite    = @{}
 }
 
-$collectionScan = @{}
-# #10541: splits a slice by the collection each class sits in (darling-shard-pack.py collections reads the test sources).
-# Returns Main (no sorted collection), P and M. A class whose collection could not be resolved runs as M.
-function Split-Slice([string[]] $classes, [string] $suite) {
-    $dir = if ($suite -eq 'darling') { 'Darling/Darling.Tests' } else { 'Lite.Tests' }
-    # One scan a suite (a -DryRun -AllLegs splits every leg).
-    if (-not $script:collectionScan.ContainsKey($suite)) {
-        $script:collectionScan[$suite] = @(python -I (Join-Path $scripts 'darling-shard-pack.py') collections --tests-dir $dir)
-        if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py collections failed for $dir with exit code $LASTEXITCODE" }
-    }
-    $lines = $script:collectionScan[$suite]
-    $uses = @{}
-    $serial = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($line in $lines) {
-        $f = @($line -split "`t")
-        if ($f.Count -eq 3 -and $f[0] -eq 'use') {
-            if (-not $uses.ContainsKey($f[1])) { $uses[$f[1]] = [System.Collections.Generic.List[string]]::new() }
-            $uses[$f[1]].Add($f[2])
-        }
-        elseif ($f.Count -eq 2 -and $f[0] -eq 'serial') { [void]$serial.Add($f[1]) }
-    }
-    $sort = $serialSort[$suite]
-    foreach ($name in $serial) {
-        if (-not $sort.ContainsKey($name)) { Write-Host "::warning title=Serial collection not sorted (#10541)::$suite collection '$name' is declared DisableParallelization but is not in run-ci-leg.ps1's `$serialSort, so its classes run as M (alone, at the end of the leg)" }
-    }
-    $rank = @{ main = 0; P = 1; M = 2 }
-    $parts = @{ main = [System.Collections.Generic.List[string]]::new(); P = [System.Collections.Generic.List[string]]::new(); M = [System.Collections.Generic.List[string]]::new() }
-    foreach ($c in $classes) {
-        $kind = 'main'
-        $key = ($c -split '[.+/]')[-1]
-        if ($uses.ContainsKey($key)) {
-            foreach ($col in $uses[$key]) {
-                $k = if ($col.StartsWith('?')) { 'M' } elseif ($sort.ContainsKey($col)) { $sort[$col] } elseif ($serial.Contains($col)) { 'M' } else { 'main' }
-                if ($rank[$k] -gt $rank[$kind]) { $kind = $k }
-            }
-        }
-        $byName = $classSort[$suite][$key]
-        if ($byName -and $rank[$byName] -gt $rank[$kind]) { $kind = $byName }
-        $parts[$kind].Add($c)
-    }
-    return [pscustomobject]@{ Main = $parts.main.ToArray(); P = $parts.P.ToArray(); M = $parts.M.ToArray() }
-}
-
 function Write-Parts([string] $title, $split) {
     Write-Host "::group::$title - main $($split.Main.Count), P $($split.P.Count), M $($split.M.Count) classes"
     foreach ($c in $split.P) { Write-Host "  P  $c" }
@@ -381,24 +361,24 @@ if ($DryRun) {
     $seen = @{}
     foreach ($i in $legs) {
         Write-Host "=== leg $i of $LegCount (areas $Areas) ==="
+        $cut = Get-LegCut $darlingClasses $liteClasses $i "leg-$i" -compare:($i -eq 1)
+        foreach ($line in $cut.Predicted) { Write-Host $line }
         if ($runDarling) {
-            $s = Get-Slice $darlingClasses $darlingWeights ($i - 1) "darling-$i"
+            $s = $cut.Darling
             Write-Slice "Darling.Tests slice, leg $i" $s $darlingClasses.Count
             foreach ($c in $s.Classes) { $seen["D:$c"] = 1 + [int]$seen["D:$c"] }
             if ($s.Classes.Count -gt 0) {
-                $split = Split-Slice $s.Classes 'darling'
-                Write-Parts "Darling.Tests parts, leg $i" $split
-                Write-QuarantineVerdicts 'darling' $split
+                Write-Parts "Darling.Tests parts, leg $i" $s.Split
+                Write-QuarantineVerdicts 'darling' $s.Split
             }
         }
         if ($runLite) {
-            $s = Get-Slice $liteClasses $liteWeights ($i - 1) "lite-$i"
+            $s = $cut.Lite
             Write-Slice "Lite.Tests slice, leg $i" $s $liteClasses.Count
             foreach ($c in $s.Classes) { $seen["L:$c"] = 1 + [int]$seen["L:$c"] }
             if ($s.Classes.Count -gt 0) {
-                $split = Split-Slice $s.Classes 'lite'
-                Write-Parts "Lite.Tests parts, leg $i (main and P share one process)" $split
-                Write-QuarantineVerdicts 'lite' $split
+                Write-Parts "Lite.Tests parts, leg $i (main and P share one process)" $s.Split
+                Write-QuarantineVerdicts 'lite' $s.Split
             }
         }
         if ($i -eq 1 -and $runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) { Write-Host 'leg 1 would also run the whole-tree guards (no DARLING_TEST_PG*)' }
@@ -434,23 +414,28 @@ $darlingClasses = @()
 $liteClasses = @()
 $darlingSlice = $null
 $darlingSplit = $null
+$liteSlice = $null
+$liteSplit = $null
+if ($runDarling) { $darlingClasses = @(Get-DarlingClasses) }
+if ($runLite) { $liteClasses = @(Get-LiteClasses) }
+$legStart = Get-Date
+$cut = Get-LegCut $darlingClasses $liteClasses $Leg "leg-$Leg"
+foreach ($line in $cut.Predicted) { Write-Host $line }
+# #10578: every leg writes the model's prediction beside what the leg took, so each run checks the cost model.
+$predictedLine = @($cut.Predicted | Where-Object { $_ -like "# leg ${Leg}:*" }) -join ' '
 if ($runDarling) {
-    $darlingClasses = @(Get-DarlingClasses)
-    $darlingSlice = Get-Slice $darlingClasses $darlingWeights $shard "darling-$Leg"
+    $darlingSlice = $cut.Darling
     Write-Slice "Darling.Tests slice, leg $Leg" $darlingSlice $darlingClasses.Count
     if ($darlingSlice.Classes.Count -gt 0) {
-        $darlingSplit = Split-Slice $darlingSlice.Classes 'darling'
+        $darlingSplit = $darlingSlice.Split
         Write-Parts "Darling.Tests parts, leg $Leg" $darlingSplit
     }
 }
-$liteSlice = $null
-$liteSplit = $null
 if ($runLite) {
-    $liteClasses = @(Get-LiteClasses)
-    $liteSlice = Get-Slice $liteClasses $liteWeights $shard "lite-$Leg"
+    $liteSlice = $cut.Lite
     Write-Slice "Lite.Tests slice, leg $Leg" $liteSlice $liteClasses.Count
     if ($liteSlice.Classes.Count -gt 0) {
-        $liteSplit = Split-Slice $liteSlice.Classes 'lite'
+        $liteSplit = $liteSlice.Split
         Write-Parts "Lite.Tests parts, leg $Leg (main and P share one process)" $liteSplit
     }
 }
@@ -646,9 +631,11 @@ foreach ($suite in @('darling', 'lite')) {
     $label = if ($suite -eq 'darling') { "Darling.Tests slice $Leg of $LegCount" } else { "Lite.Tests slice $Leg of $LegCount" }
     if ($null -eq $slice) { continue }
     if ($slice.Classes.Count -eq 0) {
-        # Only the classes plan may hand a leg none of its few classes: the other legs run them all (the packer proves it).
-        if ($Areas -ne 'classes') { $failed.Add("$label (shard $shard has no class to run)") }
-        else { Write-Host "$suite shard ${shard}: no named class in this slice, so it runs no test. The other legs run them." }
+        # #10578: the cut packs both suites by the leg's cost, so a leg may hold no class of one suite while the others run them
+        # all (the packer proves it). Only a leg with no class of either suite fails, outside the classes plan.
+        $legEmpty = (($null -eq $darlingSlice) -or $darlingSlice.Classes.Count -eq 0) -and (($null -eq $liteSlice) -or $liteSlice.Classes.Count -eq 0)
+        if ($Areas -ne 'classes' -and $legEmpty) { $failed.Add("$label (shard $shard has no class to run)") }
+        else { Write-Host "$suite shard ${shard}: no class of this suite in this leg, so it runs none. The other legs run them." }
         continue
     }
     if ($suite -eq 'darling') {
@@ -661,6 +648,14 @@ foreach ($suite in @('darling', 'lite')) {
 Invoke-Parts 'concurrent phase' $concurrent.ToArray()
 # The M classes after every process above has ended, one process at a time, so each runs with nothing else on the runner.
 foreach ($spec in $final) { Invoke-Parts "final phase ($($spec.Suite) M classes)" @($spec) }
+
+# #10578: the model's prediction for this leg against what its cut and tests took (the steps before and after this script are
+# the model's fixed seconds, which the job's own time shows).
+$legSeconds = [math]::Round(((Get-Date) - $legStart).TotalSeconds)
+Write-Host "leg $Leg of ${LegCount}: $($predictedLine.TrimStart('# ')); the cut and tests took $legSeconds s"
+if ($env:GITHUB_STEP_SUMMARY) {
+    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Leg $Leg of ${LegCount}: $($predictedLine.TrimStart('# ')). The cut and tests took $legSeconds s."
+}
 
 
 if ($failed.Count -gt 0) {

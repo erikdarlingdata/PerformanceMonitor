@@ -200,6 +200,8 @@ _COLLECTION_USE = re.compile(r"\[\s*(?:Xunit\.)?Collection\(\s*([^)\]]+?)\s*\)\s
 _TYPE_DECL = re.compile(r"\b(?:class|record)\s+([A-Za-z_]\w*)")
 _BASE_TYPE = re.compile(r"\s*(?:<[^>{;]*>)?\s*(?:\([^){;]*\))?\s*:\s*([A-Za-z_][\w.]*)")
 _CONST = re.compile(r'\bconst\s+string\s+([A-Za-z_]\w*)\s*=\s*"([^"]*)"')
+# What may stand before an attribute on its line: indentation and other attributes.
+_ATTR_LEAD = re.compile(r"\s*(?:\[[^\]\n]*\]\s*)*")
 
 
 def _source_texts(dirs):
@@ -240,6 +242,8 @@ def class_collections(tests_dir):
             expr = m.group(1).strip()
             if "\\" in expr or "{" in expr or '""' in expr or "+" in expr:
                 continue  # the text of a string that quotes the attribute, not an attribute
+            if not _ATTR_LEAD.fullmatch(text[text.rfind("\n", 0, m.start()) + 1:m.start()]):
+                continue  # #10578: prose that quotes the attribute (a /* */ comment), not an attribute that starts its line
             decl = _TYPE_DECL.search(text, m.end())
             if not decl or any(ch in text[m.end():decl.start()] for ch in "{};"):
                 continue
