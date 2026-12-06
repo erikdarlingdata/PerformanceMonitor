@@ -64,16 +64,17 @@ public sealed class WrappedCellLineHeightTests
     {
         Assert.Equal(TenLines, cells.Long.ToolTip);
         Assert.Equal(OneLine, cells.Short.ToolTip);
-        Assert.False(double.IsNaN(cells.Long.LineHeight), $"{what}: the cell has no fixed line height");
-        var lines = cells.Long.Height / cells.Long.LineHeight;
-        Assert.True(Math.Abs(lines - Math.Round(lines)) * cells.Long.LineHeight <= 0.5,
-            $"{what}: the long cell is {cells.Long.Height:F1} px tall at a {cells.Long.LineHeight:F1} px line, which is {lines:F2} lines");
-        Assert.True(Math.Round(lines) <= 5, $"{what}: the long cell shows {lines:F2} lines");
-        Assert.True(Math.Abs(cells.Short.Height - cells.Short.LineHeight) <= 0.5,
-            $"{what}: the one-line cell is {cells.Short.Height:F1} px tall at a {cells.Short.LineHeight:F1} px line");
+        // One line is what the rendered one-line cell measures, not what the style says, so a cell with no line height set still fails.
+        var line = cells.Short.Height;
+        Assert.True(line > 0, $"{what}: the one-line cell has no height");
+        // The same text with the same font, wrap, line height and width but no height cap runs past five lines, so five lines is the cap.
+        Assert.True(cells.Long.UncappedHeight > 5 * line + 0.5,
+            $"{what}: the uncapped long text is {cells.Long.UncappedHeight:F1} px tall, not past five {line:F1} px lines");
+        Assert.True(Math.Abs(cells.Long.Height - 5 * line) <= 0.5,
+            $"{what}: the long cell is {cells.Long.Height:F1} px tall, which is {cells.Long.Height / line:F2} lines of {line:F1} px, not five");
     }
 
-    private sealed record Cell(object? ToolTip, double Height, double LineHeight);
+    private sealed record Cell(object? ToolTip, double Height, double UncappedHeight);
 
     private sealed record Cells(Cell Long, Cell Short);
 
@@ -110,7 +111,13 @@ public sealed class WrappedCellLineHeightTests
             {
                 var t = blocks.FirstOrDefault(b => Equals(b.ToolTip, value))
                     ?? throw new Xunit.Sdk.XunitException($"the cell for '{value[..Math.Min(20, value.Length)]}' was not realized");
-                return new Cell(t.ToolTip, t.ActualHeight, t.LineHeight);
+                var uncapped = new TextBlock
+                {
+                    Text = t.Text, FontFamily = t.FontFamily, FontSize = t.FontSize, FontWeight = t.FontWeight, FontStyle = t.FontStyle,
+                    TextWrapping = t.TextWrapping, LineHeight = t.LineHeight, LineStackingStrategy = t.LineStackingStrategy,
+                };
+                uncapped.Measure(new Size(t.ActualWidth, double.PositiveInfinity));
+                return new Cell(t.ToolTip, t.ActualHeight, uncapped.DesiredSize.Height);
             }
             return new Cells(Find(TenLines), Find(OneLine));
         }
