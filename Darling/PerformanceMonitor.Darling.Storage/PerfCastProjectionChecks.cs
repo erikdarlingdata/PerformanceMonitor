@@ -80,9 +80,10 @@ ALTER TABLE config.perfcast_saved_projections ADD COLUMN IF NOT EXISTS outcome_a
     private const string StillCheckableAt3 =
         "(h.hour_start + CASE WHEN starts_with(h.metric, 'storage_used_mb:') THEN interval '1 day' ELSE interval '1 hour' END + interval '3 days' > $3)";
 
-    /// <summary>A saved projection that has a decision: a decision object and no <c>what_if</c> true. Every other projection is a what-if.</summary>
+    /// <summary>A saved projection that has a decision: a decision object and no <c>what_if</c> true. Every other projection is a what-if.
+    /// Both tests are true or false, never NULL, so <c>NOT</c> of this counts a projection with no decision key as a what-if.</summary>
     internal const string HasDecision =
-        "(jsonb_typeof(p.detail -> 'decision') = 'object' AND (p.detail -> 'what_if') IS DISTINCT FROM 'true'::jsonb)";
+        "(jsonb_typeof(p.detail -> 'decision') IS NOT DISTINCT FROM 'object' AND (p.detail -> 'what_if') IS DISTINCT FROM 'true'::jsonb)";
 
     /// <summary>Every saved projection with a decision whose outcome is not written yet, or that has an unchecked period starting at or before
     /// $1 and still checkable at $2.</summary>
