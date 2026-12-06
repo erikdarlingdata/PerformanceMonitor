@@ -833,6 +833,49 @@ with tempfile.TemporaryDirectory() as groot:
                               compiled=cs.compiled_readers(groot, cs.compiled_names([_PRIV], _priv_only), _idx))
     check("map: a continuation-only edit of a private multiline const selects by the map's edges (#10590)",
           (_priv_sel["full"], _priv_sel["compiled"], _priv_sel["why"]["lite"]), (False, "", {}))
+# #10608: a changed const is read through its declaring type. `Shown` is an ordinary word, so a test file that holds only the word
+# (a variable, a property, a helper) reads some other `Shown` and does not run. A file runs when it names `Type.Shown` (a nested or
+# namespace-qualified type too), imports the type with `using static`, or is code of the type (declares it, a partial of it, or a
+# class that derives from it). A changed enum is read by its own name, as before.
+with tempfile.TemporaryDirectory() as groot:
+    def run_git(*args):
+        return subprocess.run(["git", "-C", groot, *args], capture_output=True, text=True, check=True).stdout
+    def put(rel, text):
+        os.makedirs(os.path.dirname(os.path.join(groot, rel)), exist_ok=True)
+        with open(os.path.join(groot, rel), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    def _foo(shown):
+        return ("namespace Ns {\nclass Outer {\n    public class Foo {\n        int M() {\n            const int Shown = %d;\n            return Shown;\n        }\n"
+                "        public const int Wide = Shown + 1;\n    }\n}\npublic enum Color { Red }\n}\n" % shown)
+    put(COLL, _foo(5))
+    put("Lite.Tests/QualifiedTests.cs", "class QualifiedTests { [Fact] public void T() { var s = Ns.Outer.Foo.Shown; } }\n")
+    put("Lite.Tests/NestedTests.cs", "class NestedTests { [Fact] public void T() { var s = Foo.Shown; } }\n")
+    put("Lite.Tests/StaticTests.cs", "using static Ns.Outer.Foo;\nclass StaticTests { [Fact] public void T() { var s = Shown; } }\n")
+    put("Lite.Tests/DerivedTests.cs", "class DerivedTests : Foo { [Fact] public void T() { var s = Shown; } }\n")
+    put("Lite.Tests/DerivedWideTests.cs", "class DerivedWideTests { [Fact] public void T() { var s = Foo.Wide; } }\n")
+    put("Lite.Tests/WordTests.cs", "class WordTests { [Fact] public void T() { var Shown = 3; var again = Shown + 1; } }\n")
+    put("Lite.Tests/OtherTypeTests.cs", "class OtherTypeTests { [Fact] public void T() { var s = Other.Shown; } }\n")
+    put("Lite.Tests/StaHelper.cs", "class StaHelper { public static int Shown; }\n")
+    put("Lite.Tests/ColorTests.cs", "class ColorTests { [Fact] public void T() { var c = Color.Red; } }\n")
+    put("Lite/User.cs", "class User { int y = Foo.Shown; }\n")
+    put("Lite/Words.cs", "class Words { int Shown = 1; }\n")
+    run_git("init", "-q")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+    put(COLL, _foo(6))
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "two")
+    _qdiff = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    _qnames = cs.compiled_names([COLL], _qdiff)
+    check("compiled: a local const edit names the const (#10608)", _qnames, {"Shown"})
+    _qgot = cs.compiled_readers(groot, _qnames, cs.test_file_index(groot))
+    check("compiled: a test file that names the changed const through its type, or imports it, runs; a file with the bare word does not (#10608)",
+          _qgot["named"], {"lite": {"QualifiedTests", "NestedTests", "StaticTests", "DerivedTests", "DerivedWideTests"}})
+    check("compiled: the product files that read the changed const are the type's own file and its qualified readers (#10608)",
+          sorted(_qgot["files"]), sorted([COLL, "Lite/User.cs"]))
+    _egot = cs.compiled_readers(groot, {"Color"}, cs.test_file_index(groot))
+    check("compiled: a changed enum is read by its own name (#10608)", _egot["named"], {"lite": {"ColorTests"}})
+
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
