@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -547,15 +548,39 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     private const int QueryStoreMidRestTailArrayFirst = 9;
 
     /// <summary>#10415: the raw tail on its own: the <c>placed</c> and <c>tail</c> arms of <see cref="QueryStoreTailCtes"/> and their rows, one per
-    /// server and database. $1 query_hash, $2/$3 window, $4 the instant raw takes over, as in the whole statement.</summary>
+    /// server and database. $1 query_hash, $2/$3 window, $4 the instant raw takes over, as in the whole statement, and $5 the web server allowlist
+    /// (NULL for none).
+    /// <para>#10415: the one statement's outer filter on the allowlist ($6) pushes down into its tail arm. Split off, the tail has no outer query, so it takes
+    /// the allowlist itself: a web user limited to a few servers reads only those servers' tail rows, not every server's rows for the rest statement to
+    /// discard. The grouping and the window partitions lead with <c>server_id</c>, so the filter reaches the scan. <see cref="QueryStoreTailCtes"/> is shared
+    /// with the one statement and stays as it is.</para></summary>
     internal static string BuildQueryStoreTailSql(bool byServerIndex)
     {
         var ctes = QueryStoreTailCtes(byServerIndex).TrimEnd();
         return $"""
         WITH {ctes[..^1]}
         SELECT {QueryStoreTailColumns} FROM tail
+        WHERE ($5::integer[] IS NULL OR server_id = ANY($5))
         """;
     }
+
+    /// <summary>#10415: binds $1 to $5 of <see cref="BuildQueryStoreTailSql"/>: the values and types <see cref="BindFleetParameters"/> binds for $1 to $4 and
+    /// $6, with the allowlist (NULL when the read has none) as $5.</summary>
+    internal static void BindQueryStoreTailParameters(
+        NpgsqlCommand command, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, IReadOnlyList<int>? allowedServerIds)
+    {
+        DarlingMcpReadParameters.AddText(command, hash);
+        DarlingMcpReadParameters.AddTimestamp(command, start);
+        DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
+        DarlingMcpReadParameters.AddTimestamp(command, rawFrom);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, (object?)allowedServerIds?.ToArray() ?? DBNull.Value);
+    }
+
+    /// <summary>#10415: the seconds the rest statement of the split read may run: what is left of one <see cref="McpCommandDeadlines.ReadSeconds"/> after the
+    /// setup and the tail took <paramref name="elapsed"/>, rounded up, never below 1 (a command timeout of 0 means no limit). The one statement had one
+    /// deadline, so the split read does not get two.</summary>
+    internal static int RestCommandTimeoutSeconds(TimeSpan elapsed, int readSeconds = McpCommandDeadlines.ReadSeconds) =>
+        Math.Max(1, (int)Math.Ceiling(readSeconds - elapsed.TotalSeconds));
 
     /// <summary>#10415: the <c>tail</c> arm of the rest statement: the rows <see cref="BuildQueryStoreTailSql"/> returned, passed back as seven arrays
     /// from parameter <paramref name="first"/> on, typed as the tail arm types them.</summary>
@@ -935,6 +960,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         NpgsqlDataSource postgres, string tailSql, string restSql, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, int limit,
         CancellationToken cancellationToken, DailyMidPlan? mid = null)
     {
+        var readClock = Stopwatch.StartNew();
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using (var readOnly = new NpgsqlCommand(DarlingDataReader.SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
@@ -962,10 +988,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         var lastHours = new List<DateTime?>();
         await using (var tail = new NpgsqlCommand(tailSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
         {
-            DarlingMcpReadParameters.AddText(tail, hash);
-            DarlingMcpReadParameters.AddTimestamp(tail, start);
-            DarlingMcpReadParameters.AddTimestamp(tail, windowEnd);
-            DarlingMcpReadParameters.AddTimestamp(tail, rawFrom);
+            BindQueryStoreTailParameters(tail, hash, start, windowEnd, rawFrom, DarlingServerResolver.WebAllowedServerIds);
             await using var reader = await tail.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -986,7 +1009,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         }
 
         (List<FleetRow> Rows, int Pairs) result;
-        await using (var rest = new NpgsqlCommand(restSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        await using (var rest = new NpgsqlCommand(restSql, connection) { Transaction = transaction, CommandTimeout = RestCommandTimeoutSeconds(readClock.Elapsed) })
         {
             BindFleetParameters(rest, hash, start, windowEnd, rawFrom, limit, mid, hoursFrom: null);
             rest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, Value = serverIds.ToArray() });
