@@ -101,7 +101,7 @@ internal static class DarlingMcpHeadroomLimits
 
         // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
         // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched
-        // as given, as every database_name filter matches it.
+        // as given here: on an MCP call McpDatabaseNameFilter has already resolved the caller's spelling to the stored one.
         var narrowed = !string.IsNullOrWhiteSpace(databaseName);
         var extra = new List<SqlLimitAssumption>();
         if (narrowed)
