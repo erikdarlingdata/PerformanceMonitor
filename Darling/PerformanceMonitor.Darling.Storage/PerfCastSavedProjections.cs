@@ -242,12 +242,13 @@ SET dismissed_again_at = $3, dismissed_again_by = $4, dismissed_again_reason = $
 WHERE server_id = $1 AND problem_key = $2 AND dismissed_again_at IS NULL
 """;
 
-    /// <summary>The rule that raised a problem saw it in the data at $3: the first sighting at or after the mark sets <c>seen_since</c>, and
-    /// every one moves <c>last_seen_at</c> forward. A sighting is also a check, so it moves <c>last_checked_at</c> forward too. A sighting
-    /// before the mark changes nothing.</summary>
+    /// <summary>The rule that raised a problem saw it in the data at $3: the earliest sighting at or after 7 days from the mark
+    /// (<see cref="PerfCastProblemMark.ComeBackAfter"/>) is <c>seen_since</c>, the date a mark that came back names, and every sighting
+    /// moves <c>last_seen_at</c> forward. A sighting is also a check, so it moves <c>last_checked_at</c> forward too. A sighting before the
+    /// mark changes nothing.</summary>
     public const string RecordSeenSql = """
 UPDATE config.perfcast_problem_marks
-SET seen_since = coalesce(seen_since, $3),
+SET seen_since = CASE WHEN $3 >= marked_at + interval '7 days' THEN least(seen_since, $3) ELSE seen_since END,
     last_seen_at = greatest(last_seen_at, $3),
     last_checked_at = greatest(last_checked_at, $3)
 WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
@@ -642,10 +643,14 @@ public sealed record PerfCastProblemMark(
             && (LastSeenAt is null || LastSeenAt < confirmFrom);
     }
 
-    /// <summary>The sentence a mark that came back carries, as "marked resolved on 12-03, still in the data since 12-04", else null.</summary>
-    public string? CameBackText(DateTime asOf) =>
-        StateAt(asOf) == PerfCastMarkState.CameBack
-            ? "marked resolved on " + MarkedAt.ToString("MM-dd", CultureInfo.InvariantCulture) + ", still in the data since " +
-              (SeenSince ?? LastSeenAt)!.Value.ToString("MM-dd", CultureInfo.InvariantCulture)
-            : null;
+    /// <summary>The sentence a mark that came back carries, as "marked resolved on 12-03, still in the data since 12-10", else null. The
+    /// date is the first sighting at or after 7 days from the mark: a sighting inside the 7 days is not the one that brought it back.</summary>
+    public string? CameBackText(DateTime asOf)
+    {
+        if (StateAt(asOf) != PerfCastMarkState.CameBack)
+            return null;
+        var since = SeenSince is { } first && first >= MarkedAt + ComeBackAfter ? first : LastSeenAt!.Value;
+        return "marked resolved on " + MarkedAt.ToString("MM-dd", CultureInfo.InvariantCulture) + ", still in the data since " +
+               since.ToString("MM-dd", CultureInfo.InvariantCulture);
+    }
 }

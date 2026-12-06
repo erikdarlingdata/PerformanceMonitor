@@ -1590,14 +1590,15 @@ GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {mcp};
 -- SELECT on all of config. Created by V336, so provisioning runs after migration. Nothing wider, and no grant to web (no web editor).
 GRANT INSERT, UPDATE, DELETE ON {config}.identity_capacity_exclusions TO {mcp};
 -- The MCP PerfCast mark tools (#10531): mark_perfcast_problem_resolved inserts one config.perfcast_problem_marks row and
--- dismiss_perfcast_problem updates one. get_saved_perfcast_projections runs on SELECT on all of config. Created by V337 and guarded
+-- dismiss_perfcast_problem sets one's second dismissal. UPDATE is by column: the dismissal's three and the sighting and check columns
+-- RecordSeenAsync and RecordCheckedAsync write. get_saved_perfcast_projections runs on SELECT on all of config. Created by V337 and guarded
 -- on the table like provision-roles.sql, so a store below V337 skips the grant and still commits the rest. Nothing wider, and no
 -- grant to web (no web editor). The retention purge runs as the owner.
 DO $$
 BEGIN
    IF pg_catalog.to_regclass('{config}.perfcast_problem_marks') IS NOT NULL THEN
       EXECUTE $v337m$
-GRANT INSERT, UPDATE ON {config}.perfcast_problem_marks TO {mcp};
+GRANT INSERT, UPDATE (dismissed_again_at, dismissed_again_by, dismissed_again_reason, seen_since, last_seen_at, last_checked_at) ON {config}.perfcast_problem_marks TO {mcp};
 $v337m$;
    END IF;
 END $$;

@@ -78,13 +78,16 @@ public sealed class PerfCastProblemMarkTests
     }
 
     [Fact]
-    public void AProblemStillInTheData7DaysLater_ComesBack_WithTheMarkDateAndTheFirstSightingSince()
+    public void AProblemStillInTheData7DaysLater_ComesBack_WithTheMarkDateAndTheFirstSightingFromDay7()
     {
-        var mark = Mark(MarkedAt.AddDays(1), MarkedAt.AddDays(8), lastChecked: MarkedAt.AddDays(8));
+        var mark = Mark(MarkedAt.AddDays(8), MarkedAt.AddDays(8), lastChecked: MarkedAt.AddDays(8));
         var asOf = MarkedAt.AddDays(8);
         Assert.Equal(PerfCastMarkState.CameBack, mark.StateAt(asOf));
         Assert.False(mark.ConfirmedByDataAt(asOf));
-        Assert.Equal("marked resolved on 12-03, still in the data since 12-04", mark.CameBackText(asOf));
+        Assert.Equal("marked resolved on 12-03, still in the data since 12-11", mark.CameBackText(asOf));
+
+        /* A first sighting inside the 7 days is not the date the mark came back on. */
+        Assert.Equal("marked resolved on 12-03, still in the data since 12-11", Mark(MarkedAt.AddDays(1), MarkedAt.AddDays(8)).CameBackText(asOf));
     }
 
     [Fact]
@@ -290,11 +293,12 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal("unchanged", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
                 postgres, Server, Key, "known batch job", T0.AddDays(3), NullLogger.Instance, ct)).GetProperty("status").GetString());
 
-            /* Still in the data 8 days on: it comes back once, dated from the mark and the first sighting after it. */
+            /* Still in the data 8 days on: it comes back once, dated from the mark and the first sighting at or after day 7, not the day 1
+               sighting inside the 7 days. */
             await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(8), 30, ct);
             var back = MarkAt(Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(8), ct)));
             Assert.Equal("came_back", back.GetProperty("state").GetString());
-            Assert.Equal("marked resolved on 12-03, still in the data since 12-04", back.GetProperty("text").GetString());
+            Assert.Equal("marked resolved on 12-03, still in the data since 12-11", back.GetProperty("text").GetString());
 
             /* A second dismissal needs a reason, and with one it stays dismissed while the problem stays in the data. */
             Assert.Equal("invalid", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
@@ -331,6 +335,33 @@ public sealed class PerfCastSavedProjectionLiveTests
             var summary = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct)).GetProperty("marks_summary");
             Assert.Equal(JsonValueKind.Null, summary.GetProperty("confirmed_by_data").ValueKind);
             Assert.Equal(3, summary.GetProperty("not_confirmed_yet").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task AProblemSeenOnDay1_GoneUntilDay20_ComesBackDatedDay20()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "cpu:crossed";
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, Key, null, T0, NullLogger.Instance, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(1), 30, ct);
+            for (var day = 2; day <= 19; day++)
+            {
+                await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, Key, T0.AddDays(day), 30, ct);
+            }
+
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(20), 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(21), 30, ct);
+
+            var stored = await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, Key, 30, ct);
+            Assert.NotNull(stored);
+            Assert.Equal<DateTime?>(T0.AddDays(20), stored.SeenSince);
+            Assert.Equal<DateTime?>(T0.AddDays(21), stored.LastSeenAt);
+            var mark = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(21), ct))
+                .GetProperty("marks").EnumerateArray().Single(m => m.GetProperty("problem_key").GetString() == Key);
+            Assert.Equal("came_back", mark.GetProperty("state").GetString());
+            Assert.Equal("marked resolved on 12-03, still in the data since 12-23", mark.GetProperty("text").GetString());
         });
     }
 
