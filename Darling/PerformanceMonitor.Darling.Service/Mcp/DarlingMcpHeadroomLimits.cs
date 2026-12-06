@@ -112,6 +112,10 @@ internal static class DarlingMcpHeadroomLimits
                 facts.Reason ?? "The store holds no edition for this server, so no SQL Server limit is stated.");
         }
 
+        // The engine gives a finding for every file, so findings_total counts each file evaluated and findings_note is the one count of
+        // the files this section leaves out.
+        request = request with { ListEveryFile = true };
+
         // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
         // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched
         // trimmed, as the storage section and the reply's database field read it, and then exactly: on an MCP call
@@ -196,7 +200,7 @@ internal static class DarlingMcpHeadroomLimits
             string? findingsNote = cuts.Count == 0
                 ? null
                 : string.Create(Inv,
-                    $"{listed.Count:N0} of {total:N0} findings are listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes of the reply" : "")}. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
+                    $"{listed.Count:N0} of {total:N0} findings {(listed.Count == 1 ? "is" : "are")} listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes of the reply" : "")}. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
 
             return Render(listed, findingsNote);
         }

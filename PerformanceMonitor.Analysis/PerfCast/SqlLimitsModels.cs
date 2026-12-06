@@ -113,7 +113,15 @@ public sealed record SqlLimitsRequest(
     IReadOnlyList<DatabaseFileSize> Files,
     IReadOnlyList<IdentityCapacityLink> IdentityColumns,
     int? SocketCount = null,
-    int? CoresPerSocket = null);
+    int? CoresPerSocket = null)
+{
+    /// <summary>
+    /// True to get a file size finding for every file. False, the default, lists every crossed or unmeasured file and the
+    /// <see cref="SqlLimitsEngine.NearestFilesListed"/> nearest their cap, and counts the rest in the files_not_listed assumption. A caller
+    /// that lists and counts the files itself (the get_headroom_projection limits section) sets it, so one count of left-out files is given.
+    /// </summary>
+    public bool ListEveryFile { get; init; }
+}
 
 /// <summary>
 /// A limit as a finding states it, the same shape as the CPU slice's limit (#10523): what is limited, the limit in its

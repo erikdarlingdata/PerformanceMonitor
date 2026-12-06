@@ -342,6 +342,11 @@ public sealed class DarlingMcpHeadroomTools
         return (storageNode, limitsNode);
     }
 
+    /// <summary>storage.files_note: null when every file is listed, else how the <paramref name="shown"/> files listed were chosen.</summary>
+    internal static string? StorageFilesNote(int shown, int total, bool budgetCut) => shown < total
+        ? string.Create(CultureInfo.InvariantCulture, $"{(shown == 1 ? "The 1 file nearest its limit is listed" : $"The {shown} files nearest their limit are listed")}: every file that reaches its limit inside the lookahead, up to {StorageFilesShownMost}, else {StorageFilesShown}, growing or undated files by headroom before files that are not growing{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {SectionsBytes:N0} bytes of the reply" : "")}. database_name narrows the list to one database.")
+        : null;
+
     /// <summary>The storage section: the node or null, the note when it is null, the files listed, and the node listing fewer.</summary>
     internal sealed record StorageSection(object? Node, string? Note, int Shown, Func<int, object>? Relist);
 
@@ -410,9 +415,7 @@ public sealed class DarlingMcpHeadroomTools
                 files_total = result.Files.Count,
                 files_reaching_limit = reaching,
                 files_shown = shown.Count,
-                files_note = shown.Count < result.Files.Count
-                    ? string.Create(CultureInfo.InvariantCulture, $"The {shown.Count} files nearest their limit are listed: every file that reaches its limit inside the lookahead, up to {StorageFilesShownMost}, else {StorageFilesShown}, growing or undated files by headroom before files that are not growing{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {SectionsBytes:N0} bytes of the reply" : "")}. database_name narrows the list to one database.")
-                    : null,
+                files_note = StorageFilesNote(shown.Count, result.Files.Count, budgetCut),
                 files = shown.Select(f => new
                 {
                     database = f.DatabaseName,

@@ -41,7 +41,9 @@ public static class SqlLimitsSummaries
     /// <item>Only worker threads and the cores needed are scaled by the multiplier. For them a crossing at a multiplier of 1 or under is
     /// ReachedAtToday (ReachedAtMultiplier 1, as the CPU slice gives it), and a crossing above 1 is ReachedWithGrowth with ReachedAtMultiplier
     /// the multiplier applied, unless the same limit is also crossed in <paramref name="today"/>, the result at today's queries, which makes
-    /// it ReachedAtToday. Without <paramref name="today"/> a crossing above 1 reads as with growth. HighestMultiplierOffered is
+    /// it ReachedAtToday. That finding is returned with today's Used and a sentence that gives today's finding first, says today's queries
+    /// already reach the limit, then gives the finding at the multiplier applied, so its Used, TodayUse and sentence agree with its state.
+    /// Without <paramref name="today"/> a crossing above 1 reads as with growth. HighestMultiplierOffered is
     /// <paramref name="highestMultiplierOffered"/>, the CPU slice's.</item>
     /// <item>Every other limit is judged at today's use, which no multiplier moves: a crossing is ReachedAtToday, and HighestMultiplierOffered
     /// is 1, because no growth is offered for it. Its growth unit is "queries" for a server limit and "data" for a file, database or
@@ -60,10 +62,19 @@ public static class SqlLimitsSummaries
         ArgumentNullException.ThrowIfNull(result);
 
         var assumptions = result.Assumptions.Select(a => new PerfCastAssumption(a.Key, a.Sentence)).ToList();
-        var crossedToday = today?.Findings.Where(f => f.Crossed).Select(f => (f.Kind, f.Subject)).ToHashSet();
-        var summaries = new List<SqlLimitSummary>(result.Findings.Count);
-        foreach (var f in result.Findings)
+        var crossedToday = new Dictionary<(SqlLimitKind Kind, string Subject), SqlLimitFinding>();
+        foreach (var t in today?.Findings ?? [])
         {
+            if (t.Crossed)
+            {
+                crossedToday.TryAdd((t.Kind, t.Subject), t);
+            }
+        }
+
+        var summaries = new List<SqlLimitSummary>(result.Findings.Count);
+        foreach (var found in result.Findings)
+        {
+            var f = found;
             var scaled = IsScaled(f);
             var applied = scaled ? multiplierApplied : 1d;
             var unit = SubjectKind(f.Kind) == "server" ? QueriesUnit : DataUnit;
@@ -73,10 +84,17 @@ public static class SqlLimitsSummaries
             {
                 state = PerfCastHeadroomState.NotReached;
             }
-            else if (applied <= 1d || crossedToday?.Contains((f.Kind, f.Subject)) == true)
+            else if (applied <= 1d)
             {
                 state = PerfCastHeadroomState.ReachedAtToday;
                 reachedAt = 1d;
+            }
+            else if (crossedToday.TryGetValue((f.Kind, f.Subject), out var atToday))
+            {
+                // Crossed at today's queries too: the finding states today's use first and says so, then the use at the multiplier.
+                state = PerfCastHeadroomState.ReachedAtToday;
+                reachedAt = 1d;
+                f = f with { Used = atToday.Used, Sentence = $"{atToday.Sentence} Today's queries already reach this limit. {f.Sentence}" };
             }
             else
             {

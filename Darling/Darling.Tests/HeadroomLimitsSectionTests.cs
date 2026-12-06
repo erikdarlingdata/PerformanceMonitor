@@ -17,7 +17,10 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#10526: the get_headroom_projection limits section built from read facts, with no store: its bound, narrowing and status.</summary>
+/// <summary>
+/// #10526: the get_headroom_projection limits section built from read facts, with no store: its bound, narrowing and status, and the
+/// storage files note beside it.
+/// </summary>
 public sealed class HeadroomLimitsSectionTests
 {
     private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
@@ -63,6 +66,42 @@ public sealed class HeadroomLimitsSectionTests
         Assert.True(root.GetProperty("findings_total").GetInt32() >= 305);
         Assert.Contains("295 more files (290 crossed)", root.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
         Assert.Single(Findings(root, "worker_threads"));
+    }
+
+    [Fact]
+    public void EveryFileIsCountedOnceAndTheLeftOutFilesHaveOneCount()
+    {
+        // 5 full growth-disabled files cross and 20 files at half their max do not: 25 files evaluated, 10 listed, 15 left out.
+        var files = Enumerable.Range(1, 5).Select(i => new DatabaseFileSize("db1", "full_" + i, false, 100, -1, 100, GrowthDisabled: true))
+            .Concat(Enumerable.Range(1, 20).Select(i => new DatabaseFileSize("db1", "half_" + i, false, 50, 100)))
+            .ToList();
+        var root = Section(DarlingMcpHeadroomLimits.Build(Facts(files), CpuRequest, Projection(), null));
+        var findings = root.GetProperty("findings").GetArrayLength();
+        var listedFiles = Findings(root, "file_size");
+        var note = root.GetProperty("findings_note").GetString();
+
+        Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, listedFiles.Count);
+        Assert.Equal(5, listedFiles.Count(f => f.GetProperty("crossed").GetBoolean()));
+        // Every other kind lists all of its findings here, so the total is the 25 files plus the other findings listed.
+        Assert.Equal(25 + findings - listedFiles.Count, root.GetProperty("findings_total").GetInt32());
+        Assert.Contains("Not listed: 15 more files (0 crossed).", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("files_not_listed", root.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()));
+
+        // With no file crossed, the 10 files left out are still counted and named in the note.
+        var uncrossed = Enumerable.Range(1, 20).Select(i => new DatabaseFileSize("db1", "half_" + i, false, 50, 100)).ToList();
+        var quiet = Section(DarlingMcpHeadroomLimits.Build(Facts(uncrossed), CpuRequest, Projection(), null));
+        Assert.Equal(20 + quiet.GetProperty("findings").GetArrayLength() - DarlingMcpHeadroomLimits.FilesListed, quiet.GetProperty("findings_total").GetInt32());
+        Assert.Equal(JsonValueKind.String, quiet.GetProperty("findings_note").ValueKind);
+        Assert.Contains("Not listed: 10 more files (0 crossed).", quiet.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("files_not_listed", quiet.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()));
+    }
+
+    [Fact]
+    public void TheStorageFilesNoteReadsRightForOneFile()
+    {
+        Assert.StartsWith("The 1 file nearest its limit is listed: ", DarlingMcpHeadroomTools.StorageFilesNote(1, 2, budgetCut: true), StringComparison.Ordinal);
+        Assert.StartsWith("The 2 files nearest their limit are listed: ", DarlingMcpHeadroomTools.StorageFilesNote(2, 3, budgetCut: false), StringComparison.Ordinal);
+        Assert.Null(DarlingMcpHeadroomTools.StorageFilesNote(3, 3, budgetCut: false));
     }
 
     [Fact]

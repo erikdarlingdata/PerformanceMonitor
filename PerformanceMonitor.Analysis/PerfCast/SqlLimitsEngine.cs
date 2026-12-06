@@ -20,7 +20,10 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// </summary>
 public static class SqlLimitsEngine
 {
-    /// <summary>How many files below their cap a result lists, nearest their cap first. Every crossed file is listed.</summary>
+    /// <summary>
+    /// How many files below their cap a result lists, nearest their cap first, unless the request sets
+    /// <see cref="SqlLimitsRequest.ListEveryFile"/>. Every crossed file is listed.
+    /// </summary>
     public const int NearestFilesListed = 10;
 
     /// <summary>How far back the newest database file snapshot is looked for, in days.</summary>
@@ -91,7 +94,7 @@ public static class SqlLimitsEngine
         }
 
         WorkerThreads(request, findings, assumptions);
-        FileSizes(request.Files, findings, assumptions);
+        FileSizes(request.Files, request.ListEveryFile ? int.MaxValue : NearestFilesListed, findings, assumptions);
         DatabaseSizes(request, row, findings, assumptions);
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
@@ -251,7 +254,8 @@ public static class SqlLimitsEngine
             null));
     }
 
-    private static void FileSizes(IReadOnlyList<DatabaseFileSize> files, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    private static void FileSizes(
+        IReadOnlyList<DatabaseFileSize> files, int nearestListed, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
     {
         var dataCap = PlatformLimitReference.EngineCap("data file size")!;
         var logCap = PlatformLimitReference.EngineCap("log file size")!;
@@ -329,7 +333,7 @@ public static class SqlLimitsEngine
 
         var ordered = ranked.OrderByDescending(x => x.Finding.Crossed).ThenByDescending(x => x.Ratio).ToList();
         var listed = ordered.Where(x => x.Finding.Crossed || x.Unmeasured)
-            .Concat(ordered.Where(x => !x.Finding.Crossed && !x.Unmeasured).Take(NearestFilesListed))
+            .Concat(ordered.Where(x => !x.Finding.Crossed && !x.Unmeasured).Take(nearestListed))
             .Select(x => x.Finding)
             .ToList();
         findings.AddRange(listed);
