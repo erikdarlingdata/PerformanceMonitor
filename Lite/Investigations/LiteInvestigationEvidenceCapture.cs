@@ -505,7 +505,7 @@ ORDER BY collection_time DESC";
                 var notRun = collectors.Where(collector => !ran.Contains(collector)).ToList();
                 if (notRun.Count == 0 || (over && ran.Contains(collectors[0])))
                 {
-                    var rows = await ReadSectionAsync(section, request, from, to, readToken);
+                    var rows = await ReadSectionAsync(section, request, from, to, notRun, readToken);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
                     writes.Add(new LiteEvidenceWrite(section, "ready", rows.ReportXml is null
                         ? Fit(from, to, scrubbed, rows.DatabasesDropped, notRun)
@@ -606,7 +606,7 @@ ORDER BY collection_time DESC";
         }, [new ArchiveWindow("collection_log", "collection_time", since)], cancellationToken);
 
     private async Task<SectionRead> ReadSectionAsync(
-        string section, LiteEvidenceCandidate request, DateTime from, DateTime to, CancellationToken cancellationToken) =>
+        string section, LiteEvidenceCandidate request, DateTime from, DateTime to, IReadOnlyList<string> collectorsNotRun, CancellationToken cancellationToken) =>
         section switch
         {
             "top_statements" => new SectionRead(await ReadTopStatementsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
@@ -619,7 +619,7 @@ ORDER BY collection_time DESC";
             "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
-            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken, collectorsNotRun).ConfigureAwait(false)),
             _ => new SectionRead(new List<JsonObject>()),
         };
 
@@ -1354,7 +1354,8 @@ ORDER BY collection_time DESC";
     /// <c>tempdb_stats</c>, distinct historical log holders in the window (gated by #9247), and active tempdb-using
     /// queries from <c>query_snapshots</c>. One summary row; an empty list when none of the three reads found any rows.
     /// </summary>
-    private Task<List<JsonObject>> ReadTempDbAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
+    private Task<List<JsonObject>> ReadTempDbAsync(
+        int serverId, DateTime from, DateTime to, CancellationToken cancellationToken, IReadOnlyList<string>? collectorsNotRun = null) =>
         WithConnectionAsync(async (connection, plan) =>
         {
             var tempdb = plan.SourceFor("tempdb_stats");
@@ -1493,7 +1494,7 @@ LIMIT 10";
             holders = ScrubRows(holders, cancellationToken);
             queries = ScrubRows(queries, cancellationToken);
 
-            return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries) };
+            return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries, collectorsNotRun) };
         }, [new ArchiveWindow("tempdb_stats", "collection_time", from), new ArchiveWindow("query_snapshots", "collection_time", from)], cancellationToken);
 
     /// <summary>Formats a server-local wall-clock timestamp (e.g. <c>query_snapshots.tran_start_time</c>) as naive ISO
@@ -1508,9 +1509,12 @@ LIMIT 10";
 
     /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c> if the
     /// envelope would otherwise exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or
-    /// <c>timeline_dropped</c> (#10367).</summary>
+    /// <c>timeline_dropped</c> (#10367). <paramref name="collectorsNotRun"/> is the list <see cref="Fit"/> writes as
+    /// <c>collectors_not_run</c> around this row: the fit check counts that key's bytes too, so <see cref="Fit"/> never has
+    /// to drop the only row for them (#10519).</summary>
     internal static JsonObject FitTempDbRow(
-        DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries)
+        DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries,
+        IReadOnlyList<string>? collectorsNotRun = null)
     {
         var row = new JsonObject
         {
@@ -1519,12 +1523,20 @@ LIMIT 10";
             ["active_queries"] = new JsonArray(queries.Select(x => (JsonNode?)x.DeepClone()).ToArray()),
         };
 
-        bool Fits() => StoredBytes(new JsonObject
+        bool Fits()
         {
-            ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-            ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-            ["rows"] = new JsonArray(row.DeepClone()),
-        }.ToJsonString()) <= MaxSectionBytes;
+            var envelope = new JsonObject
+            {
+                ["window_start"] = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+                ["window_end"] = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+                ["rows"] = new JsonArray(row.DeepClone()),
+            };
+            /* #10519: Fit adds collectors_not_run around the one row, so the bytes measured here carry it too, built the
+               same way. Without it a row within those bytes of the cap passed here and Fit then dropped the whole row. */
+            if (collectorsNotRun is { Count: > 0 })
+                envelope["collectors_not_run"] = new JsonArray(collectorsNotRun.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+            return StoredBytes(envelope.ToJsonString()) <= MaxSectionBytes;
+        }
 
         /* #10367: a cut says how many rows it took, the way deadlocks' objects_dropped does, and the count is set before
            each fit check so its own bytes count against the cap. Left out when nothing was cut. */

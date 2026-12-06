@@ -466,7 +466,7 @@ LIMIT 10";
                 var notRun = collectors.Where(collector => !ran.Contains(collector)).ToList();
                 if (notRun.Count == 0 || (over && ran.Contains(collectors[0])))
                 {
-                    var rows = await ReadSectionAsync(section, request, from, to, readToken).ConfigureAwait(false);
+                    var rows = await ReadSectionAsync(section, request, from, to, notRun, readToken).ConfigureAwait(false);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
                     writes.Add(new InvestigationEvidenceWrite(section, "ready", rows.ReportXml is null
                         ? Fit(from, to, scrubbed, rows.DatabasesDropped, notRun)
@@ -624,7 +624,7 @@ GROUP BY database_name";
     }
 
     private async Task<SectionRead> ReadSectionAsync(
-        string section, InvestigationEvidenceCandidate request, DateTime from, DateTime to, CancellationToken cancellationToken) =>
+        string section, InvestigationEvidenceCandidate request, DateTime from, DateTime to, IReadOnlyList<string> collectorsNotRun, CancellationToken cancellationToken) =>
         section switch
         {
             "top_statements" => new SectionRead(ParsePlans(await ReadAsync(TopStatementsSql, request.ServerId, from, to, cancellationToken).ConfigureAwait(false))),
@@ -637,7 +637,7 @@ GROUP BY database_name";
             "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
-            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken, collectorsNotRun).ConfigureAwait(false)),
             _ => new SectionRead(new List<JsonObject>()),
         };
 

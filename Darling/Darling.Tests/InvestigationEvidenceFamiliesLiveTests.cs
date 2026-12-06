@@ -1189,6 +1189,40 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         Assert.Equal(20, row["timeline"]!.AsArray().Count);
     }
 
+    /// <summary>#10519: a tempdb section frozen with <c>query_snapshots</c> not run gets <c>collectors_not_run</c> from
+    /// <c>Fit</c>, and those bytes count against the cap. <c>FitTempDbRow</c> is told the same list, so a row it fits within the
+    /// key's own bytes of the cap loses an entry instead of being dropped whole by <c>Fit</c>. The sweep walks the query size
+    /// through one whole trim step, and asserts it reaches rows that fit only without the key.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenCollectorsNotRunIsAdded_KeepsTheRowOneEntryShorterInsteadOfDroppingIt()
+    {
+        var notRun = new List<string> { "query_snapshots" };
+        var timeline = TempDbTimelineRows(20, 0);
+        var holders = TempDbHolderRows();
+        var keyBytes = InvestigationEvidenceCapture.StoredBytes(InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject>(), null, notRun))
+            - InvestigationEvidenceCapture.StoredBytes(InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject>()));
+        var nearCap = 0;
+        for (var textChars = 3600; textChars < 4000; textChars++)
+        {
+            var queries = TempDbQueryRows(10, textChars);
+            var withoutKey = InvestigationEvidenceCapture.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries);
+            var withoutKeyBytes = InvestigationEvidenceCapture.StoredBytes(
+                InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { withoutKey }));
+            if (withoutKeyBytes > InvestigationEvidenceCapture.MaxSectionBytes - keyBytes)
+                nearCap++;
+
+            var fitted = InvestigationEvidenceCapture.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries, notRun);
+            var stored = InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted }, null, notRun);
+            Assert.True(InvestigationEvidenceCapture.StoredBytes(stored) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            var content = JsonNode.Parse(stored)!.AsObject();
+            Assert.Single(content["rows"]!.AsArray());
+            Assert.Null(content["rows_dropped"]);
+            Assert.Equal("query_snapshots", Assert.Single(content["collectors_not_run"]!.AsArray())!.GetValue<string>());
+        }
+
+        Assert.True(nearCap > 0, "the sweep never reached a row that fits only without collectors_not_run");
+    }
+
     /// <summary>#10519: the tempdb section reads two collectors' tables, so a <c>tempdb_stats</c> run past the window end does not
     /// freeze it while <c>query_snapshots</c> has not run past it: the last tempdb-heavy queries would be missing for good.</summary>
     [Fact]
