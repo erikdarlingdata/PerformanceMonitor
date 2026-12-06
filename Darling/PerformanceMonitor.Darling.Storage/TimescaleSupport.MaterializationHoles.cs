@@ -172,7 +172,8 @@ public static partial class TimescaleSupport
         RollupBackfill.Targets
             .Select(t => new MaterializationHoleTarget(
                 t.View, t.Source, t.SourceTimeColumn, t.BucketWidth,
-                HourlyAggregates.Concat(DailyAggregates).Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
+                HourlyAggregates.Concat(DailyAggregates).Concat(OffGridAggregates.Select(a => (a.CreateSql, a.View)))
+                    .Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
             .Concat(BaselineAggregates.Select(a => new MaterializationHoleTarget(
                 a.View, SourceTableFor(a.View), "collection_time", HourlyBucket, a.CreateSql)))
             .ToArray();

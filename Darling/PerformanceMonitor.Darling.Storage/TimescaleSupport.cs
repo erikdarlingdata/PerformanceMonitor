@@ -12549,6 +12549,12 @@ AND   ca.view_name IN ({views})";
            (RollupCoverage.IoDailyFor reads them), the backfill verb orders them after their hourly source, and the hole scan sees them. */
         (QueryStatsIoDailyView, "query_stats", QueryStatsIoHourlyView, "bucket", DailyBucket),
         (ProcedureStatsIoDailyView, "procedure_stats", ProcedureStatsIoHourlyView, "bucket", DailyBucket),
+
+        /* #10530: the hourly CPU rollups, raw-sourced and hourly-bucketed, created WITH NO DATA with a four day refresh window. Registered
+           here so --backfill-rollups (RollupBackfill.Targets) rolls up the raw CPU history an existing store already holds, and the hole scan
+           sees them. RollupAvailability names neither, so the coverage probe skips both and no reader routes on their floors. */
+        (CpuHourlyRollup.SqlServerView, "cpu_utilization_stats", "cpu_utilization_stats", "collection_time", HourlyBucket),
+        (CpuHourlyRollup.PostgresView, "pg_cpu_utilization", "pg_cpu_utilization", "collection_time", HourlyBucket),
     };
 
     /// <summary>The three raw tables the rollups roll up, in coverage-probe order (deduplicated

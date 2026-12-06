@@ -295,6 +295,43 @@ public sealed class CpuHourlyRollupLiveTests
     }
 
     [Fact]
+    public async Task TheBackfillPlan_RollsUpRawCpuHistoryOlderThanTheRefreshWindow_OnBothEngines()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        /* An existing store's raw history: one hour per engine ten days before H1, which a four day refresh window never reaches. Each
+           backfill target of --backfill-rollups for a CPU rollup refreshes its slice, and the reader then answers the hour. */
+        var old = H1.AddDays(-10);
+        var sqlRows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
+        var pgRows = new List<(DateTime Collected, DateTime Sample, double Cpu)>();
+        for (var minute = 0; minute < 60; minute++)
+        {
+            sqlRows.Add((old.AddMinutes(minute).AddSeconds(5), old.AddMinutes(minute), 40, null));
+            pgRows.Add((old.AddMinutes(minute).AddSeconds(5), old.AddMinutes(minute), 40.5));
+        }
+
+        await SeedSqlServerAsync(connection, sqlRows, ct);
+        await SeedPostgresAsync(connection, pgRows, ct);
+        var disclosure = new RefreshDisclosure(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
+        foreach (var target in RollupBackfill.Targets.Where(t => t.View is CpuHourlyRollup.SqlServerView or CpuHourlyRollup.PostgresView))
+        {
+            await RollupBackfill.RunSliceAsync(connection, target.View, old.Date, old.Date.AddDays(1), disclosure, ct);
+        }
+
+        var sqlHour = Assert.Single(await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, old, old.AddHours(1), ct));
+        Assert.Equal(60L, sqlHour.SampleCount);
+        Assert.Equal(40.0, sqlHour.MeanCpu, 9);
+        var pgHour = Assert.Single(await CpuHourlyRollupReader.ReadPostgresAsync(connection, PostgresServerId, old, old.AddHours(1), ct));
+        Assert.Equal(60L, pgHour.SampleCount);
+        Assert.Equal(40.5, pgHour.MeanCpu, 9);
+    }
+
+    [Fact]
     public async Task BothRollups_AreAggregatesWithTheRefreshPolicy_AndKeep13MonthsThroughTheRegistry()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

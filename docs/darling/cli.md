@@ -294,6 +294,8 @@ For both, `default` clears the stored value, so the next level applies. Without 
 
 ### `--backfill-rollups`, `--collapse-legacy-slices` and `--recompress-plan-dim`
 
+`--backfill-rollups` includes the hourly CPU rollups `collect.cpu_utilization_hourly` and `collect.pg_cpu_utilization_hourly` ([#10530](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10530)). An upgraded store creates them empty and its refresh policy fills only the last four days, so run `--backfill-rollups` once to roll up the raw CPU history the store already holds before raw retention drops it.
+
 All three accept `--dry-run`. It prints the plan and changes nothing. `--recompress-plan-dim` also accepts `--vacuum-full` and `--no-vacuum-full`. By default it compacts the table after the conversion when that returns space. `--no-vacuum-full` skips the compaction. `--vacuum-full` compacts a table that was converted earlier.
 
 `--backfill-rollups` and `--recompress-plan-dim` also accept `--free-space <size>`. Before it materializes anything or compacts the table, the verb checks that the store's data volume has room, and `--free-space` gives it the free space when it cannot measure it, for example when the store is in another container or on another host. The size is a whole number of bytes, or a number with K, M, G or T, optionally followed by B or iB, in 1024-based units. The `--dry-run` of both verbs shows the check and its result. `--recompress-plan-dim` refuses `--free-space` together with `--no-vacuum-full`, because that flag skips the check. See [the retention hold runbook](../retention-hold-runbook.md#on-linux-or-any-host-that-runs-the-service-as-a-net-app-6071).
