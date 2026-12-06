@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -259,5 +260,117 @@ public sealed class UiWalkRulesTests
         Assert.False(LoadingRule.StillLoading(new string[0]));
         Assert.True(LoadingRule.StillLoading(new[] { "Overview", "Loading the fleet.", "Refresh" }));
         Assert.False(LoadingRule.StillLoading(new[] { "Overview", "Loaded 3 servers" }));
+    }
+
+    // ---- the server list read (#10507) ----------------------------------------------------------------------------------
+
+    /// <summary>A list of <paramref name="count"/> rows of which <paramref name="viewport"/> are realized at a time, as a virtualizing
+    /// ListBox shows them. One page of scrolling moves <paramref name="page"/> rows, to a last position of <paramref name="maxTop"/>.</summary>
+    private sealed class FakePicker(int count, int viewport, int page, int maxTop)
+    {
+        public int Top { get; private set; }
+        public int Scrolls { get; private set; }
+
+        public IReadOnlyList<string> Visible() =>
+            Enumerable.Range(Top, Math.Min(viewport, count - Top)).Select(i => "Server " + i.ToString("00")).ToList();
+
+        public bool Scroll()
+        {
+            Scrolls++;
+            var next = Math.Min(Top + page, maxTop);
+            var moved = next != Top;
+            Top = next;
+            return moved;
+        }
+    }
+
+    [Fact]
+    public void A_list_taller_than_its_viewport_is_read_to_the_last_row_once_each_in_list_order()
+    {
+        // 45 rows, 12 realized at a time, 10 rows a page (so each page overlaps the last): the last position shows rows 33 to 44.
+        var picker = new FakePicker(45, 12, 10, 33);
+
+        var names = PickerRows.Collect(picker.Visible, picker.Scroll);
+
+        Assert.Equal(Enumerable.Range(0, 45).Select(i => "Server " + i.ToString("00")), names);
+        Assert.Equal(33, picker.Top);
+    }
+
+    [Fact]
+    public void A_list_whose_scroll_position_stops_moving_early_ends_the_read_with_the_rows_seen()
+    {
+        // The control reports it cannot scroll past row 20, so rows 0 to 31 were realized and the rest never are.
+        var picker = new FakePicker(45, 12, 10, 20);
+
+        var names = PickerRows.Collect(picker.Visible, picker.Scroll);
+
+        Assert.Equal(Enumerable.Range(0, 32).Select(i => "Server " + i.ToString("00")), names);
+        Assert.Equal(3, picker.Scrolls);
+    }
+
+    [Fact]
+    public void A_stop_that_adds_no_new_name_ends_the_read()
+    {
+        // A scroll that reports movement while the same rows stay realized must not loop to the step cap.
+        var reads = 0;
+
+        var names = PickerRows.Collect(() => { reads++; return new[] { "A", "B" }; }, () => true);
+
+        Assert.Equal(new[] { "A", "B" }, names);
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public void The_step_cap_ends_a_read_that_keeps_finding_new_rows()
+    {
+        var reads = 0;
+
+        PickerRows.Collect(() => new[] { "Server " + reads++ }, () => true, maxSteps: 7);
+
+        Assert.Equal(8, reads);
+    }
+
+    [Fact]
+    public void A_row_below_the_realized_ones_is_found_by_scrolling_and_a_realized_row_costs_no_scroll()
+    {
+        var picker = new FakePicker(45, 12, 10, 33);
+
+        Assert.True(PickerRows.ScrollUntil(() => picker.Visible().Contains("Server 05"), picker.Scroll));
+        Assert.Equal(0, picker.Scrolls);
+
+        Assert.True(PickerRows.ScrollUntil(() => picker.Visible().Contains("Server 40"), picker.Scroll));
+        Assert.Equal(3, picker.Scrolls);
+    }
+
+    [Fact]
+    public void A_row_that_is_not_in_the_list_ends_the_scroll_at_the_end_of_the_range()
+    {
+        var picker = new FakePicker(45, 12, 10, 33);
+
+        Assert.False(PickerRows.ScrollUntil(() => picker.Visible().Contains("Server 99"), picker.Scroll));
+        Assert.Equal(33, picker.Top);
+    }
+
+    [Theory]
+    [InlineData("Servers: 57", 57)]
+    [InlineData("Servers: 9 of 57", 9)]
+    [InlineData("Servers: 0", 0)]
+    [InlineData("Collectors: 3", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void The_sidebar_label_is_read_as_the_number_of_rows_shown(string? text, int? expected)
+    {
+        Assert.Equal(expected, PickerRows.ShownCount(text));
+    }
+
+    [Fact]
+    public void A_child_wholly_past_the_window_edge_of_a_parent_that_is_partly_visible_is_not_a_finding()
+    {
+        // Review of #10505: the parent reaches past the window's right edge, so part of it shows. The child lies wholly past the
+        // edge, so nothing of it shows and the empty rectangle its clip leaves must not be read against the parent.
+        var parent = new Rectangle(1800, 300, 400, 100);
+        var child = new Rectangle(1950, 310, 80, 16);
+
+        Assert.Empty(CutOffGeometry.Parts(child, parent, new[] { s_window }));
     }
 }
