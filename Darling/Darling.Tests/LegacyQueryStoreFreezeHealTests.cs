@@ -540,7 +540,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             }
 
             Assert.Equal(1, calls);
-            var owing =(await MarkerAsync(connection, ct))!;
+            var owing = (await MarkerAsync(connection, ct))!;
             Assert.Equal(day15, owing.BoundaryRewrite);
             Assert.NotNull(owing.BoundaryDigest);
             var cut15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);

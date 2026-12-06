@@ -150,4 +150,120 @@ public sealed class QueryStoreOversizedDayLiveTests
             Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
             Assert.Equal(BigDay, (await MarkerAsync(connection, ct))!.Low);
         });
+
+    /// <summary>
+    /// A long day the copy no longer needs is cleared by the long-batch step with no copy: a whole copy whose heal check of today is
+    /// stamped (the done shortcut would answer before the day is looked at), with the long day in a day the corrected daily already
+    /// holds (5), below the legacy daily's first day (-100) or at the heal's upper edge and above it (20). The step starts no batch,
+    /// and the marker owes no long day afterwards, so no pass stops at it and the step does not run it again each UTC day.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(-100)]
+    [InlineData(20)]
+    public Task ALongDayTheCopyNoLongerNeeds_IsClearedWithNoCopy_ByTheLongStep(int dayOffset)
+        => RunLiveAsync($"stale long day {dayOffset}", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            var whole = await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(20), ct);
+            var done = (await MarkerAsync(connection, ct))!;
+            Assert.True(done.IsDone);
+            await WriteMarkerAsync(connection, done with { LongDay = D0.AddDays(dayOffset) }, ct);
+
+            var batches = 0;
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct, beforeCommit: _ => batches++);
+
+            Assert.Equal(0, batches);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+            Assert.Equal(whole, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(20), ct));
+        });
+
+    /// <summary>
+    /// The hourly pass clears a long day the copy no longer needs too (a day at or above the low edge of the first copy), and keeps
+    /// one it still needs (the next day below the low edge), whether or not it runs a batch.
+    /// </summary>
+    [Fact]
+    public Task AnHourlyPass_ClearsALongDayTheCopyNoLongerNeeds_AndKeepsOneItStillNeeds()
+        => RunLiveAsync("hourly pass clears a stale long day", async (connection, ct) =>
+        {
+            await StartCopyAsync(connection, ct);
+            var started = (await MarkerAsync(connection, ct))!;
+
+            await WriteMarkerAsync(connection, started with { LongDay = started.Low.AddDays(5) }, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+            Assert.Equal(started.Low, (await MarkerAsync(connection, ct))!.Low);
+
+            await WriteMarkerAsync(connection, started with { LongDay = started.Low.AddDays(-1) }, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
+            Assert.Equal(started.Low.AddDays(-1), (await MarkerAsync(connection, ct))!.LongDay);
+        });
+
+    /// <summary>
+    /// A long day that sits inside a longer batch (the batch size is not 1: the heal's short day batch outran the budget with the
+    /// size left at its default) is a batch of its own. The hourly pass stops at it instead of running it on its own budget again
+    /// inside a 30-day batch, and the long-batch step copies that day alone.
+    /// </summary>
+    [Fact]
+    public Task ALongDayInsideALongerBatch_IsLeftToTheLongStep_AndCopiedAlone()
+        => RunLiveAsync("long day inside a longer batch", async (connection, ct) =>
+        {
+            await StartCopyAsync(connection, ct);
+            var done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct));
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = TimescaleSupport.QueryStoreDailyCopyBatchDays }, ct);
+
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct);
+            }
+
+            var left = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(BigDay, left.LongDay);
+            Assert.Equal(BigDay.AddDays(1), left.Low);
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            var copied = (await MarkerAsync(connection, ct))!;
+            Assert.Null(copied.LongDay);
+            Assert.Equal(BigDay, copied.Low);
+        });
+
+    /// <summary>
+    /// Service stop: the long-batch step ends on the stopping token inside its batch's transaction. The batch rolls back, the marker
+    /// still owes the day, the copy's lock is released, and a later run copies the day.
+    /// </summary>
+    [Fact]
+    public Task TheLongStep_EndsOnTheStoppingToken_RollsBack_AndReleasesTheLock()
+        => RunLiveAsync("long step stopped by the stopping token", async (connection, ct) =>
+        {
+            await StartCopyAsync(connection, ct);
+            var done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct));
+            Assert.Equal(BigDay, (await MarkerAsync(connection, ct))!.LongDay);
+
+            using var stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var calls = 0;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, stopping.Token, beforeCommit: _ =>
+                {
+                    calls++;
+                    stopping.Cancel();
+                }));
+
+            Assert.Equal(1, calls);
+            var rolledBack = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(BigDay, rolledBack.LongDay);
+            Assert.Equal(BigDay.AddDays(1), rolledBack.Low);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct));
+            var copied = (await MarkerAsync(connection, ct))!;
+            Assert.Null(copied.LongDay);
+            Assert.Equal(BigDay, copied.Low);
+        });
 }
