@@ -120,6 +120,9 @@ public sealed record QueriesMultiplierCheck(
 /// is the highest hourly 95th percentile in the lookback's last 24 hours, in percent of today's CPUs. <paramref name="Hours"/> is empty on a quiet answer, which carries only
 /// its sentence. <paramref name="ProjectedWeeklyPeak"/> is the highest projected hourly 95th percentile over the first
 /// week at <paramref name="QueriesMultiplierApplied"/>, the same multiplier as <paramref name="Hours"/>.
+/// <paramref name="BandMeasured"/> is false when the history is too thin for a band (or there is no projection): the
+/// band fields of <paramref name="Hours"/> then equal the projection and carry no measured spread, so a consumer shows
+/// no band.
 /// </summary>
 public sealed record CpuProjection(
     string? NoProjectionReason,
@@ -132,4 +135,5 @@ public sealed record CpuProjection(
     string? CpuCountSentence,
     CpuLevelStep? LevelStep,
     QueriesMultiplierCheck? Multiplier,
-    PerfCastSummary Summary);
+    PerfCastSummary Summary,
+    bool BandMeasured);

@@ -97,7 +97,7 @@ public static class CpuHeadroomEngine
                 new[] { new PerfCastAssumption("counted_hours", string.Create(CultureInfo.InvariantCulture, $"An hour counts when at least {MinimumSampledMinutes} of its minutes were sampled.")) },
                 true,
                 null);
-            return new CpuProjection(reason, null, 0, 1.0, 0, Array.Empty<CpuProjectionHour>(), Array.Empty<CpuCountChange>(), null, null, null, noData);
+            return new CpuProjection(reason, null, 0, 1.0, 0, Array.Empty<CpuProjectionHour>(), Array.Empty<CpuCountChange>(), null, null, null, noData, false);
         }
 
         var counts = request.CpuCounts.Where(c => c.CpuCount > 0).OrderBy(c => c.SampleTimeUtc).ToList();
@@ -383,7 +383,8 @@ public static class CpuHeadroomEngine
             countSentence,
             levelStep,
             check,
-            summary);
+            summary,
+            !thin);
     }
 
     /// <summary>The UTC hour that holds <paramref name="time"/>.</summary>
