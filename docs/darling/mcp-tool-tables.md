@@ -339,7 +339,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `set_collector_run_at` | `config.config_collector_run_times` |
 | `set_database_state_expected` | `config.database_state_expected`<br>`collect.database_states` (read for the current state) |
 | `set_identity_capacity_exclusion` | `config.identity_capacity_exclusions` (upsert)<br>`config.config_monitored_servers` (server exists check) |
-| `set_maintenance_job` | `config.perfcast_maintenance_jobs` (upsert)<br>`collect.job_history`<br>`collect.database_size_stats` (through the view `collect.v_database_size_stats`)<br>`collect.server_properties` |
+| `set_maintenance_job` | `config.perfcast_maintenance_jobs` (upsert)<br>`collect.job_history` (the job's recent runs)<br>`collect.server_properties` (the server's clock) |
 | `set_mute_rule_enabled` | `config.config_mute_rules` |
 | `set_notification_route_enabled` | `config.config_notification_routes` |
 | `set_notification_route_fallback` | `config.config_notification_routes` |

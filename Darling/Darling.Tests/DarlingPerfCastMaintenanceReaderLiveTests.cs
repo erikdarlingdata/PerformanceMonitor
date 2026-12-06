@@ -20,6 +20,30 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/// <summary>#10527: the reader's as-of instant. A <see cref="DateTimeKind.Local"/> value is converted to UTC from the host's
+/// zone, so a caller passing a local clock reading on a host behind UTC does not take a day-old size for today's. A UTC or
+/// unspecified value is read as UTC. The zone is a fixed one, so the test does not depend on the host's.</summary>
+public sealed class DarlingPerfCastMaintenanceReaderAsOfTests
+{
+    [Fact]
+    public void ALocalAsOf_IsConvertedToUtc_AndAUtcOrUnspecifiedOneIsReadAsUtc()
+    {
+        var fiveBehind = TimeZoneInfo.CreateCustomTimeZone("perfcast-test-utc-5", TimeSpan.FromHours(-5), "UTC-5", "UTC-5");
+        var noon = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Unspecified);
+
+        var local = DarlingPerfCastMaintenanceReader.AsOfUtc(new DateTime(2026, 11, 30, 7, 0, 0, DateTimeKind.Local), fiveBehind);
+        Assert.Equal(noon, local);
+        Assert.Equal(DateTimeKind.Utc, local.Kind);
+
+        foreach (var kind in new[] { DateTimeKind.Utc, DateTimeKind.Unspecified })
+        {
+            var asOf = DarlingPerfCastMaintenanceReader.AsOfUtc(DateTime.SpecifyKind(noon, kind), fiveBehind);
+            Assert.Equal(noon, asOf);
+            Assert.Equal(DateTimeKind.Utc, asOf.Kind);
+        }
+    }
+}
+
 /* #1776 own-store: the fixture seeds its own scratch database, so nothing here shares rows with another test. */
 /// <summary>#10527: the PerfCast maintenance window read on seeded <c>job_history</c> and <c>database_size_stats</c> rows.
 /// One server five hours behind UTC with a tagged job that runs daily at 01:00 local and grows with data, a failed run,
@@ -240,8 +264,16 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
     [InlineData("Restore backup", "Restore backup", "Executed as user: X. The step succeeded.", false)]
     [InlineData("Backup and verify", "Backup and verify",
         "Processed 100 pages for database, file 1 on file 1. BACKUP DATABASE successfully processed 100 pages in 0.1 seconds. The backup set on file 1 is valid.", true)]
+    /* The job name's words count against every name: a restore job's backup-named step does not make it a backup job. */
+    [InlineData("Restore backup to QA", "Download latest backup", "Executed as user: X. The step succeeded.", false)]
+    /* Found by its category, a job is not a backup job when a step names backups beside one of the words. */
+    [InlineData("Nightly check", "Full copies", "Executed as user: X. The step succeeded.", true, null, null, "Backups")]
+    [InlineData("Nightly check", "Verify backup files", "Executed as user: X. The step succeeded.", false, null, null, "Backups")]
+    /* The words count only whole: a per-database job for a database named for order history is a backup job. */
+    [InlineData("DatabaseBackup - OrderHistory - FULL", "DatabaseBackup - OrderHistory - FULL", "Executed as user: X. The step succeeded.", true)]
     public async Task AgentBackupJob_IsFoundByStepTextOrByName_AndHistoryCleanupIsNot(
-        string jobName, string stepName, string stepText, bool isBackup, string? secondStepName = null, string? secondStepText = null)
+        string jobName, string stepName, string stepText, bool isBackup, string? secondStepName = null, string? secondStepText = null,
+        string category = "Database Maintenance")
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -255,11 +287,12 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
             await PgMigrations.MigrateAsync(connection, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, BackupServerId, BackupServerName, ct);
             var start = LocalDay(-1).AddHours(2);
-            await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 0, start, 1, 60L, message: "The job succeeded.");
-            await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 1, start, 1, 60L, message: stepText, stepName: stepName);
+            await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 0, start, 1, 60L, message: "The job succeeded.", category: category);
+            await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 1, start, 1, 60L, message: stepText, stepName: stepName, category: category);
             if (secondStepName is not null)
             {
-                await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 2, start.AddMinutes(1), 1, 5L, message: secondStepText, stepName: secondStepName);
+                await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 2, start.AddMinutes(1), 1, 5L, message: secondStepText, stepName: secondStepName,
+                    category: category);
             }
         }
 
@@ -352,7 +385,7 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
                          new DateTime(2026, 10, 31, 2, 10, 0), /* 06:10 UTC, before the lookback */
                          new DateTime(2026, 10, 31, 2, 20, 0), /* 06:20 UTC */
                          new DateTime(2026, 11, 1, 1, 45, 0),  /* 05:45 UTC, the first pass */
-                         new DateTime(2026, 11, 1, 1, 5, 0),   /* 06:05 UTC, the second pass */
+                         new DateTime(2026, 11, 1, 1, 5, 0),   /* read as 05:05 UTC, the first pass: job history records no offset */
                          new DateTime(2026, 11, 1, 2, 30, 0),  /* 07:30 UTC, after the as-of instant */
                      })
             {
@@ -477,16 +510,17 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
     private static long InstanceOf(DateTime at) => (long)(at - LocalDay(-30)).TotalHours;
 
     private static Task SeedRun(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, string job, int stepId,
-        DateTime startLocal, int status, long seconds, long? instanceId = null, string? message = null, string? stepName = null) =>
+        DateTime startLocal, int status, long seconds, long? instanceId = null, string? message = null, string? stepName = null,
+        string category = "Database Maintenance") =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
                                        job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
                                        run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, true, 'Database Maintenance', $8, $9, $10, $11, $12, $13, 0, $14)",
+              VALUES ($1, $2, $3, $4, $5, $6, $7, true, $15, $8, $9, $10, $11, $12, $13, 0, $14)",
             IdBase + Interlocked.Increment(ref _nextId), DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified), serverId, serverName,
             (instanceId ?? InstanceOf(startLocal)) * 10 + stepId, "job-" + job, job, stepId,
             stepName ?? (stepId == 0 ? "(Job outcome)" : "step one"), status, status == 0 ? "Failed" : "Succeeded", startLocal, seconds,
-            (object?)message ?? DBNull.Value);
+            (object?)message ?? DBNull.Value, category);
 
     private static Task SeedFile(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, DateTime at, string database,
         int fileId, string type, decimal used) =>

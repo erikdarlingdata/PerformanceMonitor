@@ -100,9 +100,10 @@ public sealed record MaintenanceDurationFit(
 /// <see cref="CurrentDataSizeMb"/> is today's data size, null when it is not known (the newest total is too old, or no
 /// run has a size).
 /// <see cref="CrossingGrowth"/> is the data multiplier at which the fitted duration fills the window.
-/// <see cref="ProjectedSecondsAtMultiplier"/> is the fitted duration at the multiplier times today's size, never below 0,
-/// and null when the status gives no growth number or the line does not grow with size. Runs left out of the fit are
-/// counted by outcome.</summary>
+/// <see cref="ProjectedSecondsAtMultiplier"/> is the fitted duration at the multiplier times today's size, never below 0.
+/// It is null when the status gives no growth number for want of runs, sizes or a fit, when the line does not grow with
+/// size, and when the fit is weak, in any status, <see cref="MaintenanceProjectionStatus.PastWindowToday"/> included. Runs
+/// left out of the fit are counted by outcome.</summary>
 public sealed record MaintenanceJobProjection(
     string JobName,
     MaintenanceJobKind Kind,
@@ -383,7 +384,8 @@ public static class MaintenanceWindowProjection
         var today = fit.InterceptSeconds + fit.SecondsPerMb * currentMb;
         if (today >= window.Value)
         {
-            return Result(MaintenanceProjectionStatus.PastWindowToday, fit, projected, null, false,
+            /* A weak fit projects no duration here either: the status still says the job is past the window today. */
+            return Result(MaintenanceProjectionStatus.PastWindowToday, fit, fit.Quality == MaintenanceFitQuality.Weak ? null : projected, null, false,
                 $"At today's data size the fitted duration, {Duration(today)}, already ends past {windowText}." + fitText);
         }
 

@@ -40,6 +40,10 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
     /// <summary>The days a tagged job's name is looked for in job history when it is set.</summary>
     internal const int RanWithinDays = 7;
 
+    /// <summary>The note a saved tag's answer carries when the recent-run check after the write could not run.</summary>
+    internal const string RanCheckFailedNote =
+        "The tag is saved, but the check of whether the job ran in the last 7 days could not run, so ran_in_last_7_days is null. get_maintenance_jobs shows the tag.";
+
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_maintenance_jobs"), Description(
         "Lists one server's Agent jobs tagged as maintenance for PerfCast, each with its kind, the server-local time it must finish by, and its maintenance window projection: at what data growth the job's run stops fitting before that time. " +
@@ -106,8 +110,8 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
         "<<GUIDE>>" +
         "job_name is the Agent job's name, matched to job history without case and with surrounding spaces trimmed, at most 128 characters and no control characters. One tag per job name per server: setting it again replaces the kind and the finish time. " +
         "kind is backup, integrity_check, index_maintenance or other. A backup tag also tells the projection the server has an Agent backup job. must_finish_by is HH:mm on the server's own clock, and a window may wrap midnight (a job that starts at 23:00 and must finish by 02:00). " +
-        "Who made the change is taken from the caller's token. Writes only config.perfcast_maintenance_jobs, one row. ran_in_last_7_days is false when the server's job history holds no run of that name in the last 7 days, which is worth a check of the spelling. " +
-        "Answer: {status:\"set\"|\"updated\"|\"unchanged\", job, ran_in_last_7_days, previous: {kind, must_finish_by} or null, undo: {tool, arguments}}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
+        "Who made the change is taken from the caller's token. Writes only config.perfcast_maintenance_jobs, one row. ran_in_last_7_days is false when the server's job history holds no run of that name in the last 7 days, which is worth a check of the spelling, and null when that check could not run after the tag was saved, which the message says. " +
+        "Answer: {status:\"set\"|\"updated\"|\"unchanged\", job, ran_in_last_7_days, previous: {kind, must_finish_by} or null, message, undo: {tool, arguments}}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
     public static Task<string> SetMaintenanceJob(
         NpgsqlDataSource postgres,
         [Description("The server the job runs on (the name list_servers shows, or a unique part of it).")] string server_name,
@@ -168,8 +172,21 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
                     ReadCaller.WriteIdentity(), status, stored.Id, resolved.DisplayName, name, PerfCastMaintenanceJobStore.KindName(jobKind), Hhmm(finishBy));
             }
 
-            var ran = await DarlingPerfCastMaintenanceReader.RanInLastDaysAsync(
-                postgres, resolved.ServerId, name, now, RanWithinDays, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            /* The tag is written by now, so a recent-run check that fails or times out answers the saved tag with a null
+               ran_in_last_7_days and a note, never a tool error for a committed write. */
+            bool? ran;
+            try
+            {
+                ran = await DarlingPerfCastMaintenanceReader.RanInLastDaysAsync(
+                    postgres, resolved.ServerId, name, now, RanWithinDays, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning(ex, "MCP set_maintenance_job: the recent-run check for {Server} {Job} could not run after the tag was {Status}",
+                    resolved.DisplayName, name, status);
+                ran = null;
+            }
+
             object? undo = status switch
             {
                 "set" => new { tool = "remove_maintenance_job", arguments = new { server_name = resolved.DisplayName, job_name = stored.JobName } },
@@ -190,7 +207,7 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
                     "set" => "The job is tagged. get_maintenance_jobs projects its window.",
                     "updated" => "The job was already tagged. Its kind and finish time are replaced.",
                     _ => "The job is already tagged with this kind and finish time. Nothing changed.",
-                },
+                } + (ran is null ? " " + RanCheckFailedNote : ""),
                 undo,
             }, McpHelpers.JsonOptions);
         }
