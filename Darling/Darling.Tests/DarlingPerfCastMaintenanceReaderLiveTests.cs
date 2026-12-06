@@ -24,8 +24,10 @@ namespace Darling.Tests;
 /// <summary>#10527: the PerfCast maintenance window read on seeded <c>job_history</c> and <c>database_size_stats</c> rows.
 /// One server five hours behind UTC with a tagged job that runs daily at 01:00 local and grows with data, a failed run,
 /// a step row, a row stored twice, a run before the lookback, an untagged job, and size rows that must not count
-/// (tempdb, a log file, a collection with a failed used-space probe). A second server runs an Agent backup job. The
-/// as-of instant is fixed, so nothing reads the clock.</summary>
+/// (tempdb, a log file, a collection with a failed used-space probe). A second server runs an Agent backup job. A
+/// second test reads runs on both sides of a daylight-saving change, through a stored zone id and through offsets
+/// alone, with a size total missing, the lookback edge, backup jobs judged by step text and a server with no job
+/// history. The as-of instant is fixed, so nothing reads the clock.</summary>
 public sealed class DarlingPerfCastMaintenanceReaderLiveTests
 {
     private const string ServerName = "darling-perfcast-maint-a";
@@ -91,6 +93,148 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         Assert.True(result.Untested);
     }
 
+    private const string ZoneServerName = "darling-perfcast-maint-c";
+    private const string OffsetServerName = "darling-perfcast-maint-d";
+    private const string NoHistoryServerName = "darling-perfcast-maint-e";
+    private static readonly int ZoneServerId = ServerIdHelper.GetDeterministicHashCode(ZoneServerName);
+    private static readonly int OffsetServerId = ServerIdHelper.GetDeterministicHashCode(OffsetServerName);
+    private static readonly int NoHistoryServerId = ServerIdHelper.GetDeterministicHashCode(NoHistoryServerName);
+    private static readonly DateTime SizeDayZero = new(2026, 10, 15, 0, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime MissingSizeDay = new(2026, 11, 5, 0, 0, 0, DateTimeKind.Unspecified);
+
+    /* The US change back from daylight time is 2026-11-01 at 02:00 local. The job runs at 01:00 local on 7 days before it
+       (UTC-4, 05:00 UTC) and 7 days after it (UTC-5, 06:00 UTC). */
+    private static readonly DateTime[] DstRunDays =
+        Enumerable.Range(25, 7).Select(d => new DateTime(2026, 10, d, 0, 0, 0, DateTimeKind.Unspecified))
+            .Concat(Enumerable.Range(2, 7).Select(d => new DateTime(2026, 11, d, 0, 0, 0, DateTimeKind.Unspecified)))
+            .ToArray();
+
+    /// <summary>The size total collected at 05:30 UTC on <paramref name="utcDay"/>: 1000 MB plus 5 MB a day from
+    /// 2026-10-15.</summary>
+    private static decimal SizeOn(DateTime utcDay) => 1000m + 5m * (decimal)(utcDay.Date - SizeDayZero).TotalDays;
+
+    /// <summary>The total a 01:00 local run pairs with: before the change it is 05:00 UTC, so the day before's 05:30 total,
+    /// 23.5 hours old. After it is 06:00 UTC, so that day's total. The 2026-11-05 total is missing, and the day before's is
+    /// 24.5 hours old, past the 24-hour limit, so that run has no size.</summary>
+    private static decimal? PairedSize(DateTime runDay) =>
+        runDay.Month == 10 ? SizeOn(runDay.AddDays(-1)) : runDay == MissingSizeDay ? (decimal?)null : SizeOn(runDay);
+
+    [Fact]
+    public async Task RunsAcrossADaylightSavingChange_PairThroughTheClockInForceAtEachRun()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast maintenance read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await SeedDstAsync(connection, ct);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tag = new MaintenanceJobTag(IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0));
+        var expectedSizes = DstRunDays.Select(PairedSize).ToArray();
+
+        /* One server stores its zone id in a single snapshot from after the change, and one stores only offsets, in two
+           snapshots (UTC-4, then UTC-5 from the change on). Both read the same pairing. A fixed latest offset (UTC-5) would
+           pair every run before the change with its own day's total, and the lookback start would be 07:00, not 08:00. */
+        foreach (var serverId in new[] { ZoneServerId, OffsetServerId })
+        {
+            var read = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, serverId, [IndexJob], AsOf, 45, 30, ct);
+
+            Assert.Equal(-300, read.UtcOffsetMinutes);
+            Assert.Equal(serverId == ZoneServerId ? "Eastern Standard Time" : null, read.TimeZoneId);
+            Assert.True(read.JobHistoryCollected);
+            Assert.Equal(SizeOn(AsOf), read.CurrentDataSizeMb);
+            var job = Assert.Single(read.Jobs);
+            /* The lookback starts 45 days before the as-of instant, 2026-10-16 12:00 UTC, 08:00 local daylight time. The
+               failed run at 08:30 local is in it and the one at 07:30 is not. */
+            var failed = Assert.Single(job.Runs, r => r.Outcome == MaintenanceRunOutcome.Failed);
+            Assert.Equal(new DateTime(2026, 10, 16, 8, 30, 0, DateTimeKind.Unspecified), failed.StartLocal);
+            var succeeded = job.Runs.Where(r => r.Outcome == MaintenanceRunOutcome.Succeeded).ToList();
+            Assert.Equal(DstRunDays.Select(d => d.AddHours(1)).ToArray(), succeeded.Select(r => r.StartLocal).ToArray());
+            Assert.Equal(expectedSizes, succeeded.Select(r => r.DataSizeMb).ToArray());
+
+            var result = await DarlingPerfCastMaintenanceReader.ProjectAsync(dataSource, serverId, [tag], AsOf, 45, 1m, 30, ct);
+            var p = Assert.Single(result.Jobs);
+            /* The 06:00 deadline is 06:00 local on both sides of the change: 5 hours from 01:00. The line is 6000 s plus
+               4 s per MB on 13 sized runs, and today's size is the newest total, 1230 MB, so the crossing is
+               12000 / 4920 = 2.44x. */
+            Assert.Equal(18000d, p.WindowSeconds);
+            Assert.Equal(13, p.FittedRuns);
+            Assert.Equal(1, p.RunsWithoutSizeLeftOut);
+            Assert.Equal(1230m, p.CurrentDataSizeMb);
+            Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, p.Status);
+            Assert.Equal(2.44m, p.CrossingGrowth);
+        }
+
+        /* A job named for backup cleanup whose step reports other work is not a backup job. A job whose step reports a
+           BACKUP DATABASE is one, whatever its name. */
+        var zone = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, ZoneServerId, [IndexJob], AsOf, 45, 30, ct);
+        Assert.False(zone.HasAgentBackupJob);
+        var zoneResult = await DarlingPerfCastMaintenanceReader.ProjectAsync(dataSource, ZoneServerId, [tag], AsOf, 45, 1m, 30, ct);
+        Assert.Contains(MaintenanceWindowProjection.BackupsOutsideAgentAssumption, zoneResult.Assumptions);
+        var offset = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, OffsetServerId, [IndexJob], AsOf, 45, 30, ct);
+        Assert.True(offset.HasAgentBackupJob);
+
+        /* A server with no job history at all cannot be judged for Agent backups. */
+        var none = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, NoHistoryServerId, [IndexJob], AsOf, 45, 30, ct);
+        Assert.False(none.JobHistoryCollected);
+        Assert.Empty(none.Jobs);
+        Assert.Null(none.CurrentDataSizeMb);
+        var noneResult = await DarlingPerfCastMaintenanceReader.ProjectAsync(dataSource, NoHistoryServerId, [tag], AsOf, 45, 1m, 30, ct);
+        Assert.Contains(MaintenanceWindowProjection.JobHistoryNotCollectedAssumption, noneResult.Assumptions);
+        Assert.DoesNotContain(MaintenanceWindowProjection.BackupsOutsideAgentAssumption, noneResult.Assumptions);
+    }
+
+    private static async Task SeedDstAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await DarlingMcpTestData.RegisterServerAsync(c, ZoneServerId, ZoneServerName, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, OffsetServerId, OffsetServerName, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, NoHistoryServerId, NoHistoryServerName, ct);
+        const string snapshotSql =
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes, time_zone_id) VALUES ($1, $2, $3, $4, $5, $6)";
+        await DarlingMcpTestData.ExecAsync(c, ct, snapshotSql,
+            CollectionIdGenerator.Next(), new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Unspecified), ZoneServerId, ZoneServerName, -300, "Eastern Standard Time");
+        await DarlingMcpTestData.ExecAsync(c, ct, snapshotSql,
+            CollectionIdGenerator.Next(), new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Unspecified), OffsetServerId, OffsetServerName, -240, DBNull.Value);
+        await DarlingMcpTestData.ExecAsync(c, ct, snapshotSql,
+            CollectionIdGenerator.Next(), new DateTime(2026, 11, 1, 7, 0, 0, DateTimeKind.Unspecified), OffsetServerId, OffsetServerName, -300, DBNull.Value);
+
+        foreach (var (serverId, serverName) in new[] { (ZoneServerId, ZoneServerName), (OffsetServerId, OffsetServerName) })
+        {
+            for (var day = SizeDayZero; day <= AsOf.Date; day = day.AddDays(1))
+            {
+                if (day == MissingSizeDay) continue;
+                await SeedFile(c, ct, serverId, serverName, day.AddHours(5).AddMinutes(30), "SalesDb", 1, "ROWS", SizeOn(day));
+            }
+        }
+
+        foreach (var (serverId, serverName) in new[] { (ZoneServerId, ZoneServerName), (OffsetServerId, OffsetServerName) })
+        {
+            foreach (var day in DstRunDays)
+            {
+                /* The duration follows the total the run pairs with, and the run with no total follows its own day's. */
+                var size = PairedSize(day) ?? SizeOn(day);
+                await SeedRun(c, ct, serverId, serverName, IndexJob, 0, day.AddHours(1), 1, 6000L + 4L * (long)size);
+            }
+            await SeedRun(c, ct, serverId, serverName, IndexJob, 0, new DateTime(2026, 10, 16, 7, 30, 0, DateTimeKind.Unspecified), 0, 40L);
+            await SeedRun(c, ct, serverId, serverName, IndexJob, 0, new DateTime(2026, 10, 16, 8, 30, 0, DateTimeKind.Unspecified), 0, 40L);
+        }
+
+        var purge = new DateTime(2026, 11, 20, 2, 0, 0, DateTimeKind.Unspecified);
+        await SeedRun(c, ct, ZoneServerId, ZoneServerName, "Purge backup history", 0, purge, 1, 5L, message: "The job succeeded.");
+        await SeedRun(c, ct, ZoneServerId, ZoneServerName, "Purge backup history", 1, purge, 1, 5L, message: "Job history older than 30 days removed.");
+        var copy = new DateTime(2026, 11, 20, 3, 0, 0, DateTimeKind.Unspecified);
+        await SeedRun(c, ct, OffsetServerId, OffsetServerName, "Nightly safety copy", 0, copy, 1, 5L, message: "The job succeeded.");
+        await SeedRun(c, ct, OffsetServerId, OffsetServerName, "Nightly safety copy", 1, copy, 1, 5L,
+            message: "Processed 100 pages for database, file 1 on file 1. BACKUP DATABASE successfully processed 100 pages in 0.1 seconds.");
+    }
+
     private static DateTime LocalDay(int day) => DateTime.SpecifyKind(AsOf.Date.AddDays(day), DateTimeKind.Unspecified);
 
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
@@ -138,15 +282,16 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
     private static long InstanceOf(DateTime at) => (long)(at - LocalDay(-30)).TotalHours;
 
     private static Task SeedRun(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, string job, int stepId,
-        DateTime startLocal, int status, long seconds, long? instanceId = null) =>
+        DateTime startLocal, int status, long seconds, long? instanceId = null, string? message = null) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
                                        job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
                                        run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, true, 'Database Maintenance', $8, $9, $10, $11, $12, $13, 0, NULL)",
+              VALUES ($1, $2, $3, $4, $5, $6, $7, true, 'Database Maintenance', $8, $9, $10, $11, $12, $13, 0, $14)",
             IdBase + Interlocked.Increment(ref _nextId), DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified), serverId, serverName,
             (instanceId ?? InstanceOf(startLocal)) * 10 + stepId, "job-" + job, job, stepId,
-            stepId == 0 ? "(Job outcome)" : "step one", status, status == 0 ? "Failed" : "Succeeded", startLocal, seconds);
+            stepId == 0 ? "(Job outcome)" : "step one", status, status == 0 ? "Failed" : "Succeeded", startLocal, seconds,
+            (object?)message ?? DBNull.Value);
 
     private static Task SeedFile(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, DateTime at, string database,
         int fileId, string type, decimal used) =>

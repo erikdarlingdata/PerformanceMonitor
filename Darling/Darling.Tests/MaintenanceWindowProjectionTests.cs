@@ -242,4 +242,140 @@ public sealed class MaintenanceWindowProjectionTests
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             MaintenanceWindowProjection.Project([Tag(IndexJob, 6)], [], serverHasAgentBackupJob: true, AsOf, 0m));
     }
+
+    [Fact]
+    public void ManualDaytimeRun_AsTheLatestRun_DoesNotSetTheWindow()
+    {
+        /* A successful run started by hand at 14:00 after the last nightly run, on the line. From 14:00 the window to
+           06:00 is 16 hours. The median over the fitted runs is the nightly 01:00 window, 18000 s, so the crossing stays 3x. */
+        var runs = GrowingRuns(size => 6000 + 4 * (long)size);
+        runs.Add(new MaintenanceWindowRun(FirstDay.AddDays(10).AddHours(14), 10000, MaintenanceRunOutcome.Succeeded, 1000m));
+
+        var job = One(runs);
+
+        Assert.Equal(FirstDay.AddDays(10).AddHours(14), job.LatestStartLocal);
+        Assert.Equal(18000d, job.WindowSeconds);
+        Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, job.Status);
+        Assert.Equal(3.00m, job.CrossingGrowth);
+    }
+
+    [Fact]
+    public void FailedRunAtAnOddHour_AsTheLatestRun_DoesNotSetTheWindow()
+    {
+        /* A failed rerun at 09:00 would give 21 hours to 06:00. It is not a fitted run, so it does not set the window. */
+        var runs = GrowingRuns(size => 6000 + 4 * (long)size);
+        runs.Add(new MaintenanceWindowRun(FirstDay.AddDays(10).AddHours(9), 40, MaintenanceRunOutcome.Failed, 1000m));
+
+        var job = One(runs);
+
+        Assert.Equal(18000d, job.WindowSeconds);
+        Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, job.Status);
+        Assert.Equal(3.00m, job.CrossingGrowth);
+    }
+
+    [Fact]
+    public void JobWithTwoSchedules_TakesTheMedianWindowOfItsFittedRuns()
+    {
+        /* Seven runs at 23:00 (7 hours to 06:00, 25200 s) and four at 12:00 (18 hours, 64800 s), all on one line. The
+           median of the eleven windows is 25200 s, and the crossing is (25200 - 6000) / 4000 = 4.8x. */
+        var runs = GrowingRuns(size => 6000 + 4 * (long)size, startHour: 23, count: 7);
+        foreach (var (day, size) in new[] { (0, 960m), (1, 970m), (2, 980m), (3, 990m) })
+        {
+            runs.Add(new MaintenanceWindowRun(FirstDay.AddDays(day).AddHours(12), 6000 + 4 * (long)size, MaintenanceRunOutcome.Succeeded, size));
+        }
+
+        var job = One(runs);
+
+        Assert.Equal(25200d, job.WindowSeconds);
+        Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, job.Status);
+        Assert.Equal(4.80m, job.CrossingGrowth);
+    }
+
+    [Fact]
+    public void RunStartingAt2300_WithADeadlineOf0200_IsOnTime()
+    {
+        /* 1000 s plus 8 s per MB: 9000 s, 2 h 30 m, at today's 1000 MB. Start 23:00, deadline 02:00 the next day: 10800 s,
+           so the job is on time today and passes the window at (10800 - 1000) / 8000 = 1.225x. */
+        var job = One(GrowingRuns(size => 1000 + 8 * (long)size, startHour: 23), finishHour: 2);
+
+        Assert.Equal(10800d, job.WindowSeconds);
+        Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, job.Status);
+        Assert.True(job.CrossingGrowth > 1m);
+    }
+
+    [Fact]
+    public void ModerateFit_GivesAGrowthNumber_AndSaysModerate()
+    {
+        /* The line plus 100 s up and down on alternate runs: R squared 0.49, between the 0.4 and 0.7 cutoffs. */
+        var runs = GrowingRuns(size => 6000 + 4 * (long)size).Select((r, i) => r with { DurationSeconds = r.DurationSeconds + (i % 2 == 0 ? 100 : -100) }).ToList();
+
+        var job = One(runs);
+
+        var fit = Assert.IsType<MaintenanceDurationFit>(job.Fit);
+        Assert.Equal(MaintenanceFitQuality.Moderate, fit.Quality);
+        Assert.Equal(0.49d, fit.RSquared, 2);
+        Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, job.Status);
+        Assert.Equal(3.37m, job.CrossingGrowth);
+        Assert.Contains("Fit: moderate", job.Summary);
+    }
+
+    [Fact]
+    public void WeakFit_StatesItsFit_AndGivesNoGrowthNumber()
+    {
+        /* The line plus 300 s up and down on alternate runs: R squared 0.04, under the 0.4 a moderate fit needs. The slope
+           is still positive, so only the fit's quality withholds the number. */
+        var runs = GrowingRuns(size => 6000 + 4 * (long)size).Select((r, i) => r with { DurationSeconds = r.DurationSeconds + (i % 2 == 0 ? 300 : -300) }).ToList();
+
+        var job = One(runs);
+
+        var fit = Assert.IsType<MaintenanceDurationFit>(job.Fit);
+        Assert.Equal(MaintenanceFitQuality.Weak, fit.Quality);
+        Assert.True(fit.SecondsPerMb > 0);
+        Assert.Equal(MaintenanceProjectionStatus.WeakFit, job.Status);
+        Assert.Null(job.CrossingGrowth);
+        Assert.Contains("R squared 0.04", job.Summary);
+        Assert.Contains("no growth number", job.Summary);
+    }
+
+    [Fact]
+    public void CrossingInsideTheMeasuredSizes_IsNotBeyondMeasuredSize_AndTodaysSizeIsTheNewestTotal()
+    {
+        /* 10 s per MB: 9100 s to 10000 s over 910 MB to 1000 MB. Start 01:00, finish by 03:40 is 9600 s, which the line
+           fills at 960 MB. The newest total is 900 MB, after the server shrank, so the crossing is 960 / 900 = 1.07x and it
+           is inside the sizes the runs measured. */
+        var result = MaintenanceWindowProjection.Project(
+            [new MaintenanceJobTag(IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(3, 40))],
+            [new MaintenanceJobHistory(IndexJob, GrowingRuns(size => 10 * (long)size))],
+            jobHistoryCollected: true, serverHasAgentBackupJob: true, currentDataSizeMb: 900m, AsOf, 1m);
+
+        var job = Assert.Single(result.Jobs);
+        Assert.Equal(900m, job.CurrentDataSizeMb);
+        Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, job.Status);
+        Assert.Equal(1.07m, job.CrossingGrowth);
+        Assert.False(job.CrossingBeyondMeasuredSize);
+        Assert.DoesNotContain("beyond the largest", job.Summary);
+    }
+
+    [Fact]
+    public void TagNameWithSurroundingWhiteSpace_MatchesTheJob()
+    {
+        var result = MaintenanceWindowProjection.Project(
+            [Tag("  Nightly index work ", 6)], [new MaintenanceJobHistory(IndexJob, GrowingRuns(size => 6000 + 4 * (long)size))],
+            serverHasAgentBackupJob: true, AsOf, 1m);
+
+        var job = Assert.Single(result.Jobs);
+        Assert.Equal(IndexJob, job.JobName);
+        Assert.Equal(10, job.FittedRuns);
+        Assert.Equal(3.00m, job.CrossingGrowth);
+    }
+
+    [Fact]
+    public void ServerWithNoJobHistory_SaysSo_InsteadOfTheBackupSentence()
+    {
+        var result = MaintenanceWindowProjection.Project(
+            [Tag(IndexJob, 6)], [], jobHistoryCollected: false, serverHasAgentBackupJob: false, currentDataSizeMb: null, AsOf, 1m);
+
+        Assert.Contains(MaintenanceWindowProjection.JobHistoryNotCollectedAssumption, result.Assumptions);
+        Assert.DoesNotContain(MaintenanceWindowProjection.BackupsOutsideAgentAssumption, result.Assumptions);
+    }
 }

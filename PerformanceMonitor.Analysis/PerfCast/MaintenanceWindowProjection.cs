@@ -28,8 +28,10 @@ public enum MaintenanceJobKind
 }
 
 /// <summary>One Agent job the user tags as maintenance, and its window (#10527). <see cref="JobName"/> matches job
-/// history's job name, case-insensitive. <see cref="MustFinishBy"/> is a time of day on the server's local clock, the
-/// clock job history records run starts in.</summary>
+/// history's job name, case-insensitive, with leading and trailing white space ignored. The name is the key, so a job
+/// dropped and recreated under the same name keeps its tag and its runs pool across the two job ids, which is accepted.
+/// <see cref="MustFinishBy"/> is a time of day on the server's local clock, the clock job history records run starts
+/// in.</summary>
 public sealed record MaintenanceJobTag(string JobName, MaintenanceJobKind Kind, TimeOnly MustFinishBy);
 
 /// <summary>A job run's outcome, by its <c>sysjobhistory</c> run status (0 failed, 1 succeeded, 2 retry, 3 canceled).</summary>
@@ -65,6 +67,9 @@ public enum MaintenanceProjectionStatus
     PastWindowToday,
     /// <summary>Duration does not grow with data size in the fitted runs.</summary>
     NotGrowingWithSize,
+    /// <summary>The fit is <see cref="MaintenanceFitQuality.Weak"/>, so the answer states the fit and gives no growth
+    /// number.</summary>
+    WeakFit,
     /// <summary>Too few successful runs with a data size to fit.</summary>
     TooFewRuns,
     /// <summary>The data size barely moved across the fitted runs, so duration cannot be fitted against it.</summary>
@@ -86,9 +91,11 @@ public enum MaintenanceFitQuality
 public sealed record MaintenanceDurationFit(
     double InterceptSeconds, double SecondsPerMb, double RSquared, double ResidualSeconds, int Runs, MaintenanceFitQuality Quality);
 
-/// <summary>One tagged job's projection (#10527). <see cref="WindowSeconds"/> is the time from the latest run's start to
-/// the next <see cref="MaintenanceJobTag.MustFinishBy"/> at or after it. <see cref="CrossingGrowth"/> is the data multiplier
-/// at which the fitted duration fills that time. Runs left out of the fit are counted by outcome.</summary>
+/// <summary>One tagged job's projection (#10527). <see cref="WindowSeconds"/> is the median over the fitted runs of the
+/// time from each run's start to the first <see cref="MaintenanceJobTag.MustFinishBy"/> at or after it.
+/// <see cref="LatestStartLocal"/> is the newest run of any outcome, shown and never used for the window.
+/// <see cref="CurrentDataSizeMb"/> is the newest collected total. <see cref="CrossingGrowth"/> is the data multiplier at
+/// which the fitted duration fills the window. Runs left out of the fit are counted by outcome.</summary>
 public sealed record MaintenanceJobProjection(
     string JobName,
     MaintenanceJobKind Kind,
@@ -125,13 +132,18 @@ public sealed record MaintenanceWindowResult(
 /// runs that have a size. Failed, retried and canceled runs are left out of the fit and counted, because their duration
 /// is where they stopped, not how long the work takes. Jobs with no tag are ignored.</para>
 ///
-/// <para>The window is a time of day on the server's local clock. A run's deadline is the next time the clock shows that
-/// time at or after the run's start, so a window that wraps midnight (start 23:00, finish by 02:00) gives 3 hours. The
-/// projection uses the latest run's start, the job's current schedule.</para>
+/// <para>The window is a time of day on the server's local clock. A run's deadline is the first time the clock shows that
+/// time at or after the run's start, so a run that starts at 23:00 with a deadline of 02:00 has 3 hours and is on time
+/// when it ends by 02:00. Run starts and the deadline are both wall clock, so a 06:00 deadline stays 06:00 local on both
+/// sides of a daylight-saving change. Each fitted run's window is measured from its own start, and the projection uses
+/// the median of those, so a manual daytime run or a failed run at an odd hour does not set it.</para>
 ///
-/// <para>The data multiplier at which the line's duration fills the window is the crossing growth. Beyond
-/// <see cref="MaxProjectedGrowth"/> times today's data the answer is "fits at up to" that, because a straight line carried
-/// that far is a guess. A crossing past the largest size the runs measured is marked as beyond measured size.</para>
+/// <para>The data multiplier at which the line's duration fills the window is the crossing growth, against the newest
+/// collected data size. Beyond <see cref="MaxProjectedGrowth"/> times today's data the answer is "fits at up to" that,
+/// because a straight line carried that far is a guess. A crossing past the largest size the runs measured is marked as
+/// beyond measured size. A fit with R squared under <see cref="ModerateFitRSquared"/> is weak: the answer states the fit
+/// and gives no growth number. The cutoffs, 0.7 for strong and 0.4 for moderate, are the usual reading of R squared for
+/// one predictor and are not yet scored against held-out history.</para>
 /// </summary>
 public static class MaintenanceWindowProjection
 {
@@ -162,13 +174,34 @@ public static class MaintenanceWindowProjection
     public const string ServerTotalSizeAssumption =
         "Data size is the server's total used data file size, because job history does not record which databases a job touches.";
 
-    /// <summary>Projects every job in <paramref name="tags"/> from the runs in <paramref name="histories"/>, with data size
-    /// scaled by <paramref name="dataMultiplier"/> (above 0, 1 for today's data). <paramref name="serverHasAgentBackupJob"/>
-    /// says whether the server runs any Agent backup job. A backup tag counts as one.</summary>
+    /// <summary>The sentence a server with no job history at all gets, in place of the backup sentence: a PostgreSQL
+    /// target, an Azure SQL Database or a stopped Agent has no history to judge.</summary>
+    public const string JobHistoryNotCollectedAssumption =
+        "No Agent job history is collected for this server, so its Agent jobs, backups among them, cannot be judged here.";
+
+    /// <summary>Projects every job in <paramref name="tags"/> from the runs in <paramref name="histories"/>, with job
+    /// history taken as collected and today's data size as the latest fitted run's.</summary>
     public static MaintenanceWindowResult Project(
         IReadOnlyList<MaintenanceJobTag> tags,
         IReadOnlyList<MaintenanceJobHistory> histories,
         bool serverHasAgentBackupJob,
+        DateTime asOfUtc,
+        decimal dataMultiplier) =>
+        Project(tags, histories, jobHistoryCollected: true, serverHasAgentBackupJob, currentDataSizeMb: null, asOfUtc, dataMultiplier);
+
+    /// <summary>Projects every job in <paramref name="tags"/> from the runs in <paramref name="histories"/>, with data size
+    /// scaled by <paramref name="dataMultiplier"/> (above 0, 1 for today's data). <paramref name="jobHistoryCollected"/>
+    /// says whether the server has any job history at all. <paramref name="serverHasAgentBackupJob"/> says whether it runs
+    /// any Agent backup job, and a backup tag counts as one. <paramref name="currentDataSizeMb"/> is the newest collected
+    /// data size, the base of every growth number, and null takes the latest fitted run's size. The multiplier scales the
+    /// projected duration (<see cref="MaintenanceJobProjection.ProjectedSecondsAtMultiplier"/>) only. The status and the
+    /// crossing are always against today's size.</summary>
+    public static MaintenanceWindowResult Project(
+        IReadOnlyList<MaintenanceJobTag> tags,
+        IReadOnlyList<MaintenanceJobHistory> histories,
+        bool jobHistoryCollected,
+        bool serverHasAgentBackupJob,
+        decimal? currentDataSizeMb,
         DateTime asOfUtc,
         decimal dataMultiplier)
     {
@@ -180,18 +213,23 @@ public static class MaintenanceWindowProjection
         }
 
         var byName = histories
-            .GroupBy(h => h.JobName, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(h => h.JobName.Trim(), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.SelectMany(h => h.Runs).ToList(), StringComparer.OrdinalIgnoreCase);
 
         var jobs = new List<MaintenanceJobProjection>();
-        foreach (var tag in tags.GroupBy(t => t.JobName, StringComparer.OrdinalIgnoreCase).Select(g => g.First()))
+        foreach (var tag in tags.Select(t => t with { JobName = t.JobName.Trim() })
+                     .GroupBy(t => t.JobName, StringComparer.OrdinalIgnoreCase).Select(g => g.First()))
         {
             var runs = byName.TryGetValue(tag.JobName, out var found) ? found : new List<MaintenanceWindowRun>();
-            jobs.Add(ProjectJob(tag, runs, dataMultiplier));
+            jobs.Add(ProjectJob(tag, runs, currentDataSizeMb, dataMultiplier));
         }
 
         var assumptions = new List<string> { UntestedAssumption, ServerTotalSizeAssumption };
-        if (!serverHasAgentBackupJob && !tags.Any(t => t.Kind == MaintenanceJobKind.Backup))
+        if (!jobHistoryCollected)
+        {
+            assumptions.Add(JobHistoryNotCollectedAssumption);
+        }
+        else if (!serverHasAgentBackupJob && !tags.Any(t => t.Kind == MaintenanceJobKind.Backup))
         {
             assumptions.Add(BackupsOutsideAgentAssumption);
         }
@@ -216,7 +254,16 @@ public static class MaintenanceWindowProjection
         return (deadline - startLocal).TotalSeconds;
     }
 
-    private static MaintenanceJobProjection ProjectJob(MaintenanceJobTag tag, List<MaintenanceWindowRun> runs, decimal multiplier)
+    /// <summary>The median of <paramref name="values"/>, the mean of the middle two for an even count.</summary>
+    private static double Median(IReadOnlyList<double> values)
+    {
+        var sorted = values.OrderBy(v => v).ToList();
+        var mid = sorted.Count / 2;
+        return sorted.Count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+
+    private static MaintenanceJobProjection ProjectJob(
+        MaintenanceJobTag tag, List<MaintenanceWindowRun> runs, decimal? currentDataSizeMb, decimal multiplier)
     {
         var failed = runs.Count(r => r.Outcome == MaintenanceRunOutcome.Failed);
         var canceled = runs.Count(r => r.Outcome == MaintenanceRunOutcome.Canceled);
@@ -225,57 +272,67 @@ public static class MaintenanceWindowProjection
         var noSize = succeeded.Count(r => r.DataSizeMb is null);
         var fitted = succeeded.Where(r => r.DataSizeMb is not null).OrderBy(r => r.StartLocal).ToList();
         var latest = runs.OrderBy(r => r.StartLocal).LastOrDefault();
-        double? window = latest is null ? null : WindowSecondsFrom(latest.StartLocal, tag.MustFinishBy);
+        /* The window is the median over the fitted runs, each measured from its own start, so one manual or failed run at
+           an odd hour does not set it, and a job with two schedules takes the window most of its fitted runs had. */
+        double? window = fitted.Count == 0 ? null : Median(fitted.Select(r => WindowSecondsFrom(r.StartLocal, tag.MustFinishBy)).ToList());
+        var current = currentDataSizeMb ?? fitted.LastOrDefault()?.DataSizeMb;
         var leftOut = LeftOutText(failed, canceled, retry, noSize);
 
-        MaintenanceJobProjection Result(MaintenanceProjectionStatus status, MaintenanceDurationFit? fit, decimal? current,
+        MaintenanceJobProjection Result(MaintenanceProjectionStatus status, MaintenanceDurationFit? fit,
             double? projected, decimal? crossing, bool beyond, string summary) =>
             new(tag.JobName, tag.Kind, tag.MustFinishBy, status, fit, latest?.StartLocal, window, current, projected, crossing,
                 beyond, fitted.Count, failed, canceled, retry, noSize, summary + leftOut);
 
         if (fitted.Count < MinFittedRuns)
         {
-            return Result(MaintenanceProjectionStatus.TooFewRuns, null, fitted.LastOrDefault()?.DataSizeMb, null, null, false,
+            return Result(MaintenanceProjectionStatus.TooFewRuns, null, null, null, false,
                 $"{fitted.Count} successful runs with a data size in the lookback, {MinFittedRuns} are needed for a projection.");
         }
 
         var sizes = fitted.Select(r => (double)r.DataSizeMb!.Value).ToList();
         var maxSize = sizes.Max();
-        var current = fitted[^1].DataSizeMb!.Value;
         if (maxSize <= 0 || (maxSize - sizes.Min()) / maxSize < MinSizeSpreadShare)
         {
-            return Result(MaintenanceProjectionStatus.NoSizeSpread, null, current, null, null, false,
+            return Result(MaintenanceProjectionStatus.NoSizeSpread, null, null, null, false,
                 $"The data size moved less than {MinSizeSpreadShare.ToString("P0", CultureInfo.InvariantCulture)} across the fitted runs, so duration cannot be fitted against it.");
         }
 
         var fit = Fit(sizes, fitted.Select(r => (double)r.DurationSeconds).ToList());
         var m = (double)multiplier;
-        var currentMb = (double)current;
+        var currentMb = (double)current!.Value;
         var projected = fit.InterceptSeconds + fit.SecondsPerMb * currentMb * m;
         var fitText = $" Fit: {Quality(fit.Quality)}, R squared {fit.RSquared.ToString("0.00", CultureInfo.InvariantCulture)} over {fit.Runs} runs.";
-        var windowText = $"the window to {tag.MustFinishBy.ToString("HH:mm", CultureInfo.InvariantCulture)} ({Duration(window!.Value)} from the latest start)";
+        var windowText = $"the window to {tag.MustFinishBy.ToString("HH:mm", CultureInfo.InvariantCulture)} ({Duration(window!.Value)}, the median from each fitted run's start)";
 
         if (fit.SecondsPerMb <= 0)
         {
-            return Result(MaintenanceProjectionStatus.NotGrowingWithSize, fit, current, projected, null, false,
+            return Result(MaintenanceProjectionStatus.NotGrowingWithSize, fit, projected, null, false,
                 $"Duration does not grow with data size in the fitted runs, so data growth does not move it past {windowText}." + fitText);
+        }
+
+        if (fit.Quality == MaintenanceFitQuality.Weak)
+        {
+            return Result(MaintenanceProjectionStatus.WeakFit, fit, null, null, false,
+                $"Duration follows data size too loosely to project against {windowText}: R squared {fit.RSquared.ToString("0.00", CultureInfo.InvariantCulture)} is under the {ModerateFitRSquared.ToString("0.0", CultureInfo.InvariantCulture)} a moderate fit needs, so no growth number is given."
+                + fitText);
         }
 
         var crossingRaw = (window.Value - fit.InterceptSeconds) / (fit.SecondsPerMb * currentMb);
         if (crossingRaw <= 1)
         {
-            return Result(MaintenanceProjectionStatus.PastWindowToday, fit, current, projected, null, false,
+            return Result(MaintenanceProjectionStatus.PastWindowToday, fit, projected, null, false,
                 $"At today's data size the fitted duration, {Duration(fit.InterceptSeconds + fit.SecondsPerMb * currentMb)}, already ends past {windowText}." + fitText);
         }
-        if (crossingRaw > (double)MaxProjectedGrowth)
+        /* A NaN (no size and no room) or an infinite crossing (no size today) has no growth number to give. */
+        if (!double.IsFinite(crossingRaw) || crossingRaw > (double)MaxProjectedGrowth)
         {
-            return Result(MaintenanceProjectionStatus.FitsUpTo, fit, current, projected, null, false,
+            return Result(MaintenanceProjectionStatus.FitsUpTo, fit, projected, null, false,
                 $"Fits at up to {MaxProjectedGrowth.ToString("0", CultureInfo.InvariantCulture)}x data inside {windowText}." + fitText);
         }
 
         var crossing = decimal.Round((decimal)crossingRaw, 2);
         var beyond = crossingRaw * currentMb > maxSize;
-        return Result(MaintenanceProjectionStatus.CrossesWindow, fit, current, projected, crossing, beyond,
+        return Result(MaintenanceProjectionStatus.CrossesWindow, fit, projected, crossing, beyond,
             $"Passes {windowText} at {crossing.ToString("0.##", CultureInfo.InvariantCulture)}x data."
             + (beyond ? " That is beyond the largest data size its runs measured." : "") + fitText);
     }

@@ -8,18 +8,28 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Analysis.PerfCast;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
-/// <summary>One server's tagged job runs with the data size at each, and whether it runs any Agent backup job (#10527).
-/// <see cref="UtcOffsetMinutes"/> is the server's latest collected offset, 0 when none is collected.</summary>
+/// <summary>One server's tagged job runs with the data size at each, and what the server's job history says (#10527).
+/// <see cref="UtcOffsetMinutes"/> and <see cref="TimeZoneId"/> are the newest collected clock, 0 and null when none is
+/// collected. <see cref="JobHistoryCollected"/> is false when the server has no job history row in the lookback at all
+/// (a PostgreSQL target, an Azure SQL Database or a stopped Agent). <see cref="CurrentDataSizeMb"/> is the newest
+/// collected total in the lookback, null when there is none.</summary>
 public sealed record PerfCastMaintenanceRead(
-    int UtcOffsetMinutes, IReadOnlyList<MaintenanceJobHistory> Jobs, bool HasAgentBackupJob);
+    int UtcOffsetMinutes,
+    string? TimeZoneId,
+    IReadOnlyList<MaintenanceJobHistory> Jobs,
+    bool JobHistoryCollected,
+    bool HasAgentBackupJob,
+    decimal? CurrentDataSizeMb);
 
 /// <summary>
 /// The store reads behind PerfCast's maintenance windows (#10527). It reads the job outcome rows of <c>job_history</c>
@@ -27,23 +37,55 @@ public sealed record PerfCastMaintenanceRead(
 /// total used data file size from <c>v_database_size_stats</c>, and hands them to the pure
 /// <see cref="MaintenanceWindowProjection"/> engine. The clock reading is the caller's.
 ///
-/// <para><c>run_datetime</c> is the monitored server's local wall clock and <c>collection_time</c> is naive UTC, so a
-/// run's start is moved to UTC with the server's latest <c>server_properties</c> offset before it is paired with the
-/// newest size total at or before it. A run's own <c>collection_time</c> is not its start: the first collection after
-/// a server is added stores weeks of runs at one time.</para>
+/// <para><c>run_datetime</c> is the monitored server's local wall clock and <c>collection_time</c> is naive UTC. A run's
+/// start is moved to UTC through the <c>server_properties</c> snapshot in force at that run: its <c>time_zone_id</c> when
+/// one is stored, so each run date gets its own offset across a daylight-saving change, else its
+/// <c>utc_offset_minutes</c>. A run's own <c>collection_time</c> is not its start: the first collection after a server is
+/// added stores weeks of runs at one time.</para>
+///
+/// <para>A run pairs with the newest size total collected at or before its UTC start and no more than
+/// <see cref="MaxSizeAgeHours"/> hours before it. A run with no total that recent has no data size and is counted, not
+/// fitted.</para>
+///
+/// <para>Both <c>job_history</c> reads bind a <c>collection_time</c> floor (<see cref="EventWindowFloor.For"/> of the
+/// lookback start), because the table is a hypertable on <c>collection_time</c> and a run is never collected before it
+/// starts.</para>
 /// </summary>
 public static class DarlingPerfCastMaintenanceReader
 {
     /// <summary>The longest lookback the reads take.</summary>
     public const int MaxLookbackDays = 90;
 
-    /// <summary>The server's latest collected UTC offset, or no row. $1 server_id.</summary>
-    public static readonly string OffsetSql = DarlingJobHistoryReader.LatestOffsetSql("$1");
+    /// <summary>A run pairs only with a size total collected this many hours before its start, or less.</summary>
+    public const int MaxSizeAgeHours = 24;
+
+    /// <summary>
+    /// The server's clock snapshots: every <c>server_properties</c> row with an offset from the newest one at or before the
+    /// lookback start up to the as-of instant, oldest first. $1 server_id, $2 the lookback start and $3 the as-of instant,
+    /// naive UTC.
+    /// </summary>
+    public const string ClockSnapshotsSql = @"
+SELECT
+    p.collection_time,
+    p.utc_offset_minutes,
+    p.time_zone_id
+FROM server_properties AS p
+WHERE p.server_id = $1
+AND   p.utc_offset_minutes IS NOT NULL
+AND   p.collection_time <= $3
+AND   p.collection_time >= coalesce(
+          (SELECT max(b.collection_time)
+           FROM server_properties AS b
+           WHERE b.server_id = $1
+           AND   b.utc_offset_minutes IS NOT NULL
+           AND   b.collection_time <= $2),
+          '-infinity'::timestamp)
+ORDER BY p.collection_time";
 
     /// <summary>
     /// The job outcome rows of the named jobs. $1 server_id, $2 the lowercased job names, $3 the window start and $4 the
-    /// window end, both on the server's local clock (start exclusive, end inclusive). A row stored twice (the same
-    /// instance id, job and start) comes back once.
+    /// window end, both on the server's local clock (start exclusive, end inclusive), $5 the <c>collection_time</c> floor.
+    /// A row stored twice (the same instance id, job and start) comes back once.
     /// </summary>
     public const string RunsSql = @"
 SELECT DISTINCT ON (jh.job_id, jh.instance_id, jh.run_datetime)
@@ -53,6 +95,7 @@ SELECT DISTINCT ON (jh.job_id, jh.instance_id, jh.run_datetime)
     jh.run_status
 FROM job_history AS jh
 WHERE jh.server_id = $1
+AND   jh.collection_time >= $5
 AND   jh.step_id = 0
 AND   lower(jh.job_name) = ANY($2)
 AND   jh.run_datetime > $3
@@ -83,22 +126,36 @@ HAVING count(*) FILTER (WHERE s.used_size_mb IS NULL) = 0
 ORDER BY s.collection_time";
 
     /// <summary>
-    /// Whether the server ran any Agent job that looks like a backup in the window: a job, step or category name with
-    /// "backup" in it, case-insensitive. $1 server_id, $2 and $3 the window on the server's local clock.
+    /// Whether the server has any job history in the lookback, and whether it ran an Agent backup job in the window. A job
+    /// is a backup job when a step's collected text (the step message) holds <c>BACKUP DATABASE</c> or <c>BACKUP LOG</c>.
+    /// A job with no step text is judged by name: a job, step or category name with "backup" in it. So a job named for
+    /// backup cleanup whose steps report other work is not a backup job. Case-insensitive. $1 server_id, $2 and $3 the
+    /// window on the server's local clock, $4 the <c>collection_time</c> floor.
     /// </summary>
-    public const string HasBackupJobSql = @"
-SELECT EXISTS (
-    SELECT 1
-    FROM job_history AS jh
-    WHERE jh.server_id = $1
-    AND   jh.run_datetime > $2
-    AND   jh.run_datetime <= $3
-    AND   (jh.job_name ILIKE '%backup%' OR jh.step_name ILIKE '%backup%' OR jh.category_name ILIKE '%backup%')
-)";
+    public const string AgentJobsSql = @"
+SELECT
+    EXISTS (
+        SELECT 1
+        FROM job_history AS c
+        WHERE c.server_id = $1
+        AND   c.collection_time >= $4
+    ) AS collected,
+    EXISTS (
+        SELECT 1
+        FROM job_history AS jh
+        WHERE jh.server_id = $1
+        AND   jh.collection_time >= $4
+        AND   jh.run_datetime > $2
+        AND   jh.run_datetime <= $3
+        GROUP BY jh.job_id
+        HAVING bool_or(jh.step_id > 0 AND (jh.message ILIKE '%BACKUP DATABASE%' OR jh.message ILIKE '%BACKUP LOG%'))
+        OR     (NOT bool_or(jh.step_id > 0 AND btrim(coalesce(jh.message, '')) <> '')
+                AND bool_or(jh.job_name ILIKE '%backup%' OR jh.step_name ILIKE '%backup%' OR jh.category_name ILIKE '%backup%'))
+    ) AS has_backup";
 
     /// <summary>Reads the tagged jobs' runs over the <paramref name="lookbackDays"/> days up to
-    /// <paramref name="asOfUtc"/>, each with the server's total data size at its start, and whether the server runs any
-    /// Agent backup job.</summary>
+    /// <paramref name="asOfUtc"/>, each with the server's total data size at its start, and what the server's job history
+    /// says.</summary>
     public static async Task<PerfCastMaintenanceRead> ReadAsync(
         NpgsqlDataSource dataSource, int serverId, IReadOnlyCollection<string> jobNames, DateTime asOfUtc, int lookbackDays,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -110,10 +167,11 @@ SELECT EXISTS (
         }
 
         var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
-        var offsetMinutes = await ReadOffsetAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
-        var offset = TimeSpan.FromMinutes(offsetMinutes);
-        var localEnd = asOf + offset;
-        var localStart = localEnd.AddDays(-lookbackDays);
+        var startUtc = asOf.AddDays(-lookbackDays);
+        var floor = EventWindowFloor.For(startUtc);
+        var clocks = await ReadClocksAsync(dataSource, serverId, startUtc, asOf, commandTimeoutSeconds, cancellationToken);
+        var localEnd = ClockAtUtc(clocks, asOf).ToServerLocal(asOf);
+        var localStart = ClockAtUtc(clocks, startUtc).ToServerLocal(startUtc);
 
         var runsByJob = new Dictionary<string, (string Name, List<(DateTime StartLocal, long Seconds, MaintenanceRunOutcome Outcome)> Runs)>(StringComparer.OrdinalIgnoreCase);
         var names = jobNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim().ToLowerInvariant()).Distinct().ToArray();
@@ -125,6 +183,7 @@ SELECT EXISTS (
             command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = localStart });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = localEnd });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = floor });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -136,27 +195,28 @@ SELECT EXISTS (
                 }
                 job.Runs.Add((
                     DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Unspecified),
-                    Convert.ToInt64(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture),
-                    (MaintenanceRunOutcome)Convert.ToInt32(reader.GetValue(3), System.Globalization.CultureInfo.InvariantCulture)));
+                    Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture),
+                    (MaintenanceRunOutcome)Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture)));
             }
         }
 
-        /* Sizes from a day before the first run, so the first run in the lookback has a total at or before its start. */
-        var sizes = runsByJob.Count == 0
-            ? new List<(DateTime At, decimal Mb)>()
-            : await ReadSizeTotalsAsync(dataSource, serverId, localStart - offset - TimeSpan.FromDays(1), asOf, commandTimeoutSeconds, cancellationToken);
+        /* Sizes from a day before the lookback start, so the first run in it can pair with a total up to a day old. */
+        var sizes = await ReadSizeTotalsAsync(dataSource, serverId, startUtc.AddHours(-MaxSizeAgeHours), asOf, commandTimeoutSeconds, cancellationToken);
         var sizeTimes = sizes.Select(s => s.At).ToArray();
 
         var jobs = runsByJob.Values
             .OrderBy(j => j.Name, StringComparer.OrdinalIgnoreCase)
             .Select(j => new MaintenanceJobHistory(j.Name, j.Runs
                 .OrderBy(r => r.StartLocal)
-                .Select(r => new MaintenanceWindowRun(r.StartLocal, r.Seconds, r.Outcome, SizeAt(sizes, sizeTimes, r.StartLocal - offset)))
+                .Select(r => new MaintenanceWindowRun(r.StartLocal, r.Seconds, r.Outcome,
+                    SizeAt(sizes, sizeTimes, ClockForLocal(clocks, r.StartLocal).ToUtc(r.StartLocal))))
                 .ToList()))
             .ToList();
 
-        var hasBackup = await HasAgentBackupJobAsync(dataSource, serverId, localStart, localEnd, commandTimeoutSeconds, cancellationToken);
-        return new PerfCastMaintenanceRead(offsetMinutes, jobs, hasBackup);
+        var (collected, hasBackup) = await ReadAgentJobsAsync(dataSource, serverId, localStart, localEnd, floor, commandTimeoutSeconds, cancellationToken);
+        var newest = clocks.Count == 0 ? null : clocks[^1];
+        return new PerfCastMaintenanceRead(
+            newest?.OffsetMinutes ?? 0, newest?.TimeZoneId, jobs, collected, hasBackup, sizes.Count == 0 ? null : sizes[^1].Mb);
     }
 
     /// <summary>Reads and projects: the maintenance windows for one server's tagged jobs.</summary>
@@ -166,16 +226,54 @@ SELECT EXISTS (
     {
         ArgumentNullException.ThrowIfNull(tags);
         var read = await ReadAsync(dataSource, serverId, tags.Select(t => t.JobName).ToList(), asOfUtc, lookbackDays, commandTimeoutSeconds, cancellationToken);
-        return MaintenanceWindowProjection.Project(tags, read.Jobs, read.HasAgentBackupJob, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), dataMultiplier);
+        return MaintenanceWindowProjection.Project(tags, read.Jobs, read.JobHistoryCollected, read.HasAgentBackupJob, read.CurrentDataSizeMb,
+            DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), dataMultiplier);
     }
 
-    private static async Task<int> ReadOffsetAsync(NpgsqlDataSource dataSource, int serverId, int timeout, CancellationToken ct)
+    /// <summary>One <c>server_properties</c> clock snapshot and the clock it resolves to.</summary>
+    private sealed record ClockSnapshot(DateTime CollectionTime, int OffsetMinutes, string? TimeZoneId, ServerClock Clock);
+
+    private static async Task<List<ClockSnapshot>> ReadClocksAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime asOfUtc, int timeout, CancellationToken ct)
     {
-        await using var command = dataSource.CreateCommand(OffsetSql);
+        await using var command = dataSource.CreateCommand(ClockSnapshotsSql);
         command.CommandTimeout = timeout;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        var value = await command.ExecuteScalarAsync(ct);
-        return value is null or DBNull ? 0 : Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = startUtc });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = asOfUtc });
+        var clocks = new List<ClockSnapshot>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var offset = Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture);
+            var zone = reader.IsDBNull(2) ? null : reader.GetString(2);
+            clocks.Add(new ClockSnapshot(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Unspecified), offset, zone,
+                ServerClock.Resolve(zone, offset)));
+        }
+        return clocks;
+    }
+
+    /// <summary>The clock of the newest snapshot at or before <paramref name="utc"/>, else the oldest one, else UTC.</summary>
+    private static ServerClock ClockAtUtc(List<ClockSnapshot> clocks, DateTime utc)
+    {
+        if (clocks.Count == 0) return ServerClock.Utc;
+        for (var i = clocks.Count - 1; i >= 0; i--)
+        {
+            if (clocks[i].CollectionTime <= utc) return clocks[i].Clock;
+        }
+        return clocks[0].Clock;
+    }
+
+    /// <summary>The clock in force at a server-local time: the newest snapshot taken at or before that time read through
+    /// the snapshot's own clock, else the oldest one, else UTC.</summary>
+    private static ServerClock ClockForLocal(List<ClockSnapshot> clocks, DateTime local)
+    {
+        if (clocks.Count == 0) return ServerClock.Utc;
+        for (var i = clocks.Count - 1; i >= 0; i--)
+        {
+            if (clocks[i].CollectionTime <= clocks[i].Clock.ToUtc(local)) return clocks[i].Clock;
+        }
+        return clocks[0].Clock;
     }
 
     private static async Task<List<(DateTime At, decimal Mb)>> ReadSizeTotalsAsync(
@@ -192,27 +290,32 @@ SELECT EXISTS (
         {
             if (reader.IsDBNull(1)) continue;
             totals.Add((DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Unspecified),
-                Convert.ToDecimal(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture)));
+                Convert.ToDecimal(reader.GetValue(1), CultureInfo.InvariantCulture)));
         }
         return totals;
     }
 
-    private static async Task<bool> HasAgentBackupJobAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime localStart, DateTime localEnd, int timeout, CancellationToken ct)
+    private static async Task<(bool Collected, bool HasBackup)> ReadAgentJobsAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime localStart, DateTime localEnd, DateTime floor, int timeout, CancellationToken ct)
     {
-        await using var command = dataSource.CreateCommand(HasBackupJobSql);
+        await using var command = dataSource.CreateCommand(AgentJobsSql);
         command.CommandTimeout = timeout;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = localStart });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = localEnd });
-        return await command.ExecuteScalarAsync(ct) is true;
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = floor });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return (false, false);
+        return (reader.GetBoolean(0), reader.GetBoolean(1));
     }
 
-    /// <summary>The newest total at or before <paramref name="atUtc"/>, or null when none is that old.</summary>
+    /// <summary>The newest total at or before <paramref name="atUtc"/> and at most <see cref="MaxSizeAgeHours"/> hours
+    /// older than it, or null when there is none that recent.</summary>
     private static decimal? SizeAt(List<(DateTime At, decimal Mb)> sizes, DateTime[] times, DateTime atUtc)
     {
         var i = Array.BinarySearch(times, atUtc);
         if (i < 0) i = ~i - 1;
-        return i >= 0 ? sizes[i].Mb : null;
+        if (i < 0) return null;
+        return atUtc - sizes[i].At <= TimeSpan.FromHours(MaxSizeAgeHours) ? sizes[i].Mb : null;
     }
 }
