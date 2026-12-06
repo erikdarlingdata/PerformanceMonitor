@@ -688,6 +688,56 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>
+    /// #10581: a pass that clears an owed boundary day with no rewrite (the digest is unchanged, so no cut changed it) still rewrites
+    /// that day in the same pass when it holds fewer rows than the legacy day. The store of
+    /// <see cref="AnIntactBoundaryDayACancelledCutOwes_IsClearedWithNoRewrite_WhenTheNextPassDoesNotCut"/>, with day 14 healed first so
+    /// the next pass does not cut, and an extra key on the legacy daily's day 15 that the corrected day lacks. The pass clears the owed
+    /// day on its digest and then writes day 15 from the legacy daily, so the two days hold the same rows after that one pass.
+    /// </summary>
+    [Fact]
+    public Task AnOwedBoundaryDayClearedWithNoRewrite_IsStillRewritten_WhenItIsShortOfTheLegacyDay()
+        => RunLiveAsync("cleared owed day that is short", async (connection, connectionString, ct) =>
+        {
+            var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct);
+            var day15 = D0.AddDays(15);
+            await WriteMarkerAsync(connection, owing with { BoundaryRewrite = null, BoundaryDigest = null, BoundaryMaterialization = null, BoundaryRewritten = day15 }, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            await AddLegacyKeyAsync(connection, day15, ct);
+            Assert.True(
+                (await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct)).Rows
+                > (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+
+            await WriteMarkerAsync(connection, owing with { BoundaryRewritten = day15 }, ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+            Assert.Equal(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>Adds a second key (another query hash) to the legacy daily's <paramref name="day"/>, copied from its first row.</summary>
+    private static async Task AddLegacyKeyAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        var mat = await MaterializationAsync(connection, LegacyDaily, ct);
+        await using var add = new NpgsqlCommand(
+            $"CREATE TEMP TABLE legacy_extra ON COMMIT DROP AS SELECT * FROM {mat} WHERE bucket = $1 LIMIT 1", connection);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        add.Transaction = tx;
+        add.Parameters.AddWithValue(day);
+        await add.ExecuteNonQueryAsync(ct);
+        await using (var change = new NpgsqlCommand("UPDATE legacy_extra SET query_hash = md5('extra')", connection, tx))
+        {
+            await change.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var insert = new NpgsqlCommand($"INSERT INTO {mat} SELECT * FROM legacy_extra", connection, tx))
+        {
+            Assert.Equal(1, await insert.ExecuteNonQueryAsync(ct));
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
+    /// <summary>
     /// #10560: an owed boundary day with no stored digest, as a marker an earlier build wrote, is still rewritten. The store and the
     /// passes of <see cref="AnIntactBoundaryDayACancelledCutOwes_IsClearedWithNoRewrite_WhenTheNextPassDoesNotCut"/>, with the owing
     /// marker written back without its digest: the next pass rewrites day 15 from the legacy daily.
