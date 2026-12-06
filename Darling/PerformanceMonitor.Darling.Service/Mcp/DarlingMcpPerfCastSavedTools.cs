@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
@@ -45,6 +46,7 @@ public sealed class DarlingMcpPerfCastSavedTools
         "<<GUIDE>>" +
         "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database, multipliers, detail). " +
         "With projection_id the answer is that projection: hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
+        "Each projection also carries what_if (true for a projection with no decision, never checked or scored), checks_total and checks_missed (its periods checked against what happened by the hourly check pass, and those that missed: a CPU hour outside the 80% band, inner_low to inner_high, by more than perfCast.guardrailToleranceCpuPoints, default 2 points, or a storage day outside it at all), inner_coverage (the share of its checked cpu_p95 hours inside the 80% band with no tolerance) and outcome {called_right, at, sentence}: whether its decision (CPU reaching the limit by a date, or not) came true, written once after the date, and not scored (called_right null) when under 90% of those hours were measured. An unmeasured period has no check. The list carries success {scored, called_right, not_scored, what_ifs, not_decided_yet, sentence} over every saved projection of the server, the same on every page. With projection_id the checks (metric, period_start, actual, missed, checked_at) follow the consumers in the paged sequence, counted by checks_total. " +
         "Its hours, then its consumers, are one sequence cut to the response budget: hours_total and consumers_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. The marks are in the list, without projection_id. " +
         "Without projection_id the listed projections, then the marks, are one sequence cut to the response budget the same way: count is how many saved projections the list holds (the newest 50 at most), projections_total is the server's count of saved projections and projections_truncated is true when it has more than the list holds, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
         "Each mark: mark_id, problem_key, marked_at, marked_by, reason, last_seen_at, last_checked_at, and state, which is hidden while the problem has not been in the data 7 days after the mark, came_back once it has (with the sentence marked resolved on MM-DD, still in the data since MM-DD), or dismissed_again after a second dismissal with a reason. " +
@@ -84,7 +86,9 @@ public sealed class DarlingMcpPerfCastSavedTools
                     return DarlingMcpAlertTools.Outcome("empty", $"Server '{resolved.DisplayName}' has no saved projection {id}.");
                 }
 
-                return DetailReply(resolved.DisplayName, detail, offset, responseByteBudget);
+                var checks = await PerfCastProjectionCheckStore.ReadChecksAsync(postgres, id, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                var detailFacts = await PerfCastProjectionCheckStore.ReadFactsAsync(postgres, [id], McpCommandDeadlines.ReadSeconds, cancellationToken);
+                return DetailReply(resolved.DisplayName, detail, offset, responseByteBudget, checks, detailFacts.GetValueOrDefault(id));
             }
 
             var read = await PerfCastSavedProjectionStore.ReadMarksAsync(
@@ -95,7 +99,10 @@ public sealed class DarlingMcpPerfCastSavedTools
                 return DarlingMcpAlertTools.Outcome("empty", $"Server '{resolved.DisplayName}' has no saved PerfCast projection and no mark of resolved.");
             }
 
-            return ListReply(resolved.DisplayName, listed, read, now, offset, responseByteBudget);
+            var facts = await PerfCastProjectionCheckStore.ReadFactsAsync(
+                postgres, listed.Projections.Select(p => p.ProjectionId).ToList(), McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var success = await PerfCastProjectionCheckStore.ReadSuccessAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            return ListReply(resolved.DisplayName, listed, read, now, offset, responseByteBudget, facts, success);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -110,9 +117,20 @@ public sealed class DarlingMcpPerfCastSavedTools
     /// <summary>The list: the server's newest <see cref="MaxListed"/> saved projections, then its marks newest activity first, as one sequence
     /// from <paramref name="offset"/>, as many as fit <paramref name="budgetBytes"/> (at least one when any is left), with the call that reads the
     /// rest when the page is cut. The totals, the caps' truncated flags and the marks summary count the whole read, not the page.</summary>
-    private static string ListReply(string server, PerfCastProjectionsRead listed, PerfCastMarksRead read, DateTime now, int offset, int budgetBytes)
+    private static string ListReply(
+        string server, PerfCastProjectionsRead listed, PerfCastMarksRead read, DateTime now, int offset, int budgetBytes,
+        IReadOnlyDictionary<long, PerfCastProjectionCheckFacts> facts, PerfCastSuccessCounts success)
     {
-        var projections = listed.Projections.Select(HeaderNode).ToList();
+        var projections = listed.Projections.Select(p => ListedNode(p, facts.GetValueOrDefault(p.ProjectionId))).ToList();
+        var successNode = new
+        {
+            scored = success.Scored,
+            called_right = success.CalledRight,
+            not_scored = success.NotScored,
+            what_ifs = success.WhatIfs,
+            not_decided_yet = Math.Max(0, success.Total - success.Scored - success.NotScored - success.WhatIfs),
+            sentence = PerfCastProjectionCheckRules.SuccessSentence(success.Scored, success.CalledRight, success.NotScored, success.WhatIfs),
+        };
         var marks = read.Marks.Select(m => MarkNode(m, now)).ToList();
         var all = projections.Count + marks.Count;
         var start = Math.Min(offset, all);
@@ -145,6 +163,7 @@ public sealed class DarlingMcpPerfCastSavedTools
                 offset = start,
                 projections = projections.Skip(projectionFrom).Take(projectionTo - projectionFrom),
                 marks = marks.Skip(markFrom).Take(markTo - markFrom),
+                success = successNode,
                 marks_summary = marksSummary,
                 confirmation = NotCheckedSentence,
                 truncated = cut,
@@ -162,14 +181,16 @@ public sealed class DarlingMcpPerfCastSavedTools
 
     /// <summary>One saved projection, its hours then its consumers as one sequence from <paramref name="offset"/>, as many as fit
     /// <paramref name="budgetBytes"/> (at least one when any is left), with the call that reads the rest when the page is cut.</summary>
-    private static string DetailReply(string server, PerfCastSavedProjectionDetail detail, int offset, int budgetBytes)
+    private static string DetailReply(
+        string server, PerfCastSavedProjectionDetail detail, int offset, int budgetBytes, IReadOnlyList<PerfCastProjectionCheck> checks, PerfCastProjectionCheckFacts? facts)
     {
         var hoursTotal = detail.Hours.Count;
         var consumersTotal = detail.Consumers.Count;
-        var all = hoursTotal + consumersTotal;
+        var checksTotal = checks.Count;
+        var all = hoursTotal + consumersTotal + checksTotal;
         var start = Math.Min(offset, all);
         var left = all - start;
-        var projection = HeaderNode(detail.Header);
+        var projection = ListedNode(detail.Header, facts);
         var headroom = detail.Headroom.Select(l => new
         {
             limit = l.LimitName,
@@ -186,8 +207,10 @@ public sealed class DarlingMcpPerfCastSavedTools
             var end = start + n;
             var hourFrom = Math.Min(start, hoursTotal);
             var hourTo = Math.Min(end, hoursTotal);
-            var consumerFrom = Math.Max(start - hoursTotal, 0);
-            var consumerTo = Math.Max(end - hoursTotal, 0);
+            var consumerFrom = Math.Min(Math.Max(start - hoursTotal, 0), consumersTotal);
+            var consumerTo = Math.Min(Math.Max(end - hoursTotal, 0), consumersTotal);
+            var checkFrom = Math.Max(start - hoursTotal - consumersTotal, 0);
+            var checkTo = Math.Max(end - hoursTotal - consumersTotal, 0);
             var cut = n < left;
             return JsonSerializer.Serialize(new
             {
@@ -195,6 +218,7 @@ public sealed class DarlingMcpPerfCastSavedTools
                 projection,
                 hours_total = hoursTotal,
                 consumers_total = consumersTotal,
+                checks_total = checksTotal,
                 offset = start,
                 hours = detail.Hours.Skip(hourFrom).Take(hourTo - hourFrom).Select(h => new
                 {
@@ -215,11 +239,19 @@ public sealed class DarlingMcpPerfCastSavedTools
                     value = c.Value,
                     share = c.Share,
                 }),
+                checks = checks.Skip(checkFrom).Take(checkTo - checkFrom).Select(c => new
+                {
+                    metric = c.Metric,
+                    period_start = c.PeriodStart,
+                    actual = c.Actual,
+                    missed = c.Missed,
+                    checked_at = c.CheckedAt,
+                }),
                 headroom,
                 truncated = cut,
                 next_offset = cut ? end : (int?)null,
                 budget_note = cut
-                    ? McpResponseBudget.PageCutNote(left, n, "hours by metric and hour, then consumers by hour, kind and rank", "hours and consumers",
+                    ? McpResponseBudget.PageCutNote(left, n, "hours by metric and hour, then consumers by hour, kind and rank, then checks by metric and period", "hours, consumers and checks",
                         string.Create(CultureInfo.InvariantCulture,
                             $"Call get_saved_perfcast_projections with projection_id {detail.Header.ProjectionId} and offset {end} to read the rest."))
                     : null,
@@ -457,22 +489,41 @@ public sealed class DarlingMcpPerfCastSavedTools
         }
     }
 
-    private static object HeaderNode(PerfCastSavedProjection p) => new
+    /// <summary>A projection's header with its checks (#10531): checks_total and checks_missed over every metric, inner_coverage (the share of its
+    /// checked cpu_p95 hours inside the 80% band with no tolerance, null with none), what_if, and the outcome of its decision (null on a what-if).</summary>
+    private static object ListedNode(PerfCastSavedProjection p, PerfCastProjectionCheckFacts? facts)
     {
-        projection_id = p.ProjectionId,
-        saved_at = p.SavedAt,
-        saved_by = p.SavedBy,
-        model = p.Inputs.Model,
-        lookback_days = p.Inputs.LookbackDays,
-        lookahead_days = p.Inputs.LookaheadDays,
-        level_shift = p.Inputs.LevelShift,
-        queries_multiplier = p.Inputs.QueriesMultiplier,
-        cpu_count = p.Inputs.CpuCount,
-        memory_mb = p.Inputs.MemoryMb,
-        database = p.Inputs.DatabaseName,
-        multipliers = JsonOf(p.Inputs.Multipliers),
-        detail = JsonOf(p.Inputs.Detail),
-    };
+        var decision = PerfCastDecision.FromDetail(p.Inputs.Detail);
+        return new
+        {
+            projection_id = p.ProjectionId,
+            saved_at = p.SavedAt,
+            saved_by = p.SavedBy,
+            model = p.Inputs.Model,
+            lookback_days = p.Inputs.LookbackDays,
+            lookahead_days = p.Inputs.LookaheadDays,
+            level_shift = p.Inputs.LevelShift,
+            queries_multiplier = p.Inputs.QueriesMultiplier,
+            cpu_count = p.Inputs.CpuCount,
+            memory_mb = p.Inputs.MemoryMb,
+            database = p.Inputs.DatabaseName,
+            multipliers = JsonOf(p.Inputs.Multipliers),
+            detail = JsonOf(p.Inputs.Detail),
+            what_if = decision is null,
+            checks_total = facts?.ChecksTotal ?? 0,
+            checks_missed = facts?.ChecksMissed ?? 0,
+            inner_coverage = facts?.InnerCoverage is { } share ? Math.Round(share, 4) : (double?)null,
+            outcome = decision is null ? null : new
+            {
+                called_right = facts?.OutcomeCalledRight,
+                at = facts?.OutcomeAt,
+                sentence = facts?.OutcomeAt is null
+                    ? string.Create(CultureInfo.InvariantCulture,
+                        $"Not decided yet: the decision is read once {decision.ByUtc:yyyy-MM-dd HH:mm} UTC has passed and its hours are checked or 3 days past.")
+                    : PerfCastProjectionCheckRules.OutcomeSentence(facts.OutcomeCalledRight, decision.Crosses),
+            },
+        };
+    }
 
     private static JsonElement JsonOf(string json)
     {

@@ -3132,6 +3132,21 @@ BEGIN
    GRANT INSERT, UPDATE, DELETE ON config.perfcast_maintenance_jobs TO mcp;
 END $do$;
 
+-- 3e6. PerfCast projection checks (#10531): get_saved_perfcast_projections and get_headroom_projection's guardrail read
+--      config.perfcast_projection_checks, so mcp and the read roles get SELECT on it (step 2's SELECT on all of config reaches it
+--      too once the table exists). The writer is the service's hourly check pass, which runs as the owner, so no role gets a write.
+--      The table is created by V340: on a store below it the block warns and skips, so the rest of the script still runs. Run the
+--      script again once the service has migrated the store.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_projection_checks') IS NULL THEN
+      RAISE WARNING 'The PerfCast projection checks table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT SELECT ON config.perfcast_projection_checks TO mcp, admin, viewer, web;
+END $do$;
+
 -- 3f. The rest of the MCP tools' writes, mirroring managed provisioning's grants exactly:
 --     analyze_server persists its findings and mute_analysis_finding records a mute (INSERT, and DELETE for
 --     unmute_analysis_finding, #6383); update_alert_settings writes the singleton alert-settings row and the ONE non-secret

@@ -1121,8 +1121,11 @@ BEGIN
 END $$;"),
         // V338 (#10531): the saved PerfCast projections, their four child tables and the marks of resolved. The header table is the probe's sentinel. The rewind drops all five, so a re-run of V338 creates them again, empty.
         new(338, "hasPerfCastSavedProjections", "DROP TABLE IF EXISTS config.perfcast_projection_hours; DROP TABLE IF EXISTS config.perfcast_projection_consumers; DROP TABLE IF EXISTS config.perfcast_projection_headroom; DROP TABLE IF EXISTS config.perfcast_saved_projections; DROP TABLE IF EXISTS config.perfcast_problem_marks;"),
-        // V339 (#10527): the PerfCast maintenance job tags table, the probe's newest sentinel. The rewind drops it, so a re-run of V339 creates it again, empty.
+        // V339 (#10527): the PerfCast maintenance job tags table, the probe's sentinel. The rewind drops it, so a re-run of V339 creates it again, empty.
         new(339, "hasPerfCastMaintenanceJobs", "DROP TABLE IF EXISTS config.perfcast_maintenance_jobs;"),
+        // V340 (#10531): the PerfCast projection checks table, the probe's newest sentinel, and the two outcome columns on the saved projections. The rewind
+        // drops the table and the columns, so a re-run of V340 creates them again, empty.
+        new(340, "hasPerfCastProjectionChecks", "DROP TABLE IF EXISTS config.perfcast_projection_checks; ALTER TABLE config.perfcast_saved_projections DROP COLUMN IF EXISTS outcome_called_right; ALTER TABLE config.perfcast_saved_projections DROP COLUMN IF EXISTS outcome_at;"),
     ];
 
     /// <summary>
