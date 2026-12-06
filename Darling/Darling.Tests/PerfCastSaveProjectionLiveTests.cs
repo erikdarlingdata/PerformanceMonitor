@@ -362,6 +362,84 @@ CROSS JOIN (VALUES (1, 'db_odd', 0), (2, 'db_odd', 50), (3, 'db_even', 500)) AS 
         });
     }
 
+    /// <summary>The three hourlies the consumer reads stitch, materialized from the raw rows as tables, so a store without TimescaleDB holds them.</summary>
+    private static readonly (string View, string Create)[] Hourlies =
+    [
+        (TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.CreateQueryStatsIoHourlySql),
+        (TimescaleSupport.ProcedureStatsIoHourlyView, TimescaleSupport.CreateProcedureStatsIoHourlySql),
+        (TimescaleSupport.QueryStatsDbIntervalHourlyView, TimescaleSupport.CreateQueryStatsDbIntervalHourlySql),
+    ];
+
+    /// <summary>The consumer reads over a TimescaleDB store's coverage: every rollup present, the legacy hourlies empty, and the interval, io
+    /// and per-database interval hourlies holding the buckets from <paramref name="floor"/> to below <paramref name="ceiling"/>.</summary>
+    private static IReadOnlyList<PerfCastConsumerRead> ReadsOver(DateTime floor, DateTime ceiling)
+    {
+        string[] views =
+        [
+            TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView,
+            TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
+            TimescaleSupport.QueryStatsDbIntervalHourlyView,
+        ];
+        var coverage = new RollupCoverage(
+            views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(floor), StringComparer.Ordinal),
+            new Dictionary<string, DateTime>(StringComparer.Ordinal),
+            RollupAvailability.All,
+            views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(ceiling), StringComparer.Ordinal));
+        return PerfCastConsumerReader.ReadsOver((_, _) => ValueTask.FromResult(coverage));
+    }
+
+    /// <summary>Saves once from the raw rows, then materializes the hourlies, keeps their buckets in [<paramref name="floor"/>,
+    /// <paramref name="ceiling"/>) only, deletes the raw query and procedure rows in that span, and saves again over that coverage. Each row
+    /// is then held by one source only, so the second save equals the first only when it reads the hourlies inside the span and raw outside it.</summary>
+    private static async Task AssertTheStitchedSaveMatchesTheRawSaveAsync(DateTime floor, DateTime ceiling)
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, "60");
+            await CountsAndMemoryAsync(c, ct);
+            await ConsumersAsync(c, ct);
+        }, async (postgres, connectionString, ct) =>
+        {
+            var raw = Parse(await SaveAsync(postgres, ct));
+            Assert.Equal("saved", raw.GetProperty("status").GetString());
+
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                foreach (var (view, create) in Hourlies)
+                {
+                    await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedRollup(create));
+                    await DarlingMcpTestData.ExecAsync(owner, ct,
+                        $"DELETE FROM collect.{view} WHERE bucket < $1 OR bucket >= $2", DarlingMcpTestData.Naive(floor), DarlingMcpTestData.Naive(ceiling));
+                }
+
+                foreach (var table in new[] { "query_stats", "procedure_stats" })
+                {
+                    await DarlingMcpTestData.ExecAsync(owner, ct,
+                        $"DELETE FROM collect.{table} WHERE collection_time >= $1 AND collection_time < $2", DarlingMcpTestData.Naive(floor), DarlingMcpTestData.Naive(ceiling));
+                }
+            }
+
+            var stitched = Parse(await SaveAsync(postgres, ct, reads: ReadsOver(floor, ceiling)));
+            Assert.Equal("saved", stitched.GetProperty("status").GetString());
+            Assert.Equal(168 * 16, stitched.GetProperty("rows").GetProperty("perfcast_projection_consumers").GetInt32());
+
+            var rawConsumers = await ConsumersOfAsync(postgres, raw.GetProperty("projection_id").GetInt64(), ct);
+            Assert.Equal(rawConsumers, await ConsumersOfAsync(postgres, stitched.GetProperty("projection_id").GetInt64(), ct));
+            Assert.Contains("query 0x0000000000000001 14000", rawConsumers, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10531: an hourly whose floor is a week after the lookback start. The first week's consumers come from the raw rows.</summary>
+    [Fact]
+    public Task AnHourlyYoungerThanTheLookback_ReadsTheWeeksBelowItsFloorFromRaw_AndMatchesTheRawRead() =>
+        AssertTheStitchedSaveMatchesTheRawSaveAsync(From.AddDays(7), Now);
+
+    /// <summary>#10531: an hourly whose refresh ceiling is six hours before the save. The newest hours' consumers come from the raw rows.</summary>
+    [Fact]
+    public Task AnHourlyBehindOnItsRefresh_ReadsTheHoursAboveItsCeilingFromRaw_AndMatchesTheRawRead() =>
+        AssertTheStitchedSaveMatchesTheRawSaveAsync(From, Now.AddHours(-6));
+
     /// <summary>A projection's query, procedure and database_cpu consumers at the save's hour of the week, one line each in rank order.</summary>
     private static async Task<string> ConsumersOfAsync(NpgsqlDataSource postgres, long projectionId, CancellationToken ct)
     {
