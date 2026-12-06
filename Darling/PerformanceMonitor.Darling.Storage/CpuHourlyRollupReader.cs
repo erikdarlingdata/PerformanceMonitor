@@ -58,10 +58,11 @@ public sealed record CpuHourlyRollupHour(
 /// up once per sample hour however many rollup rows hold it. A plain view under the rollup's name (a store without TimescaleDB) answers
 /// the same rows.
 ///
-/// <para>The window filters on <c>sample_hour</c>, not on <c>bucket</c>, the column the aggregate is chunked and indexed on. A row can sit
-/// in a bucket up to a caught-up poll's distance after its sample hour, so a bucket bound would have to be widened by that distance to keep
-/// every row. The read is one server's slice of at most 13 months of hourly rows, so it scans that slice. A consumer that needs chunk
-/// exclusion adds a bucket bound widened by the catch-up distance.</para>
+/// <para>The window is the <c>sample_hour</c> range, plus a lower bound on <c>bucket</c>, the column the aggregate is chunked on, so
+/// TimescaleDB excludes every chunk older than the window. A row's bucket is its collection hour, at or after its sample hour, so
+/// <c>bucket &gt;= date_trunc('hour', from) - 1 hour</c> keeps every row of the window, the hour of margin covering a collection stamp a
+/// little behind its sample stamp. There is no upper bound on <c>bucket</c>: a sample can be collected hours after the minute it measures
+/// (the SQL Server CPU ring buffer holds about 4 hours), and the newest chunks are the ones a window ending in the past rarely reaches.</para>
 /// </summary>
 public static class CpuHourlyRollupReader
 {
@@ -75,6 +76,7 @@ public static class CpuHourlyRollupReader
             WHERE server_id = $1
             AND   sample_hour >= $2
             AND   sample_hour < $3
+            AND   bucket >= date_trunc('hour', $2) - interval '1 hour'
         ),
         c AS (
             SELECT h.sample_hour, s.cpu_count
@@ -104,6 +106,7 @@ public static class CpuHourlyRollupReader
         WHERE r.server_id = $1
         AND   r.sample_hour >= $2
         AND   r.sample_hour < $3
+        AND   r.bucket >= date_trunc('hour', $2) - interval '1 hour'
         ORDER BY r.sample_hour
         """;
 
