@@ -358,6 +358,51 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>
+    /// #10581: the heal rewrites a boundary day an older build damaged, once per boundary. Day 15 is the boundary day (the source and the
+    /// raw table lose their rows below day 15 05:00, so the heal reaches up to day 16), no day is missing from the corrected daily, and
+    /// day 15 holds the legacy day's row count with smaller sums: neither the row-count compare nor a cut (none runs) finds it. One heal
+    /// pass writes it back from the legacy daily and the marker names day 15. A second pass on the next UTC day, with the boundary
+    /// where it was, rewrites nothing: day 15 is damaged again between the passes and the pass leaves it as it is.
+    /// </summary>
+    [Fact]
+    public Task ABoundaryDayWithTheRowCountAndSmallerSums_IsRewrittenOnce_WhileTheBoundaryStays()
+        => RunLiveAsync("boundary day with partial sums", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+
+            await DamageDay15Async(connection, day15, ct);
+            var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(legacy15.Rows, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+            Assert.NotEqual(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            await DamageDay15Async(connection, day15, ct);
+            var damaged = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(damaged, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>Lowers the executions of the corrected daily's <paramref name="day"/> by one: the same rows with smaller sums.</summary>
+    private static async Task DamageDay15Async(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        await using var damage = new NpgsqlCommand(
+            $"UPDATE {await MaterializationAsync(connection, CorrectedDaily, ct)} SET execution_count_sum = execution_count_sum - 1 WHERE bucket = $1", connection);
+        damage.Parameters.AddWithValue(day);
+        Assert.True(await damage.ExecuteNonQueryAsync(ct) > 0);
+    }
+
+    /// <summary>
     /// #10560: a heal cut leaves a boundary day it did not change with its corrected totals. Day 15's 06:30 interval is seen twice, so
     /// the legacy daily counts its executions twice and the corrected daily once. On the frozen store the source and the raw table
     /// lose their rows below day 15, so the source's floor is day 15 06:00, the heal reaches up to day 16, and no invalidation covers
