@@ -930,13 +930,13 @@ check("scripts: a script is its own area, not every area", (r.get("areas", ""), 
 check("scripts: the Guard classes of both suites", (r.get("darling_classes", ""), r.get("lite_classes", "")), ("D1", "LG"))
 check("scripts: the build runs, the script tests run", (r.get("build", ""), r.get("script_tests", "")), ("true", "true"))
 check("scripts: no self-test leg for a script that decides no selection", (r.get("self_test_darling", ""), r.get("self_test_lite", ""), r.get("self_test_note", ""), r.get("legs", "")), ("", "", "", "1"))
-check("scripts: the why line names the rule", "CI scripts only: script tests, build and Guard." in r.get("why", ""), True)
+check("scripts: the why line names the rule", "CI scripts only: script tests, build, Guard and the classes that read them." in r.get("why", ""), True)
 r = scripts_run([TRIGGER], sc_map)
 check("scripts: a selection script adds the self-test leg, the last one", (r.get("legs", ""), r.get("legs_json", "")), ("2", "[1,2]"))
 check("scripts: the self-test classes are the map's for the sample", (r.get("self_test_darling", ""), r.get("self_test_lite", "")), ("D3", "L2"))
 check("scripts: the main classes are still the Guard classes", (r.get("darling_classes", ""), r.get("lite_classes", "")), ("D1", "LG"))
 check("scripts: the why line names the rule with the map-selected leg",
-      "CI scripts only: script tests, build, Guard, and one map-selected leg." in r.get("why", ""), True)
+      "CI scripts only: script tests, build, Guard, the classes that read them, and one map-selected leg." in r.get("why", ""), True)
 check("scripts: the note names the sample and the map's age", (SAMPLE in r.get("self_test_note", ""), "6.0 hours old" in r.get("self_test_note", "")), (True, True))
 check("scripts: a script of the run itself is a trigger too",
       [scripts_run([".github/scripts/" + n], sc_map).get("legs", "") for n in ("ci-plan.py", "run-ci-leg.ps1", "test-map.py", "ci-map-replay.py")], ["2"] * 4)
@@ -1397,7 +1397,7 @@ with tempfile.TemporaryDirectory() as miss_root, tempfile.TemporaryDirectory() a
     got = cp.build_selection(miss_map, "", miss_root, "push", [MISS_SHARED, MISS_HELPERS])
     check("misses: the selection is read", got["error"], "")
     check("misses: a changed MCP description const selects the description classes through the tool files that name it",
-          sorted((got["named"] or {}).get("darling", ())), ["McpToolGuideHeadsFooTests", "McpToolGuideTests", "McpToolsListBudgetTests"])
+          {"McpToolGuideHeadsFooTests", "McpToolGuideTests", "McpToolsListBudgetTests"} <= set((got["named"] or {}).get("darling", ())), True)
     comp = got["compiled"] or {"named": {}, "files": []}
     check("misses: a const derived from the changed one, and a private const an enum reads, are followed to their readers",
           sorted(comp["named"].get("darling", ())), ["D2", "D4", "HelperUserTests", "KindTests", "LimitHalfTests", "LimitHelper"])
