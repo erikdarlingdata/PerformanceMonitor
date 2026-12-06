@@ -106,14 +106,14 @@ WHERE f.server_id = $1 AND {RollupBucketsPlaceholder} AND f.query_hash IS NOT NU
 GROUP BY 1, 2";
 
     private static string ProcedureRaw(string time) => $@"
-SELECT {HowOf("collection_time")} AS how, coalesce(schema_name, '') || '.' || object_name AS name, sum(delta_worker_time)::double precision / 1000.0 AS v
+SELECT {HowOf("collection_time")} AS how, coalesce(database_name, '') || '.' || coalesce(schema_name, '') || '.' || object_name AS name, sum(delta_worker_time)::double precision / 1000.0 AS v
 FROM collect.procedure_stats
 WHERE server_id = $1 AND {time} AND object_name IS NOT NULL
 AND sample_interval_seconds IS DISTINCT FROM 0
 GROUP BY 1, 2";
 
     private static readonly string ProcedureRollup = $@"
-SELECT {HowOf("f.bucket")} AS how, coalesce(f.schema_name, '') || '.' || f.object_name AS name, sum(f.worker_time_sum)::double precision / 1000.0 AS v
+SELECT {HowOf("f.bucket")} AS how, coalesce(f.database_name, '') || '.' || coalesce(f.schema_name, '') || '.' || f.object_name AS name, sum(f.worker_time_sum)::double precision / 1000.0 AS v
 FROM {RollupFromPlaceholder}
 WHERE f.server_id = $1 AND {RollupBucketsPlaceholder} AND f.object_name IS NOT NULL
 GROUP BY 1, 2";
@@ -158,7 +158,7 @@ GROUP BY 1, 2";
     /// for its whole hours in [$5, $6) and the raw rows at the edges.</summary>
     public static readonly string QueryStitchedSql = Ranked(Stitched(QueryRaw, QueryRollup));
 
-    /// <summary>procedure: CPU ms by schema.name from the rollup the top-procedures reader names (<c>procedure_stats_io_hourly</c>), buckets
+    /// <summary>procedure: CPU ms by database.schema.name (the same procedure in two databases is two consumers, #10531) from the rollup the top-procedures reader names (<c>procedure_stats_io_hourly</c>), buckets
     /// in [$2, $3), where the store holds it and its coverage is not measured.</summary>
     public static readonly string ProcedureSql = Ranked(RollupAlone(ProcedureRollup, TimescaleSupport.ProcedureStatsIoHourlyView));
 

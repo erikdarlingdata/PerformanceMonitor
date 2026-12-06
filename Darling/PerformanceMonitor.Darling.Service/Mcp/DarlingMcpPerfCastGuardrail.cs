@@ -21,15 +21,19 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// </summary>
 internal static class DarlingMcpPerfCastGuardrail
 {
-    /// <summary>The guardrail for the server as it stood at <paramref name="asOfUtc"/> (the answer's as_of), with the tolerance the checks are
-    /// made with.</summary>
+    /// <summary>The guardrail for the server as it stood at <paramref name="asOfUtc"/> (the answer's as_of), each check's miss judged at the
+    /// tolerance in force now, so the count and the sentence name the same tolerance.</summary>
     internal static async Task<PerfCastGuardrailResult> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, PerfCastGuardrailSetting? setting, CancellationToken cancellationToken)
     {
-        var tolerance = setting?.ToleranceCpuPoints ?? PerfCastProjectionCheckRules.DefaultToleranceCpuPoints;
-        var lastMissed = await PerfCastProjectionCheckStore.ReadLastCpuChecksAsync(postgres, serverId, asOfUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        var tolerance = ToleranceOf(setting);
+        var lastMissed = await PerfCastProjectionCheckStore.ReadLastCpuChecksAsync(postgres, serverId, asOfUtc, tolerance, McpCommandDeadlines.ReadSeconds, cancellationToken);
         return PerfCastGuardrail.Evaluate(lastMissed, tolerance);
     }
+
+    /// <summary>The tolerance in CPU points the setting gives, or the default with none.</summary>
+    internal static double ToleranceOf(PerfCastGuardrailSetting? setting) =>
+        setting?.ToleranceCpuPoints ?? PerfCastProjectionCheckRules.DefaultToleranceCpuPoints;
 
     /// <summary>The reply's guardrail object. <c>band_shown</c> names the CPU band the hours carry: the 95% band (lower_95, upper_95) when it
     /// tripped, else both the 80% and the 95% band.</summary>

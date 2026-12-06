@@ -145,7 +145,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
     /// <summary>
     /// One collection at half past every hour of the lookback for each consumer source. Per hour: queries 0x..01 to 0x..06 at their number
     /// in CPU seconds, 0x..01 at 7 s split over two plans (so its hash is re-summed); 0x..01, 03 and 05 in db_odd, the rest in db_even;
-    /// dbo.p_one at 2 s and sales.p_two at 1 s; SOS_SCHEDULER_YIELD at 500 ms, PAGEIOLATCH_SH (padded) at 300 ms and CXPACKET at 0;
+    /// dbo.p_one in db_odd at 2 s and dbo.p_one in db_even at 1 s (one name in two databases, two consumers); SOS_SCHEDULER_YIELD at 500 ms, PAGEIOLATCH_SH (padded) at 300 ms and CXPACKET at 0;
     /// db_odd reading 3 MB and writing 1 MB, beside a row with no reads or writes and a row with no interval that are not counted; db_even
     /// at 500 MB and db_odd at a 50 MB file and a file of 100 MB plus the day of the month.
     /// </summary>
@@ -161,9 +161,9 @@ CROSS JOIN (VALUES (1, 1, 3500000), (1, 7, 3500000), (2, 2, 2000000), (3, 3, 300
             window);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
-SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, 'db_odd', p.s, p.o, '0x1' || p.n::text, p.cpu, p.cpu, 4, 3600
+SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, p.d, p.s, p.o, '0x1' || p.n::text, p.cpu, p.cpu, 4, 3600
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
-CROSS JOIN (VALUES (1, 'dbo', 'p_one', 2000000), (2, 'sales', 'p_two', 1000000)) AS p(n, s, o, cpu)",
+CROSS JOIN (VALUES (1, 'db_odd', 'dbo', 'p_one', 2000000), (2, 'db_even', 'dbo', 'p_one', 1000000)) AS p(n, d, s, o, cpu)",
             window);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, sample_interval_seconds)
@@ -308,7 +308,7 @@ CROSS JOIN (VALUES (1, 'db_odd', 0), (2, 'db_odd', 50), (3, 'db_even', 500)) AS 
             Assert.Equal(new[] { 1, 2, 3, 4, 5 }, queries.Select(q => q.Rank));
             Assert.Equal(14000.0, queries[0].Value, 6);
             Assert.Equal(14000.0 / 54000.0, queries[0].Share!.Value, 6);
-            Assert.Equal(new[] { "dbo.p_one", "sales.p_two" }, At("procedure").Select(p => p.Name));
+            Assert.Equal(new[] { "db_odd.dbo.p_one", "db_even.dbo.p_one" }, At("procedure").Select(p => p.Name));
             Assert.Equal(4000.0, At("procedure")[0].Value, 6);
             Assert.Equal(new[] { ("db_odd", 30000.0), ("db_even", 24000.0) }, At("database_cpu").Select(d => (d.Name, Math.Round(d.Value, 6))));
             var io = Assert.Single(At("database_io"));
@@ -357,7 +357,8 @@ CROSS JOIN (VALUES (1, 'db_odd', 0), (2, 'db_odd', 50), (3, 'db_even', 500)) AS 
                 await ConsumersOfAsync(postgres, viaRollups.GetProperty("projection_id").GetInt64(), ct));
             Assert.Equal(rawConsumers, rollupConsumers);
             Assert.Contains("query 0x0000000000000001 14000", rollupConsumers, StringComparison.Ordinal);
-            Assert.Contains("procedure dbo.p_one 4000", rollupConsumers, StringComparison.Ordinal);
+            Assert.Contains("procedure db_odd.dbo.p_one 4000", rollupConsumers, StringComparison.Ordinal);
+            Assert.Contains("procedure db_even.dbo.p_one 2000", rollupConsumers, StringComparison.Ordinal);
             Assert.Contains("database_cpu db_odd 30000", rollupConsumers, StringComparison.Ordinal);
         });
     }
