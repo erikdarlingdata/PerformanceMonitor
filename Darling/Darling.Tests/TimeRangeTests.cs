@@ -326,6 +326,63 @@ public sealed class TimeRangeModelTests
     }
 
     [Fact]
+    public void DisplayText_WithQuotedWordsInTheShortDate_LeavesOutTheYearAndNeverThrows()
+    {
+        // #10559: a custom Windows short date can quote words that hold the letters d, M and y. The year comes out without
+        // cutting through them, so the text has no unclosed quote for DateTime.ToString to throw on in the picker's refresh.
+        var spanish = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        spanish.DateTimeFormat.ShortDatePattern = "d 'de' MMMM 'de' yyyy";
+        spanish.DateTimeFormat.ShortTimePattern = "HH:mm";
+        var range = TimeRangeParser.Parse("week to date", Now, NewYork).Range!;
+        Assert.Equal("5 de October 00:00 - 8 de October 07:01 (UTC-04:00)", range.DisplayRange(spanish));
+
+        // A pattern .NET cannot format at all is written in the fixed form.
+        var unclosed = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        unclosed.DateTimeFormat.ShortDatePattern = "d 'de MMMM";
+        unclosed.DateTimeFormat.ShortTimePattern = "HH:mm";
+        Assert.Equal("Oct 5, 12:00 am - Oct 8, 7:01 am (UTC-04:00)", range.DisplayRange(unclosed));
+    }
+
+    [Fact]
+    public void DisplayText_ShowsTheYear_ByTheYearOfTheCalendarItIsWrittenIn()
+    {
+        // #10559: under the Persian calendar 2026-03-20 is 1404/12/29 and 2026-03-22 is 1405/01/02, one Gregorian year and
+        // two Persian ones, while 2025-12-30 to 2026-01-02 is two Gregorian years inside Persian 1404.
+        var persian = (CultureInfo)CultureInfo.GetCultureInfo("fa-IR").Clone();
+        persian.DateTimeFormat.Calendar = new PersianCalendar();
+        persian.DateTimeFormat.ShortDatePattern = "yyyy-MM-dd";
+        persian.DateTimeFormat.ShortTimePattern = "HH:mm";
+        string Shown(DateTime wall, string pattern) => wall.ToString(pattern + " HH:mm", persian);
+
+        var nowruz = TimeRangeSpec.FixedRange(new DateTime(2026, 3, 20, 12, 0, 0), new DateTime(2026, 3, 22, 12, 0, 0));
+        Assert.True(nowruz.TryResolve(new DateTime(2026, 3, 21, 12, 0, 0), TimeZoneInfo.Utc, out var acrossNowruz, out _));
+        Assert.Equal(
+            Shown(new DateTime(2026, 3, 20, 12, 0, 0), "yyyy-MM-dd") + " - " + Shown(new DateTime(2026, 3, 22, 12, 0, 0), "yyyy-MM-dd") + " (UTC+00:00)",
+            acrossNowruz!.DisplayRange(persian));
+
+        var newYear = TimeRangeSpec.FixedRange(new DateTime(2025, 12, 30, 12, 0, 0), new DateTime(2026, 1, 2, 12, 0, 0));
+        Assert.True(newYear.TryResolve(new DateTime(2026, 1, 1, 12, 0, 0), TimeZoneInfo.Utc, out var insidePersianYear, out _));
+        Assert.Equal(
+            Shown(new DateTime(2025, 12, 30, 12, 0, 0), "MM-dd") + " - " + Shown(new DateTime(2026, 1, 2, 12, 0, 0), "MM-dd") + " (UTC+00:00)",
+            insidePersianYear!.DisplayRange(persian));
+    }
+
+    [Fact]
+    public void DisplayText_OutsideTheCalendarsSupportedRange_IsWrittenInTheFixedForm()
+    {
+        // #10559: Um Al Qura supports 1900-04-30 to 2077-11-16. A typed range takes years 1900 to 9999 and only its start
+        // must have happened, so a bound past either end reaches the display and is written in the fixed form, not thrown on.
+        var ummAlQura = (CultureInfo)CultureInfo.GetCultureInfo("ar-SA").Clone();
+        ummAlQura.DateTimeFormat.Calendar = new UmAlQuraCalendar();
+        var typed = TimeRangeParser.Parse("2026-10-01 - 2080-01-01", Now, NewYork);
+        Assert.True(typed.Ok, typed.ErrorCode + ": " + typed.Error);
+        Assert.EndsWith(" - Jan 2, 2080, 12:00 am (UTC-04:00 to UTC-05:00)", typed.Range!.DisplayRange(ummAlQura));
+
+        var early = new DateTime(1900, 1, 1, 0, 0, 0);
+        Assert.Equal("Jan 1, 1900, 12:00 am", TimeRangeFormat.Display(early, showYear: true, includeSeconds: false, ummAlQura));
+    }
+
+    [Fact]
     public void DataStartNote_AppearsOnlyWhenTheRangeStartsWellBeforeTheData()
     {
         Assert.True(TimeRangeSpec.Relative(TimeSpan.FromDays(7)).TryResolve(Now, NewYork, out var week, out _));

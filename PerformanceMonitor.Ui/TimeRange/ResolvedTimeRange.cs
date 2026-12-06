@@ -7,8 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
-using System.Text.RegularExpressions;
 
 namespace PerformanceMonitor.Ui;
 
@@ -109,13 +109,18 @@ public sealed class ResolvedTimeRange
     /// <summary>
     /// A moment as a person reads it (#10559): the display zone's wall time in <paramref name="culture"/>'s short date and
     /// short time (long time when <paramref name="includeSeconds"/> and the seconds are not zero), the year only when this
-    /// range touches a year other than now's, and the UTC offset after a wall time that happens twice.
+    /// range touches a year other than now's, and the UTC offset after a wall time that happens twice. The years compared
+    /// are those of the calendar the text is written in (Persian under fa-IR, whose year turns at Nowruz), and a bound that
+    /// calendar cannot write counts as another year.
     /// </summary>
     internal string DisplayBound(DateTime utc, bool includeSeconds, CultureInfo culture)
     {
         ArgumentNullException.ThrowIfNull(culture);
-        var wallNow = DisplayZone.ToDisplay(NowUtc, Zone);
-        var showYear = DisplayZone.ToDisplay(StartUtc, Zone).Year != wallNow.Year || DisplayZone.ToDisplay(EndUtc, Zone).Year != wallNow.Year;
+        var calendar = culture.DateTimeFormat.Calendar;
+        var yearNow = TimeRangeFormat.CalendarYear(DisplayZone.ToDisplay(NowUtc, Zone), calendar);
+        var showYear = yearNow is null
+            || TimeRangeFormat.CalendarYear(DisplayZone.ToDisplay(StartUtc, Zone), calendar) != yearNow
+            || TimeRangeFormat.CalendarYear(DisplayZone.ToDisplay(EndUtc, Zone), calendar) != yearNow;
         var text = TimeRangeFormat.Display(DisplayZone.ToDisplay(utc, Zone), showYear, includeSeconds, culture);
         var suffix = DisplayZone.AmbiguousOffsetSuffix(utc, Zone);
         return suffix is null ? text : text + " " + suffix;
@@ -142,28 +147,122 @@ internal static class TimeRangeFormat
     /// <summary>
     /// A wall time in the culture's short date and short time, or its long time when asked and the seconds are not zero. The
     /// year is left out (<see cref="MonthDayPattern"/>) unless <paramref name="showYear"/>, so the text stays as short as the
-    /// toolbars at the 900 px minimum need.
+    /// toolbars at the 900 px minimum need. A wall time outside the range the culture's calendar supports (Um Al Qura runs
+    /// 1900-04-30 to 2077-11-16) and a pattern .NET cannot format (a custom OS pattern with an unclosed quote) are written in
+    /// the fixed form (<see cref="Wall"/>) rather than throwing out of the picker's refresh.
     /// </summary>
     internal static string Display(DateTime wall, bool showYear, bool includeSeconds, CultureInfo culture)
     {
         var format = culture.DateTimeFormat;
+        if (!Supports(format.Calendar, wall))
+        {
+            return Wall(wall, showYear, includeSeconds);
+        }
+
         var date = showYear ? format.ShortDatePattern : MonthDayPattern(format.ShortDatePattern);
         var time = includeSeconds && wall.Second != 0 ? format.LongTimePattern : format.ShortTimePattern;
-        return wall.ToString(date, culture) + " " + wall.ToString(time, culture);
+        try
+        {
+            return wall.ToString(date, culture) + " " + wall.ToString(time, culture);
+        }
+        catch (FormatException)
+        {
+            return Wall(wall, showYear, includeSeconds);
+        }
     }
+
+    /// <summary>The era and year of <paramref name="wall"/> in <paramref name="calendar"/>, or null outside the range it supports.</summary>
+    internal static (int Era, int Year)? CalendarYear(DateTime wall, Calendar calendar)
+        => Supports(calendar, wall) ? (calendar.GetEra(wall), calendar.GetYear(wall)) : null;
+
+    private static bool Supports(Calendar calendar, DateTime wall)
+        => wall >= calendar.MinSupportedDateTime && wall <= calendar.MaxSupportedDateTime;
 
     /// <summary>
     /// A short date pattern without its year and the separator beside it: "M/d" from "M/d/yyyy", "dd.MM" from "dd.MM.yyyy",
-    /// "MM-dd" from "yyyy-MM-dd". The pattern as given when taking the year out would leave no day or no month.
+    /// "MM-dd" from "yyyy-MM-dd", "d 'de' MMMM" from "d 'de' MMMM 'de' yyyy". Quoted text ('...', "...") and an escaped
+    /// character (\x) are literals, so a d, M or y inside them is never taken for a field. A year after the last day or month
+    /// field goes with everything after that field, a year before the first one with everything before it. The pattern as
+    /// given when the year sits between the day and the month, or when no day or no month field would be left.
     /// </summary>
     internal static string MonthDayPattern(string shortDatePattern)
     {
-        var trimmed = shortDatePattern.TrimStart().StartsWith('y')
-            ? YearFirst.Replace(shortDatePattern, string.Empty)
-            : YearLast.Replace(shortDatePattern, string.Empty);
-        return trimmed.Contains('d') && trimmed.Contains('M') ? trimmed : shortDatePattern;
+        var tokens = PatternTokens(shortDatePattern);
+        var firstDayOrMonth = tokens.FindIndex(t => t.Field is 'd' or 'M');
+        var lastDayOrMonth = tokens.FindLastIndex(t => t.Field is 'd' or 'M');
+        var firstYear = tokens.FindIndex(t => t.Field == 'y');
+        var lastYear = tokens.FindLastIndex(t => t.Field == 'y');
+        if (firstDayOrMonth < 0 || firstYear < 0)
+        {
+            return shortDatePattern;
+        }
+
+        List<(string Text, char Field)> kept;
+        if (firstYear > lastDayOrMonth)
+        {
+            kept = tokens.GetRange(0, lastDayOrMonth + 1);
+        }
+        else if (lastYear < firstDayOrMonth)
+        {
+            kept = tokens.GetRange(firstDayOrMonth, tokens.Count - firstDayOrMonth);
+        }
+        else
+        {
+            return shortDatePattern;
+        }
+
+        if (!kept.Exists(t => t.Field == 'd') || !kept.Exists(t => t.Field == 'M'))
+        {
+            return shortDatePattern;
+        }
+
+        return string.Concat(kept.ConvertAll(t => t.Text));
     }
 
-    private static readonly Regex YearFirst = new(@"^\s*y+[^dM]*", RegexOptions.CultureInvariant);
-    private static readonly Regex YearLast = new(@"[^dM]*y+.*$", RegexOptions.CultureInvariant);
+    /// <summary>
+    /// A date pattern split into runs of one format letter (Field is the letter) and literals (Field is '\0'): a quoted run
+    /// with its quotes, a backslash with the character it escapes, or one other character. An unclosed quote runs to the end.
+    /// </summary>
+    private static List<(string Text, char Field)> PatternTokens(string pattern)
+    {
+        var tokens = new List<(string Text, char Field)>();
+        var i = 0;
+        while (i < pattern.Length)
+        {
+            var start = i;
+            var c = pattern[i];
+            if (c is '\'' or '"')
+            {
+                i++;
+                while (i < pattern.Length && pattern[i] != c)
+                {
+                    i += pattern[i] == '\\' ? 2 : 1;
+                }
+
+                i = Math.Min(i + 1, pattern.Length);
+                tokens.Add((pattern[start..i], '\0'));
+            }
+            else if (c == '\\')
+            {
+                i = Math.Min(i + 2, pattern.Length);
+                tokens.Add((pattern[start..i], '\0'));
+            }
+            else if (char.IsAsciiLetter(c))
+            {
+                while (i < pattern.Length && pattern[i] == c)
+                {
+                    i++;
+                }
+
+                tokens.Add((pattern[start..i], c));
+            }
+            else
+            {
+                i++;
+                tokens.Add((pattern[start..i], '\0'));
+            }
+        }
+
+        return tokens;
+    }
 }
