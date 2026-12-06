@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #9149: <c>analyze_server</c> ran about 146 statements one after another. The family reads of an on-demand pass now run
-/// at once, at most four at a time, and the facts and failures land in family order, whatever order the reads finish in.
+/// at once, at most the ceiling's worth at a time, and the facts and failures land in family order, whatever order the reads finish in.
 /// </summary>
 public sealed class AnalyzeServerFamilyOverlapTests
 {
@@ -297,7 +297,8 @@ VALUES ($1, $2, $3, $4, $5, $6)", connection);
                 Interlocked.Decrement(ref running);
             }
 
-            var families = Enumerable.Range(0, 6).Select(_ => (Func<AnalysisContext, List<Fact>, Task>)((c, _) => Hold(c))).ToArray();
+            /* Two more than the ceiling, so the peak equals the ceiling only when the gate holds at it (#10446). */
+            var families = Enumerable.Range(0, PgFactCollector.MaxFamilyParallelism + 2).Select(_ => (Func<AnalysisContext, List<Fact>, Task>)((c, _) => Hold(c))).ToArray();
             var facts = new List<Fact>();
             await PgFactCollector.RunFamiliesAsync(context, facts, families);
             return facts;
@@ -352,9 +353,16 @@ VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD', 1, 1, 0)", connection);
             var scheduled = await PeakOfAsync(s => s.AnalyzeAsync(SwitchServerId, "family-overlap-switch", 4, ct, persistCollectionCaveats: true));
             var facts = await PeakOfAsync(s => s.CollectAndScoreFactsAsync(SwitchServerId, "family-overlap-switch", 4, null, ct));
 
+            /* #10446: a comparison runs its two windows at once, so each runs at the comparison's width and the peak (the
+               most any one window ran at once) is that width, under the one-window ceiling. */
+            var compared = await PeakOfAsync(s => s.ComparePeriodsOnDemandAsync(
+                SwitchServerId, "family-overlap-switch", end.AddHours(-48), end.AddHours(-24), end.AddHours(-24), end, ct));
+
             Assert.Equal(PgFactCollector.MaxFamilyParallelism, onDemand);
             Assert.Equal(1, scheduled);
             Assert.Equal(PgFactCollector.MaxFamilyParallelism, facts);
+            Assert.Equal(PgFactCollector.ComparisonFamilyParallelism, compared);
+            Assert.True(compared < PgFactCollector.MaxFamilyParallelism);
 
             bodySucceeded = true;
         }

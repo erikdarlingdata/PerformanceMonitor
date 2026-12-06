@@ -332,6 +332,9 @@ public sealed class AnomalyDetectorsSideBySideTests
             Assert.Equal(PgFactCollector.MaxFamilyParallelism, held);
         }
 
+        /* The gate the stage built for the families, which the detectors draw from while they run beside them. */
+        var gate = beside.FamilyGate!;
+
         /* Each family that finishes gives up one slot, and one more detector starts beside the ones still held, until
            every worker is running a detector. A family that finishes after that gives its slot to nobody. */
         for (var f = 0; f < Families; f++)
@@ -350,9 +353,14 @@ public sealed class AnomalyDetectorsSideBySideTests
             }
             else
             {
+                /* The slot a finished family releases goes straight to a worker that is waiting for one, so the gate's free
+                   count rises only when no worker is waiting. A fifth worker waiting would take the slot and the count
+                   would stay where it was. The gate holds the anomaly read's slot, the families still held and the
+                   workers past the first, which run on slots they took from it. */
                 var finished = f + 1;
-                await TestWait.UntilAsync(() => { lock (sync) return familiesFinished == finished; },
-                    $"family {f} to give up its slot", Limit, ct);
+                var free = finished - Workers + 1;
+                await TestWait.UntilAsync(() => gate.CurrentCount == free,
+                    $"the slot family {f} gave up to stay free, with {free} slot(s) free, because no worker is waiting for it", Limit, ct);
                 lock (sync)
                 {
                     Assert.Equal(Workers, detectorsStarted);

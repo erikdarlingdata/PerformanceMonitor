@@ -20,19 +20,23 @@ public sealed partial class PgFactCollector
     /// The most family reads one pass runs at once (#9149), and the slots of the gate they run under. Each read opens
     /// its own pooled connection. #9879: the anomaly read an on-demand pass runs beside the families, and every detector
     /// it runs at once, holds one of the same slots and one connection, and the I/O detector holds a second connection
-    /// while it computes its write-latency baseline on a cache miss. So one on-demand pass holds at most this many
-    /// connections and one more at once, which is 7 at this width. The MCP host reads through its own pool of 24 (the
-    /// collectors use another), so 3 on-demand passes fit in it at once, where the 5 connections a pass held at width 4
-    /// fitted 4. A pass that asks for more than this gets this.
+    /// while it computes its write-latency baseline on a cache miss. So one pass holds at most this many connections
+    /// and one more at once, which is 7 at this width.
     ///
-    /// <para>#10446: 6, up from 4. At 4, <c>analyze_server</c> with <c>as_of</c> answered near the 5 second read bar
-    /// and sometimes past it, because the per-pass family budget cut the families that queue late. A load test over a
-    /// seeded store, with collector writes and the scheduled passes running, compared widths and picked 6: it leaves out
-    /// fewer families than 4 does and finishes the performance counter and plan-cache families inside the budget, with
-    /// no call over the bar. The query-stats, parameter-sensitivity, bad-actor, procedure-stats and plan-advisory
-    /// families, and plan regression over 24 hours, are still cut when the store is slow.</para>
+    /// <para>#10446: the width is 6 so the families that queue late finish inside the per-pass budget. The MCP host
+    /// reads through its own pool of 24 (the collectors use another), so 3 one-window passes (<c>analyze_server</c> and
+    /// <c>get_analysis_facts</c>) fit in it at once. A comparison reads two windows at once and runs each at
+    /// <see cref="ComparisonFamilyParallelism"/>. A pass that asks for more than this gets this.</para>
     /// </summary>
     internal const int MaxFamilyParallelism = 6;
+
+    /// <summary>
+    /// #10446: the most family reads each window of a period comparison runs at once. A comparison reads both windows at
+    /// once from the MCP host's pool of 24, so each window keeps a width the pool holds twice over (8 family connections
+    /// for the two), plus the baseline lookups that run beside them (one per baselined metric). It sits under
+    /// <see cref="MaxFamilyParallelism"/>, which the family gate clamps to.
+    /// </summary>
+    internal const int ComparisonFamilyParallelism = 4;
 
     /// <summary>
     /// #9879: the families an on-demand pass queues for the gate after every other family. Each reads a large history
