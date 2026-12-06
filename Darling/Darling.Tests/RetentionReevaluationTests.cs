@@ -392,7 +392,6 @@ public sealed class RetentionReevaluationTests
            coverage sweep, the purge trigger and the epoch relaunch that follow it in the same pass. */
         Assert.Contains("if (_materializationHoleRepairRunning)", body, StringComparison.Ordinal);
         Assert.Contains("using var seamBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);", body, StringComparison.Ordinal);
-        Assert.Contains("seamBudget.CancelAfter(s_seamRepairBudget);", body, StringComparison.Ordinal);
         Assert.Contains("private static readonly TimeSpan s_seamRepairBudget = TimeSpan.FromMinutes(2);", worker, StringComparison.Ordinal);
 
         /* Four catches, in the order that makes each filter mean what it says: the seam's own inner shutdown
@@ -423,7 +422,6 @@ public sealed class RetentionReevaluationTests
         Assert.Contains("\"Retention re-evaluation exceeded its {BudgetSeconds}s budget after {ElapsedMs} ms and was cut short", body, StringComparison.Ordinal);
         Assert.Contains("\"Retention re-evaluation could not run after {ElapsedMs} ms", body, StringComparison.Ordinal);
         Assert.Contains("\"Retention re-evaluation: the seam repair could not run this pass", body, StringComparison.Ordinal);
-        Assert.Contains("\"Retention re-evaluation: seam repair paused at the {BudgetMinutes}-minute budget; resumes next hour; {HoursDeferred} hour(s) still deferred.\"", body, StringComparison.Ordinal);
         Assert.Equal(4, CountOf(body, "_logger.LogWarning("));
     }
 

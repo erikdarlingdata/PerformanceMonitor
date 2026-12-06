@@ -205,6 +205,33 @@ public sealed partial class DarlingWorker : BackgroundService
        stops at TimescaleSupport.RebuiltRollupRefillSlicesPerPass slices, whichever comes first. */
     private static readonly TimeSpan s_rebuiltRollupRefillBudget = TimeSpan.FromMinutes(1);
 
+    /* #10609: the time the end of the retention pass keeps for the coverage sweep, the raw purge trigger and the epoch relaunch. The
+       corrected daily copy's reserve counts it. The seam repair's and the rebuilt-rollup refill's budgets are capped against it: each
+       gets the smaller of its own budget and what the pass has left after this reserve, and one with nothing left is skipped for the
+       pass and resumes on the next one. */
+    private static readonly TimeSpan s_retentionTailReserve = TimeSpan.FromMinutes(1);
+
+    /* #10609: the least budget the seam repair or the rebuilt-rollup refill starts on, the same floor the daily copy keeps
+       (TimescaleSupport.QueryStoreDailyCopyMinimumBudget, 10 s). A step whose capped budget is under it is skipped for the pass
+       like one with nothing left, so a sub-second cap does not start a step that pauses at once and logs a WARNING. */
+    private static readonly TimeSpan s_retentionStepMinimumBudget = TimeSpan.FromSeconds(10);
+
+    /* #10609: the budget of the count of still-deferred seam hours the seam repair's pause log reads. It runs in the tail reserve, so it
+       gets a short budget of its own instead of the pass's. */
+    private static readonly TimeSpan s_seamRereadBudget = TimeSpan.FromSeconds(10);
+
+    /* #10609: the pass's budgets for the test that checks the capped child budgets against the real values. */
+    internal static TimeSpan RetentionPassBudget => s_retentionReevaluationBudget;
+    internal static TimeSpan RetentionSeamRepairBudget => s_seamRepairBudget;
+    internal static TimeSpan RetentionRefillBudget => s_rebuiltRollupRefillBudget;
+    internal static TimeSpan RetentionTailReserve => s_retentionTailReserve;
+    internal static TimeSpan RetentionStepMinimumBudget => s_retentionStepMinimumBudget;
+
+    /* #10609: what the pass keeps back from the corrected daily copy's batch budget: its finish budget, the seam repair's budget and
+       the tail reserve. The pass and the test both read it from here. */
+    internal static TimeSpan RetentionCopyReserve =>
+        TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + s_retentionTailReserve;
+
     /* #10320: each kind of refill WARNING (no room, a refused plan, a pass with no progress) once per UTC day per rollup. */
     private readonly RebuiltRollupRefillWarnings _rebuiltRollupRefillWarnings = new();
 
