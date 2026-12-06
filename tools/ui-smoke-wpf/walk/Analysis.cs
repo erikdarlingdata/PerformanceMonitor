@@ -57,13 +57,14 @@ internal static class Analysis
     private static void CutOff(List<Node> nodes, List<string> findings, Func<Node, Node, bool>? stillCutOff)
     {
         var count = 0;
+        var frame = nodes.Select(x => new CutOffGeometry.Ancestor(x.Rect, x.ControlType, x.ClassName, x.Parent)).ToList();
         foreach (var n in nodes)
         {
             if (n.Parent < 0 || n.Rect.Width < 8 || n.Rect.Height < 8) continue;
             var p = nodes[n.Parent];
             if (s_scrollHostTypes.Contains(p.ControlType) || s_scrollHostClasses.Contains(p.ClassName) || IsFloating(p)) continue;
 
-            var parts = CutOffGeometry.Parts(n.Rect, p.Rect);
+            var parts = CutOffGeometry.Parts(n.Rect, p.Rect, CutOffGeometry.VisibleAreas(frame, n.Parent));
             if (parts.Count == 0) continue;
             if (stillCutOff is not null && !stillCutOff(n, p)) continue;
 
