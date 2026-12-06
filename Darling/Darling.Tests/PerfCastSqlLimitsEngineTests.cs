@@ -1220,6 +1220,60 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
+    public void AWorkerProjectionThatMeetsTheMaxCarriesTheMaxAsItsUse()
+    {
+        // 45 x 1.4 multiplies to 62.99999999999999. The finding crosses the max of 63, and its Used is the settled 63, never under it.
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.4,
+            workers: [new WorkerThreadSample(T0, 45, 63, WorkQueueCount: 0)]));
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.Equal(63d, finding.Used);
+    }
+
+    [Fact]
+    public void AnUncrossedWorkerProjectionAHairUnderTheMaxIsShownUnderIt()
+    {
+        // 465 x 1.1 is 511.5 of a max of 512: it does not reach the max, so the shown count is 511, never the max.
+        var above = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.1,
+            workers: [new WorkerThreadSample(T0, 465, 512, WorkQueueCount: 0)]));
+        var under = Assert.Single(above.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(under.Crossed);
+        Assert.Equal("At 1.1x queries, the peak of 465 worker threads becomes 511 of the 512 max worker threads (untested).", under.Sentence);
+
+        // 782 x 0.9 is 703.8 of 704: a sample that waited at the max today falls below it, and the sentence agrees with the assumption.
+        var below = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.9,
+            workers: [new WorkerThreadSample(T0, 782, 704, WorkQueueCount: 3)]));
+        var scaled = Assert.Single(below.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(scaled.Crossed);
+        Assert.Equal("At 0.9x queries, the peak of 782 worker threads becomes 703 of the 704 max worker threads (untested).", scaled.Sentence);
+        Assert.Contains(below.Assumptions, a => a.Key == "worker_threads_queue_scaled_below_max" && a.Sentence.Contains("fall below the max", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AFractionalFileSizeUnderItsCapNeverPrintsAsTheCap()
+    {
+        // A growth-disabled file of 100.25 MB with 100.12 MB used is not crossed: whole MB would print 100 of 100, so a decimal is added.
+        var disabled = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 100.25, MaxSizeMb: -1, UsedSizeMb: 100.12, GrowthDisabled: true)]));
+        var full = Assert.Single(disabled.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(full.Crossed);
+        Assert.Equal("The data file db1_data in db1 has 100.1 MB used of 100.3 MB and cannot grow past 100.3 MB, because its growth is disabled.", full.Sentence);
+
+        // A file with its own fractional max size: the size, the cap in the sentence and the cap in the basis agree.
+        var capped = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_log", IsLog: true, SizeMb: 100.12, MaxSizeMb: 100.25, UsedSizeMb: 10)]));
+        var log = Assert.Single(capped.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(log.Crossed);
+        Assert.Equal("The log file db1_log in db1 is 100.1 MB of the file's max size of 100.3 MB.", log.Sentence);
+        Assert.Equal("the file's max size of 100.3 MB", log.Limit.Basis);
+
+        // A whole MB cap keeps whole MB: 10,239.6 of 10,240 reads 10,239.
+        var whole = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 10239.6, MaxSizeMb: 10240)]));
+        Assert.Equal("The data file db1_data in db1 is 10,239 MB of the file's max size of 10,240 MB.", Assert.Single(whole.Findings, f => f.Kind == SqlLimitKind.FileSize).Sentence);
+    }
+
+    [Fact]
     public void ADatabaseSizeSumAHairUnderAWholeCapReachesIt()
     {
         // Data files of 9.98, 8,235.22 and 1,994.8 MB total 10,240 MB, the Express cap, and the doubles add to 10239.999999999998.

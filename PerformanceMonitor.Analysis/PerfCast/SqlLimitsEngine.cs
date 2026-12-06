@@ -32,6 +32,12 @@ public static class SqlLimitsEngine
     /// </summary>
     public const double BufferPoolCapMargin = 0.02;
 
+    /// <summary>
+    /// The subject of the edition cores finding the queries multiplier scales: the CPU slice's projected peak in cores. The other edition
+    /// cores finding, "cores today", is the server's own cores, which no multiplier moves.
+    /// </summary>
+    public const string CoresNeededSubject = "cores needed";
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     /// <summary>Evaluates every limit the request has inputs for.</summary>
@@ -192,8 +198,11 @@ public static class SqlLimitsEngine
         assumptions.Add(new("worker_threads_untested",
             "Worker threads scale with the queries multiplier along a straight line. No lab window has scored that yet, so the worker thread limit is labeled untested."));
 
-        var used = peak * applied;
-        var shown = CeilingOf(used);
+        // The projected count is settled before it is stored or shown, as a database size is, so a count that meets the max carries
+        // the max (45 x 1.4 is 63, never 62.99999999999999). The shown count is the whole count at or above it, held under the max when
+        // the projection does not reach it, so an uncrossed 511.5 of 512 reads 511 and never the max.
+        var used = Settled(peak * applied);
+        var shown = Reaches(pick) ? CeilingOf(used) : Math.Min(CeilingOf(used), max - 1);
         string sentence;
         if (crossing.Count == 0)
         {
@@ -280,6 +289,7 @@ public static class SqlLimitsEngine
                     usedUnknown++;
                 }
 
+                var (usedText, sizeText) = MbShown(fill, f.SizeMb);
                 ranked.Add((new(
                     SqlLimitKind.FileSize,
                     subject,
@@ -287,8 +297,8 @@ public static class SqlLimitsEngine
                     new($"{kind} file size", f.SizeMb, "MB", "the file's current size, because its growth is disabled"),
                     Crossed: f.UsedSizeMb is { } used && used >= f.SizeMb,
                     Untested: false,
-                    f.UsedSizeMb is { } u
-                        ? $"The {kind} file {f.FileName} in {f.DatabaseName} has {MbShown(u, f.SizeMb)} used of {Mb(f.SizeMb)} and cannot grow past {Mb(f.SizeMb)}, because its growth is disabled."
+                    f.UsedSizeMb is not null
+                        ? $"The {kind} file {f.FileName} in {f.DatabaseName} has {usedText} used of {sizeText} and cannot grow past {sizeText}, because its growth is disabled."
                         : $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled.",
                     null,
                     null,
@@ -300,8 +310,9 @@ public static class SqlLimitsEngine
             var ownMax = f.MaxSizeMb is > 0 ? f.MaxSizeMb.Value : (double?)null;
             var useOwn = ownMax is not null && ownMax.Value < engine.Value;
             var cap = useOwn ? ownMax!.Value : engine.Value;
+            var (sizeShown, capShown) = MbShown(f.SizeMb, cap);
             var basis = useOwn
-                ? $"the file's max size of {Mb(cap)}"
+                ? $"the file's max size of {capShown}"
                 : $"the engine's {Tb(engine.Value)} {kind} file cap";
             ranked.Add((new(
                 SqlLimitKind.FileSize,
@@ -310,7 +321,7 @@ public static class SqlLimitsEngine
                 new($"{kind} file size", cap, "MB", basis),
                 f.SizeMb >= cap,
                 Untested: false,
-                $"The {kind} file {f.FileName} in {f.DatabaseName} is {MbShown(f.SizeMb, cap)} of {basis}.",
+                $"The {kind} file {f.FileName} in {f.DatabaseName} is {sizeShown} of {basis}.",
                 useOwn ? null : engine.SourceUrl,
                 useOwn ? null : engine.CheckedOn,
                 null), f.SizeMb / cap, false));
@@ -382,11 +393,15 @@ public static class SqlLimitsEngine
             : objectiveCap
                 ? $"the largest database the service objective {objective} allows"
                 : $"the most {product} allows on scale-up";
-        string Phrase(string db, double size) => !azure
-            ? $"The data files of {db} total {MbShown(size, cap)} of the {Mb(cap)} {product} allows."
-            : objectiveCap
-                ? $"The data files of {db} total {MbShown(size, cap)} of the {Mb(cap)} the service objective {objective} allows."
-                : $"The data files of {db} total {MbShown(size, cap)}, and {Mb(cap)} is the most this tier, {product}, allows on scale-up.";
+        string Phrase(string db, double size)
+        {
+            var (sizeShown, capShown) = MbShown(size, cap);
+            return !azure
+                ? $"The data files of {db} total {sizeShown} of the {capShown} {product} allows."
+                : objectiveCap
+                    ? $"The data files of {db} total {sizeShown} of the {capShown} the service objective {objective} allows."
+                    : $"The data files of {db} total {sizeShown}, and {capShown} is the most this tier, {product}, allows on scale-up.";
+        }
         foreach (var db in databases)
         {
             var size = Settled(db.Sum(f => f.SizeMb));
@@ -431,7 +446,7 @@ public static class SqlLimitsEngine
                 var over = neededVcores > coreCap;
                 findings.Add(new(
                     SqlLimitKind.EditionCores,
-                    "cores needed",
+                    CoresNeededSubject,
                     neededVcores,
                     new("cores", coreCap, "cores", $"the most vCores {product} allows on scale-up"),
                     over,
@@ -590,7 +605,7 @@ public static class SqlLimitsEngine
 
         findings.Add(new(
             SqlLimitKind.EditionCores,
-            "cores needed",
+            CoresNeededSubject,
             used,
             limit,
             crossed,
@@ -737,12 +752,32 @@ public static class SqlLimitsEngine
     private static string Mb(double mb) => mb.ToString("N0", Inv) + " MB";
 
     /// <summary>
-    /// A size stated against a limit: as <see cref="Mb"/> when it reaches the limit, and floored to the whole MB when it does not, so a
-    /// size under a whole MB limit never prints as the limit (10,239.6 MB of a 10,240 MB cap reads 10,239 MB). The comparison is the finding's
-    /// own (size at or over the limit), and a computed size is passed after <see cref="Settled"/>, so a sum a hair under a cap it meets
-    /// still prints as the cap.
+    /// A size and the limit it is stated against, as the sentence prints them. A size that reaches the limit prints both as <see cref="Mb"/>.
+    /// A size under it is floored and the limit rounded at the fewest decimals (whole MB first, up to 6) at which the printed size is under
+    /// the printed limit, so an uncrossed size never prints as its limit at any size: 10,239.6 MB of a 10,240 MB cap reads 10,239 MB of
+    /// 10,240 MB, and 100.12 MB of a 100.25 MB file reads 100.12 MB of 100.25 MB. A size within a millionth of a MB of its limit, under a
+    /// byte, is the one case that prints equal. The comparison is the finding's own (size at or over the limit), and a computed size is
+    /// passed after <see cref="Settled"/>, so a sum a hair under a cap it meets still prints as the cap.
     /// </summary>
-    private static string MbShown(double mb, double limit) => Mb(mb >= limit ? mb : Math.Floor(mb));
+    private static (string Size, string Limit) MbShown(double mb, double limit)
+    {
+        if (mb >= limit)
+        {
+            return (Mb(mb), Mb(limit));
+        }
+
+        for (var decimals = 0; ; decimals++)
+        {
+            var scale = Math.Pow(10, decimals);
+            var size = Math.Floor(Settled(mb) * scale) / scale;
+            var cap = Math.Round(limit, decimals, MidpointRounding.AwayFromZero);
+            if (size < cap || decimals == 6)
+            {
+                var format = "N" + decimals.ToString(Inv);
+                return (size.ToString(format, Inv) + " MB", cap.ToString(format, Inv) + " MB");
+            }
+        }
+    }
 
     private static string Tb(double mb) => (mb / (1024d * 1024d)).ToString("0.#", Inv) + " TB";
 }

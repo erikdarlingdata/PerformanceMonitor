@@ -28,7 +28,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <summary>
 /// #10524 (PerfCast v1, #10523): <c>get_headroom_projection</c>, how much CPU headroom a server has over the lookahead. A STORED read
 /// of one server's minute CPU, CPU counts and hourly Batch Requests/sec through <see cref="DarlingHeadroomReader"/>, projected by the
-/// pure <see cref="CpuHeadroomEngine"/>. The storage and limits sections are placeholders the #10525 and #10526 slices fill.
+/// pure <see cref="CpuHeadroomEngine"/>. The storage section is a placeholder the #10525 slice fills, and the limits section is
+/// <see cref="DarlingMcpHeadroomLimits"/>'s (#10526).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpHeadroomTools
@@ -60,12 +61,13 @@ public sealed class DarlingMcpHeadroomTools
         "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A passing server is offered the multiplier up to the highest hourly load it has shown over its typical weekly peak load, and an asked multiplier above that is clamped to it, which an assumption states. The hourly mean moves along that fit and the hourly 95th percentile along its own fit against load, or along the larger of the two slopes when its own fit fails the same check, which the queries_multiplier assumption states. multiplier_check carries slope (the mean's), p95_slope (the slope the 95th percentile, its band and headroom move by) and p95_fit_holds. When p95_fit_holds is false the hours still move by p95_slope, but no reach with growth, no reached_at_utc from growth and no quiet answer past today's queries is given, and the sentence says why. At a multiplier where the mean's line crosses the 95th percentile's, the mean is held at it, and an hour whose own mean is over its 95th percentile keeps it. The multiplier stops at the highest load the server has shown, which the measured_load_only assumption states, and no hour is projected past it. multiplier_check carries in_sample_fit_error_points and busy_hour_fit_error_points, the fit's mean miss in CPU points on the quieter 80% and on the busiest 20%. A failing server is not offered the multiplier and the answer says why. Load is read from the collections inside the window, so an as_of replay reads no load collected after as_of. Load hours whose collections carry no sample interval are skipped and counted in an assumption. A load hour with no finite Batch Requests/sec is left out and counted in the non_finite_load_hours assumption. " +
         "The limit is 80% of today's CPUs. With lookahead_days under 7 the peak, the state, reached_at_multiplier, reached_at_utc and the quiet answer are judged on the days asked only, so no date falls past the lookahead, and the sentence names the peak within those days, not a weekly peak. cpu.headroom.state, reached_at_utc and the sentence agree. reached_at_today: the projected weekly peak at today's queries is at or over the limit, and reached_at_utc is the first such hour at today's queries. reached_with_growth: the peak reaches the limit at reached_at_multiplier, within what the server offers, and reached_at_utc is the first hour over the limit at the multiplier applied, null while the multiplier applied is under reached_at_multiplier. reached_at_multiplier is 1.0 only on reached_at_today. A reach with growth is at least 1.01, and the state and reached_at_utc compare the same unrounded projection with the limit. not_reached and quiet carry no date. The sentence gives the date as MM-dd HH:mm UTC, and any peak it names is at the multiplier applied, the same as projected_weekly_peak_percent. A quiet server, whose outer band stays under half the limit at every multiplier offered (at today's queries, with no multiplier over 1x applied, when p95_fit_holds is false) on an answer that is not low confidence, gets one plain sentence and no hours. " +
         "today_use_percent is the highest hourly 95th percentile of the counted hours in the 24 hours before as_of, null with an assumption when there are none. " +
-        "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. storage and limits are null until their sections are read. " +
+        "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. storage is null until its section is read. " +
+        "limits holds the SQL Server and edition limits, read from server_properties, cpu_scheduler_stats worker threads and memory_stats over the lookback ending at as_of, the newest database_size_stats snapshot in the 7 days before it and the identity columns get_identity_capacity reads over the 7 days before it, and is the same in every page: worker threads against max_workers_count, each file's size against its max size or the engine's file cap, each database's data size, the cores, sockets and buffer pool memory the edition or tier can use, databases per instance, and identity columns. The edition, tier and engine caps come from a hand-written reference table, with its source_url and checked_on on each finding, and limits.edition is the edition or tier row matched (null when none is). A file's own max size, max_workers_count and the identity projection carry no source_url. The cores needed are the CPU slice's projected weekly 95th percentile peak at the multiplier applied, as a share of today's CPU count. Worker threads and the cores needed move with the queries multiplier applied, the others are today's. Each finding's state is reached_at_today (crossed at today's queries, or crossed with no multiplier to move it), reached_with_growth (crossed only at the multiplier applied, reached_at_multiplier) or not_reached, and untested rides beside the state: worker threads are untested, and a crossing at growth is untested until the CPU check passes with p95_fit_holds true. Files, databases and identity columns are listed crossed first and then nearest their limit, at most 10, 5 and 5, and findings_total, findings_crossed and findings_note count every finding, listed or not. limits_status is ok, not_collected (a PostgreSQL target, or an engine edition the reference does not cover), unavailable (no server_properties row yet) or failed (the read threw or timed out), and limits is null with limits_note saying why on all but ok, while the CPU section still returns. " +
         "Status words: unavailable (no counted CPU hour in the window), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Database name. CPU headroom is server-wide, so it does not narrow the CPU section.")] string? database_name = null,
+        [Description("Database name. CPU headroom is server-wide, so it does not narrow the CPU section. In limits it narrows the file size, database size and identity column findings to that database, matched as given. The server-wide limits (worker threads, cores, sockets, memory, databases per instance) stay.")] string? database_name = null,
         [Description("Days of history ending at as_of (default and most 28).")] int lookback_days = MaxLookbackDays,
         [Description("Days to project ahead (default and most 28).")] int lookahead_days = MaxLookaheadDays,
         [Description("Queries multiplier (default 1). Applied only on a server whose check passes, and at most the highest it offers.")] double queries_multiplier = 1.0,
@@ -124,9 +126,11 @@ public sealed class DarlingMcpHeadroomTools
                     : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {lookback_days}-day window ending {Format(windowEnd)}: {read.CpuHours.Count} hours hold CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from."));
             }
 
-            var projection = CpuHeadroomEngine.Project(new CpuProjectionRequest(
+            var cpuRequest = new CpuProjectionRequest(
                 read.CpuHours, read.CpuCounts, read.LoadHours, windowEnd, lookahead_days, queries_multiplier, choice,
-                CpuHeadroomEngine.DefaultLimitPercent, resolved.DisplayName, lookback_days));
+                CpuHeadroomEngine.DefaultLimitPercent, resolved.DisplayName, lookback_days);
+            var projection = CpuHeadroomEngine.Project(cpuRequest);
+            var limits = await DarlingMcpHeadroomLimits.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, cpuRequest, projection, database_name, logger, cancellationToken);
 
             var assumptions = projection.Summary.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
             if (read.CpuCountSource == "vcore_count")
@@ -249,8 +253,9 @@ public sealed class DarlingMcpHeadroomTools
                     },
                     storage = (object?)null,
                     storage_note = "Storage headroom is not read yet.",
-                    limits = (object?)null,
-                    limits_note = "Memory, IO and worker thread limits are not read yet.",
+                    limits_status = limits.Status,
+                    limits = limits.Limits,
+                    limits_note = limits.Note,
                     offset = first,
                     truncated = cut,
                     next_offset = cut ? end : (int?)null,
