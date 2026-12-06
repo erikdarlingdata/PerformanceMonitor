@@ -218,13 +218,22 @@ def _source_texts(dirs):
     return out
 
 
-def class_collections(tests_dir, repo_root=REPO_ROOT):
+def class_collections(tests_dir, repo_root=REPO_ROOT, texts_cache=None):
     """{simple class name: set of collection names} for every class under tests_dir that sits in a named collection, and
     the set of collection expressions it could not resolve (each kept in the map as '?' + the expression). The name is a
     string literal, a `Holder.Member` constant (`const string Member = "..."` in a class Holder, in either test tree, as
     lite-shard-pack.py's serial_collection_names reads it) or a bare `Member` constant of the class the attribute sits on."""
-    texts = _source_texts([tests_dir])
-    every = texts + _source_texts([os.path.join(repo_root, "Darling", "Darling.Tests"), os.path.join(repo_root, "Lite.Tests")])
+    # #10578: each tree is read once per call, and once per process when the caller passes texts_cache (the leg cost model asks
+    # for both suites' shapes, and tests_dir is one of the two trees `every` reads).
+    cache = {} if texts_cache is None else texts_cache
+
+    def read(d):
+        key = os.path.normpath(d)
+        if key not in cache:
+            cache[key] = _source_texts([d])
+        return cache[key]
+    texts = read(tests_dir)
+    every = texts + read(os.path.join(repo_root, "Darling", "Darling.Tests")) + read(os.path.join(repo_root, "Lite.Tests"))
     consts = {}
     for text in every:
         decls = [(m.start(), m.group(1)) for m in _TYPE_DECL.finditer(text)]

@@ -154,6 +154,7 @@ class Shape:
 
 
 _SHAPES = {}
+_TEXTS = {}
 
 
 def load_shape(suite, root=REPO_ROOT):
@@ -166,7 +167,7 @@ def load_shape(suite, root=REPO_ROOT):
     if key not in _SHAPES:
         pack = _load("darling_shard_pack", "darling-shard-pack.py")
         tests_dir = os.path.join(root, *TESTS_SUBDIR[suite])
-        uses, _ = pack.class_collections(tests_dir, root)
+        uses, _ = pack.class_collections(tests_dir, root, _TEXTS)
         serial, unresolved = pack._lite_pack().serial_collection_names(tests_dir)
         sort, by_name = read_sort_tables()
         _SHAPES[key] = Shape(uses, set(serial) | {"?" + u for u in unresolved}, sort[suite], by_name[suite])
@@ -278,8 +279,10 @@ class Leg:
 
     def cost_with(self, it):
         """tests() the leg would have with it added, from the sums alone: nothing in the leg changes, so a probe leaves no
-        zeroed collection key behind and no float drift from adding the class and taking it off again (#10578)."""
-        d_par, d_cmax, d_p, l_par, l_cmax, l_p, d_m, l_m = self._sums()
+        zeroed collection key behind and no float drift from adding the class and taking it off again (#10578). The terms of
+        shape_parts and shape_tests are written out here in their order, so the result is bit for bit theirs: the planner asks
+        this about 4 million times on a full catalog (#10578)."""
+        d_par, d_cmax, d_p, l_par, l_cmax, l_p, d_m, l_m = self.d_par, self.d_cmax, self.d_p, self.l_par, self.l_cmax, self.l_p, self.d_m, self.l_m
         if it.suite == "darling":
             if it.part == "main":
                 d_par += it.raw
@@ -296,7 +299,12 @@ class Leg:
                 l_p += it.raw
             else:
                 l_m += it.raw
-        return shape_tests(shape_parts(d_par, d_cmax, d_p, l_par, l_cmax, l_p, d_m, l_m), self.extra)
+        a = max(d_par / DARLING_MAIN_THREADS, d_cmax) + PROCESS_SECONDS if d_par > 0 else 0.0
+        b = d_p + PROCESS_SECONDS if d_p > 0 else 0.0
+        c = max(l_par / LITE_THREADS, l_cmax) + l_p + PROCESS_SECONDS if l_par + l_p > 0 else 0.0
+        d = d_m + PROCESS_SECONDS if d_m > 0 else 0.0
+        e = l_m + PROCESS_SECONDS if l_m > 0 else 0.0
+        return max(a, b, c) + d + e + self.extra
 
 
 _EMPTY_LEG = Leg()  # never added to: cost_with leaves a leg as it was
@@ -307,12 +315,20 @@ def solo(it):
     return _EMPTY_LEG.cost_with(it)
 
 
-def pack(items, n, leg1_extra=0.0):
+def longest_first(items):
+    """The order pack places classes in: longest solo part first. It does not depend on the leg count."""
+    return sorted(items, key=lambda x: (-solo(x), -x.raw, x.suite, x.cls))
+
+
+def pack(items, n, leg1_extra=0.0, ordered=None):
     """Longest-first: each class goes to the leg whose predicted test seconds stay lowest with it (ties: lower leg cost now,
-    then lower leg index). Returns the N legs. Deterministic for a given item set in any order."""
+    then lower leg index). Returns the N legs. Deterministic for a given item set in any order.
+    ordered: longest_first(items) when the caller packs the same items for several leg counts (#10578)."""
     legs = [Leg(leg1_extra if i == 0 else 0.0) for i in range(n)]
-    for it in sorted(items, key=lambda x: (-solo(x), -x.raw, x.suite, x.cls)):
-        best = min(range(n), key=lambda i: (legs[i].cost_with(it), legs[i].tests(), i))
+    for it in longest_first(items) if ordered is None else ordered:
+        costs = [leg.cost_with(it) for leg in legs]
+        low = min(costs)
+        best = min((i for i in range(n) if costs[i] == low), key=lambda i: (legs[i].tests(), i))
         legs[best].add(it)
         legs[best].items.append(it)
     return legs
@@ -349,8 +365,9 @@ def best_leg_count(items, cap, target_seconds, slack=30.0, leg1_extra=0.0):
     if not items:
         return 0
     maxes = []
+    ordered = longest_first(items)
     for n in range(1, cap + 1):
-        maxes.append(max(leg.tests() for leg in pack(items, n, leg1_extra)))
+        maxes.append(max(leg.tests() for leg in pack(items, n, leg1_extra, ordered)))
         if maxes[-1] <= target_seconds:
             return n
     bar = min(maxes) + slack
