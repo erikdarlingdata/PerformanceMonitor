@@ -38,8 +38,15 @@ internal sealed class FrameRecord
 /// size, X, walked them and this pass walked only the server's own tab) or "not applicable".</summary>
 internal sealed record CoverageEntry(string Server, string Size, string ServerTab, string MainTabs);
 
+/// <summary>What the walk read from the server list at one size (#10507): the non-header rows on the first read (the rows realized with the
+/// list at its top), the non-header rows after the walk scrolled the whole list, and the count the viewer's sidebar label states
+/// (<see cref="Label"/> is null when the window has no such label, as Lite's has none, or its text was not read).</summary>
+internal sealed record PickerCount(string Size, int FirstPass, int AfterFullRead, int? Label, string LabelText);
+
 internal sealed class RunLog
 {
+    public List<PickerCount> PickerCounts { get; } = new();
+
     public List<CoverageEntry> Coverage { get; } = new();
     public bool Partial { get; set; }
     public List<SizeResult> Sizes { get; } = new();
@@ -61,6 +68,9 @@ internal static class Report
         sb.AppendLine("- Started (UTC): " + startedUtc.ToString("yyyy-MM-dd HH:mm:ss"));
         sb.AppendLine("- Frames: " + log.Frames.Count + " in " + log.Frames.Select(f => f.Server + "/" + f.Size + "/" + f.TabPath).Distinct().Count()
             + " tab views, " + log.Frames.Count(f => f.Findings.Count > 0) + " with findings, " + log.Frames.Count(f => f.SavedWhileLoading) + " saved while the page still read Loading");
+        foreach (var p in log.PickerCounts)
+            sb.AppendLine("- Server rows read at " + p.Size + ": " + p.FirstPass + " on the first read, " + p.AfterFullRead + " after scrolling the whole list, "
+                + (p.Label is { } shown ? shown + " in the sidebar label (" + Cell(p.LabelText) + ")" : "no count in the sidebar label (the window has none, or it was not readable)"));
         if (fatal is not null) sb.AppendLine("- The walk ended early: " + fatal);
         sb.AppendLine();
 
@@ -122,6 +132,9 @@ internal static class Report
         if (log.Partial) warnings.Add("the walk stopped at --max-minutes and is partial");
         if (servers.Count == 0) warnings.Add("no server was walked at any size");
         foreach (var missing in log.MissingServers) warnings.Add("--servers name '" + missing + "' matched no row in the server list");
+        foreach (var p in log.PickerCounts.Where(p => p.Label is { } shown && shown != p.AfterFullRead))
+            warnings.Add("at size " + p.Size + " the walk read " + p.AfterFullRead + " server rows after scrolling the whole list, and the sidebar label says " + p.Label
+                + " (" + Cell(p.LabelText) + "), so a row was missed or hidden (a collapsed tag group hides its servers)");
         // No server row (or no --servers match) leaves a "no-server" entry, so the check above never sees an empty list.
         foreach (var size in log.Coverage.Where(c => c.Server == Walker.NoServer).Select(c => c.Size).Distinct())
             warnings.Add("no server row was found at size " + size + ", so only the window as it stood was walked");

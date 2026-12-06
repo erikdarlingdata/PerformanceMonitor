@@ -37,6 +37,9 @@ internal static class CutOffGeometry
             parent = Rectangle.Intersect(parent, area);
             if (parent.Width <= 0 || parent.Height <= 0) return new List<string>();
             child = Rectangle.Intersect(child, area);
+            // Nothing of the child is on screen. Intersect leaves Rectangle.Empty (at 0,0) for a child wholly outside the area, and that
+            // is not a rectangle to judge against the parent.
+            if (child.Width <= 0 || child.Height <= 0) return new List<string>();
         }
 
         return Parts(child, parent);

@@ -52,7 +52,7 @@ UiWalk.exe --app viewer --attach 4242 --out C:\walk\viewer
 | `--attach <pid>` | Walk the running process with this id. Give either `--exe` or `--attach`, not both. |
 | `--out <dir>` | The only folder that UiWalk writes to. Required. |
 | `--sizes <list>` | Comma list of `max` or `WxH`. The default is `max,1280x800`. |
-| `--servers <list>` | Comma list of server names. A name matches exactly first, then as part of a name. The default is every server in the list. |
+| `--servers <list>` | Comma list of server names. A name matches exactly first, then as part of a name. The default is every server in the list. The list scrolls and shows only the rows it has drawn, so UiWalk scrolls it through its range to read every row, then back to the top, and the report states the rows read on the first read and after the full read beside the count in the viewer's sidebar label. |
 | `--max-servers <N>` | Walk at most N servers. |
 | `--tabs <list>` | Comma list of text pieces. UiWalk captures a tab only when its path contains one of them. A path reads like `Queries > Top Queries by Duration`. |
 | `--settle-ms <N>` | The pause between two reads of the layout. The default is 800. |

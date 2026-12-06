@@ -21,7 +21,7 @@ internal static class PickerRows
     {
         var all = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var step = 0; step <= 0; step++)
+        for (var step = 0; step <= maxSteps; step++)
         {
             var added = false;
             foreach (var name in readVisible())

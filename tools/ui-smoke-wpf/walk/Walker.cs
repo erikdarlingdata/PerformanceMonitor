@@ -31,6 +31,9 @@ internal sealed class Walker : IDisposable
     internal const string NoServer = "no-server";
 
     private const string ServerPickerId = "ServerPicker";
+
+    /// <summary>The viewer's sidebar label, "Servers: N" or "Servers: N of M" while a search narrows the list (#10507). Lite has none.</summary>
+    private const string ServerCountLabelId = "ServerCountText";
     private const int MaxScrollFrames = 25;
     private const int MaxScrollersPerTab = 6;
     private const double ScrollStepOfViewport = 0.9;
@@ -261,11 +264,28 @@ internal sealed class Walker : IDisposable
         var rows = new List<(string Name, bool Header)>();
         if (Picker() is { } picker)
         {
-            foreach (var item in picker.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem)))
+            // The picker virtualizes, so UI Automation shows only the rows it has realized (#10507): the first read is the top of the
+            // list, then the picker is scrolled a page at a time and read at each stop, and finally put back at the top.
+            var headers = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var firstPass = -1;
+            try
             {
-                var name = item.Properties.Name.ValueOrDefault ?? "";
-                if (name.Length > 0 && rows.All(r => r.Name != name)) rows.Add((name, IsGroupHeader(item)));
+                ScrollPickerToTop(picker);
+                var names = PickerRows.Collect(() =>
+                {
+                    var visible = ReadPickerRows(picker, headers);
+                    if (firstPass < 0) firstPass = visible.Where(n => !headers[n]).Distinct().Count();
+                    return visible;
+                }, () => PickerPageDown(picker));
+                rows.AddRange(names.Select(n => (n, headers[n])));
             }
+            catch (Exception ex)
+            {
+                _log.Notes.Add("size " + _size.Label + ": reading the server list stopped (" + ex.Message.ReplaceLineEndings(" ") + ")");
+            }
+
+            ScrollPickerToTop(picker);
+            RecordPickerCount(Math.Max(firstPass, 0), rows.Count(r => !r.Header));
         }
 
         foreach (var r in rows.Where(r => !r.Header)) _pickerNames.Add(r.Name);
@@ -292,6 +312,72 @@ internal sealed class Walker : IDisposable
         return chosen.Take(_o.MaxServers).ToList();
     }
 
+    /// <summary>The names of the rows realized now, and for each new name whether it is a group header.</summary>
+    private List<string> ReadPickerRows(AutomationElement picker, Dictionary<string, bool> headers)
+    {
+        var names = new List<string>();
+        foreach (var item in picker.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem)))
+        {
+            var name = item.Properties.Name.ValueOrDefault ?? "";
+            if (name.Length == 0) continue;
+            names.Add(name);
+            if (!headers.ContainsKey(name)) headers[name] = IsGroupHeader(item);
+        }
+
+        return names;
+    }
+
+    private static AutomationElement? RealizedPickerRow(AutomationElement picker, string name) =>
+        picker.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem)).FirstOrDefault(i => (i.Properties.Name.ValueOrDefault ?? "") == name);
+
+    /// <summary>The row named <paramref name="name"/>: the realized one when there is one, else the one the picker shows after it scrolls
+    /// from the top a page at a time until the row is realized. Null when the list ends first.</summary>
+    private AutomationElement? FindPickerRow(AutomationElement picker, string name)
+    {
+        var row = RealizedPickerRow(picker, name);
+        if (row is not null) return row;
+        ScrollPickerToTop(picker);
+        PickerRows.ScrollUntil(() => (row = RealizedPickerRow(picker, name)) is not null, () => PickerPageDown(picker));
+        return row;
+    }
+
+    /// <summary>Moves the picker one page down and says whether its position moved. False when it does not scroll, when it is at the
+    /// end, and when the walk's time has run out, which ends the loops that call it.</summary>
+    private bool PickerPageDown(AutomationElement picker)
+    {
+        if (Expired) return false;
+        var sp = picker.Patterns.Scroll.PatternOrDefault;
+        if (sp is null || !sp.VerticallyScrollable.ValueOrDefault) return false;
+        var before = sp.VerticalScrollPercent.ValueOrDefault;
+        sp.Scroll(ScrollAmount.NoAmount, ScrollAmount.LargeIncrement);
+        Thread.Sleep(_o.SettleMs);
+        return sp.VerticalScrollPercent.ValueOrDefault > before + 0.01;
+    }
+
+    private void ScrollPickerToTop(AutomationElement picker)
+    {
+        try
+        {
+            var sp = picker.Patterns.Scroll.PatternOrDefault;
+            if (sp is null || !sp.VerticallyScrollable.ValueOrDefault) return;
+            sp.SetScroll(-1, 0);
+            Thread.Sleep(_o.SettleMs);
+        }
+        catch (Exception ex)
+        {
+            _log.Notes.Add("size " + _size.Label + ": the server list did not scroll back to the top (" + ex.Message.ReplaceLineEndings(" ") + ")");
+        }
+    }
+
+    /// <summary>Keeps the rows read on the first pass and after the full read, and the count the viewer's sidebar label states, so the
+    /// report measures what one read of the picker missed (#10507). Lite has no such label.</summary>
+    private void RecordPickerCount(int firstPass, int afterFullRead)
+    {
+        var labelText = _main.FindFirstDescendant(cf => cf.ByAutomationId(ServerCountLabelId))?.Properties.Name.ValueOrDefault;
+        var shown = PickerRows.ShownCount(labelText);
+        _log.PickerCounts.Add(new PickerCount(_size.Label, firstPass, afterFullRead, shown, labelText ?? ""));
+    }
+
     /// <summary>Selects the server's row, then presses Enter with the list focused, as the harness does. Enter goes out only when the
     /// element holding the keyboard focus is the server list or a row in it, so a stray focus cannot press a button.</summary>
     private bool OpenServer(string name)
@@ -301,10 +387,12 @@ internal sealed class Walker : IDisposable
             try
             {
                 var picker = Picker();
-                var item = picker?.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem))
-                    .FirstOrDefault(i => (i.Properties.Name.ValueOrDefault ?? "") == name);
+                var item = picker is null ? null : FindPickerRow(picker, name);
                 if (picker is not null && item is not null)
                 {
+                    // A row below the realized ones has no element until the list scrolls to it (#10507).
+                    try { item.Patterns.ScrollItem.PatternOrDefault?.ScrollIntoView(); }
+                    catch (Exception) { /* the row is realized and selectable without it */ }
                     var selection = item.Patterns.SelectionItem.Pattern;
                     selection.Select();
                     if (selection.IsSelected.ValueOrDefault)
