@@ -25,12 +25,13 @@ public sealed class StorageHeadroomProjectionTests
     /// <paramref name="allocatedOverUsedMb"/> above used, growing by <paramref name="autoGrowthMb"/> a step.</summary>
     private static StorageFileSeries Series(
         string type, int fileId, int days, Func<int, decimal> usedAt, decimal maxSizeMb, decimal volumeFreeMb,
-        string database = "SalesDb", int endDay = 0, decimal allocatedOverUsedMb = 0m, decimal? autoGrowthMb = 64m)
+        string database = "SalesDb", int endDay = 0, decimal allocatedOverUsedMb = 0m, decimal? autoGrowthMb = 64m,
+        int? growthPct = null)
     {
         var samples = Enumerable.Range(0, days)
             .Select(i => endDay - (days - 1) + i)
             .Select(d => new StorageFileSample(
-                AsOf.AddDays(d), usedAt(d), usedAt(d) + allocatedOverUsedMb, maxSizeMb, volumeFreeMb, autoGrowthMb))
+                AsOf.AddDays(d), usedAt(d), usedAt(d) + allocatedOverUsedMb, maxSizeMb, volumeFreeMb, autoGrowthMb, growthPct))
             .ToList();
         return new StorageFileSeries(database, fileId, $"file{fileId}", type, "D:\\", samples);
     }
@@ -65,8 +66,164 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Equal(10.0, p.Slope14dMbPerDay!.Value, 6);
         Assert.Equal(25.418, p.Band95MbAtLookahead!.Value, 2);
         Assert.Equal(11.140, p.Band80MbAtLookahead!.Value, 2);
-        /* Projected from the latest reading, 1121 MB today, at 10 MB a day for 30 days. */
+        /* Projected from the latest reading, 1121 MB today, at 10 MB a day for 30 days. The band's center is the fitted
+           line there, 1120 + 300, and that is exposed beside the projection. */
         Assert.Equal(1421.0, p.ProjectedUsedMbAtLookahead!.Value, 6);
+        Assert.Equal(1420.0, p.FittedUsedMbAtLookahead!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData(6, StorageProjectionStatus.NotFullWithinLookahead)]
+    [InlineData(3, StorageProjectionStatus.GrowthUneven)]
+    public void AgreementTolerance_IsThe95PercentBand(int olderSlopeMbPerDay, StorageProjectionStatus expected)
+    {
+        /* The last 14 days grow 10 MB a day with an alternating +/- 40 MB wobble, so the 14-day line (slope 11.23) has
+           a wide band: at the 90-day check point its 80% half width is 377 MB and its 95% one 605 MB. The older days grow
+           more slowly. At 6 MB a day the 60-day line misses by 461 MB, inside the 95% band but outside the 80% one, so
+           the lines agree. At 3 MB a day it misses by 719 MB, outside the 95% band. 5,000 MB free makes the 1% floor 50 MB,
+           far under both misses, so only the band can decide. */
+        var file = Series("ROWS", 1, 60,
+            d => d >= -13 ? 1000m + 10m * d + (d % 2 == 0 ? 40m : -40m) : 870m + olderSlopeMbPerDay * (d + 13), -1m, 5000m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+
+        Assert.Equal(expected, p.Status);
+    }
+
+    [Fact]
+    public void ThreeSamplesAWeekApart_GetNoDate_WhileSevenInTheFortnightDo()
+    {
+        /* Weekly samples leave 3 in the 14-day line (days -13, -6 and 0): 1 degree of freedom, too few for a date. Samples
+           every other day leave 7 (days -12 to 0), enough. Both grow 10 MB a day toward 500 MB free, about 50 days out. */
+        var weekly = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);
+        weekly = weekly with { Samples = weekly.Samples.Where(s => (int)(AsOf - s.CollectionTimeUtc).TotalDays % 7 == 6 || s.CollectionTimeUtc == AsOf).ToList() };
+        var everyOtherDay = Series("ROWS", 2, 60, d => 1000m + 10m * d, -1m, 500m);
+        everyOtherDay = everyOtherDay with { Samples = everyOtherDay.Samples.Where(s => (int)(AsOf - s.CollectionTimeUtc).TotalDays % 2 == 0).ToList() };
+
+        var files = StorageHeadroomProjection.Project(new[] { weekly, everyOtherDay }, AsOf, 90, 1m).Files;
+
+        var thin = files.Single(f => f.FileId == 1);
+        Assert.Equal(StorageProjectionStatus.TooLittleHistory, thin.Status);
+        Assert.Null(thin.FullByUtc);
+        Assert.Contains("a date needs 7", thin.Summary);
+        Assert.True(thin.LowConfidence);
+        var enough = files.Single(f => f.FileId == 2);
+        Assert.Equal(StorageProjectionStatus.FullBy, enough.Status);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, enough.Headroom.State);
+        Assert.Equal(enough.FullByUtc, enough.Headroom.ReachedAtUtc);
+    }
+
+    [Fact]
+    public void FlatFile_WithATinyPositiveSlope_IsNotGrowing()
+    {
+        /* 0.00000001 MB a day, far under the flat bound: not growth, whatever the sign of the noise. */
+        var file = Series("ROWS", 1, 60, d => 1000m + 0.00000001m * (d + 59), -1m, 500m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).Files);
+
+        Assert.Equal(StorageProjectionStatus.NotGrowing, p.Status);
+        Assert.Equal(PerfCastHeadroomState.NotReached, p.Headroom.State);
+    }
+
+    [Fact]
+    public void BlankFileType_IsLeftOut_AsAnUnknownType()
+    {
+        var file = Series("", 7, 60, d => 1000m + 10m * d, -1m, 500m);
+
+        var left = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m).LeftOut);
+
+        Assert.Equal(StorageLeftOutKind.NotDataFile, left.Kind);
+        Assert.StartsWith("Unknown type file", left.Reason);
+    }
+
+    [Fact]
+    public void LeftOutFiles_CollapseToOneEntryPerReason_WithACountAndTheFirstFive()
+    {
+        var files = new List<StorageFileSeries> { Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m) };
+        files.AddRange(Enumerable.Range(1, 12).Select(i => Series("LOG", 2, 60, d => 50m, -1m, 500m, database: $"Db{i:00}")));
+        files.AddRange(Enumerable.Range(1, 2).Select(i => Series("FULLTEXT", 65536 + i, 60, d => 1m, -1m, 500m)));
+        files.Add(Series("ROWS", 1, 60, d => 1000m, -1m, 500m, database: "tempdb"));
+        files.Add(Series("ROWS", 2, 60, d => 1000m, -1m, 500m, database: "tempdb"));
+
+        var result = StorageHeadroomProjection.Project(files, AsOf, 90, 1m);
+
+        Assert.Single(result.Files);
+        Assert.Equal(new[] { StorageLeftOutKind.Log, StorageLeftOutKind.NotDataFile, StorageLeftOutKind.Tempdb }, result.LeftOut.Select(l => l.Kind).ToArray());
+        var logs = result.LeftOut[0];
+        Assert.Equal(12, logs.Count);
+        Assert.Equal(new[] { "Db01", "Db02", "Db03", "Db04", "Db05" }, logs.FirstFiles.Select(f => f.DatabaseName).ToArray());
+        Assert.Equal(2, result.LeftOut[1].Count);
+        Assert.StartsWith("FULLTEXT", result.LeftOut[1].Reason);
+        Assert.Equal(2, result.LeftOut[2].Count);
+    }
+
+    [Fact]
+    public void PercentGrowth_Grows_WhilePercentGrowthZero_StopsAtTheAllocatedSize()
+    {
+        var percent = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 102400m, allocatedOverUsedMb: 50m, autoGrowthMb: null, growthPct: 10);
+        var percentOff = Series("ROWS", 2, 60, d => 1000m + 10m * d, -1m, 102400m, allocatedOverUsedMb: 50m, autoGrowthMb: null, growthPct: 0);
+
+        var files = StorageHeadroomProjection.Project(new[] { percent, percentOff }, AsOf, 90, 1m).Files;
+
+        Assert.Equal(StorageLimitKind.VolumeFree, files.Single(f => f.FileId == 1).FirstLimit.Kind);
+        Assert.Equal(StorageLimitKind.AllocatedSize, files.Single(f => f.FileId == 2).FirstLimit.Kind);
+        Assert.Equal(50m, files.Single(f => f.FileId == 2).HeadroomMb);
+    }
+
+    [Fact]
+    public void RecencyBound_ExactlyThreeDaysIsKept_AndAMinuteMoreIsLeftOut()
+    {
+        var kept = Series("ROWS", 1, 50, d => 1000m + 10m * d, -1m, 500m, endDay: -3);
+        var dropped = Series("ROWS", 2, 50, d => 1000m + 10m * d, -1m, 500m, endDay: -3);
+        dropped = dropped with { Samples = dropped.Samples.Select(s => s with { CollectionTimeUtc = s.CollectionTimeUtc.AddMinutes(-1) }).ToList() };
+
+        var result = StorageHeadroomProjection.Project(new[] { kept, dropped }, AsOf, 90, 1m);
+
+        Assert.Equal(1, Assert.Single(result.Files).FileId);
+        var left = Assert.Single(result.LeftOut);
+        Assert.Equal(StorageLeftOutKind.NoRecentSample, left.Kind);
+        Assert.Equal(2, Assert.Single(left.FirstFiles).FileId);
+    }
+
+    [Fact]
+    public void FileMissingFromTheLatestCollection_IsLeftOut_WhenTheCallerKnowsIt()
+    {
+        /* The server's latest collection is the as-of instant, where file 1 was last seen. File 2 was last seen a day
+           earlier, so it is not in it: dropped a day ago, inside the 3-day recency bound. */
+        var latest = AsOf;
+        var present = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m) with { LastSeenUtc = latest };
+        var gone = Series("ROWS", 2, 60, d => 1000m + 10m * d, -1m, 500m, endDay: -1) with { LastSeenUtc = latest.AddDays(-1) };
+
+        var known = StorageHeadroomProjection.Project(new[] { present, gone }, AsOf, 90, 1m, latest);
+        var unknown = StorageHeadroomProjection.Project(new[] { present, gone }, AsOf, 90, 1m);
+
+        Assert.Equal(1, Assert.Single(known.Files).FileId);
+        var left = Assert.Single(known.LeftOut);
+        Assert.Equal(StorageLeftOutKind.NotInLatestCollection, left.Kind);
+        Assert.Equal(2, Assert.Single(left.FirstFiles).FileId);
+        Assert.Equal(2, unknown.Files.Count);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1000.01")]
+    [InlineData("10000000000000000000000000000")]
+    public void DataMultiplier_OutsideZeroToAThousand_IsRefused(string multiplier)
+    {
+        var file = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);
+        var m = decimal.Parse(multiplier, System.Globalization.CultureInfo.InvariantCulture);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, m));
+    }
+
+    [Fact]
+    public void DataMultiplier_OfAThousand_AndALookaheadOfOneDay_AreTaken_AndZeroDaysIsRefused()
+    {
+        var file = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);
+
+        Assert.Equal(StorageProjectionStatus.AtLimit, Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 1, 1000m).Files).Status);
+        Assert.Throws<ArgumentOutOfRangeException>(() => StorageHeadroomProjection.Project(new[] { file }, AsOf, 0, 1m));
     }
 
     [Fact]
@@ -145,7 +302,8 @@ public sealed class StorageHeadroomProjectionTests
 
         Assert.Equal(1, Assert.Single(result.Files).FileId);
         var left = Assert.Single(result.LeftOut);
-        Assert.Equal(("OldDb", 3), (left.DatabaseName, left.FileId));
+        var named = Assert.Single(left.FirstFiles);
+        Assert.Equal(("OldDb", 3), (named.DatabaseName, named.FileId));
         Assert.StartsWith("No recent sample", left.Reason);
     }
 
@@ -158,7 +316,7 @@ public sealed class StorageHeadroomProjectionTests
         var result = StorageHeadroomProjection.Project(new[] { tempdb, msdb }, AsOf, 90, 1m);
 
         Assert.Equal("msdb", Assert.Single(result.Files).DatabaseName);
-        Assert.Equal("tempdb", Assert.Single(result.LeftOut).DatabaseName);
+        Assert.Equal("tempdb", Assert.Single(Assert.Single(result.LeftOut).FirstFiles).DatabaseName);
     }
 
     [Fact]
@@ -171,7 +329,7 @@ public sealed class StorageHeadroomProjectionTests
 
         Assert.Equal(1, Assert.Single(result.Files).FileId);
         var left = Assert.Single(result.LeftOut);
-        Assert.Equal(65537, left.FileId);
+        Assert.Equal(65537, Assert.Single(left.FirstFiles).FileId);
         Assert.StartsWith("FILESTREAM", left.Reason);
     }
 
@@ -190,7 +348,7 @@ public sealed class StorageHeadroomProjectionTests
         Assert.NotNull(p.FullByUtc);
         Assert.InRange((p.FullByUtc!.Value - AsOf).TotalDays, 49.0, 51.0);
         Assert.Equal(500m, p.HeadroomMb);
-        Assert.Contains(StorageHeadroomProjection.PlanChangesAssumption, result.Assumptions);
+        Assert.Contains(result.Assumptions, a => a.Key == "plan_changes" && a.Sentence == StorageHeadroomProjection.PlanChangesAssumption);
     }
 
     [Fact]
@@ -257,7 +415,8 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Single(result.Files);
         Assert.DoesNotContain(result.Files, f => f.FileId == 2);
         var left = Assert.Single(result.LeftOut);
-        Assert.Equal(2, left.FileId);
+        Assert.Equal(StorageLeftOutKind.Log, left.Kind);
+        Assert.Equal(2, Assert.Single(left.FirstFiles).FileId);
     }
 
     [Fact]
