@@ -230,8 +230,17 @@ public static class SqlLimitsEngine
 
         var ranked = new List<(SqlLimitFinding Finding, double Ratio)>();
         var usedUnknown = 0;
+        var containers = 0;
         foreach (var f in files)
         {
+            if (f.IsFilestream)
+            {
+                // A FILESTREAM or memory-optimized data container (type_desc FILESTREAM) reads a growth of 0 and no used space, and the
+                // data file cap is not its limit: its size is bounded by its volume. It is left out, as the database size check leaves it out.
+                containers++;
+                continue;
+            }
+
             var kind = f.IsLog ? "log" : "data";
             var subject = $"{f.DatabaseName} {f.FileName}";
             if (f is { GrowthDisabled: true } or { MaxSizeMb: 0d })
@@ -296,6 +305,13 @@ public static class SqlLimitsEngine
             assumptions.Add(new("file_used_not_collected", usedUnknown == 1
                 ? "The used space of 1 file whose growth is disabled was not collected, so it is taken as full at its current size."
                 : $"The used space of {usedUnknown.ToString("N0", Inv)} files whose growth is disabled was not collected, so each is taken as full at its current size."));
+        }
+
+        if (containers > 0)
+        {
+            assumptions.Add(new("file_filestream_not_checked", containers == 1
+                ? "1 FILESTREAM container is not checked against a file size limit, because its size is limited by its volume, not by a file size cap."
+                : $"{containers.ToString("N0", Inv)} FILESTREAM containers are not checked against a file size limit, because their size is limited by their volume, not by a file size cap."));
         }
     }
 

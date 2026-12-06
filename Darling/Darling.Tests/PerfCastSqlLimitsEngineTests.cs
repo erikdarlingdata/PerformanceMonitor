@@ -844,6 +844,36 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
+    public void AFilestreamContainerIsNotJudgedAsAGrowthDisabledDataFile()
+    {
+        // A FILESTREAM container reads a growth of 0, a max size of 0 or -1 and no used space.
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1),
+            new DatabaseFileSize("app", "app_fs", IsLog: false, SizeMb: 20_000, MaxSizeMb: 0, GrowthDisabled: true, IsFilestream: true),
+            new DatabaseFileSize("app", "app_mod", IsLog: false, SizeMb: 4_000, MaxSizeMb: -1, GrowthDisabled: true, IsFilestream: true),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Equal("app app_data", file.Subject);
+        Assert.False(file.Crossed);
+        Assert.Equal(16 * Tb, file.Limit.Value);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "file_used_not_collected");
+        Assert.Equal("2 FILESTREAM containers are not checked against a file size limit, because their size is limited by their volume, not by a file size cap.",
+            Assert.Single(result.Assumptions, a => a.Key == "file_filestream_not_checked").Sentence);
+
+        var one = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files[..2]));
+        Assert.Equal("app app_data", Assert.Single(one.Findings, f => f.Kind == SqlLimitKind.FileSize).Subject);
+        Assert.Equal("1 FILESTREAM container is not checked against a file size limit, because its size is limited by its volume, not by a file size cap.",
+            Assert.Single(one.Assumptions, a => a.Key == "file_filestream_not_checked").Sentence);
+
+        var plain = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files[..1]));
+        Assert.DoesNotContain(plain.Assumptions, a => a.Key == "file_filestream_not_checked");
+    }
+
+    [Fact]
     public void SqlServer2016ServerCalLicensingIsLimitedToTwentyCores()
     {
         var result = SqlLimitsEngine.Evaluate(Request(Box(13, "Enterprise Edition (64-bit)"), cpuCount: 32, sockets: 2, coresPerSocket: 16));
@@ -942,6 +972,28 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Equal("At 1.6x queries, the 704 worker threads of a sample at the max worker threads today with no collected work queue project to 1,127 of the 704 max worker threads (untested).", finding.Sentence);
         Assert.Single(projected.Assumptions, a => a.Key == "worker_threads_projected_count");
         Assert.DoesNotContain(projected.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_queue_not_collected");
+    }
+
+    [Fact]
+    public void AboveAMultiplierOfOneACountAtTheMaxCrossesWheneverOneBelowItDoes()
+    {
+        SqlLimitFinding At(double multiplier, params WorkerThreadSample[] workers) => Assert.Single(
+            SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: multiplier, workers: workers)).Findings,
+            f => f.Kind == SqlLimitKind.WorkerThreads);
+
+        var below = At(1.1, new WorkerThreadSample(T0, 703, 704, WorkQueueCount: 0));
+        Assert.True(below.Crossed);
+        Assert.Equal(773.3, below.Used, 6);
+
+        var atMax = At(1.1, new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 0));
+        Assert.True(atMax.Crossed);
+        Assert.Equal(774.4, atMax.Used, 6);
+        Assert.True(At(1.1, new WorkerThreadSample(T0, 704, 704, WorkQueueCount: null)).Crossed);
+
+        // A quieter sample added to the window does not change whether it crosses or which sample crosses.
+        var both = At(1.1, new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 0), new WorkerThreadSample(T0.AddHours(1), 703, 704, WorkQueueCount: 0));
+        Assert.True(both.Crossed);
+        Assert.Equal(774.4, both.Used, 6);
     }
 
     [Fact]
