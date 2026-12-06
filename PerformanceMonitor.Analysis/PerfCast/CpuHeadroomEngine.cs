@@ -73,6 +73,10 @@ public static class CpuHeadroomEngine
     /// <see cref="StepMinimumHoursPerDay"/> counted hours.</summary>
     public const int ThinCoveredDays = 14;
 
+    /// <summary>History used is thin, with no band, when its counted hours fall in fewer than this many of the 24 UTC hours
+    /// of the day, so hours never observed are not projected with a confident band from the other hours.</summary>
+    public const int ThinHoursOfDay = 20;
+
     private const int HoursPerWeek = 168;
 
     /// <summary>Projects CPU headroom from the history in <paramref name="request"/>.</summary>
@@ -127,7 +131,9 @@ public static class CpuHeadroomEngine
             .OrderBy(c => c.SampleTimeUtc)
             .ToList();
         DateTime lookbackEnd = counted[^1].HourUtc.AddHours(1);
-        int? todayCount = counts.Count == 0 ? null : CountAt(counts, counted[^1].HourUtc);
+        // Today's CPU count is the count at the as-of time, so a change after the last counted hour still sets it.
+        DateTime asOf = ToUtc(request.AsOfUtc);
+        int? todayCount = counts.Count == 0 ? null : CountBefore(counts, asOf);
 
         // Cores used, in today's box.
         var hours = counted.Select(h =>
@@ -136,7 +142,7 @@ public static class CpuHeadroomEngine
             return new ScaledHour(h.HourUtc, h.MeanPercent * scale, h.P95Percent * scale);
         }).ToList();
 
-        var changes = CountChanges(counts, counted[0].HourUtc, lookbackEnd);
+        var changes = CountChanges(counts, counted[0].HourUtc, asOf > lookbackEnd ? asOf : lookbackEnd);
         string? countSentence = changes.Count == 0 || todayCount is null ? null : DescribeCountChanges(changes, todayCount.Value);
 
         var assumptions = new List<PerfCastAssumption>
@@ -211,8 +217,11 @@ public static class CpuHeadroomEngine
         // Thin history: fewer than 2 week blocks, or the hours used covering fewer than ThinCoveredDays days with at least
         // StepMinimumHoursPerDay counted hours (a since_step near the end, an exclude that leaves little, or gaps). It gets
         // no band and no quiet claim, and is low confidence.
+        // It is also thin when the hours used fall in fewer than ThinHoursOfDay hours of the day (a collector that misses
+        // the same hours every day), so the hours never observed get no confident band or quiet claim.
         int coveredDays = used.GroupBy(h => h.HourUtc.Date).Count(g => g.Count() >= StepMinimumHoursPerDay);
-        bool thin = n < 2 || coveredDays < ThinCoveredDays;
+        int hoursOfDay = used.Select(h => h.HourUtc.Hour).Distinct().Count();
+        bool thin = n < 2 || coveredDays < ThinCoveredDays || hoursOfDay < ThinHoursOfDay;
         if (thin)
         {
             lowConfidence = true;
@@ -240,13 +249,23 @@ public static class CpuHeadroomEngine
 
         assumptions.Add(new("model", string.Create(CultureInfo.InvariantCulture, $"Each hour of the week is projected as the median of that hour over the {n} lookback weeks used, for the hourly 95th percentile and the hourly mean.")));
         assumptions.Add(!thin
-            ? new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The band comes from predicting each lookback week from the others. It widens for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule not yet checked against later data. A band needs at least {ThinCoveredDays} UTC days of at least {StepMinimumHoursPerDay} counted hours in at least 2 weeks."))
-            : new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The history used covers fewer than {ThinCoveredDays} UTC days of at least {StepMinimumHoursPerDay} counted hours, or fewer than 2 weeks, so there is too little history for a band. No band is measured and the projection is low confidence.")));
+            ? new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The band comes from predicting each lookback week from the others. It widens for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule not yet checked against later data. A band needs at least {ThinCoveredDays} UTC days of at least {StepMinimumHoursPerDay} counted hours in at least 2 weeks, with counted hours in at least {ThinHoursOfDay} of the 24 UTC hours of the day."))
+            : new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The history used covers fewer than {ThinCoveredDays} UTC days of at least {StepMinimumHoursPerDay} counted hours, or fewer than 2 weeks, or has counted hours in fewer than {ThinHoursOfDay} of the 24 UTC hours of the day ({hoursOfDay} here), so there is too little history for a band. No band is measured and the projection is low confidence.")));
         assumptions.Add(new("no_trend", "No CPU trend line is drawn. A trend needs 8 weeks of history and this read uses at most 4."));
 
         // Queries multiplier.
+        // A load hour with a non-finite batch requests/sec is left out and counted, never fitted: an infinite load would make
+        // the fit NaN and fail the check with no reason given.
+        int nonFiniteLoadHours = request.LoadHours.Count(l => !double.IsFinite(l.BatchRequestsPerSecond));
+        if (nonFiniteLoadHours > 0)
+        {
+            assumptions.Add(new("non_finite_load_hours", string.Create(
+                CultureInfo.InvariantCulture,
+                $"{nonFiniteLoadHours} load hour{(nonFiniteLoadHours == 1 ? " has" : "s have")} no finite batch requests/sec and {(nonFiniteLoadHours == 1 ? "is" : "are")} left out.")));
+        }
+
         var loadByHour = request.LoadHours
-            .Where(l => l.BatchRequestsPerSecond >= 0)
+            .Where(l => double.IsFinite(l.BatchRequestsPerSecond) && l.BatchRequestsPerSecond >= 0)
             .GroupBy(l => HourOf(l.HourUtc))
             .ToDictionary(g => g.Key, g => g.First().BatchRequestsPerSecond);
         var check = CheckMultiplier(used, loadByHour);
@@ -308,7 +327,7 @@ public static class CpuHeadroomEngine
             {
                 // The 95th percentile moves along its own slope against load and the mean along the mean's.
                 double load = loadModel.Predict(hour);
-                double delta = check.P95Slope * (m - 1.0) * load;
+                double delta = P95Shift(hour, m);
                 double meanDelta = check.Slope * (m - 1.0) * load;
                 double asked = m * load;
                 double stretch = 1.0;
@@ -338,21 +357,27 @@ public static class CpuHeadroomEngine
                 beyond);
         }
 
-        // Headroom: the multiplier at which the projected weekly peak of the hourly 95th percentile reaches the limit, up to
-        // the highest offered. State, date and sentence agree: a peak at or over the limit at today's queries is
-        // ReachedAtToday with the first hour over at 1x, a reach with growth carries the first hour over at the multiplier
-        // applied (none while the applied multiplier stays under it), and a limit not reached has no date. The sentence's
-        // peak is the weekly peak at the multiplier applied, the same as ProjectedWeeklyPeak.
-        var weekHours = Enumerable.Range(0, HoursPerWeek).Select(i => start.AddHours(i)).ToList();
+        // The unrounded move of the hourly 95th percentile at multiplier m.
+        double P95Shift(DateTime hour, double m) =>
+            check.Passed && m != 1.0 ? check.P95Slope * (m - 1.0) * loadModel.Predict(hour) : 0.0;
+
+        // Headroom: the multiplier at which the projected peak of the hourly 95th percentile over the first week of the
+        // lookahead (all of it when it is shorter) reaches the limit, up to the highest offered. State, date and quiet are
+        // judged on the requested lookahead only, so no date falls past it. State, date and sentence agree: a peak at or over
+        // the limit at today's queries is ReachedAtToday with the first hour over at 1x, a reach with growth carries the first
+        // hour over at the multiplier applied (none while the applied multiplier stays under it), and a limit not reached has
+        // no date. The peak and the first hour over compare the same unrounded value with the limit. The sentence's peak is
+        // the peak at the multiplier applied, the same as ProjectedWeeklyPeak.
+        var weekHours = Enumerable.Range(0, Math.Min(HoursPerWeek, lookaheadHours)).Select(i => start.AddHours(i)).ToList();
         double peakToday = weekHours.Max(h => p95Model.Predict(h));
         double peakAtMultiplier = weekHours.Max(h => ProjectHour(h, multiplier).ProjectedP95);
-        int dateHours = Math.Max(lookaheadHours, HoursPerWeek);
+        int dateHours = lookaheadHours;
         DateTime? FirstHourOver(double m)
         {
             for (int i = 0; i < dateHours; i++)
             {
                 DateTime hour = start.AddHours(i);
-                if (ProjectHour(hour, m).ProjectedP95 >= limitPercent)
+                if (p95Model.Predict(hour) + P95Shift(hour, m) >= limitPercent)
                 {
                     return hour;
                 }
@@ -364,6 +389,8 @@ public static class CpuHeadroomEngine
         string lookaheadWords = lookaheadDays % 7 == 0
             ? string.Create(CultureInfo.InvariantCulture, $"{lookaheadDays / 7} week{(lookaheadDays == 7 ? "" : "s")}")
             : string.Create(CultureInfo.InvariantCulture, $"{lookaheadDays} day{(lookaheadDays == 1 ? "" : "s")}");
+        // A lookahead under a week has no weekly peak: its peak is over the days asked.
+        string peakName = lookaheadDays >= 7 ? "projected weekly CPU peak" : string.Create(CultureInfo.InvariantCulture, $"projected CPU peak within {lookaheadWords}");
         string atApplied = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {multiplier:0.0#}x queries");
         double? reachedAt = null;
         DateTime? reachedAtUtc = null;
@@ -374,8 +401,8 @@ public static class CpuHeadroomEngine
             reachedAtUtc = FirstHourOver(1.0);
             string first = reachedAtUtc is DateTime r ? string.Create(CultureInfo.InvariantCulture, $", first at {r:MM-dd HH:mm} UTC") : "";
             headroomSentence = multiplier == 1.0
-                ? string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak ({peakAtMultiplier:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}.")
-                : string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak is {peakAtMultiplier:0.#}% {atApplied}. It already reaches the {limitPercent:0.#}% limit at today's queries{first}.");
+                ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakAtMultiplier:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}.")
+                : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It already reaches the {limitPercent:0.#}% limit at today's queries{first}.");
         }
         else if (check.Passed)
         {
@@ -393,22 +420,25 @@ public static class CpuHeadroomEngine
 
             if (best <= highestOffered)
             {
-                reachedAt = Math.Round(best, 2);
+                // The peak is under the limit at 1x, so the reach is over 1x: rounding never answers 1.0x, which means
+                // ReachedAtToday.
+                double reach = Math.Max(1.01, Math.Round(best, 2));
+                reachedAt = reach;
                 reachedAtUtc = FirstHourOver(multiplier);
                 headroomSentence = reachedAtUtc is DateTime r
-                    ? string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak reaches the {limitPercent:0.#}% limit at {best:0.0#}x queries. It is {peakAtMultiplier:0.#}% {atApplied}, first over the limit at {r:MM-dd HH:mm} UTC.")
-                    : string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak reaches the {limitPercent:0.#}% limit at {best:0.0#}x queries. It is {peakAtMultiplier:0.#}% {atApplied}.");
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} reaches the {limitPercent:0.#}% limit at {reach:0.0#}x queries. It is {peakAtMultiplier:0.#}% {atApplied}, first over the limit at {r:MM-dd HH:mm} UTC.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} reaches the {limitPercent:0.#}% limit at {reach:0.0#}x queries. It is {peakAtMultiplier:0.#}% {atApplied}.");
             }
             else
             {
                 headroomSentence = thin
-                    ? string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak is {peakAtMultiplier:0.#}% {atApplied}. It stays under the {limitPercent:0.#}% limit at up to {highestOffered:0.0#}x queries, the highest load the server has shown.")
-                    : string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak is {peakAtMultiplier:0.#}% {atApplied}. The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {highestOffered:0.0#}x queries, the highest load the server has shown.");
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It stays under the {limitPercent:0.#}% limit at up to {highestOffered:0.0#}x queries, the highest load the server has shown.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {highestOffered:0.0#}x queries, the highest load the server has shown.");
             }
         }
         else
         {
-            headroomSentence = string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak is {peakAtMultiplier:0.#}%, under the {limitPercent:0.#}% limit at today's queries. The queries multiplier is not offered for this server.");
+            headroomSentence = string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}%, under the {limitPercent:0.#}% limit at today's queries. The queries multiplier is not offered for this server.");
         }
 
         if (clampSentence is not null)
@@ -446,7 +476,6 @@ public static class CpuHeadroomEngine
             : PerfCastHeadroomState.NotReached;
 
         // Today's use: the highest hourly 95th percentile in the 24 hours before the as-of time, in today's CPUs.
-        DateTime asOf = ToUtc(request.AsOfUtc);
         var lastDay = hours.Where(h => h.HourUtc >= asOf.AddHours(-24) && h.HourUtc < asOf).ToList();
         double? todayUse = lastDay.Count == 0 ? null : Round(lastDay.Max(h => h.P95));
         if (todayUse is null)
@@ -503,18 +532,20 @@ public static class CpuHeadroomEngine
     private static int WeekIndex(DateTime hour, DateTime lookbackEnd) =>
         (int)Math.Floor((lookbackEnd - hour).TotalHours - 1e-9) / HoursPerWeek;
 
-    private static int? CountAt(List<CpuCountSample> counts, DateTime hour)
+    private static int? CountAt(List<CpuCountSample> counts, DateTime hour) => CountBefore(counts, hour.AddHours(1));
+
+    /// <summary>The newest CPU count sampled before <paramref name="end"/>, else the oldest sampled.</summary>
+    private static int? CountBefore(List<CpuCountSample> counts, DateTime end)
     {
         if (counts.Count == 0)
         {
             return null;
         }
 
-        DateTime hourEnd = hour.AddHours(1);
         CpuCountSample? last = null;
         foreach (var c in counts)
         {
-            if (c.SampleTimeUtc < hourEnd)
+            if (c.SampleTimeUtc < end)
             {
                 last = c;
             }

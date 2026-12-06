@@ -654,4 +654,126 @@ public sealed class PerfCastCpuHeadroomEngineTests
             Assert.Equal(thin ? null : "No CPU limit within 4 weeks at today's queries.", result.Summary.QuietSentence);
         }
     }
+
+    [Fact]
+    public void LookaheadUnderAWeekJudgesStateDateAndQuietOnTheDaysAskedOnly()
+    {
+        // 10% every hour and 85% every Sunday at 12:00. As of Monday 11-30 00:00 that Sunday hour is 6.5 days ahead: past a
+        // 1 or 6 day lookahead, inside a 7 day one.
+        static bool SundayNoon(DateTime h) => h.DayOfWeek == DayOfWeek.Sunday && h.Hour == 12;
+        var cpu = Cpu((h, i) => (SundayNoon(h) ? 80.0 : 5.0) + Noise(i) * 0.1);
+
+        foreach (int days in new[] { 1, 6 })
+        {
+            var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), AsOf, LookaheadDays: days));
+
+            Assert.Equal(PerfCastHeadroomState.Quiet, result.Summary.Headroom.State);
+            Assert.Null(result.Summary.Headroom.ReachedAtMultiplier);
+            Assert.Null(result.Summary.Headroom.ReachedAtUtc);
+            Assert.Equal(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"No CPU limit within {days} day{(days == 1 ? "" : "s")} at today's queries."), result.Summary.QuietSentence);
+            Assert.InRange(result.ProjectedWeeklyPeak, 9.5, 10.5);
+        }
+
+        var week = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), AsOf, LookaheadDays: 7));
+
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, week.Summary.Headroom.State);
+        Assert.Equal(AsOf.AddDays(6).AddHours(12), week.Summary.Headroom.ReachedAtUtc);
+        Assert.Equal(7 * 24, week.Hours.Count);
+        Assert.Contains("The projected weekly CPU peak (85%) already reaches the 80% limit", week.Summary.Headroom.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PeakJustUnderTheLimitIsNeverReachedAtOneTimesWithADate()
+    {
+        // No noise, 0.4 points per batch request/sec: the 23:00 peak at 1x is c + 0.4 x 125 + 5. At c = 24.996 it is
+        // 79.996%, which rounds to 80.00 but is under the 80% limit, so it is reached only with growth, just over 1x, and
+        // has no date at today's queries. At c = 25.004 it is 80.004%, reached at today's queries from 23:00.
+        var under = Project(Cpu((h, _) => 24.996 + 0.4 * LoadWithSpike(h)), load: LoadHours());
+
+        Assert.True(under.Multiplier!.Passed, under.Multiplier.Sentence);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, under.Summary.Headroom.State);
+        Assert.Equal(1.01, under.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Null(under.Summary.Headroom.ReachedAtUtc);
+        Assert.Contains("limit at 1.01x queries", under.Summary.Headroom.Sentence, StringComparison.Ordinal);
+
+        var over = Project(Cpu((h, _) => 25.004 + 0.4 * LoadWithSpike(h)), load: LoadHours());
+
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, over.Summary.Headroom.State);
+        Assert.Equal(1.0, over.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Equal(AsOf.AddHours(23), over.Summary.Headroom.ReachedAtUtc);
+    }
+
+    [Fact]
+    public void SameHoursMissingEveryDayAreThinAndNeverQuiet()
+    {
+        // Every day of the lookback at 10%, but only from 00:00 to 11:00, to 18:00 or to 19:00: 28 covered days in 4 weeks
+        // each time. 12 or 19 of the 24 hours of the day are thin, 20 are not.
+        foreach (var (lastHour, thin) in new[] { (11, true), (18, true), (19, false) })
+        {
+            var cpu = LookbackHours()
+                .Where(h => h.Hour.Hour <= lastHour)
+                .Select(h => new CpuHourSample(h.Hour, 60, 10.0, 10.0))
+                .ToList();
+
+            var result = Project(cpu);
+
+            Assert.Equal(4, result.LookbackWeeksUsed);
+            Assert.Equal(thin, result.Summary.LowConfidence);
+            Assert.Equal(!thin, result.BandMeasured);
+            Assert.Equal(thin ? null : "No CPU limit within 4 weeks at today's queries.", result.Summary.QuietSentence);
+            Assert.Equal(thin ? PerfCastHeadroomState.NotReached : PerfCastHeadroomState.Quiet, result.Summary.Headroom.State);
+            if (thin)
+            {
+                Assert.Contains(result.Summary.Assumptions, a => a.Key == "band" && a.Sentence.Contains(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"fewer than 20 of the 24 UTC hours of the day ({lastHour + 1} here)"), StringComparison.Ordinal));
+            }
+        }
+    }
+
+    [Fact]
+    public void CpuCountChangeAfterTheLastCountedHourSetsTodaysCount()
+    {
+        // 4 CPUs, then 8 from 23:30 on the last day. The 23:00 hour has 20 sampled minutes and does not count, so the last
+        // counted hour, 22:00, is still at 4 CPUs. Today's count is the 8 at the as-of time, and history is halved into it.
+        DateTime eightFrom = AsOf.AddMinutes(-30);
+        var cpu = Cpu((h, i) => Pattern(h) + 20.0 + Noise(i))
+            .Select(h => h.HourUtc == AsOf.AddHours(-1) ? h with { SampledMinutes = 20 } : h)
+            .ToList();
+
+        var same = Project(cpu);
+        var result = Project(cpu, new[] { new CpuCountSample(LookbackStart, 4), new CpuCountSample(eightFrom, 8) });
+
+        Assert.Equal(4, same.TodayCpuCount);
+        Assert.Equal(8, result.TodayCpuCount);
+        var change = Assert.Single(result.CpuCountChanges);
+        Assert.Equal(eightFrom, change.ChangedAtUtc);
+        Assert.Equal("CPU count went from 4 to 8 on 11-29 23:30. History is shown in today's 8 CPUs.", result.CpuCountSentence);
+        Assert.Equal(same.Hours.Count, result.Hours.Count);
+        for (int i = 0; i < same.Hours.Count; i++)
+        {
+            Assert.Equal(same.Hours[i].ProjectedP95 / 2, result.Hours[i].ProjectedP95, 1);
+        }
+    }
+
+    [Fact]
+    public void LoadHoursWithANonFiniteRateAreLeftOutAndCounted()
+    {
+        // The linear server, with every Thursday 05:00 load hour at positive infinity, negative infinity or NaN.
+        var cpu = Cpu((h, i) => 5.0 + 0.4 * LoadWithSpike(h) + Noise(i));
+        static bool Broken(DateTime h) => h.DayOfWeek == DayOfWeek.Thursday && h.Hour == 5;
+        var broken = LoadHours()
+            .Select(l => !Broken(l.HourUtc) ? l
+                : l with { BatchRequestsPerSecond = (l.HourUtc.Day % 3) switch { 0 => double.PositiveInfinity, 1 => double.NegativeInfinity, _ => double.NaN } })
+            .ToList();
+
+        var result = Project(cpu, load: broken, multiplier: 1.2);
+        var without = Project(cpu, load: LoadHours().Where(l => !Broken(l.HourUtc)).ToList(), multiplier: 1.2);
+
+        Assert.Contains(broken, l => double.IsPositiveInfinity(l.BatchRequestsPerSecond));
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.Equal(without.Multiplier!.Slope, result.Multiplier.Slope, 9);
+        Assert.Equal(without.Multiplier.HighestLoad, result.Multiplier.HighestLoad);
+        Assert.Equal(without.Hours, result.Hours);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "non_finite_load_hours" && a.Sentence.StartsWith("4 load hours have no finite batch requests/sec", StringComparison.Ordinal));
+        Assert.DoesNotContain(without.Summary.Assumptions, a => a.Key == "non_finite_load_hours");
+    }
 }

@@ -127,7 +127,7 @@ public sealed record QueriesMultiplierCheck(
 /// null with a today_use assumption when those hours hold no counted hour. <paramref name="Hours"/> is empty on a quiet
 /// answer, which carries only its sentence. <paramref name="QueriesMultiplierApplied"/> is the requested multiplier
 /// clamped to the highest offered when the check passes, else 1. <paramref name="ProjectedWeeklyPeak"/> is the highest
-/// projected hourly 95th percentile over the first week at it, the same multiplier as <paramref name="Hours"/> and the
+/// projected hourly 95th percentile over the first week at it (the whole lookahead when it is under a week), the same multiplier as <paramref name="Hours"/> and the
 /// peak in the headroom sentence.
 /// <paramref name="BandMeasured"/> is false when the history is too thin for a band (or there is no projection): the
 /// band fields of <paramref name="Hours"/> then equal the projection and carry no measured spread, so a consumer shows
