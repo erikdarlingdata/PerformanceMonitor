@@ -1738,21 +1738,39 @@ def _declarations(text: str) -> "list[tuple[str, set[str]]]":
     return decls
 
 
-def derived_names(names: "set[str]", texts) -> "set[str]":
+def derived_names(names: "set[str]", texts, book: "_Homes | None" = None) -> "set[str]":
     """`names` plus every const, static readonly field and enum whose initializer or body names one of them, to a fixed point
     (#10543): `MaxSecretLength = MaxSecretBytes / 2` changes with `MaxSecretBytes`, and an enum member that reads a private
     const changes the enum's value. `texts` is the source of the files that can declare them. A file is read (and its
     comments and literals blanked, the slow part) only once it holds a word of the names so far, which every declaration
-    it adds must."""
+    it adds must.
+
+    #10608: a declaration reads a name that `book` knows the declaring types of only when its file reads the const through
+    one of them (_reads_const). A bare `Cpu` in another type's `All = new[] { Cpu, ... }` is that type's own `Cpu`, and
+    deriving `All` from it widened one PerfCast const to every class that names an `All` of any type. A name no type is
+    known for stays a bare word, as before."""
     out = set(names)
+    book = book if book is not None else _Homes()
     pending = [t for t in texts if _DECL_WORD.search(t)]
-    decls: "list[tuple[str, set[str]]]" = []
+    decls: "list[tuple[str, set[str], str]]" = []
+    memo: "dict[tuple[int, str, tuple[str, ...]], bool]" = {}
+
+    def reads(text: str, name: str) -> bool:
+        types = book.types(name)
+        if types is None:
+            return True
+        key = (id(text), name, tuple(sorted(types)))
+        if key not in memo:
+            memo[key] = _reads_const(text, name, types)
+        return memo[key]
+
     while out and pending:
-        pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(out)) + r")\b")
+        pattern = re.compile(r"(?:" + "|".join(re.escape(n) for n in sorted(out)) + r")")
         still = []
         for text in pending:
             if pattern.search(text):
-                decls.extend(_declarations(text))
+                book.learn(text)
+                decls.extend((nm, words, text) for nm, words in _declarations(text))
             else:
                 still.append(text)
         if len(still) == len(pending):
@@ -1761,8 +1779,8 @@ def derived_names(names: "set[str]", texts) -> "set[str]":
         grew = True
         while grew:
             grew = False
-            for nm, words in decls:
-                if nm not in out and words & out:
+            for nm, words, text in decls:
+                if nm not in out and any(reads(text, h) for h in words & out):
                     out.add(nm)
                     grew = True
     return out
@@ -1809,6 +1827,37 @@ def _const_homes(text: str) -> "tuple[list[tuple[str, str | None]], set[str]]":
                     if re.fullmatch(r"\w+", nm):
                         homes.append((nm, owner))
     return homes, enums
+
+
+class _Homes:
+    """What the files read so far say about who declares each const name (#10608): `homes` is every declaring type, `pinned` the
+    types of the changed shared files (a changed `Cpu` is that file's, not a same-named const of another type), `loose` the
+    names with no enclosing type and `enums` the enums' names, which stay bare words."""
+
+    def __init__(self) -> None:
+        self.homes: "dict[str, set[str]]" = {}
+        self.pinned: "dict[str, set[str]]" = {}
+        self.loose: "set[str]" = set()
+        self.enums: "set[str]" = set()
+
+    def learn(self, text: str, pin: bool = False) -> None:
+        if not _HOME_WORDS.search(text):
+            return
+        found, enums = _const_homes(text)
+        for nm, owner in found:
+            if owner:
+                self.homes.setdefault(nm, set()).add(owner)
+                if pin:
+                    self.pinned.setdefault(nm, set()).add(owner)
+            else:
+                self.loose.add(nm)
+        self.enums.update(enums)
+
+    def types(self, name: str) -> "set[str] | None":
+        """The types that declare const `name`, or None when it is read as a bare word (no type found, or a name with no type or an enum's)."""
+        if name in self.loose or name in self.enums:
+            return None
+        return self.pinned.get(name) or self.homes.get(name) or None
 
 
 def _reads_const(text: str, name: str, types: "set[str]") -> bool:
@@ -1866,32 +1915,22 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
             classless.append(text)
         else:
             product[rel] = text
-    names = derived_names(derived_names(names, product.values()), classless)
+    book = _Homes()
+    for rel in home_files:
+        if rel in product:
+            book.learn(product[rel], pin=True)
+    names = derived_names(names, [*product.values(), *classless], book)
     pattern = _names_rx(names)
     # #10608: a const is read through its declaring type, so a file that holds only its bare word (`Shown`, an ordinary word that
     # 45 test files hold) is no reader. `homes` is each const name's declaring types, learned from the product files that hold a
-    # name, the test files with no class and every test file that joins below. A name with no type found (a removed const, an enum)
-    # stays a bare word, as does a name that is also an enum's name.
-    homes: "dict[str, set[str]]" = {}
-    pinned: "dict[str, set[str]]" = {}
-    loose: "set[str]" = set()
-    enum_names: "set[str]" = set()
-
+    # name, the test files with no class and every test file that joins below (`book`, which derived_names fills too, so a name
+    # derives only through a file that reads it). A name with no type found (a removed const, an enum) stays a bare word, as does
+    # a name that is also an enum's name.
     def learn(text: str, rel: "str | None" = None) -> None:
-        if not _HOME_WORDS.search(text):
-            return
-        found, enums = _const_homes(text)
-        for nm, owner in found:
-            if owner:
-                homes.setdefault(nm, set()).add(owner)
-                if rel in home_files:
-                    pinned.setdefault(nm, set()).add(owner)
-            else:
-                loose.add(nm)
-        enum_names.update(enums)
+        book.learn(text, rel in home_files)
 
     def split(ns: "set[str]") -> "tuple[set[str], dict[str, set[str]]]":
-        qual = {n: pinned.get(n) or homes[n] for n in ns if n in homes and n not in loose and n not in enum_names}
+        qual = {n: ts for n in ns for ts in [book.types(n)] if ts}
         return ns - qual.keys(), qual
 
     def reads(text: str, bare: "set[str]", qual: "dict[str, set[str]]") -> bool:
@@ -1941,7 +1980,7 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
             # Only a class that holds no test is a helper another file can use: a test class is named by no one, and
             # following it would chain through every test class that names a test class.
             helpers.update(set(classes) - _holders_of(text.split("\n")))
-            names = derived_names(derived_names(names, [text]), classless)
+            names = derived_names(names, [text, *classless], book)
     out["files"] = list(dict.fromkeys(out["files"]))
     return out
 

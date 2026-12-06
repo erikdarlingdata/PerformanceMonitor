@@ -880,6 +880,41 @@ with tempfile.TemporaryDirectory() as groot:
     check("compiled: an enum with a member that shares the const's name is not a changed value (#10608)", "StatusTests" in _qgot["named"]["lite"], False)
     _egot = cs.compiled_readers(groot, {"Color"}, cs.test_file_index(groot))
     check("compiled: a changed enum is read by its own name (#10608)", _egot["named"], {"lite": {"ColorTests"}})
+# #10608: a name derives from a changed const only through a file that reads that const. `Cpu` is also another type's const, and that
+# type's `All = { Cpu }` and `Tables = All` are not changed values: deriving them put every class that names an `All` of any type into
+# the selection (#10547: 6733 classes for 11 names). A product const that names `Kinds.Cpu` through its type still derives.
+with tempfile.TemporaryDirectory() as groot:
+    def run_git(*args):
+        return subprocess.run(["git", "-C", groot, *args], capture_output=True, text=True, check=True).stdout
+    def put(rel, text):
+        os.makedirs(os.path.dirname(os.path.join(groot, rel)), exist_ok=True)
+        with open(os.path.join(groot, rel), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    def _kinds(cpu):
+        return ("namespace Ns {\npublic static class Kinds {\n    public const string Cpu = \"%s\";\n"
+                "    public static readonly string[] Listed = { Cpu };\n}\n}\n" % cpu)
+    put(COLL, _kinds("cpu"))
+    put("Lite/Export.cs", 'public static class Export {\n    public const string Cpu = "system_health_cpu";\n'
+        "    public static readonly string[] All = { Cpu };\n    public static readonly string[] Tables = All;\n}\n")
+    put("Lite/Reader.cs", 'class Reader { public const string Joined = Kinds.Cpu + ":x"; }\n')
+    put("Lite.Tests/KindsTests.cs", "class KindsTests { [Fact] public void T() { var s = Kinds.Cpu; } }\n")
+    put("Lite.Tests/ListedTests.cs", "class ListedTests { [Fact] public void T() { var s = Kinds.Listed; } }\n")
+    put("Lite.Tests/JoinedTests.cs", "class JoinedTests { [Fact] public void T() { var s = Reader.Joined; } }\n")
+    put("Lite.Tests/ExportAllTests.cs", "class ExportAllTests { [Fact] public void T() { var s = Export.All; } }\n")
+    put("Lite.Tests/ExportTablesTests.cs", "class ExportTablesTests { [Fact] public void T() { var s = Export.Tables; } }\n")
+    put("Lite.Tests/ExportCpuTests.cs", "class ExportCpuTests { [Fact] public void T() { var s = Export.Cpu; } }\n")
+    run_git("init", "-q")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+    put(COLL, _kinds("cpu_ceiling"))
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "two")
+    _kdiff = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    _knames = cs.compiled_names([COLL], _kdiff)
+    check("compiled: the changed const of one type names itself (#10608)", set(_knames), {"Cpu"})
+    _kgot = cs.compiled_readers(groot, _knames, cs.test_file_index(groot))
+    check("compiled: a same-named const of another type derives nothing, so the classes that read that type's `All` do not run (#10608)",
+          _kgot["named"], {"lite": {"KindsTests", "ListedTests", "JoinedTests"}})
 
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
