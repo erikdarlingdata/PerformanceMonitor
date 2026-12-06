@@ -683,6 +683,25 @@ public sealed class PerfCastCpuHeadroomEngineTests
     }
 
     [Fact]
+    public void ReachWithGrowthInsideAShortLookaheadHasNoDatePastIt()
+    {
+        // The linear server at 20 + 0.4 x load + 5 peaks at 75% at 1x, so 80% is reached at 1.1x, and every Sunday 12:00 is
+        // at 85%. As of Monday, a 1 day lookahead is reached only with growth, and at today's queries nothing in it is over:
+        // no date, not the Sunday hour 6.5 days ahead.
+        static bool SundayNoon(DateTime h) => h.DayOfWeek == DayOfWeek.Sunday && h.Hour == 12;
+        var cpu = Cpu((h, i) => (SundayNoon(h) ? 80.0 : 20.0 + 0.4 * LoadWithSpike(h)) + Noise(i));
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, LoadHours(), AsOf, LookaheadDays: 1));
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, result.Summary.Headroom.State);
+        Assert.InRange(result.Summary.Headroom.ReachedAtMultiplier!.Value, 1.05, 1.15);
+        Assert.Null(result.Summary.Headroom.ReachedAtUtc);
+        Assert.Equal(24, result.Hours.Count);
+        Assert.StartsWith("The projected CPU peak within 1 day reaches the 80% limit", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void PeakJustUnderTheLimitIsNeverReachedAtOneTimesWithADate()
     {
         // No noise, 0.4 points per batch request/sec: the 23:00 peak at 1x is c + 0.4 x 125 + 5. At c = 24.996 it is
