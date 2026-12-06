@@ -546,9 +546,6 @@ function Get-CimInstance {
         Assert.Equal(InstallTreeLockBlock(InstallScript), InstallTreeLockBlock(upgrade));
         /* The account the lock is handed comes from the same lookup in both, for the same reason. */
         Assert.Equal(ExtractFunction(InstallScript, "Get-DarlingServiceLogonName"), ExtractFunction(upgrade, "Get-DarlingServiceLogonName"));
-        /* So does the default-owner step each script takes before it makes anything under the root, and its restore (#10589). */
-        Assert.Equal(ExtractFunction(InstallScript, "Set-DarlingInstallDefaultOwner"), ExtractFunction(upgrade, "Set-DarlingInstallDefaultOwner"));
-        Assert.Equal(ExtractFunction(InstallScript, "Restore-DarlingInstallDefaultOwner"), ExtractFunction(upgrade, "Restore-DarlingInstallDefaultOwner"));
     }
 
     /// <summary>

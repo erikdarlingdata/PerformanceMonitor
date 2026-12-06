@@ -2858,8 +2858,7 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
 # owner, which for Administrators means an elevated token. Returns Problem, $null when what this process makes from here on is owned
 # by SYSTEM or Administrators, otherwise the sentence the lock's open warning adds (the default owner found, why it was not changed,
 # and what to do), and Previous, the owner it replaced ($null when it replaced none), which Restore-DarlingInstallDefaultOwner puts
-# back when the script ends. $owner is the SID to set. The upgrade never passes it. Kept byte-identical to install-darling.ps1's
-# copy: neither script can import the other.
+# back when the script ends. $owner is the SID to set. The upgrade never passes it.
 function Set-DarlingInstallDefaultOwner([System.Security.Principal.SecurityIdentifier]$owner = (New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null))) {
     $wk = [System.Security.Principal.WellKnownSidType]
     $kept = @(
@@ -2907,13 +2906,12 @@ public static class DarlingNativeDefaultOwner {
     if ($null -eq $why) { $why = "the default owner is $($now.Value) after the change" }
     $name = try { $found.Translate([System.Security.Principal.NTAccount]).Value } catch { $found.Value }
     $ownerName = try { $owner.Translate([System.Security.Principal.NTAccount]).Value } catch { $owner.Value }
-    return [pscustomobject]@{ Previous = $previous; Problem = "This session's default owner is $name ($($found.Value)), so every folder and file this install makes is owned by that account, and the install could not make $ownerName the default owner instead ($why). The lock trusts no user account, so what that account owns or was granted reads as open. Run this script from an elevated PowerShell console (Run as administrator), whose default owner is Administrators. A folder this session extracted already carries its owner's grant, so extract the zip again from an elevated PowerShell console, then run this script there." }
+    return [pscustomobject]@{ Previous = $previous; Problem = "This session's default owner is $name ($($found.Value)), so every folder and file this upgrade makes is owned by that account, and the upgrade could not make $ownerName the default owner instead ($why). The lock trusts no user account, so what that account owns or was granted reads as open. Run this script from an elevated PowerShell console (Run as administrator), whose default owner is Administrators. A folder this session extracted already carries its owner's grant, so extract the zip again from an elevated PowerShell console, then run this script there." }
 }
 
 # Puts back the default owner Set-DarlingInstallDefaultOwner replaced, so the PowerShell session that ran this script keeps its own
 # afterwards: a folder the user makes there later is the user's again, not one only an elevated session can change. $previous is
 # $null when nothing was replaced. It never throws: a failure is a warning, so it cannot hide the upgrade's own result or its stop.
-# Kept byte-identical to install-darling.ps1's copy.
 function Restore-DarlingInstallDefaultOwner($previous) {
     if ($null -eq $previous) { return }
     $why = $null
