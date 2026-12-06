@@ -2321,6 +2321,217 @@ LIMIT 1", connection);
 
     /// <summary>One raw snapshot. Two snapshots with the same <paramref name="intervalN"/> and <paramref name="firstExecution"/> in one hour are
     /// one interval seen twice: the legacy rollup sums both and the corrected rollup keeps the later.</summary>
+    /// <summary>
+    /// #10560: the store the slice tests start from. Day 8 to day 129 hold one interval of the base server, days 9 to 12 also one interval
+    /// of five more servers, and day 12 a second interval at 02:30 that the corrected pair never takes, so the corrected daily's first day
+    /// is partial and F is day 13. Below F the legacy daily holds day 8 (1 row) and days 9 to 12 (6 rows each).
+    /// </summary>
+    private static async Task SeedServersBelowFloorAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        for (var day = 8; day <= 129; day++)
+        {
+            await InsertRowAsync(connection, D0.AddDays(day).AddHours(6).AddMinutes(30), 1000 + day, ct);
+        }
+
+        for (var day = 9; day <= 12; day++)
+        {
+            for (var server = 1; server <= 5; server++)
+            {
+                await InsertServerRowAsync(connection, D0.AddDays(day).AddHours(6).AddMinutes(30), 20_000 + (day * 10) + server, ServerId - server, ct);
+            }
+        }
+
+        await InsertRowAsync(connection, D0.AddDays(12).AddHours(2).AddMinutes(30), 5000, ct);
+        await RefreshLegacyAsync(connection, D0.AddDays(6), D0.AddDays(130), ct);
+        await RefreshAsync(connection, IntervalHourly, D0.AddDays(12).AddHours(5), D0.AddDays(130), ct);
+        await RefreshAsync(connection, CorrectedHourly, D0.AddDays(12).AddHours(5), D0.AddDays(130), ct);
+        await RefreshAsync(connection, CorrectedDaily, D0.AddDays(10), D0.AddDays(130), ct);
+        Assert.Equal(D0.AddDays(8), await FloorAsync(connection, LegacyDaily, ct));
+        Assert.Equal(D0.AddDays(12), await FloorAsync(connection, CorrectedDaily, ct));
+    }
+
+    /// <summary>md5 of the rows of the daily <paramref name="view"/> in [<paramref name="from"/>, <paramref name="to"/>), in a fixed order,
+    /// over the columns both dailies name alike, and the row count.</summary>
+    private static async Task<(long Rows, string Hash)> DailyHashAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(
+            $"SELECT count(*), coalesce(md5(string_agg(concat_ws('|', f.server_id, f.server_name, f.database_name, f.module_name, f.query_hash, f.bucket, f.execution_count_sum, f.duration_us_weighted_sum, f.cpu_us_weighted_sum, f.max_duration_us_max, f.max_cpu_time_us_max, f.sample_count), ';' ORDER BY f.bucket, f.server_id, f.database_name, f.module_name, f.query_hash)), '') FROM collect.{view} AS f WHERE f.bucket >= $1 AND f.bucket < $2",
+            connection);
+        read.Parameters.AddWithValue(from);
+        read.Parameters.AddWithValue(to);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        return (reader.GetInt64(0), reader.GetString(1));
+    }
+
+    /// <summary>
+    /// #10560: a budget too short for one day of rows (it runs out inside any batch that inserts more than 2 rows, before the commit)
+    /// halves the batch to 1 day and then doubles the slice count, so the copy still moves forward a server range at a time and becomes
+    /// whole. Each pass that runs out is a failed pass that leaves the corrected daily below F as it was (the batch rolled back whole).
+    /// The error is logged from the third such pass and never again once a pass commits a slice, and the failure count is 0 at the end.
+    /// The sliced copy below F holds exactly the legacy daily's rows, which is what a whole-day copy writes.
+    /// </summary>
+    [Fact]
+    public Task ADayLargerThanTheBudget_IsCopiedInServerSlices_AndTheCopyBecomesWhole()
+        => RunLiveAsync("copy slices", async (connection, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            var floor = D0.AddDays(13);
+            var legacyBelow = await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), floor, ct);
+            Assert.Equal(25L, legacyBelow.Rows);
+
+            var errorsSeen = false;
+            var committedOnce = false;
+            var passes = 0;
+            QueryStoreDailyCopyOutcome outcome;
+            do
+            {
+                passes++;
+                Assert.True(passes <= 20, "the copy did not become whole in 20 passes");
+                var before = await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct);
+                var failuresBefore = await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct);
+                var log = new CapturingTestLogger();
+                using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    outcome = await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                        connection, log, Reached, copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: rows =>
+                        {
+                            if (rows > 2)
+                            {
+                                copyBudget.Cancel();
+                            }
+                        });
+                }
+
+                var failures = await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct);
+                if (failures > failuresBefore)
+                {
+                    Assert.False(committedOnce, "a pass ran out of the budget after the slices fit");
+                    Assert.Equal(before, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct));
+                    errorsSeen |= log.Joined.Contains("failed 3 passes in a row: budget", StringComparison.Ordinal);
+                }
+                else
+                {
+                    committedOnce = true;
+                    Assert.Equal(0, failures);
+                    Assert.DoesNotContain("passes in a row", log.Joined, StringComparison.Ordinal);
+                }
+            }
+            while (outcome != QueryStoreDailyCopyOutcome.Done);
+
+            Assert.True(errorsSeen, "the error was not logged while the batch outran the budget");
+            Assert.True(committedOnce);
+            var marker = await MarkerAsync(connection, ct);
+            Assert.True(marker!.IsDone);
+            Assert.Equal(1, marker.BatchDays);
+            Assert.True(marker.Slices > 1, "the day was never sliced");
+            Assert.Null(marker.SliceDay);
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.Equal(legacyBelow, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct));
+        });
+
+    /// <summary>
+    /// #10560: the same span copied in whole days and in server slices gives the same rows: below F both hold exactly the legacy
+    /// daily's rows, the partial first day included. The marker is set to the batch shape before the first batch.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(64)]
+    public Task SlicedAndWholeDayCopies_WriteTheSameRows(int slices)
+        => RunLiveAsync("copy slices equal whole days", async (connection, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            var floor = D0.AddDays(13);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
+            await using (var shape = new NpgsqlCommand(
+                "UPDATE collect.collector_state SET state_value = replace(state_value, 'batch=30', 'batch=1') || $2 WHERE server_id = 0 AND collector_name = $1 AND state_key = $3",
+                connection))
+            {
+                shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+                shape.Parameters.AddWithValue(slices > 1 ? $";slices={slices}" : string.Empty);
+                shape.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+                Assert.Equal(1, await shape.ExecuteNonQueryAsync(ct));
+            }
+
+            Assert.Equal(slices, (await MarkerAsync(connection, ct))!.Slices);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(slices, (await MarkerAsync(connection, ct))!.Slices);
+            Assert.Equal(await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), floor, ct), await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), floor, ct));
+        });
+
+    /// <summary>
+    /// #10560: on a frozen store whose whole copy is intact, the corrected daily's source and the raw table lose their rows below
+    /// day 15 05:00 (as their retention drops them, which logs an invalidation over that range), so the heal reaches up to day 16 and day
+    /// 15 is held only in part by the source. The heal check refreshes nothing: no day above F is missing, so no refresh recomputes the
+    /// days the source no longer holds (13, 14) or holds in part (15), and the corrected daily below day 16 is unchanged. When day 15 is
+    /// then short (a row deleted from the materialization, as a refresh from the partial source left it), the next heal check writes the
+    /// legacy daily's day 15 back.
+    /// </summary>
+    [Fact]
+    public Task OnAFrozenStore_TheHealRefreshesNoDayTheSourceDropped_AndWritesAShortDayBack()
+        => RunLiveAsync("heal past the source floor", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            await InsertServerRowAsync(connection, D0.AddDays(15).AddHours(2).AddMinutes(30), 30_015, ServerId - 1, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(15), D0.AddDays(16), ct)).Rows);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            var cutoff = D0.AddDays(15).AddHours(5);
+            await using (var dropRaw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+            {
+                dropRaw.Parameters.AddWithValue(cutoff);
+                await dropRaw.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var dropSource = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, IntervalHourly, ct)} WHERE bucket < $1", connection))
+            {
+                dropSource.Parameters.AddWithValue(cutoff);
+                Assert.True(await dropSource.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            var intact = await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct);
+            var log = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, log, Reached.AddDays(1), ct));
+            Assert.Equal(intact, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct));
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+
+            /* Day 15 short by one row: the next day's heal check writes the legacy daily's day 15 back. */
+            await using (var shorten = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, CorrectedDaily, ct)} WHERE bucket = $1 AND server_id = $2", connection))
+            {
+                shorten.Parameters.AddWithValue(D0.AddDays(15));
+                shorten.Parameters.AddWithValue(ServerId - 1);
+                Assert.Equal(1, await shorten.ExecuteNonQueryAsync(ct));
+            }
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(15), D0.AddDays(16), ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(15), D0.AddDays(16), ct));
+            Assert.Equal(intact.Rows, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct)).Rows);
+        });
+
+    /// <summary>#10560: one raw row of server <paramref name="serverId"/>, otherwise as <see cref="InsertRowAsync"/> writes it.</summary>
+    private static async Task InsertServerRowAsync(NpgsqlConnection connection, DateTime at, int n, int serverId, CancellationToken ct)
+    {
+        await using var seed = new NpgsqlCommand(@"
+INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+    execution_type_desc, first_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us,
+    max_duration_us, max_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, 'FreezeDb', 100, 1000,
+    'Regular', $2::timestamp, 'mod', md5('freeze'), 10, 500, 300, 900, 700, 'PRIMARY', $5::int, date_trunc('hour', $2::timestamp))", connection);
+        seed.Parameters.AddWithValue(1_022_700L + n);
+        seed.Parameters.AddWithValue(at);
+        seed.Parameters.AddWithValue(serverId);
+        seed.Parameters.AddWithValue(ServerName);
+        seed.Parameters.AddWithValue(9000 + n);
+        await seed.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task InsertRowAsync(
         NpgsqlConnection connection, DateTime at, int n, CancellationToken ct, int? intervalN = null, DateTime? firstExecution = null, long executions = 10)
     {
