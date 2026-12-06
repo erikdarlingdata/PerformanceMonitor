@@ -1839,6 +1839,7 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     list the files: map_select then keeps the change FULL."""
     if not names:
         return None
+    home_files = getattr(names, "files", frozenset())  # derived_names() below returns a plain set (#10608)
     out: dict = {"named": {}, "files": []}
     listing = _git(root, "ls-files", "--", "*.cs")
     if listing is None:
@@ -1871,7 +1872,6 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     # 45 test files hold) is no reader. `homes` is each const name's declaring types, learned from the product files that hold a
     # name, the test files with no class and every test file that joins below. A name with no type found (a removed const, an enum)
     # stays a bare word, as does a name that is also an enum's name.
-    home_files = getattr(names, "files", frozenset())
     homes: "dict[str, set[str]]" = {}
     pinned: "dict[str, set[str]]" = {}
     loose: "set[str]" = set()
