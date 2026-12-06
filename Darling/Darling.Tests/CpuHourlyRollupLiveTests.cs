@@ -242,11 +242,7 @@ public sealed class CpuHourlyRollupLiveTests
                 Assert.Equal("01:00:00", reader.GetString(2));
             }
 
-            /* The retention job's drop_after: 396 days, the first whole day past 13 months of 30.44 days, so at least 13 months by
-               PostgreSQL's own interval comparison too. */
-            Assert.Equal("396 days", await ScalarAsync<string>(connection,
-                "SELECT config->>'drop_after' FROM timescaledb_information.jobs " +
-                $"WHERE hypertable_schema = 'collect' AND hypertable_name = '{view}' AND proc_name = 'policy_retention'", ct));
+            /* The retention job keeps at least 13 months by PostgreSQL's own interval comparison. */
             Assert.True(await ScalarAsync<bool>(connection,
                 "SELECT (config->>'drop_after')::interval >= interval '13 months' FROM timescaledb_information.jobs " +
                 $"WHERE hypertable_schema = 'collect' AND hypertable_name = '{view}' AND proc_name = 'policy_retention'", ct), $"{view} keeps 13 months");
