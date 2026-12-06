@@ -20,6 +20,7 @@ using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
 
@@ -28,7 +29,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <summary>
 /// #10524 (PerfCast v1, #10523): <c>get_headroom_projection</c>, how much CPU headroom a server has over the lookahead. A STORED read
 /// of one server's minute CPU, CPU counts and hourly Batch Requests/sec through <see cref="DarlingHeadroomReader"/>, projected by the
-/// pure <see cref="CpuHeadroomEngine"/>. The storage and limits sections are placeholders the #10525 and #10526 slices fill.
+/// pure <see cref="CpuHeadroomEngine"/>. The storage section (#10525) reads each data file's daily size history through <see cref="DarlingPerfCastStorageReader"/>
+/// and projects it with <see cref="StorageHeadroomProjection"/>. The limits section is a placeholder the #10526 slice fills.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpHeadroomTools
@@ -49,7 +51,7 @@ public sealed class DarlingMcpHeadroomTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_headroom_projection"), Description(
-        "CPU headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it. <<GUIDE>> " +
+        "CPU and storage headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it, and each data file's projected used size against its first limit, nearest first. <<GUIDE>> " +
         "A projection, not a forecast of plan changes: it assumes the workload keeps its weekly shape and scales only by the queries multiplier asked. " +
         "Reads the cpu_utilization_stats minute samples, the cpu_scheduler_stats CPU counts and the hourly Batch Requests/sec of perfmon_stats over lookback_days (default and most 28) ending at as_of, never a monitored server. " +
         "An hour counts when at least 30 distinct minutes of it were sampled, each sample placed by its sample time (sample_time_utc, else collection time on rows written before it), so a ring-buffer catch-up lands in the hours it sampled and Azure SQL Database 15 second rows count once per minute. Only rows collected before as_of are read. A window that does not start on the hour has a partial first and last hour, which hold only the minutes inside the window and count by the same 30-minute rule. Each hour's CPU percent is turned into cores used with that hour's CPU count (the last count sampled before the hour ends, else the first) and shown as a percent of today's CPU count, the last count sampled before as_of, so a count change after the last counted hour still sets it and is listed in cpu.cpu_count_changes. A CPU count change is applied and stated in cpu.cpu_count_sentence, never read as a workload change. " +
@@ -58,14 +60,15 @@ public sealed class DarlingMcpHeadroomTools
         "The band is around the hourly 95th percentile: each lookback week is predicted from the others, and the residuals' 10th and 90th percentiles give the 80% band and the 2.5th and 97.5th the 95% band, widened for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule. With fewer than 2 lookback weeks, or fewer than 14 UTC days holding 12 or more used hours, or used hours in fewer than 20 of the 24 UTC hours of the day (a collector that misses the same hours every day), there is no band: cpu.band_measured is false, the band fields are null, the answer is low confidence and no quiet sentence is given. History whose last counted hour ends more than 1 day before as_of (a collector that stopped) is low confidence with no quiet sentence, and the stale_history assumption names the gap. Hours are UTC, so a daylight saving change inside the lookback can flatten a daily peak by up to half its height, which the utc_hours assumption states. " +
         "A level step is a window of at least 5 days, after at least 5 baseline days, whose weekday-adjusted daily level differs from the rest by at least 5 points and 25% of the rest's level, with no CPU count change within a day of its edges. By default every week is used and the answer is low confidence while a step is unresolved, so it keeps its hours and gets no quiet sentence. level_shift since_step refits from the step's start, or from its end when the step has ended, exclude leaves the step's window out, keep_both uses every week and widens the band to cover both levels. " +
         "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A passing server is offered the multiplier up to the highest hourly load it has shown over its typical weekly peak load, and an asked multiplier above that is clamped to it, which an assumption states. The hourly mean moves along that fit and the hourly 95th percentile along its own fit against load, or along the larger of the two slopes when its own fit fails the same check, which the queries_multiplier assumption states. multiplier_check carries slope (the mean's), p95_slope (the slope the 95th percentile, its band and headroom move by) and p95_fit_holds. When p95_fit_holds is false the hours still move by p95_slope, but no reach with growth, no reached_at_utc from growth and no quiet answer past today's queries is given, and the sentence says why. At a multiplier where the mean's line crosses the 95th percentile's, the mean is held at it, and an hour whose own mean is over its 95th percentile keeps it. The multiplier stops at the highest load the server has shown, which the measured_load_only assumption states, and no hour is projected past it. multiplier_check carries in_sample_fit_error_points and busy_hour_fit_error_points, the fit's mean miss in CPU points on the quieter 80% and on the busiest 20%. A failing server is not offered the multiplier and the answer says why. Load is read from the collections inside the window, so an as_of replay reads no load collected after as_of. Load hours whose collections carry no sample interval are skipped and counted in an assumption. A load hour with no finite Batch Requests/sec is left out and counted in the non_finite_load_hours assumption. " +
-        "The limit is 80% of today's CPUs. With lookahead_days under 7 the peak, the state, reached_at_multiplier, reached_at_utc and the quiet answer are judged on the days asked only, so no date falls past the lookahead, and the sentence names the peak within those days, not a weekly peak. cpu.headroom.state, reached_at_utc and the sentence agree. reached_at_today: the projected weekly peak at today's queries is at or over the limit, and reached_at_utc is the first such hour at today's queries. reached_with_growth: the peak reaches the limit at reached_at_multiplier, within what the server offers, and reached_at_utc is the first hour over the limit at the multiplier applied, null while the multiplier applied is under reached_at_multiplier. reached_at_multiplier is 1.0 only on reached_at_today. A reach with growth is at least 1.01, and the state and reached_at_utc compare the same unrounded projection with the limit. not_reached and quiet carry no date. The sentence gives the date as MM-dd HH:mm UTC, and any peak it names is at the multiplier applied, the same as projected_weekly_peak_percent. A quiet server, whose outer band stays under half the limit at every multiplier offered (at today's queries, with no multiplier over 1x applied, when p95_fit_holds is false) on an answer that is not low confidence, gets one plain sentence and no hours. " +
+        "The limit is 80% of today's CPUs. With lookahead_days under 7 the peak, the state, reached_at_multiplier, reached_at_utc and the quiet answer are judged on the days asked only, so no date falls past the lookahead, and the sentence names the peak within those days, not a weekly peak. cpu.headroom.state, reached_at_utc and the sentence agree. reached_at_today: the projected weekly peak at today's queries is at or over the limit, and reached_at_utc is the first such hour at today's queries. reached_with_growth: the peak reaches the limit at reached_at_multiplier, within what the server offers, and reached_at_utc is the first hour over the limit at the multiplier applied, null while the multiplier applied is under reached_at_multiplier. The CPU reached_at_multiplier is 1.0 only on reached_at_today. A reach with growth is at least 1.01, and the state and reached_at_utc compare the same unrounded projection with the limit. not_reached and quiet carry no date. The sentence gives the date as MM-dd HH:mm UTC, and any peak it names is at the multiplier applied, the same as projected_weekly_peak_percent. A quiet server, whose outer band stays under half the limit at every multiplier offered (at today's queries, with no multiplier over 1x applied, when p95_fit_holds is false) on an answer that is not low confidence, gets one plain sentence and no hours. " +
         "today_use_percent is the highest hourly 95th percentile of the counted hours in the 24 hours before as_of, null with an assumption when there are none. " +
-        "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. storage and limits are null until their sections are read. " +
+        "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
+        "storage projects each data file (ROWS, tempdb left out) from the database_size_stats rows of the 60 days ending at as_of, one sample per UTC day (the last with a used size), over lookahead_days: a least-squares line over the last 14 days and one over the last 60. The projection starts at the latest used size and follows the 14-day slope. Its 80% and 95% bands are the 14-day line's prediction interval, the Student t quantile at n - 2 degrees of freedom times the residual standard error, widened with days ahead, centered on the fitted line's value (fitted_used_mb), not on projected_used_mb. A file's limits are its allocated size when it cannot grow (max size 0 or autogrow off), its max size, the 16 TB data file cap and its allocated size plus its volume's free space, and the first reached is its limit. A date (reached_at_utc on reached_at_today) needs at least 7 samples in the 14-day line and the 60-day fitted line inside the 14-day fitted line's 95% band, or within 1% of the room left, at the day the projection reaches the limit or the lookahead's end. Otherwise the state is no_date, and a slope under 0.000001 MB a day is not growing. A file's state is judged at today's data. Its reached_at_multiplier is the data multiplier at which the projection, which scales used size and its growth together, reaches the file's limit by the lookahead's end, rounded up to the hundredth: at or below 1 on reached_at_today, 1.01 to 1000 on reached_with_growth (reached_at_utc null, since today's data does not reach the limit), and null on not_reached (over 1000) and no_date. A file that is not growing reaches its limit at its limit over today's used size, so it is reached_with_growth up to 1000 and not_reached above. headroom_multiplier is the file's limit over today's used size, with no growth. Each file is judged as if it were the only file growing on its volume, so headrooms on one volume must not be summed. storage.files lists every file reaching its limit inside the lookahead by date, up to 25, else 10: those first, then files that grow or cannot be dated by headroom, then files that are not growing by headroom. storage.low_confidence is the nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. storage.left_out gives one entry per reason with a count and the first 5 files: log files, tempdb, FILESTREAM, full-text and unknown types, files with no used size, files with no sample in the 3 days before as_of (a dropped database), and files missing from their own database's latest size collection, read in the same statement as the samples. storage is null with storage_note when there are no file size rows or the storage read fails, and the CPU answer still returns. The storage section needs at least one counted CPU hour in the window: with none, the whole answer is unavailable and storage is not read. limits is null with its note. " +
         "Status words: unavailable (no counted CPU hour in the window), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Database name. CPU headroom is server-wide, so it does not narrow the CPU section.")] string? database_name = null,
+        [Description("Database name. Narrows the storage section to that database's files. CPU headroom is server-wide, so it does not narrow the CPU section.")] string? database_name = null,
         [Description("Days of history ending at as_of (default and most 28).")] int lookback_days = MaxLookbackDays,
         [Description("Days to project ahead (default and most 28).")] int lookahead_days = MaxLookaheadDays,
         [Description("Queries multiplier (default 1). Applied only on a server whose check passes, and at most the highest it offers.")] double queries_multiplier = 1.0,
@@ -164,6 +167,9 @@ public sealed class DarlingMcpHeadroomTools
                 .ToList();
             var hourNodes = include_hours ? projection.Hours.Select(HourNode).ToList() : null;
 
+            /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
+            var (storageNode, storageNote) = await StorageSectionAsync(postgres, resolved.ServerId, database_name, windowEnd, lookahead_days, logger, cancellationToken);
+
             /* days[], then hours[] when include_hours is true, are one sequence cut to the response budget from offset. */
             int daysTotal = days.Count;
             int hoursTotal = hourNodes?.Count ?? 0;
@@ -185,7 +191,7 @@ public sealed class DarlingMcpHeadroomTools
                 return JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
-                    database = string.IsNullOrWhiteSpace(database_name) ? null : database_name,
+                    database = string.IsNullOrWhiteSpace(database_name) ? null : database_name.Trim(),
                     as_of = Format(windowEnd),
                     lookback_days,
                     lookahead_days,
@@ -247,8 +253,8 @@ public sealed class DarlingMcpHeadroomTools
                         days = days.Skip(dayFrom).Take(dayTo - dayFrom).ToList(),
                         hours = hourNodes?.Skip(hourFrom).Take(hourTo - hourFrom).ToList(),
                     },
-                    storage = (object?)null,
-                    storage_note = "Storage headroom is not read yet.",
+                    storage = storageNode,
+                    storage_note = storageNote,
                     limits = (object?)null,
                     limits_note = "Memory, IO and worker thread limits are not read yet.",
                     offset = first,
@@ -269,5 +275,115 @@ public sealed class DarlingMcpHeadroomTools
         {
             return McpHelpers.FormatError("get_headroom_projection", ex);
         }
+    }
+
+    /// <summary>Files listed in the storage section when few reach a limit. Every file that reaches one inside the
+    /// lookahead is listed, up to <see cref="StorageFilesShownMost"/>, so the section stays bounded on every page.</summary>
+    internal const int StorageFilesShown = 10;
+
+    /// <summary>The most files the storage section lists, nearest their limit first.</summary>
+    internal const int StorageFilesShownMost = 25;
+
+    private static double? Round(double? value, int digits) => value is { } v && double.IsFinite(v) ? Math.Round(v, digits) : null;
+
+    private static bool ReachesLimit(StorageFileProjection f) =>
+        f.Status is StorageProjectionStatus.AtLimit or StorageProjectionStatus.FullBy;
+
+    /// <summary>#10525: the storage section of <c>get_headroom_projection</c>, or null with a note saying why. A read that
+    /// throws or times out gives null and a note naming that, never the whole call's error.</summary>
+    private static async Task<(object? Node, string? Note)> StorageSectionAsync(
+        NpgsqlDataSource postgres, int serverId, string? databaseName, DateTime windowEnd, int lookaheadDays, ILogger? logger,
+        CancellationToken cancellationToken)
+    {
+        var database = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName.Trim();
+        var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
+        StorageHeadroomResult result;
+        try
+        {
+            var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (series.Count == 0)
+            {
+                return (null, database is null
+                    ? $"No database file size rows in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected. The database_size_stats collector has not run in them."
+                    : $"No file size rows for database {database} in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected.");
+            }
+            result = StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "[get_headroom_projection] The storage read failed for server {ServerId}: {Message}", serverId, ex.Message);
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
+            return (null, timedOut
+                ? string.Create(CultureInfo.InvariantCulture, $"The storage read timed out after {McpCommandDeadlines.ReadSeconds} s, so storage is not shown. The CPU answer is complete.")
+                : $"The storage read failed ({ex.GetType().Name}), so storage is not shown. The CPU answer is complete.");
+        }
+
+        /* Files reaching a limit first, by date. Then every file that grows or cannot be dated, by headroom, and files
+           that are not growing last, so a small static file never pushes a growing one off the list. */
+        var ordered = result.Files
+            .OrderBy(f => ReachesLimit(f) ? 0 : f.Status == StorageProjectionStatus.NotGrowing ? 2 : 1)
+            .ThenBy(f => f.Status == StorageProjectionStatus.AtLimit ? DateTime.MinValue : f.FullByUtc ?? DateTime.MaxValue)
+            .ThenBy(f => f.HeadroomMb)
+            .ThenBy(f => f.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(f => f.FileId)
+            .ToList();
+        int reaching = ordered.Count(ReachesLimit);
+        var shown = ordered.Take(Math.Min(Math.Max(StorageFilesShown, reaching), StorageFilesShownMost)).ToList();
+        var nearest = shown.FirstOrDefault();
+
+        var node = new
+        {
+            state = Snake((nearest?.Headroom.State ?? PerfCastHeadroomState.NoData).ToString()),
+            sentence = nearest is null
+                ? "No data file is projected: every file is left out, as left_out says."
+                : $"Nearest: {nearest.DatabaseName} file {nearest.FileName}. {nearest.Summary}",
+            /* The nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. */
+            low_confidence = nearest is null || nearest.LowConfidence || (reaching == 0 && shown.Any(f => f.LowConfidence)),
+            files_total = result.Files.Count,
+            files_reaching_limit = reaching,
+            files_shown = shown.Count,
+            files_note = shown.Count < result.Files.Count
+                ? string.Create(CultureInfo.InvariantCulture, $"The {shown.Count} files nearest their limit are listed: every file that reaches its limit inside the lookahead, up to {StorageFilesShownMost}, else {StorageFilesShown}, growing or undated files by headroom before files that are not growing. database_name narrows the list to one database.")
+                : null,
+            files = shown.Select(f => new
+            {
+                database = f.DatabaseName,
+                file_id = f.FileId,
+                file_name = f.FileName,
+                volume = f.VolumeMountPoint,
+                status = Snake(f.Status.ToString()),
+                state = Snake(f.Headroom.State.ToString()),
+                low_confidence = f.LowConfidence,
+                used_mb = Math.Round(f.CurrentUsedMb, 1),
+                limit = new
+                {
+                    kind = Snake(f.FirstLimit.Kind.ToString()),
+                    resource = f.Limit.Resource,
+                    value = Math.Round(f.Limit.Value, 1),
+                    unit = f.Limit.Unit,
+                    basis = f.Limit.Basis,
+                },
+                headroom_mb = Math.Round(f.HeadroomMb, 1),
+                headroom_multiplier = f.HeadroomMultiplier,
+                reached_at_multiplier = f.Headroom.ReachedAtMultiplier,
+                reached_at_utc = Format(f.Headroom.ReachedAtUtc),
+                slope_14d_mb_per_day = Round(f.Slope14dMbPerDay, 2),
+                slope_60d_mb_per_day = Round(f.Slope60dMbPerDay, 2),
+                projected_used_mb = Round(f.ProjectedUsedMbAtLookahead, 1),
+                fitted_used_mb = Round(f.FittedUsedMbAtLookahead, 1),
+                band_80_mb = Round(f.Band80MbAtLookahead, 1),
+                band_95_mb = Round(f.Band95MbAtLookahead, 1),
+                sentence = f.Summary,
+            }).ToList(),
+            left_out = result.LeftOut.Select(l => new
+            {
+                kind = Snake(l.Kind.ToString()),
+                reason = l.Reason,
+                count = l.Count,
+                first_files = l.FirstFiles.Select(f => new { database = f.DatabaseName, file_id = f.FileId, file_name = f.FileName }).ToList(),
+            }).ToList(),
+            assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
+        };
+        return (node, null);
     }
 }
