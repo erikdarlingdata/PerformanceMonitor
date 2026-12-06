@@ -225,12 +225,12 @@ public sealed class ViewerDialogsWalkTests
         {
             var (servers, profiles) = dir.Stores();
             var window = new ManageServersWindow(servers, profiles, null);
-            var contentArea = ShowAtDesignSize(window);
+            var (designSize, contentArea) = ShowAtDesignSize(window);
             var grid = (DataGrid)window.FindName("ServersGrid");
             var scroll = ClippedTextProbe.Descendants(grid).OfType<ScrollViewer>().First();
             var last = ClippedTextProbe.Descendants(grid).OfType<DataGridColumnHeader>().Single(h => h.Content as string == "Last Collected");
             var widths = string.Join(", ", grid.Columns.Select(c => $"{c.Header}={c.ActualWidth:0}"));
-            var result = (new Size(window.Width, window.Height), contentArea, scroll.ComputedHorizontalScrollBarVisibility, Math.Round(last.TransformToAncestor(grid).Transform(new Point(last.ActualWidth, 0)).X, 1), Math.Round(grid.ActualWidth, 1), widths);
+            var result = (designSize, contentArea, scroll.ComputedHorizontalScrollBarVisibility, Math.Round(last.TransformToAncestor(grid).Transform(new Point(last.ActualWidth, 0)).X, 1), Math.Round(grid.ActualWidth, 1), widths);
             window.Close();
             return result;
         }));
@@ -354,19 +354,21 @@ public sealed class ViewerDialogsWalkTests
 
     /// <summary>
     /// #10510: shows the window and lays its content out at the content area the window's own Width and Height leave inside its frame,
-    /// and returns that area. Windows clamps a shown window to the desktop, so on a desktop smaller than the window the shown window is
-    /// smaller than its default size; its frame, the outer size less the template root that fills the content area, stays the same.
+    /// and returns that size and that area. Windows clamps a shown window to the desktop, so on a desktop smaller than the window the shown window is
+    /// smaller than its default size; its frame, the outer size less the template root that fills the content area, stays the same. The
+    /// default size is read before the show, because a clamped window's Width and Height take the clamped size.
     /// </summary>
-    private static Size ShowAtDesignSize(Window window)
+    private static (Size Design, Size Area) ShowAtDesignSize(Window window)
     {
+        var design = new Size(window.Width, window.Height);
         Show(window);
         var client = (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
-        var area = new Size(window.Width - (window.ActualWidth - client.ActualWidth), window.Height - (window.ActualHeight - client.ActualHeight));
+        var area = new Size(design.Width - (window.ActualWidth - client.ActualWidth), design.Height - (window.ActualHeight - client.ActualHeight));
         var root = (FrameworkElement)window.Content;
         root.Width = area.Width - root.Margin.Left - root.Margin.Right;
         root.Height = area.Height - root.Margin.Top - root.Margin.Bottom;
         ClippedTextProbe.Settle(window);
-        return area;
+        return (design, area);
     }
 
     private static Border CardOf(DependencyObject element)

@@ -39,12 +39,12 @@ public sealed class ManageServersWindowFitTests
                 servers.AddServer(new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "sql-prod-01", DisplayName = "Production", IsEnabled = true });
                 servers.AddServer(new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "sql-reporting-02.corp.example", DisplayName = "Reporting replica", IsEnabled = true });
                 var window = new ManageServersWindow(servers, new ProfileManager(servers), _ => Task.CompletedTask);
-                var contentArea = DialogWalkTestHost.ShowAtDesignSize(window);
+                var (designSize, contentArea) = DialogWalkTestHost.ShowAtDesignSize(window);
                 var grid = (DataGrid)window.FindName("ServersGrid");
                 var scroll = ClippedTextProbe.Descendants(grid).OfType<ScrollViewer>().First();
                 var last = ClippedTextProbe.Descendants(grid).OfType<DataGridColumnHeader>().Single(h => h.Content as string == "Last Connected");
                 var widths = string.Join(", ", grid.Columns.Select(c => $"{c.Header}={c.ActualWidth:0}"));
-                var result = (new Size(window.Width, window.Height), contentArea, scroll.ComputedHorizontalScrollBarVisibility, Math.Round(DialogWalkTestHost.RightIn(last, grid), 1), Math.Round(grid.ActualWidth, 1), widths);
+                var result = (designSize, contentArea, scroll.ComputedHorizontalScrollBarVisibility, Math.Round(DialogWalkTestHost.RightIn(last, grid), 1), Math.Round(grid.ActualWidth, 1), widths);
                 window.Close();
                 return result;
             }));
