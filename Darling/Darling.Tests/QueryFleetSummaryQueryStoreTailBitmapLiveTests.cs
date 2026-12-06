@@ -116,7 +116,7 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
                    query_id, plan_id, execution_type_desc, replica_role,
                    runtime_stats_interval_id, interval_start_time_utc, first_execution_time,
                    execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us, interval_end_time_utc)
-              VALUES ($1, $2, $3, $4, $5, 'dbo.Proc', $6, $7, $7, 'Regular', 'PRIMARY', $7, $8, $9, $10, $11, $12, 900, 400, $8 + interval '1 hour')",
+              VALUES ($1, $2, $3, $4, $5, 'dbo.Proc', $6, $7, $7, 'Regular', 'PRIMARY', $7, $8::timestamp, $9, $10, $11, $12, 900, 400, $8::timestamp + interval '1 hour')",
             CollectionIdGenerator.Next(), collected, Servers[serverIndex].Id, Servers[serverIndex].Name, (object?)db ?? DBNull.Value, hash, interval,
             (object?)intervalStart ?? DBNull.Value, intervalStart ?? collected, executions, avgDurationUs, avgCpuUs);
     }
