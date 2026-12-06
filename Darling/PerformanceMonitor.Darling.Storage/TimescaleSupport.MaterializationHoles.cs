@@ -365,6 +365,48 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
+    /// #10563: <see cref="MaterializationHoleScanSql"/> for one server, the check a read of one server's rows makes before it trusts the
+    /// rollup over <c>[$1, $2]</c> at <c>$3</c> width. A bucket is a hole for that read when the source holds a row of server <c>$4</c>
+    /// that the aggregate's filter admits and the rollup holds no row of that server for the bucket. Another server's rows never enter
+    /// the read, so they do not decide whether the rollup can serve it, and a bucket the rollup lost for this server alone is still a hole.
+    ///
+    /// <para><b>Why the read does not use the store-wide scan.</b> Both probes there carry no server, and the raw tables index the time
+    /// only after the server (<c>(server_id, collection_time)</c>). The planner reads each hour's source probe as a bitmap over that
+    /// index for every server's rows in the hour, so one probe costs the hour's index pages for the whole fleet, though the statement
+    /// needs one row per hour. With the server bound, the rollup probe is a range on the rollup's own <c>(server_id, bucket)</c> index
+    /// and the source probe is one range of the source's index that stops at its first admitted row.</para>
+    ///
+    /// <para><b>The rollup is probed first, and the source only for a bucket the rollup lacks.</b> The store-wide scan probes the source
+    /// first because it runs past the source's retention and over outage hours, where the source window is empty. This read's buckets lie
+    /// inside raw retention, and the server collects through nearly every one of them, so a source-first order pays the source probe for
+    /// nearly every bucket. Rollup first, a bucket the rollup holds for this server costs one range on the rollup and the source is not
+    /// read. A bucket is a hole only when both hold, so the set and the order are the same in either order. The fences and the bucket
+    /// range pair are kept for the reasons <see cref="MaterializationHoleScanSql"/> gives. The repair pass and the retention gate keep
+    /// the store-wide scan: a hole there is a hole for every server.</para>
+    /// </summary>
+    public static string ServerMaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
+    {
+        var filter = MaterializationHoleSourceFilterFor(target.CreateSql);
+        var sourceFilter = filter.Length == 0 ? string.Empty : $"\n    AND   {filter}";
+
+        return $@"
+SELECT c.bucket
+FROM (
+    SELECT b.bucket
+    FROM generate_series($1::timestamp, $2::timestamp, $3::interval) AS b(bucket)
+    WHERE NOT EXISTS (SELECT 1 FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)} AS m WHERE m.server_id = $4 AND m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)
+    OFFSET 0
+) AS c
+WHERE EXISTS (
+    SELECT 1 FROM collect.{target.Source} AS s
+    WHERE s.server_id = $4
+    AND   s.{target.SourceTimeColumn} >= c.bucket
+    AND   s.{target.SourceTimeColumn} < c.bucket + $3::interval{sourceFilter}
+    OFFSET 0)
+ORDER BY c.bucket";
+    }
+
+    /// <summary>
     /// ONE hole definition for a frozen-legacy/successor pair (#4301), used by
     /// <see cref="TimescaleSupport.RetentionArmSafetySql"/> (the gate): a bucket in
     /// <c>[<paramref name="fromExpr"/>, <paramref name="toExpr"/>]</c> is a hole when raw admits at least one
@@ -1247,6 +1289,30 @@ ORDER BY c.bucket";
 
         var holes = await ScanHolesAsync(connection, target, materialization, dropFrom, dropTo - target.BucketWidth, cancellationToken);
         return holes.Count == 0;
+    }
+
+    /// <summary>
+    /// #10563: true when no bucket in <c>[from, to)</c> is a hole for server <paramref name="serverId"/>
+    /// (<see cref="ServerMaterializationHoleScanSql"/>): every bucket where the source holds an admitted row of that server has a row of
+    /// that server in the rollup. The check a read of one server's rows makes before it trusts the rollup for those buckets.
+    /// </summary>
+    public static async Task<bool> ServerHoleFreeThroughAsync(
+        NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization, int serverId,
+        DateTime from, DateTime to, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (to <= from)
+        {
+            return true;
+        }
+
+        using var scan = new NpgsqlCommand(ServerMaterializationHoleScanSql(target, materialization), connection) { CommandTimeout = SetupTimeoutSeconds };
+        scan.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+        scan.Parameters.AddWithValue(DateTime.SpecifyKind(to - target.BucketWidth, DateTimeKind.Unspecified));
+        scan.Parameters.AddWithValue(target.BucketWidth);
+        scan.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        await using var reader = await scan.ExecuteReaderAsync(cancellationToken);
+        return !await reader.ReadAsync(cancellationToken);
     }
 
     /// <summary>
