@@ -464,7 +464,7 @@ public sealed class TimeHonestyRungLivePostgresTests
                them), so this is the ADD COLUMN the fleet will run. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "DROP VIEW IF EXISTS collect.v_cpu_utilization_stats");
             /* V337's CPU rollup groups on sample_time_utc, so it goes before the column does. The climb runs V337 again and puts it back. */
-            await DarlingMcpTestData.ExecAsync(connection, ct, RungRewindArtifacts.Ladder.Single(r => r.Version == CpuHourlyRollup.Version).DropSql);
+            await DarlingMcpTestData.ExecAsync(connection, ct, RungRewindArtifacts.Ladder.Single(r => r.Version == CpuHourlyRollup.Version).DropSql!);
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.cpu_utilization_stats DROP COLUMN IF EXISTS sample_time_utc");
             await DarlingMcpTestData.ExecAsync(connection, ct, "CREATE VIEW collect.v_cpu_utilization_stats AS SELECT * FROM collect.cpu_utilization_stats");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS time_zone_id");
