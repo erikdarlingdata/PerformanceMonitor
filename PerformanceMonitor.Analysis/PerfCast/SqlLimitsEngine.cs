@@ -288,7 +288,7 @@ public static class SqlLimitsEngine
                     Crossed: f.UsedSizeMb is { } used && used >= f.SizeMb,
                     Untested: false,
                     f.UsedSizeMb is { } u
-                        ? $"The {kind} file {f.FileName} in {f.DatabaseName} has {Mb(u)} used of {Mb(f.SizeMb)} and cannot grow past {Mb(f.SizeMb)}, because its growth is disabled."
+                        ? $"The {kind} file {f.FileName} in {f.DatabaseName} has {MbShown(u, f.SizeMb)} used of {Mb(f.SizeMb)} and cannot grow past {Mb(f.SizeMb)}, because its growth is disabled."
                         : $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled.",
                     null,
                     null,
@@ -310,7 +310,7 @@ public static class SqlLimitsEngine
                 new($"{kind} file size", cap, "MB", basis),
                 f.SizeMb >= cap,
                 Untested: false,
-                $"The {kind} file {f.FileName} in {f.DatabaseName} is {Mb(f.SizeMb)} of {basis}.",
+                $"The {kind} file {f.FileName} in {f.DatabaseName} is {MbShown(f.SizeMb, cap)} of {basis}.",
                 useOwn ? null : engine.SourceUrl,
                 useOwn ? null : engine.CheckedOn,
                 null), f.SizeMb / cap, false));
@@ -383,10 +383,10 @@ public static class SqlLimitsEngine
                 ? $"the largest database the service objective {objective} allows"
                 : $"the most {product} allows on scale-up";
         string Phrase(string db, double size) => !azure
-            ? $"The data files of {db} total {Mb(size)} of the {Mb(cap)} {product} allows."
+            ? $"The data files of {db} total {MbShown(size, cap)} of the {Mb(cap)} {product} allows."
             : objectiveCap
-                ? $"The data files of {db} total {Mb(size)} of the {Mb(cap)} the service objective {objective} allows."
-                : $"The data files of {db} total {Mb(size)}, and {Mb(cap)} is the most this tier, {product}, allows on scale-up.";
+                ? $"The data files of {db} total {MbShown(size, cap)} of the {Mb(cap)} the service objective {objective} allows."
+                : $"The data files of {db} total {MbShown(size, cap)}, and {Mb(cap)} is the most this tier, {product}, allows on scale-up.";
         foreach (var db in databases)
         {
             var size = Settled(db.Sum(f => f.SizeMb));
@@ -717,7 +717,9 @@ public static class SqlLimitsEngine
     /// sum of doubles can land a hair over a whole number (800 x 1.1 is 880.0000000000001, 0.4 x 24 x 2.5 is 24.000000000000004) or a
     /// hair under one (45 x 1.4 is 62.99999999999999, 9.98 + 8,235.22 + 1,994.8 is 10239.999999999998). Unrounded, a count that only
     /// meets a cap could read one more and cross it, or fall short of a max it meets while its sentence shows the max. The round moves a
-    /// value by at most 5e-7, so no real fractional value crosses a limit it does not meet.
+    /// value by at most 5e-7. For the inputs settled here, a whole worker count times a multiplier to 2 decimals and a sum of sizes to
+    /// 2 decimals, a true value that is not whole is at least 0.01 from a whole limit, so the round never carries it onto one. It is
+    /// not a rule for any double: a true 62.9999996 would be carried to 63.
     /// </summary>
     private static double Settled(double x) => Math.Round(x, 6);
 
@@ -733,6 +735,14 @@ public static class SqlLimitsEngine
     private static string Multiplier(double m) => m.ToString("0.##", Inv) + "x";
 
     private static string Mb(double mb) => mb.ToString("N0", Inv) + " MB";
+
+    /// <summary>
+    /// A size stated against a limit: as <see cref="Mb"/> when it reaches the limit, and floored to the whole MB when it does not, so a
+    /// size under a whole MB limit never prints as the limit (10,239.6 MB of a 10,240 MB cap reads 10,239 MB). The comparison is the finding's
+    /// own (size at or over the limit), and a computed size is passed after <see cref="Settled"/>, so a sum a hair under a cap it meets
+    /// still prints as the cap.
+    /// </summary>
+    private static string MbShown(double mb, double limit) => Mb(mb >= limit ? mb : Math.Floor(mb));
 
     private static string Tb(double mb) => (mb / (1024d * 1024d)).ToString("0.#", Inv) + " TB";
 }

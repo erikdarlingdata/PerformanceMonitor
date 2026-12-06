@@ -1244,5 +1244,31 @@ public sealed class PerfCastSqlLimitsEngineTests
             f => f.Kind == SqlLimitKind.DatabaseSize);
         Assert.False(under.Crossed);
         Assert.Equal(10_239, under.Used);
+
+        // 10,239.6 MB rounds to the cap but is under it: not crossed, and the sentence shows the whole MB under the cap.
+        DatabaseFileSize[] nearly = [files[0], files[1], files[2] with { SizeMb = 1_994.4 }];
+        var near = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), files: nearly)).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.False(near.Crossed);
+        Assert.Equal(10_239.6, near.Used, 6);
+        Assert.Equal("The data files of app total 10,239 MB of the 10,240 MB SQL Server 2022 Express allows.", near.Sentence);
+    }
+
+    [Fact]
+    public void AFileSizeUnderItsCapIsShownUnderIt()
+    {
+        // 49,999.99 MB used of a 50,000 MB file whose growth is disabled rounds to the file's size but does not fill it.
+        var fixedFile = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+                files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1, UsedSizeMb: 49_999.99, GrowthDisabled: true)])).Findings,
+            f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(fixedFile.Crossed);
+        Assert.Equal("The data file db1_data in db1 has 49,999 MB used of 50,000 MB and cannot grow past 50,000 MB, because its growth is disabled.", fixedFile.Sentence);
+
+        // A 9,999.99 MB file under its own 10,000 MB max size rounds to the max but does not reach it.
+        var capped = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+                files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 9_999.99, MaxSizeMb: 10_000)])).Findings,
+            f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(capped.Crossed);
+        Assert.Equal("The data file db1_data in db1 is 9,999 MB of the file's max size of 10,000 MB.", capped.Sentence);
     }
 }
