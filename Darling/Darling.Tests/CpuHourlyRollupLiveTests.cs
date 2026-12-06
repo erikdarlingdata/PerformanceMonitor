@@ -376,6 +376,80 @@ public sealed class CpuHourlyRollupLiveTests
     }
 
     [Fact]
+    public async Task ALaterSnapshotWithNoEngineEdition_KeepsTheAzureSqlDatabaseEngine_SoItsHourIsNotOverCounted_AndCountsTheVcores()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        await SeedSqlServerAsync(connection, AzureFifteenSecondRows(), ct);
+
+        /* An Azure SQL Database on 2 vCores, then a scale to 4 vCores whose snapshot recorded no engine edition. The server's engine did
+           not change, so H2 still reads as an Azure SQL Database: 240 rows is a healthy hour, the literal 0 is not measured, and the
+           count is the 4 vCores, not the host's 8. */
+        await SeedPropertiesAsync(connection, H1.AddMinutes(-20), AzureSqlDatabaseEdition, 8, 2, ct);
+        await SeedPropertiesAsync(connection, H2.AddMinutes(10), null, 8, 4, ct);
+        await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
+
+        var hours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H2.AddHours(1), ct);
+        Assert.Equal(2, hours.Count);
+        Assert.Equal(2, hours[0].CpuCount);
+        Assert.Equal(240L, hours[1].SampleCount);
+        Assert.False(hours[1].OverCounted, "the NULL engine snapshot keeps the Azure SQL Database bound of 240 rows");
+        Assert.Equal(0L, hours[1].OtherSampleCount);
+        Assert.Null(hours[1].MeanOtherCpu);
+        Assert.Null(hours[1].MaxOtherCpu);
+        Assert.Equal(4, hours[1].CpuCount);
+        Assert.Equal(1.2, hours[1].MeanCoresUsed!.Value, 9);
+    }
+
+    [Fact]
+    public async Task AFirstSnapshotWithNoEngineEdition_ReadsTheAzureSqlDatabaseEngineBackwardFromALaterSnapshot()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        await SeedSqlServerAsync(connection, AzureFifteenSecondRows(), ct);
+
+        /* The snapshot H1 takes recorded no engine edition, and the next one, ten minutes into H2, names Azure SQL Database. The engine
+           reads backward, so H1 is an Azure SQL Database hour too and its count is that snapshot's 2 vCores. */
+        await SeedPropertiesAsync(connection, H1.AddMinutes(-20), null, 8, 2, ct);
+        await SeedPropertiesAsync(connection, H2.AddMinutes(10), AzureSqlDatabaseEdition, 8, 2, ct);
+        await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
+
+        var hours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H2.AddHours(1), ct);
+        Assert.Equal(2, hours.Count);
+        Assert.All(hours, hour =>
+        {
+            Assert.Equal(240L, hour.SampleCount);
+            Assert.False(hour.OverCounted, "240 rows is one Azure SQL Database hour at one row per 15 seconds");
+            Assert.Equal(0L, hour.OtherSampleCount);
+            Assert.Null(hour.MeanOtherCpu);
+            Assert.Null(hour.MaxOtherCpu);
+            Assert.Equal(2, hour.CpuCount);
+        });
+    }
+
+    /// <summary>Two hours, H1 and H2, of Azure SQL Database CPU at one row per 15 seconds: 30 percent, other-process the collector's literal 0.</summary>
+    private static List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)> AzureFifteenSecondRows()
+    {
+        var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
+        for (var sample = 0; sample < 480; sample++)
+        {
+            rows.Add((H1.AddSeconds(15 * sample).AddSeconds(5), H1.AddSeconds(15 * sample), 30, 0));
+        }
+
+        return rows;
+    }
+
+    [Fact]
     public async Task TheRung_WritesTheRefillMarker_WhenItCreatesARollupOverARawTableThatHoldsRows()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -701,7 +775,7 @@ public sealed class CpuHourlyRollupLiveTests
     private const int AzureSqlDatabaseEdition = 5;
 
     private static async Task SeedPropertiesAsync(
-        NpgsqlConnection connection, DateTime collected, int engineEdition, int? cpuCount, int? vcoreCount, CancellationToken ct)
+        NpgsqlConnection connection, DateTime collected, int? engineEdition, int? cpuCount, int? vcoreCount, CancellationToken ct)
     {
         var id = await ScalarAsync<long>(connection, "SELECT (COALESCE(max(collection_id), 0) + 1)::bigint FROM collect.server_properties", ct);
         await using var command = new NpgsqlCommand(
@@ -712,7 +786,7 @@ public sealed class CpuHourlyRollupLiveTests
         command.Parameters.AddWithValue(id);
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(collected, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(SqlServerId);
-        command.Parameters.AddWithValue(engineEdition);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)engineEdition ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)cpuCount ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)vcoreCount ?? DBNull.Value });
         await command.ExecuteNonQueryAsync(ct);

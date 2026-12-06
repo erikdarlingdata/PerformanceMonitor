@@ -28,8 +28,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <param name="OverCounted">The hour holds more rows than its engine writes in an hour (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>),
 /// so at least one sample is stored twice and counted twice in every value above. Flagged, never trimmed.</param>
 /// <param name="CpuCount">The server's CPU count for the hour, from the newest <c>server_properties</c> row collected before the hour ends,
-/// through <see cref="ServerHardwareScope.OwnCpuCount"/>. Null before the server's first stored row, null for an Azure SQL Database
-/// without vCores, and always null for PostgreSQL, which collects no CPU count.</param>
+/// through <see cref="ServerHardwareScope.OwnCpuCount"/> with the server's engine edition carried across rows that record none. Null before
+/// the server's first stored row, null for an Azure SQL Database without vCores, and always null for PostgreSQL, which collects no CPU count.</param>
 /// <param name="MeanCoresUsed">CPU percent times the hour's CPU count over 100, from the mean. Null when the CPU count is.</param>
 /// <param name="P95CoresUsed">The same from the p95. Null when the CPU count or the p95 is.</param>
 /// <param name="OtherSampleCount">The SQL Server rows of the hour carrying an other-process CPU value. Zero for PostgreSQL, and zero for
@@ -56,8 +56,14 @@ public sealed record CpuHourlyRollupHour(
 /// rows. A sample hour sits in more than one row when its minutes were collected in more than one collection hour, so the reader adds
 /// counts and sums, takes the max of the maxima and adds the histograms slot by slot, then takes the mean, the max and the p95 of the whole
 /// hour. A minute stored twice is counted twice: the raw tables have no key on the sample minute, so nothing removes the copy, and a sample
-/// hour with more rows than its engine writes in an hour (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>, by the engine edition of
-/// the hour's <c>server_properties</c> snapshot) comes back with <see cref="CpuHourlyRollupHour.OverCounted"/> set. A plain view under the rollup's name (a store without TimescaleDB) answers the same rows.
+/// hour with more rows than its engine writes in an hour (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>, by the server's engine
+/// edition) comes back with <see cref="CpuHourlyRollupHour.OverCounted"/> set. A plain view under the rollup's name (a store without TimescaleDB) answers the same rows.
+///
+/// <para>The engine edition is the newest one a <c>server_properties</c> snapshot names, carried across snapshots whose
+/// <c>engine_edition</c> is NULL, and read backward from the first snapshot that names one, since a server's engine does not change. It
+/// sets the row bound, whether the other-process CPU is measured, and the CPU count rule. When no snapshot in the read names an engine
+/// (none at or before the window end, or every one NULL), the engine is unknown and the read takes the server as not an Azure SQL
+/// Database: the 60-row bound, the other-process CPU as measured, and the stored cpu_count.</para>
 ///
 /// <para>The hour's CPU count comes from <c>collect.server_properties</c>, never stored in the rollup. The collector writes a snapshot
 /// when it connects and then about once a day (the on-load recapture), so most hours have none of their own. One query per server reads the newest snapshot at
@@ -187,21 +193,34 @@ public static class CpuHourlyRollupReader
 
         var snapshots = withCpuCount && hours.Count > 0
             ? await ReadCpuCountSnapshotsAsync(connection, serverId, fromUtc, toUtc, cancellationToken)
-            : Array.Empty<(DateTime CollectedUtc, int? CpuCount, int? EngineEdition)>();
+            : Array.Empty<CpuCountSnapshot>();
 
-        /* An hour before the window's first snapshot takes that snapshot's engine: a server's engine does not change between snapshots,
-           while its CPU count can, so only the engine is read backward. */
-        int? engineEdition = snapshots.Count > 0 ? snapshots[0].EngineEdition : null;
+        /* A server's engine does not change between snapshots, while its CPU count can, and a snapshot can record no engine
+           (engine_edition NULL). So the engine is the newest one a snapshot names, carried across every snapshot that names none, and an
+           hour before the first snapshot that names one reads that engine backward. Only the engine is read backward. When no snapshot
+           names an engine, the engine stays unknown and the hour reads as not an Azure SQL Database: the 60-row bound, the other-process
+           CPU as measured, and the stored cpu_count. */
+        int? engineEdition = null;
+        foreach (var snapshot in snapshots)
+        {
+            if (snapshot.EngineEdition is int named)
+            {
+                engineEdition = named;
+                break;
+            }
+        }
+
         var result = new List<CpuHourlyRollupHour>(hours.Count);
         var next = 0;
         int? cpuCount = null;
         foreach (var (hour, pieces) in hours)
         {
-            /* Carry forward: the hour takes the newest snapshot collected before it ends. */
+            /* Carry forward: the hour takes the newest snapshot collected before it ends, its CPU count resolved through the carried engine,
+               so a snapshot that records no engine on an Azure SQL Database still counts the vCores. */
             while (next < snapshots.Count && snapshots[next].CollectedUtc < hour.AddHours(1))
             {
-                cpuCount = snapshots[next].CpuCount;
-                engineEdition = snapshots[next].EngineEdition;
+                engineEdition = snapshots[next].EngineEdition ?? engineEdition;
+                cpuCount = ServerHardwareScope.OwnCpuCount(engineEdition, snapshots[next].CpuCount, snapshots[next].VcoreCount);
                 next++;
             }
 
@@ -229,13 +248,16 @@ public static class CpuHourlyRollupReader
         return result;
     }
 
-    /// <summary>The window's <c>server_properties</c> snapshots, oldest first, each with its own CPU count resolved through
-    /// <see cref="ServerHardwareScope.OwnCpuCount"/>: the vCores on Azure SQL Database (null for a DTU objective or an elastic pool, which
-    /// expose none), the stored CPU count everywhere else. Each also carries its engine edition, which sets the hour's row bound.</summary>
-    private static async Task<IReadOnlyList<(DateTime CollectedUtc, int? CpuCount, int? EngineEdition)>> ReadCpuCountSnapshotsAsync(
+    /// <summary>One <c>server_properties</c> snapshot as stored. The hour loop resolves its CPU count through
+    /// <see cref="ServerHardwareScope.OwnCpuCount"/> with the server's carried engine, not this row's own engine edition, which can be NULL:
+    /// the vCores on Azure SQL Database (null for a DTU objective or an elastic pool, which expose none), the stored CPU count everywhere else.</summary>
+    private readonly record struct CpuCountSnapshot(DateTime CollectedUtc, int? EngineEdition, int? CpuCount, int? VcoreCount);
+
+    /// <summary>The window's <c>server_properties</c> snapshots, oldest first.</summary>
+    private static async Task<IReadOnlyList<CpuCountSnapshot>> ReadCpuCountSnapshotsAsync(
         NpgsqlConnection connection, int serverId, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
     {
-        var snapshots = new List<(DateTime CollectedUtc, int? CpuCount, int? EngineEdition)>();
+        var snapshots = new List<CpuCountSnapshot>();
         await using var command = new NpgsqlCommand(SqlServerCpuCountSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
@@ -243,10 +265,11 @@ public static class CpuHourlyRollupReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            snapshots.Add((
+            snapshots.Add(new CpuCountSnapshot(
                 DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
-                ServerHardwareScope.OwnCpuCount(NullableInt(reader, 1), NullableInt(reader, 2), NullableInt(reader, 3)),
-                NullableInt(reader, 1)));
+                NullableInt(reader, 1),
+                NullableInt(reader, 2),
+                NullableInt(reader, 3)));
         }
 
         return snapshots;
