@@ -2818,8 +2818,9 @@ LIMIT 1", connection);
     /// #10560: a heal cut leaves a day below the source floor that the legacy daily lacks as it was, and still cuts the days around it.
     /// The legacy daily's day 13 is gone (a legacy gap). On the frozen store the source and the raw table lose their rows below day 15,
     /// so the source's drop logs an invalidation over days 12 to 14 and the heal reaches up to day 16. Day 14 is gone from the corrected
-    /// daily, so the heal cuts. The cut skips day 13, which keeps its corrected row. It recomputes day 12 (its corrected row counts the
-    /// 06:30 interval alone, the legacy row both intervals) from nothing, so the heal writes days 12 and 14 from the legacy daily.
+    /// daily, so the heal cuts. Day 12 (F is day 13, so the copy wrote day 12 from the legacy daily) has its corrected row changed, so
+    /// it equals the legacy day again only when a cut recomputes it. The cut skips day 13, which keeps its corrected row. It recomputes
+    /// day 12 from nothing, so the heal writes days 12 and 14 from the legacy daily.
     /// </summary>
     [Fact]
     public Task AHealCut_KeepsADayBelowTheSourceFloorTheLegacyDailyLacks_AndCutsTheDaysAroundIt()
@@ -2830,6 +2831,13 @@ LIMIT 1", connection);
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             var day12 = D0.AddDays(12);
             var day13 = D0.AddDays(13);
+            await using (var change = new NpgsqlCommand(
+                $"UPDATE {await MaterializationAsync(connection, CorrectedDaily, ct)} SET execution_count_sum = execution_count_sum + 1 WHERE bucket = $1", connection))
+            {
+                change.Parameters.AddWithValue(day12);
+                Assert.Equal(1, await change.ExecuteNonQueryAsync(ct));
+            }
+
             Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day12, day13, ct), await DailyHashAsync(connection, CorrectedDaily, day12, day13, ct));
             await DropLegacyDayAsync(connection, day13, ct);
             var corrected13 = await DailyHashAsync(connection, CorrectedDaily, day13, day13.AddDays(1), ct);
