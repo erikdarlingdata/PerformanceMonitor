@@ -67,6 +67,25 @@ internal static class DialogWalkTestHost
         ClippedTextProbe.Settle(window);
     }
 
+    /// <summary>
+    /// #10510: shows the window and lays its content out at the content area the window's own Width and Height leave inside its frame,
+    /// and returns that size and that area. Windows clamps a shown window to the desktop, so on a desktop smaller than the window the shown window is
+    /// smaller than its default size; its frame, the outer size less the template root that fills the content area, stays the same. The
+    /// default size is read before the show, because a clamped window's Width and Height take the clamped size.
+    /// </summary>
+    internal static (Size Design, Size Area) ShowAtDesignSize(Window window)
+    {
+        var design = new Size(window.Width, window.Height);
+        Show(window);
+        var client = (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
+        var area = new Size(design.Width - (window.ActualWidth - client.ActualWidth), design.Height - (window.ActualHeight - client.ActualHeight));
+        var root = (FrameworkElement)window.Content;
+        root.Width = area.Width - root.Margin.Left - root.Margin.Right;
+        root.Height = area.Height - root.Margin.Top - root.Margin.Bottom;
+        ClippedTextProbe.Settle(window);
+        return (design, area);
+    }
+
     internal static IEnumerable<TextBlock> TextBlocks(DependencyObject root) =>
         ClippedTextProbe.Descendants(root).OfType<TextBlock>();
 
