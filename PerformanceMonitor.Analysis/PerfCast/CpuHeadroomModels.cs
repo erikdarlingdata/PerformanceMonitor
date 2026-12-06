@@ -43,6 +43,10 @@ public sealed record CpuHourSample(DateTime HourUtc, int SampledMinutes, double 
 /// <summary>A CPU count reading (#10524): the number of CPUs the server had at that time.</summary>
 public sealed record CpuCountSample(DateTime SampleTimeUtc, int CpuCount);
 
+/// <summary>A capture of the server's clock (#10588): its UTC offset in minutes and its time zone id at that time, from
+/// <c>collect.server_properties</c>. Either may be null on a capture that did not record it.</summary>
+public sealed record ServerClockCapture(DateTime CapturedAtUtc, int? UtcOffsetMinutes, string? TimeZoneId);
+
 /// <summary>One hour of load (#10524): Batch Requests/sec over the hour.</summary>
 public sealed record LoadHourSample(DateTime HourUtc, double BatchRequestsPerSecond);
 
@@ -64,7 +68,10 @@ public enum LevelShiftChoice
 
 /// <summary>What the CPU projection is asked for (#10524). The clock is passed in as <paramref name="AsOfUtc"/>.
 /// <paramref name="LookbackDays"/> is the length of the window the history was read over, ending at the as-of time: the
-/// lookback weeks are its whole weeks, so a partial hour at either edge of the window falls in the adjacent week.</summary>
+/// lookback weeks are its whole weeks, so a partial hour at either edge of the window falls in the adjacent week.
+/// <paramref name="ClockCaptures"/> are the server's clock captures over the window (the newest before it and every one
+/// inside it, #10588). With an offset among them the hours are keyed on the server's local clock, and with none (or null)
+/// they are keyed on UTC.</summary>
 public sealed record CpuProjectionRequest(
     IReadOnlyList<CpuHourSample> CpuHours,
     IReadOnlyList<CpuCountSample> CpuCounts,
@@ -75,7 +82,8 @@ public sealed record CpuProjectionRequest(
     LevelShiftChoice LevelShift = LevelShiftChoice.Unresolved,
     double LimitPercent = CpuHeadroomEngine.DefaultLimitPercent,
     string SubjectName = "",
-    int LookbackDays = CpuHeadroomEngine.MaxLookbackDays);
+    int LookbackDays = CpuHeadroomEngine.MaxLookbackDays,
+    IReadOnlyList<ServerClockCapture>? ClockCaptures = null);
 
 /// <summary>
 /// One projected hour (#10524), in percent of today's CPUs at the queries multiplier applied. The band is around the

@@ -21,7 +21,9 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// the last count sampled before the as-of time. A CPU count change is applied and stated, never read as a workload
 /// change.</item>
 /// <item>Each hour of the week is projected as the median of that hour over the lookback weeks, for the hourly 95th
-/// percentile and the hourly mean.</item>
+/// percentile and the hourly mean. Hours of the week and of the day, and days, are on the server's local clock when its
+/// UTC offset was captured (#10588), so a daylight saving change does not split a local peak over two hours, and on UTC
+/// when it was not.</item>
 /// <item>The band comes from predicting each lookback week from the others with the same model: the residuals' 10th and
 /// 90th percentiles (80%) and 2.5th and 97.5th (95%), widened for week k ahead of n lookback weeks by sqrt(1 + k/n).</item>
 /// <item>A level step is a window of days whose weekday-adjusted level differs from the rest by at least
@@ -76,8 +78,9 @@ public static class CpuHeadroomEngine
     /// <see cref="StepMinimumHoursPerDay"/> counted hours.</summary>
     public const int ThinCoveredDays = 14;
 
-    /// <summary>History used is thin, with no band, when its counted hours fall in fewer than this many of the 24 UTC hours
-    /// of the day, so hours never observed are not projected with a confident band from the other hours.</summary>
+    /// <summary>History used is thin, with no band, when its counted hours fall in fewer than this many of the 24 hours of
+    /// the day (local when the server's offset was captured, else UTC), so hours never observed are not projected with a
+    /// confident band from the other hours.</summary>
     public const int ThinHoursOfDay = 20;
 
     /// <summary>History is stale, and the projection low confidence, when its last counted hour ends more than this many
@@ -154,10 +157,17 @@ public static class CpuHeadroomEngine
         var changes = CountChanges(counts, counted[0].HourUtc, asOf > lookbackEnd ? asOf : lookbackEnd);
         string? countSentence = changes.Count == 0 || todayCount is null ? null : DescribeCountChanges(changes, todayCount.Value);
 
+        // The clock the hours of the week and of the day, and the days, are keyed on (#10588).
+        var clock = ServerClock.From(request.ClockCaptures);
+        string clockWord = clock.IsLocal ? "local" : "UTC";
         var assumptions = new List<PerfCastAssumption>
         {
             new("counted_hours", string.Create(CultureInfo.InvariantCulture, $"An hour counts when at least {MinimumSampledMinutes} of its minutes were sampled.")),
-            new("utc_hours", "Hours are UTC. A daylight saving change inside the lookback moves local-time peaks by an hour, so it can flatten a daily peak by up to half its height."),
+            !clock.IsLocal
+                ? new PerfCastAssumption("utc_hours", "Hours are UTC, because no UTC offset was captured for the server. A daylight saving change inside the lookback moves local-time peaks by an hour, so it can flatten a daily peak by up to half its height.")
+                : clock.ZoneResolved
+                    ? new PerfCastAssumption("local_hours", "Hours are the server's local clock: each hour takes the UTC offset its time zone has at that hour, so a daylight saving change inside the lookback or the lookahead keeps a daily peak in its local hour.")
+                    : new PerfCastAssumption("local_hours", "Hours are the server's local clock: each hour takes the UTC offset of the clock capture in effect at it. The server's time zone is not resolvable here, so an offset change after the newest capture is not projected, and a change between two captures is applied from the later one."),
             todayCount is int c
                 ? new PerfCastAssumption("cores_used", string.Create(CultureInfo.InvariantCulture, $"CPU is cores used, each hour's CPU percent times that hour's CPU count, shown as a percent of today's {c} CPUs."))
                 : new PerfCastAssumption("cores_used", "No CPU count was collected, so CPU percent is used as it was sampled."),
@@ -168,7 +178,7 @@ public static class CpuHeadroomEngine
         }
 
         // Level step.
-        var step = FindLevelStep(hours, changes);
+        var step = FindLevelStep(hours, changes, clock);
         var choice = request.LevelShift;
         var used = hours;
         IReadOnlyList<ScaledHour>? keepBothInside = null;
@@ -211,9 +221,10 @@ public static class CpuHeadroomEngine
                     break;
             }
 
+            // The window's days are the server's days, so their dates are read on its clock.
             string window = step.Value.End is DateTime end
-                ? string.Create(CultureInfo.InvariantCulture, $"from {step.Value.Start:MM-dd} to {end:MM-dd}")
-                : string.Create(CultureInfo.InvariantCulture, $"from {step.Value.Start:MM-dd} to the end of the lookback");
+                ? string.Create(CultureInfo.InvariantCulture, $"from {clock.Local(step.Value.Start):MM-dd} to {clock.Local(end):MM-dd}")
+                : string.Create(CultureInfo.InvariantCulture, $"from {clock.Local(step.Value.Start):MM-dd} to the end of the lookback");
             string treated = choice switch
             {
                 LevelShiftChoice.SinceStep => step.Value.End is null
@@ -242,7 +253,7 @@ public static class CpuHeadroomEngine
         int lastWeek = (Math.Clamp(request.LookbackDays, 1, MaxLookbackDays) + 6) / 7 - 1;
         int WeekOf(DateTime hour) => WeekIndex(hour, lookbackEnd, lastWeek);
         // The two edge halves share one hour of the week, so the fits take them as one vote (OneVoteForEdgeHalves).
-        var fit = OneVoteForEdgeHalves(used, lookbackEnd, lastWeek);
+        var fit = OneVoteForEdgeHalves(used, lookbackEnd, lastWeek, clock);
         if (fit.Count < used.Count)
         {
             assumptions.Add(new("edge_hours", string.Create(
@@ -250,8 +261,8 @@ public static class CpuHeadroomEngine
                 $"The partial hours at both edges of the lookback ({used[0].SampledMinutes} and {used[^1].SampledMinutes} sampled minutes) fall in the same hour of the week, so they are one sample in the CPU fits and in the load medians: their mean, 95th percentile and batch requests/sec averaged, weighted by sampled CPU minutes (one hour's batch requests/sec when only one has a load row). The weighted 95th percentile is an approximation of the whole hour's.")));
         }
 
-        var p95Model = HourOfWeekModel.Fit(fit, h => h.P95);
-        var meanModel = HourOfWeekModel.Fit(fit, h => h.Mean);
+        var p95Model = HourOfWeekModel.Fit(fit, clock, h => h.P95);
+        var meanModel = HourOfWeekModel.Fit(fit, clock, h => h.Mean);
         var weeks = fit.Select(h => WeekOf(h.HourUtc)).Distinct().OrderBy(w => w).ToList();
         int n = weeks.Count;
 
@@ -260,8 +271,9 @@ public static class CpuHeadroomEngine
         // no band and no quiet claim, and is low confidence.
         // It is also thin when the hours used fall in fewer than ThinHoursOfDay hours of the day (a collector that misses
         // the same hours every day), so the hours never observed get no confident band or quiet claim.
-        int coveredDays = used.GroupBy(h => h.HourUtc.Date).Count(g => g.Count() >= StepMinimumHoursPerDay);
-        int hoursOfDay = used.Select(h => h.HourUtc.Hour).Distinct().Count();
+        // Days and hours of the day are the server's, on the clock the medians are keyed on (#10588).
+        int coveredDays = used.GroupBy(h => clock.Local(h.HourUtc).Date).Count(g => g.Count() >= StepMinimumHoursPerDay);
+        int hoursOfDay = used.Select(h => clock.Local(h.HourUtc).Hour).Distinct().Count();
         bool thin = n < 2 || coveredDays < ThinCoveredDays || hoursOfDay < ThinHoursOfDay;
         if (thin)
         {
@@ -276,8 +288,8 @@ public static class CpuHeadroomEngine
         {
             foreach (int w in weeks)
             {
-                var others = OneVoteForEdgeHalves(used.Where(h => WeekOf(h.HourUtc) != w).ToList(), lookbackEnd, lastWeek);
-                var model = HourOfWeekModel.Fit(others, h => h.P95);
+                var others = OneVoteForEdgeHalves(used.Where(h => WeekOf(h.HourUtc) != w).ToList(), lookbackEnd, lastWeek, clock);
+                var model = HourOfWeekModel.Fit(others, clock, h => h.P95);
                 residuals.AddRange(used.Where(h => WeekOf(h.HourUtc) == w).Select(h => h.P95 - model.Predict(h.HourUtc)));
             }
         }
@@ -288,13 +300,13 @@ public static class CpuHeadroomEngine
         double r10 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.10);
         double r90 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.90);
         double r975 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.975);
-        HourOfWeekModel? insideModel = !thin && keepBothInside is { Count: > 0 } ? HourOfWeekModel.Fit(OneVoteForEdgeHalves(keepBothInside, lookbackEnd, lastWeek), h => h.P95) : null;
-        HourOfWeekModel? outsideModel = !thin && keepBothOutside is { Count: > 0 } ? HourOfWeekModel.Fit(OneVoteForEdgeHalves(keepBothOutside, lookbackEnd, lastWeek), h => h.P95) : null;
+        HourOfWeekModel? insideModel = !thin && keepBothInside is { Count: > 0 } ? HourOfWeekModel.Fit(OneVoteForEdgeHalves(keepBothInside, lookbackEnd, lastWeek, clock), clock, h => h.P95) : null;
+        HourOfWeekModel? outsideModel = !thin && keepBothOutside is { Count: > 0 } ? HourOfWeekModel.Fit(OneVoteForEdgeHalves(keepBothOutside, lookbackEnd, lastWeek, clock), clock, h => h.P95) : null;
 
         assumptions.Add(new("model", string.Create(CultureInfo.InvariantCulture, $"Each hour of the week is projected as the median of that hour over the {n} lookback weeks used, for the hourly 95th percentile and the hourly mean.")));
         assumptions.Add(!thin
-            ? new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The band comes from predicting each lookback week from the others. It widens for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule not yet checked against later data. A band needs at least {ThinCoveredDays} UTC days of at least {StepMinimumHoursPerDay} counted hours in at least 2 weeks, with counted hours in at least {ThinHoursOfDay} of the 24 UTC hours of the day."))
-            : new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The history used covers fewer than {ThinCoveredDays} UTC days of at least {StepMinimumHoursPerDay} counted hours, or fewer than 2 weeks, or has counted hours in fewer than {ThinHoursOfDay} of the 24 UTC hours of the day ({hoursOfDay} here), so there is too little history for a band. No band is measured and the projection is low confidence.")));
+            ? new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The band comes from predicting each lookback week from the others. It widens for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule not yet checked against later data. A band needs at least {ThinCoveredDays} {clockWord} days of at least {StepMinimumHoursPerDay} counted hours in at least 2 weeks, with counted hours in at least {ThinHoursOfDay} of the 24 {clockWord} hours of the day."))
+            : new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The history used covers fewer than {ThinCoveredDays} {clockWord} days of at least {StepMinimumHoursPerDay} counted hours, or fewer than 2 weeks, or has counted hours in fewer than {ThinHoursOfDay} of the 24 {clockWord} hours of the day ({hoursOfDay} here), so there is too little history for a band. No band is measured and the projection is low confidence.")));
         assumptions.Add(new("no_trend", "No CPU trend line is drawn. A trend needs 8 weeks of history and this read uses at most 4."));
 
         // Queries multiplier.
@@ -314,8 +326,8 @@ public static class CpuHeadroomEngine
             .ToDictionary(g => g.Key, g => g.First().BatchRequestsPerSecond);
         // The load medians take the two edge halves as one vote when the CPU fits do (LoadVotes).
         var loadVotes = LoadVotes(used, loadByHour, fit.Count < used.Count);
-        var check = CheckMultiplier(used, loadByHour, loadVotes);
-        var loadModel = HourOfWeekModel.Fit(loadVotes);
+        var check = CheckMultiplier(used, loadByHour, loadVotes, clock);
+        var loadModel = HourOfWeekModel.Fit(loadVotes, clock);
         // The multiplier applied: the requested one when the check passes, clamped to the highest offered, else 1. State,
         // date and sentence are all judged at it.
         double highestOffered = check.Passed ? check.HighestMultiplier : 1.0;
@@ -601,7 +613,7 @@ public static class CpuHeadroomEngine
     /// percentile is the minute-weighted average of the two halves' continuous 95th percentiles (percentile_cont, as the
     /// store reader and <see cref="CpuHourSample.FromMinutes"/> compute them), an approximation of the whole hour's.
     /// <paramref name="hours"/> is in time order, and any other list is returned as it is.</summary>
-    private static IReadOnlyList<ScaledHour> OneVoteForEdgeHalves(IReadOnlyList<ScaledHour> hours, DateTime lookbackEnd, int lastWeek)
+    private static IReadOnlyList<ScaledHour> OneVoteForEdgeHalves(IReadOnlyList<ScaledHour> hours, DateTime lookbackEnd, int lastWeek, ServerClock clock)
     {
         if (hours.Count < 2)
         {
@@ -612,7 +624,7 @@ public static class CpuHeadroomEngine
         bool edgeHalves = newest.HourUtc == lookbackEnd.AddHours(-1)
             && oldest.SampledMinutes < MinutesPerHour
             && newest.SampledMinutes < MinutesPerHour
-            && HourOfWeek(oldest.HourUtc) == HourOfWeek(newest.HourUtc)
+            && HourOfWeek(clock.Local(oldest.HourUtc)) == HourOfWeek(clock.Local(newest.HourUtc))
             && WeekIndex(oldest.HourUtc, lookbackEnd, int.MaxValue) > lastWeek;
         if (!edgeHalves)
         {
@@ -725,13 +737,15 @@ public static class CpuHeadroomEngine
     /// <see cref="StepMinimumFraction"/> of the outside mean. A window edge within a day of a CPU count change is skipped.
     /// The adjusted levels only choose and judge the window: the step reports the mean daily level of the counted days
     /// inside and outside it, as measured.
+    /// Days and weekdays are the server's on <paramref name="clock"/> (#10588), and each day's <c>Day</c> is the UTC time
+    /// its midnight falls at, so the window's bounds compare with UTC hours.
     /// </summary>
-    private static StepWindow? FindLevelStep(List<ScaledHour> hours, List<CpuCountChange> changes)
+    private static StepWindow? FindLevelStep(List<ScaledHour> hours, List<CpuCountChange> changes, ServerClock clock)
     {
         var days = hours
-            .GroupBy(h => h.HourUtc.Date)
+            .GroupBy(h => clock.Local(h.HourUtc).Date)
             .Where(g => g.Count() >= StepMinimumHoursPerDay)
-            .Select(g => (Day: DateTime.SpecifyKind(g.Key, DateTimeKind.Utc), Level: g.Average(h => h.Mean)))
+            .Select(g => (Day: clock.MidnightUtc(g.Key), Weekday: g.Key.DayOfWeek, Level: g.Average(h => h.Mean)))
             .OrderBy(d => d.Day)
             .ToList();
         int count = days.Count;
@@ -741,8 +755,8 @@ public static class CpuHeadroomEngine
         }
 
         double overall = Median(days.Select(d => d.Level));
-        var weekdayMedian = days.GroupBy(d => d.Day.DayOfWeek).ToDictionary(g => g.Key, g => Median(g.Select(d => d.Level)));
-        var levels = days.Select(d => d.Level - weekdayMedian[d.Day.DayOfWeek] + overall).ToArray();
+        var weekdayMedian = days.GroupBy(d => d.Weekday).ToDictionary(g => g.Key, g => Median(g.Select(d => d.Level)));
+        var levels = days.Select(d => d.Level - weekdayMedian[d.Weekday] + overall).ToArray();
 
         bool NearChange(DateTime day) => changes.Any(c => Math.Abs((c.ChangedAtUtc - day).TotalHours) <= 24);
 
@@ -816,7 +830,7 @@ public static class CpuHeadroomEngine
     /// <summary>The (load, CPU) regression takes one pair per hour from <paramref name="hours"/>. The typical peak, the
     /// highest hour-of-the-week median load, takes <paramref name="loadVotes"/>, which hold the two partial edge hours as one
     /// vote (<see cref="LoadVotes"/>).</summary>
-    private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, IReadOnlyList<(DateTime HourUtc, double Value)> loadVotes)
+    private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, IReadOnlyList<(DateTime HourUtc, double Value)> loadVotes, ServerClock clock)
     {
         var pairs = hours
             .Where(h => loadByHour.ContainsKey(h.HourUtc))
@@ -860,7 +874,7 @@ public static class CpuHeadroomEngine
         double highestLoad = pairs[^1].Load;
 
         var byHourOfWeek = loadVotes
-            .GroupBy(v => HourOfWeek(v.HourUtc))
+            .GroupBy(v => HourOfWeek(clock.Local(v.HourUtc)))
             .Select(g => Median(g.Select(v => v.Value)))
             .ToList();
         double typicalPeak = byHourOfWeek.Count == 0 ? 0 : byHourOfWeek.Max();
@@ -888,32 +902,163 @@ public static class CpuHeadroomEngine
 
     private readonly record struct ScaledHour(DateTime HourUtc, double Mean, double P95, int SampledMinutes);
 
-    /// <summary>The median of each hour of the week, falling back to the hour of the day and then to every hour.</summary>
+    /// <summary>The median of each hour of the week, falling back to the hour of the day and then to every hour. Hours
+    /// are keyed on <see cref="ServerClock"/>: each UTC hour, past or projected, falls in the local hour it had (#10588).</summary>
     private sealed class HourOfWeekModel
     {
         private readonly Dictionary<int, double> _byHourOfWeek;
         private readonly Dictionary<int, double> _byHourOfDay;
         private readonly double _overall;
+        private readonly ServerClock _clock;
 
-        private HourOfWeekModel(Dictionary<int, double> byHourOfWeek, Dictionary<int, double> byHourOfDay, double overall)
+        private HourOfWeekModel(Dictionary<int, double> byHourOfWeek, Dictionary<int, double> byHourOfDay, double overall, ServerClock clock)
         {
             _byHourOfWeek = byHourOfWeek;
             _byHourOfDay = byHourOfDay;
             _overall = overall;
+            _clock = clock;
         }
 
-        public static HourOfWeekModel Fit(IReadOnlyList<ScaledHour> hours, Func<ScaledHour, double> value) =>
-            Fit(hours.Select(h => (h.HourUtc, value(h))).ToList());
+        public static HourOfWeekModel Fit(IReadOnlyList<ScaledHour> hours, ServerClock clock, Func<ScaledHour, double> value) =>
+            Fit(hours.Select(h => (h.HourUtc, value(h))).ToList(), clock);
 
-        public static HourOfWeekModel Fit(IReadOnlyList<(DateTime HourUtc, double Value)> samples) =>
+        public static HourOfWeekModel Fit(IReadOnlyList<(DateTime HourUtc, double Value)> samples, ServerClock clock) =>
             new(
-                samples.GroupBy(s => HourOfWeek(s.HourUtc)).ToDictionary(g => g.Key, g => Median(g.Select(s => s.Value))),
-                samples.GroupBy(s => s.HourUtc.Hour).ToDictionary(g => g.Key, g => Median(g.Select(s => s.Value))),
-                samples.Count == 0 ? 0 : Median(samples.Select(s => s.Value)));
+                samples.GroupBy(s => HourOfWeek(clock.Local(s.HourUtc))).ToDictionary(g => g.Key, g => Median(g.Select(s => s.Value))),
+                samples.GroupBy(s => clock.Local(s.HourUtc).Hour).ToDictionary(g => g.Key, g => Median(g.Select(s => s.Value))),
+                samples.Count == 0 ? 0 : Median(samples.Select(s => s.Value)),
+                clock);
 
-        public double Predict(DateTime hour) =>
-            _byHourOfWeek.TryGetValue(HourOfWeek(hour), out double v) ? v
-            : _byHourOfDay.TryGetValue(hour.Hour, out double d) ? d
-            : _overall;
+        public double Predict(DateTime hour)
+        {
+            DateTime local = _clock.Local(hour);
+            return _byHourOfWeek.TryGetValue(HourOfWeek(local), out double v) ? v
+                : _byHourOfDay.TryGetValue(local.Hour, out double d) ? d
+                : _overall;
+        }
+    }
+
+    /// <summary>
+    /// The server's clock (#10588), from its <see cref="ServerClockCapture"/>s. With no captured UTC offset it is UTC and
+    /// <see cref="Local"/> returns the UTC time. Otherwise each UTC time takes the offset of the capture in effect at it (the
+    /// newest at or before it, else the oldest), and when that capture's time zone id resolves on this host and gives the
+    /// captured offset at the capture's own time, the offset that zone has at that time: so a daylight saving change between
+    /// two captures or after the newest one (inside the lookahead) is applied where it falls. A zone id that resolves to a
+    /// different offset than the one captured is not the server's zone here, and the captured offset stands.
+    /// </summary>
+    private sealed class ServerClock
+    {
+        private readonly List<(DateTime At, int Offset, TimeZoneInfo? Zone)> _captures;
+        private readonly Dictionary<DateTime, int> _offsets = new();
+
+        private ServerClock(List<(DateTime At, int Offset, TimeZoneInfo? Zone)> captures) => _captures = captures;
+
+        public static ServerClock From(IReadOnlyList<ServerClockCapture>? captures)
+        {
+            var zones = new Dictionary<string, TimeZoneInfo?>(StringComparer.Ordinal);
+            var list = new List<(DateTime At, int Offset, TimeZoneInfo? Zone)>();
+            foreach (var c in captures ?? Array.Empty<ServerClockCapture>())
+            {
+                if (c.UtcOffsetMinutes is not int offset)
+                {
+                    continue;
+                }
+
+                DateTime at = AsUtc(c.CapturedAtUtc);
+                TimeZoneInfo? zone = null;
+                if (!string.IsNullOrWhiteSpace(c.TimeZoneId))
+                {
+                    string id = c.TimeZoneId.Trim();
+                    if (!zones.TryGetValue(id, out zone))
+                    {
+                        zone = FindZone(id);
+                        zones[id] = zone;
+                    }
+                }
+
+                if (zone is not null && (int)zone.GetUtcOffset(at).TotalMinutes != offset)
+                {
+                    zone = null;
+                }
+
+                list.Add((at, offset, zone));
+            }
+
+            list.Sort((a, b) => a.At.CompareTo(b.At));
+            return new ServerClock(list);
+        }
+
+        /// <summary>True when a UTC offset was captured, so hours are keyed on the server's local clock.</summary>
+        public bool IsLocal => _captures.Count > 0;
+
+        /// <summary>True when the newest capture's time zone resolves here, so offset changes in the lookahead are applied.</summary>
+        public bool ZoneResolved => _captures.Count > 0 && _captures[^1].Zone is not null;
+
+        /// <summary>The server's wall-clock time at <paramref name="utc"/>, or <paramref name="utc"/> itself on UTC.</summary>
+        public DateTime Local(DateTime utc)
+        {
+            if (!IsLocal)
+            {
+                return utc;
+            }
+
+            DateTime at = AsUtc(utc);
+            return DateTime.SpecifyKind(at.AddMinutes(OffsetAt(at)), DateTimeKind.Unspecified);
+        }
+
+        /// <summary>The UTC time at which the server's clock reads midnight of <paramref name="localDay"/>.</summary>
+        public DateTime MidnightUtc(DateTime localDay)
+        {
+            DateTime guess = DateTime.SpecifyKind(localDay.Date, DateTimeKind.Utc);
+            if (!IsLocal)
+            {
+                return guess;
+            }
+
+            DateTime first = guess.AddMinutes(-OffsetAt(guess));
+            return guess.AddMinutes(-OffsetAt(first));
+        }
+
+        private int OffsetAt(DateTime utc)
+        {
+            if (_offsets.TryGetValue(utc, out int known))
+            {
+                return known;
+            }
+
+            var capture = _captures[0];
+            foreach (var c in _captures)
+            {
+                if (c.At > utc)
+                {
+                    break;
+                }
+
+                capture = c;
+            }
+
+            int offset = capture.Zone is TimeZoneInfo zone ? (int)zone.GetUtcOffset(utc).TotalMinutes : capture.Offset;
+            _offsets[utc] = offset;
+            return offset;
+        }
+
+        // A time that is not Local is UTC: an Unspecified one is read as UTC, never as the zone's own wall clock.
+        private static DateTime AsUtc(DateTime time) => DateTime.SpecifyKind(ToUtc(time), DateTimeKind.Utc);
+
+        private static TimeZoneInfo? FindZone(string id)
+        {
+            try
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById(id);
+            }
+            catch (TimeZoneNotFoundException)
+            {
+                return null;
+            }
+            catch (InvalidTimeZoneException)
+            {
+                return null;
+            }
+        }
     }
 }
