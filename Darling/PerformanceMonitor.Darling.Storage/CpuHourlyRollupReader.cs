@@ -28,8 +28,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <param name="OverCounted">The hour holds more rows than its engine writes in an hour (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>),
 /// so at least one sample is stored twice and counted twice in every value above. Flagged, never trimmed.</param>
 /// <param name="CpuCount">The server's CPU count for the hour, from the newest <c>server_properties</c> row collected before the hour ends,
-/// through <see cref="ServerHardwareScope.OwnCpuCount"/> with the server's engine edition carried across rows that record none. Null before
-/// the server's first stored row, null for an Azure SQL Database without vCores, and always null for PostgreSQL, which collects no CPU count.</param>
+/// through <see cref="ServerHardwareScope.OwnCpuCount"/> with the server's engine edition carried across rows that record none, or taken from
+/// an older stored row when no row the read holds names one. The stored cpu_count when no stored row collected before the window end names
+/// an engine. Null before the server's first stored row, null for an Azure SQL Database without vCores, and always null for PostgreSQL,
+/// which collects no CPU count.</param>
 /// <param name="MeanCoresUsed">CPU percent times the hour's CPU count over 100, from the mean. Null when the CPU count is.</param>
 /// <param name="P95CoresUsed">The same from the p95. Null when the CPU count or the p95 is.</param>
 /// <param name="OtherSampleCount">The SQL Server rows of the hour carrying an other-process CPU value. Zero for PostgreSQL, and zero for
@@ -61,9 +63,11 @@ public sealed record CpuHourlyRollupHour(
 ///
 /// <para>The engine edition is the newest one a <c>server_properties</c> snapshot names, carried across snapshots whose
 /// <c>engine_edition</c> is NULL, and read backward from the first snapshot that names one, since a server's engine does not change. It
-/// sets the row bound, whether the other-process CPU is measured, and the CPU count rule. When no snapshot in the read names an engine
-/// (none at or before the window end, or every one NULL), the engine is unknown and the read takes the server as not an Azure SQL
-/// Database: the 60-row bound, the other-process CPU as measured, and the stored cpu_count.</para>
+/// sets the row bound, whether the other-process CPU is measured, and the CPU count rule. When the read holds snapshots and none of them
+/// names an engine, the engine is the newest one an older stored row names (<see cref="SqlServerOlderEngineSql"/>), and only the engine
+/// comes from that row, never its CPU count. When no stored <c>server_properties</c> row collected before the window end names an engine
+/// (the server has none, or every one is NULL), the engine is unknown and the read takes the server as not an Azure SQL Database: the
+/// 60-row bound, the other-process CPU as measured, and the stored cpu_count.</para>
 ///
 /// <para>The hour's CPU count comes from <c>collect.server_properties</c>, never stored in the rollup. The collector writes a snapshot
 /// when it connects and then about once a day (the on-load recapture), so most hours have none of their own. One query per server reads the newest snapshot at
@@ -111,6 +115,19 @@ public static class CpuHourlyRollupReader
         AND   s.collection_time > $2
         AND   s.collection_time < $3
         ORDER BY 1
+        """;
+
+    /// <summary>The engine for a SQL Server window whose snapshots name none: the newest <c>server_properties</c> row at or before the
+    /// window start that names an engine. Run only when the snapshots hold no engine, so a read whose snapshots name one costs nothing
+    /// more. A descent of <c>idx_server_properties_time (server_id, collection_time)</c> that stops at the first row naming an engine.</summary>
+    internal const string SqlServerOlderEngineSql = """
+        SELECT s.engine_edition
+        FROM collect.server_properties AS s
+        WHERE s.server_id = $1
+        AND   s.collection_time <= $2
+        AND   s.engine_edition IS NOT NULL
+        ORDER BY s.collection_time DESC
+        LIMIT 1
         """;
 
     /// <summary>The PostgreSQL read: the rollup rows of the window by sample hour. No CPU count is collected for a PostgreSQL target.</summary>
@@ -197,9 +214,10 @@ public static class CpuHourlyRollupReader
 
         /* A server's engine does not change between snapshots, while its CPU count can, and a snapshot can record no engine
            (engine_edition NULL). So the engine is the newest one a snapshot names, carried across every snapshot that names none, and an
-           hour before the first snapshot that names one reads that engine backward. Only the engine is read backward. When no snapshot
-           names an engine, the engine stays unknown and the hour reads as not an Azure SQL Database: the 60-row bound, the other-process
-           CPU as measured, and the stored cpu_count. */
+           hour before the first snapshot that names one reads that engine backward. Only the engine is read backward. When the snapshots
+           name none, the newest older stored row that names an engine gives it, its engine only. When no stored row collected before
+           the window end names an engine, the engine stays unknown and the hour reads as not an Azure SQL Database: the 60-row bound, the
+           other-process CPU as measured, and the stored cpu_count. */
         int? engineEdition = null;
         foreach (var snapshot in snapshots)
         {
@@ -208,6 +226,11 @@ public static class CpuHourlyRollupReader
                 engineEdition = named;
                 break;
             }
+        }
+
+        if (engineEdition is null && snapshots.Count > 0)
+        {
+            engineEdition = await ReadOlderEngineEditionAsync(connection, serverId, fromUtc, cancellationToken);
         }
 
         var result = new List<CpuHourlyRollupHour>(hours.Count);
@@ -273,6 +296,17 @@ public static class CpuHourlyRollupReader
         }
 
         return snapshots;
+    }
+
+    /// <summary>The newest engine edition a <c>server_properties</c> row at or before the window start names, null when none does.</summary>
+    private static async Task<int?> ReadOlderEngineEditionAsync(
+        NpgsqlConnection connection, int serverId, DateTime fromUtc, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(SqlServerOlderEngineSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is null or DBNull ? null : Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static int? NullableInt(NpgsqlDataReader reader, int ordinal)

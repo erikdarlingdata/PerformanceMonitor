@@ -437,6 +437,69 @@ public sealed class CpuHourlyRollupLiveTests
         });
     }
 
+    [Fact]
+    public async Task ANewestPreWindowSnapshotWithNoEngineEdition_TakesTheEngineFromAnOlderRow_AndKeepsItsOwnVcores()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        await SeedSqlServerAsync(connection, AzureFifteenSecondRows(), ct);
+
+        /* An Azure SQL Database on 2 vCores three days before the window, then a scale to 4 vCores twenty minutes before it whose snapshot
+           recorded no engine edition, and no snapshot inside the window. The older row gives the engine and only the engine: both hours
+           read as Azure SQL Database hours, and their count is the newer row's 4 vCores. */
+        await SeedPropertiesAsync(connection, H1.AddDays(-3), AzureSqlDatabaseEdition, 8, 2, ct);
+        await SeedPropertiesAsync(connection, H1.AddMinutes(-20), null, 8, 4, ct);
+        await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
+
+        var hours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H2.AddHours(1), ct);
+        Assert.Equal(2, hours.Count);
+        Assert.All(hours, hour =>
+        {
+            Assert.Equal(240L, hour.SampleCount);
+            Assert.False(hour.OverCounted, "the older row's Azure SQL Database engine gives the bound of 240 rows");
+            Assert.Equal(0L, hour.OtherSampleCount);
+            Assert.Null(hour.MeanOtherCpu);
+            Assert.Null(hour.MaxOtherCpu);
+            Assert.Equal(4, hour.CpuCount);
+        });
+    }
+
+    [Fact]
+    public async Task EveryStoredSnapshotWithNoEngineEdition_KeepsTheNotAzureFallback_The60RowBoundAndTheStoredCpuCount()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        await SeedSqlServerAsync(connection, AzureFifteenSecondRows(), ct);
+
+        /* The same rows, and no stored snapshot names an engine. The engine is unknown, so each hour reads as not an Azure SQL Database:
+           240 rows is over the 60-row bound, the other-process value reads as measured, and the count is the stored cpu_count. */
+        await SeedPropertiesAsync(connection, H1.AddDays(-3), null, 8, 2, ct);
+        await SeedPropertiesAsync(connection, H1.AddMinutes(-20), null, 8, 4, ct);
+        await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
+
+        var hours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H2.AddHours(1), ct);
+        Assert.Equal(2, hours.Count);
+        Assert.All(hours, hour =>
+        {
+            Assert.Equal(240L, hour.SampleCount);
+            Assert.True(hour.OverCounted, "with no engine named, the hour takes the 60-row bound");
+            Assert.Equal(240L, hour.OtherSampleCount);
+            Assert.Equal(0.0, hour.MeanOtherCpu!.Value, 9);
+            Assert.Equal(0.0, hour.MaxOtherCpu!.Value, 9);
+            Assert.Equal(8, hour.CpuCount);
+        });
+    }
+
     /// <summary>Two hours, H1 and H2, of Azure SQL Database CPU at one row per 15 seconds: 30 percent, other-process the collector's literal 0.</summary>
     private static List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)> AzureFifteenSecondRows()
     {
