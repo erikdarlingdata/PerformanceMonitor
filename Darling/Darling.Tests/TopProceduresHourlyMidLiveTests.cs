@@ -35,6 +35,91 @@ public sealed class TopProceduresHourlyMidLiveTests
     private const string ServerName = "a9147-top-procedures-mid";
     private const int Top = 8;
     private const int Objects = 60;
+    private const int OtherServerId = -1056301;
+    private const string OtherServerName = "a10563-top-procedures-other";
+
+    /* #10563: the mid's hole check is bound to the server the read ranks. A bucket the rollup holds no row of this server for, while
+       another server's rows are still materialized in it, is a hole: the read takes raw and its page is the raw page. The mid's first
+       and last buckets are checked. The start's own hour and the end's own hour are raw edges, so a bucket lost there leaves the mid
+       serving, and its page is still the raw page. */
+    [Theory]
+    [InlineData("first", false)]
+    [InlineData("last", false)]
+    [InlineData("before", true)]
+    [InlineData("after", true)]
+    public Task MidRoute_ChecksThisServersBuckets_AndKeepsTheRawPage(string lost, bool midServes) =>
+        WithStoreAsync(async (scratch, connection, start, end, ct) =>
+        {
+            var midStart = BoundsMidStart(start);
+            var midEnd = BoundsMidEnd(end);
+            var bucket = lost switch
+            {
+                "first" => midStart,
+                "last" => midEnd.AddHours(-1),
+                "before" => midStart.AddHours(-1),
+                _ => midEnd,
+            };
+            var materialization = await MaterializationOfAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {materialization} WHERE server_id = {ServerId} AND bucket = $1", bucket);
+            Assert.Equal(1L, await CountAsync(connection, $"SELECT count(*) FROM (SELECT DISTINCT server_id FROM {materialization} WHERE bucket = $1) AS d", bucket, ct));
+
+            var routed = await ReadAsync(scratch, TopRanking.Cpu, start, end, ct);
+            Assert.Equal(midServes, routed.ServedByHourlyMid);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalDailyView}");
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} CASCADE");
+            var raw = await ReadAsync(scratch, TopRanking.Cpu, start, end, ct);
+            Assert.False(raw.ServedByHourlyMid);
+            Assert.NotEqual("[]", raw.Json);
+            Assert.Equal(raw.Json, routed.Json);
+        }, otherServer: true);
+
+    /* #10563: hours the rollup holds no bucket for at all, where raw holds only another server's rows, are not a hole for this server's
+       read: the mid serves, and its page is the raw page. */
+    [Fact]
+    public Task MidRoute_Serves_WhenOnlyAnotherServersHoursAreMissing() =>
+        WithStoreAsync(async (scratch, connection, start, end, ct) =>
+        {
+            var from = BoundsMidStart(start).AddHours(3);
+            var to = from.AddHours(2);
+            var materialization = await MaterializationOfAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM procedure_stats WHERE server_id = {ServerId} AND collection_time >= $1 AND collection_time < $2", from, to);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {materialization} WHERE bucket >= $1 AND bucket < $2", from, to);
+            Assert.Equal(0L, await CountAsync(connection, $"SELECT count(*) FROM {materialization} WHERE bucket >= $1 AND bucket < $2", from, ct, to));
+            Assert.True(await CountAsync(connection, $"SELECT count(*) FROM procedure_stats WHERE server_id = {OtherServerId} AND collection_time >= $1 AND collection_time < $2", from, ct, to) > 0);
+
+            var routed = await ReadAsync(scratch, TopRanking.Cpu, start, end, ct);
+            Assert.True(routed.ServedByHourlyMid, "another server's missing hours sent this server's read to raw");
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalDailyView}");
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} CASCADE");
+            var raw = await ReadAsync(scratch, TopRanking.Cpu, start, end, ct);
+            Assert.False(raw.ServedByHourlyMid);
+            Assert.NotEqual("[]", raw.Json);
+            Assert.Equal(raw.Json, routed.Json);
+        }, otherServer: true);
+
+    /// <summary>The materialization hypertable behind a continuous aggregate, quoted.</summary>
+    private static async Task<string> MaterializationOfAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates " +
+            "WHERE view_schema = 'collect' AND view_name = $1", connection);
+        command.Parameters.AddWithValue(view);
+        return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static async Task<long> CountAsync(NpgsqlConnection connection, string sql, DateTime first, CancellationToken ct, DateTime? second = null)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue(first);
+        if (second is { } s)
+        {
+            command.Parameters.AddWithValue(s);
+        }
+
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct));
+    }
 
     [Fact]
     public Task MidRoute_ReturnsTheRawPage_ForEveryRankingTheRollupCarries() =>
@@ -402,7 +487,7 @@ public sealed class TopProceduresHourlyMidLiveTests
     /// plus the edge rows, refreshes the interval-honest hourly rollup over all of it, and runs the body. The window ends 20 minutes
     /// past an hour of the previous UTC day, so it is inside raw retention and its last part is an edge.
     /// </summary>
-    private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, DateTime, CancellationToken, Task> body, SeedShape shape = SeedShape.Plain, int? ioRefreshFromHours = null)
+    private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, DateTime, CancellationToken, Task> body, SeedShape shape = SeedShape.Plain, int? ioRefreshFromHours = null, bool otherServer = false)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -455,6 +540,19 @@ public sealed class TopProceduresHourlyMidLiveTests
                    (914709000002, $2, {ServerId}, '{ServerName}', 'db0', 'dbo', 'P003', 'P', 5, 700000, 700000, 300),
                    (914709000003, $3, {ServerId}, '{ServerName}', 'db0', 'dbo', 'P003', 'P', 5, 990000, 990000, 0)
             """, start, end, start.AddHours(5).AddMinutes(2));
+
+        if (otherServer)
+        {
+            /* #10563: a second server collected over the same hours, so every bucket of the rollup holds its rows too. */
+            await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"""
+                INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name,
+                                             object_type, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+                SELECT 1056300000000 + row_number() OVER (), t, {OtherServerId}, '{OtherServerName}', 'db0', 'dbo', 'Q' || n, 'P', 2, 50000, 50000, 300
+                FROM generate_series(0, 2) AS n
+                CROSS JOIN generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t
+                """, start.AddHours(-2).AddMinutes(1), end.AddHours(1));
+        }
 
         if (shape == SeedShape.TwoObjectTypes)
         {

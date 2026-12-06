@@ -566,9 +566,15 @@ public sealed class ViewerSlowLoadPhasesTests
         var line = Assert.Single(lines);
         Assert.Contains("slow load: first open > Alert History", line, StringComparison.Ordinal);
         Assert.Contains("waited for the shell to start this refresh", line, StringComparison.Ordinal);
-        /* The wait is booked before the read, and the closed store fails the read, so the line shows the wait and the clock that ran from the show. */
-        Assert.True(line.Contains("waited for the shell to start this refresh 1", StringComparison.Ordinal)
-            || line.Contains("waited for the shell to start this refresh 2", StringComparison.Ordinal), line);
+        /* The wait is booked before the read, and the closed store fails the read, so the line shows the wait and the clock that ran from the show.
+           The wait holds the 150 ms delay between the show and the refresh, less the timer's tick (#10572). It has no upper bound of its own: on a
+           loaded box the delay and the continuation run late, so the wait is only bounded by the load's whole clock. */
+        var waitMs = ReadMs(line, "waited for the shell to start this refresh");
+        var tookMatch = System.Text.RegularExpressions.Regex.Match(line, @"Alert History took (\d+) ms");
+        Assert.True(tookMatch.Success, line);
+        var tookMs = long.Parse(tookMatch.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(waitMs >= 100, line);
+        Assert.True(waitMs <= tookMs, line);
     }
 
     [Fact]

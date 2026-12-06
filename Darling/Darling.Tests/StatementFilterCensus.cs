@@ -166,10 +166,12 @@ internal static class StatementFilterCensus
     /// serves <paramref name="dataDetail"/>, resolves the write policy as a start does from <c>mcp.allowInvestigations</c>
     /// on and <c>mcp.allowWrites</c> off with <paramref name="bearerToken"/>, and gates every request on that token
     /// (loopback included, as a start that serves the investigation tools does). Call it with
-    /// <see cref="CallRealToolAsync"/>'s <c>bearerToken</c>. Dispose it with the test.
+    /// <see cref="CallRealToolAsync"/>'s <c>bearerToken</c>. Dispose it with the test. <paramref name="databaseNameLookupDeadline"/>, when
+    /// given, replaces the <c>database_name</c> lookup's deadline (#10556); the host's own is used otherwise.
     /// </summary>
     public static async Task<TestServer> BuildLiveHostAsync(
-        string storeConnectionString, McpDataDetail dataDetail, string bearerToken = LiveHostToken, bool allowWrites = false)
+        string storeConnectionString, McpDataDetail dataDetail, string bearerToken = LiveHostToken, bool allowWrites = false,
+        TimeSpan? databaseNameLookupDeadline = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -195,7 +197,8 @@ internal static class StatementFilterCensus
 
         DarlingMcpHostService.ConfigureMcpServices(
             builder.Services, DarlingPeerDirectory.Snapshot.Empty, new ReadLatencyAccumulator(),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, null, writes);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, null, writes,
+            databaseNameLookupDeadline: databaseNameLookupDeadline);
 
         var app = builder.Build();
         var host = new DarlingMcpHostService(
