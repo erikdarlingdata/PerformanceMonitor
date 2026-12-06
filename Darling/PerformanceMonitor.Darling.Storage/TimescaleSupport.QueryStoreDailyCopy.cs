@@ -1414,7 +1414,7 @@ LIMIT 1";
                     await tx.CommitAsync(cancellationToken);
                 }
             }
-            catch (OperationCanceledException) when (false && !longBatch && days.Count == 1 && cancellationToken.IsCancellationRequested && !pass.IsCancellationRequested)
+            catch (OperationCanceledException) when (!longBatch && days.Count == 1 && cancellationToken.IsCancellationRequested && !pass.IsCancellationRequested)
             {
                 /* #10580: the copy's budget ran out under a 1-day batch, and its transaction is rolled back. A day of one server cannot be
                    cut into more slices, so a longer pass of the same batch takes the same time again and fails the same way, on every
