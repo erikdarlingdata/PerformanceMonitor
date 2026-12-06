@@ -1,0 +1,127 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#10526: the get_headroom_projection limits section built from read facts, with no store: its bound, narrowing and status.</summary>
+public sealed class HeadroomLimitsSectionTests
+{
+    private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+
+    private static readonly SqlServerEditionInfo Standard2022 = new(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)", 2);
+
+    private static SqlLimitsStoreFacts Facts(IReadOnlyList<DatabaseFileSize> files, IReadOnlyList<IdentityCapacityLink>? identity = null) =>
+        new(DarlingSqlLimitsReader.StatusOk, null, Standard2022, 2, 8, null,
+            files.Count == 0 ? null : files.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).Count(),
+            [new WorkerThreadSample(AsOf.AddHours(-1), 20, 960, 0)], files, identity ?? [], 1, 8, AsOf.AddDays(-1), null, AsOf.AddDays(-1));
+
+    /* A CPU answer at today's queries with a 50% weekly peak of 8 CPUs, as the CPU slice gives it. */
+    private static CpuProjection Projection() =>
+        new(null, 8, 2, 1.0, 50, [], [], null, null, null,
+            new PerfCastSummary(new PerfCastSubject("server", "s"), 40, new PerfCastLimit("cpu", 80, "percent of today's CPUs", "80% of today's 8 CPUs"),
+                new PerfCastHeadroom(PerfCastHeadroomState.NotReached, "queries", null, 1, null, "s"), [], false, null),
+            false);
+
+    private static readonly CpuProjectionRequest CpuRequest = new([], [], [], AsOf);
+
+    private static JsonElement Section(HeadroomLimitsSection section) =>
+        JsonDocument.Parse(JsonSerializer.Serialize(section.Limits)).RootElement;
+
+    private static List<JsonElement> Findings(JsonElement section, string kind) =>
+        section.GetProperty("findings").EnumerateArray().Where(f => f.GetProperty("kind").GetString() == kind).ToList();
+
+    [Fact]
+    public void ManyCrossedFilesAreCountedAndAFixedNumberListedCrossedFirst()
+    {
+        // 300 full growth-disabled files cross and 5 files at half their max do not.
+        var files = Enumerable.Range(1, 300).Select(i => new DatabaseFileSize("db1", "full_" + i, false, 100, -1, 100, GrowthDisabled: true))
+            .Concat(Enumerable.Range(1, 5).Select(i => new DatabaseFileSize("db1", "half_" + i, false, 50, 100)))
+            .ToList();
+        var section = DarlingMcpHeadroomLimits.Build(Facts(files), CpuRequest, Projection(), null);
+
+        Assert.Equal(DarlingSqlLimitsReader.StatusOk, section.Status);
+        Assert.Null(section.Note);
+        var root = Section(section);
+        var listed = Findings(root, "file_size");
+        Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, listed.Count);
+        Assert.All(listed, f => Assert.True(f.GetProperty("crossed").GetBoolean()));
+        Assert.Equal(300, root.GetProperty("findings_crossed").GetInt32());
+        Assert.True(root.GetProperty("findings_total").GetInt32() >= 305);
+        Assert.Contains("295 more files (290 crossed)", root.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+        Assert.Single(Findings(root, "worker_threads"));
+    }
+
+    [Fact]
+    public void FewFindingsAreAllListedWithNoNote()
+    {
+        var section = DarlingMcpHeadroomLimits.Build(Facts([new DatabaseFileSize("db1", "f1", false, 50, 100)]), CpuRequest, Projection(), null);
+        var root = Section(section);
+        Assert.Equal(root.GetProperty("findings").GetArrayLength(), root.GetProperty("findings_total").GetInt32());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("findings_note").ValueKind);
+        Assert.Equal("SQL Server 2022 Standard", root.GetProperty("edition").GetProperty("product").GetString());
+    }
+
+    [Fact]
+    public void DatabaseNameNarrowsFilesAndIdentityColumnsAndKeepsTheServerLimits()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("db1", "a", false, 50, 100),
+            new DatabaseFileSize("db2", "b", false, 60, 100),
+        };
+        var identity = new[]
+        {
+            new IdentityCapacityLink("db1", "dbo", "t1", "id", 10, false, AsOf, null),
+            new IdentityCapacityLink("db2", "dbo", "t2", "id", 20, false, AsOf, null),
+        };
+        var root = Section(DarlingMcpHeadroomLimits.Build(Facts(files, identity), CpuRequest, Projection(), "db2"));
+
+        Assert.Equal("db2 b", Assert.Single(Findings(root, "file_size")).GetProperty("subject").GetString());
+        Assert.Equal("db2.dbo.t2.id", Assert.Single(Findings(root, "identity_column")).GetProperty("subject").GetString());
+        Assert.Single(Findings(root, "worker_threads"));
+        Assert.Equal(2.0, Assert.Single(Findings(root, "databases_per_instance")).GetProperty("used").GetDouble());
+
+        // Spaces around the name are trimmed, as the storage section and the reply's database field trim them.
+        var padded = Section(DarlingMcpHeadroomLimits.Build(Facts(files, identity), CpuRequest, Projection(), " db2 "));
+        Assert.Equal("db2 b", Assert.Single(Findings(padded, "file_size")).GetProperty("subject").GetString());
+
+        // Then the name is matched exactly: another case is another database.
+        var other = Section(DarlingMcpHeadroomLimits.Build(Facts(files, identity), CpuRequest, Projection(), "DB2"));
+        Assert.Empty(Findings(other, "file_size"));
+        var keys = other.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+        Assert.Contains("database_not_in_files", keys);
+        Assert.DoesNotContain("files_not_collected", keys);
+    }
+
+    [Fact]
+    public void ReaderStatusesOtherThanOkGiveNoSectionAndTheReadersReason()
+    {
+        var facts = new SqlLimitsStoreFacts(DarlingSqlLimitsReader.StatusUnavailable, "no row yet", null, null, null, null, null, [], [], [], null, null, null, null, null);
+        var section = DarlingMcpHeadroomLimits.Build(facts, CpuRequest, Projection(), null);
+        Assert.Equal(DarlingSqlLimitsReader.StatusUnavailable, section.Status);
+        Assert.Null(section.Limits);
+        Assert.Equal("no row yet", section.Note);
+    }
+
+    [Fact]
+    public void CoresNeededAreTheProjectedPeakShareOfTodaysCpus()
+    {
+        Assert.Equal(4.0, DarlingMcpHeadroomLimits.CoresNeeded(Projection()));
+        Assert.Null(DarlingMcpHeadroomLimits.CoresNeeded(Projection() with { TodayCpuCount = null }));
+        Assert.Null(DarlingMcpHeadroomLimits.CoresNeeded(Projection() with { NoProjectionReason = "none" }));
+    }
+}
