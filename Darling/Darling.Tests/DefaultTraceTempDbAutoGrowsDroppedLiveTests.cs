@@ -171,6 +171,35 @@ VALUES ($1, $2, $3, $4, $5, 'Data File Auto Grow', 'AppDb', 2000000, 9001)",
         });
     }
 
+    /// <summary>
+    /// #10520: <c>analyze_window</c> with area tempdb reads the stored growth rows too, so its coverage carries the same dropped count and
+    /// note as <c>get_default_trace_events</c>. A cycle that saw 60 grows stores 50 and drops 10, and the coverage says 50 stored and 10
+    /// dropped. A cycle outside the window, and another server's, are not in the count.
+    /// </summary>
+    [Fact]
+    public async Task AnalyzeWindowTempDb_ReportsTheDroppedCountAndNote_InCoverage()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await SeedCycleAsync(connection, ServerId, ServerName, AsOf.AddMinutes(-30), stored: 50, dropped: 10, ct);
+            await SeedCycleAsync(connection, ServerId, ServerName, AsOf.AddHours(-9), stored: 0, dropped: 100, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
+            await SeedCycleAsync(connection, OtherServerId, OtherServerName, AsOf.AddMinutes(-30), stored: 0, dropped: 1000, ct);
+
+            var json = await DarlingMcpHotspotTools.AnalyzeWindow(
+                postgres, area: "tempdb",
+                start_utc: HotspotPayloads.FormatUtc(AsOf.AddHours(-1)),
+                end_utc: HotspotPayloads.FormatUtc(AsOf),
+                server_name: ServerName, cancellationToken: ct);
+
+            using var doc = JsonDocument.Parse(json);
+            var coverage = doc.RootElement.GetProperty("coverage");
+            Assert.Equal(50, coverage.GetProperty("default_trace_growth_events").GetInt32());
+            Assert.Equal(10, coverage.GetProperty("default_trace_growth_events_dropped").GetInt64());
+            Assert.Contains("capped at 50 per collection cycle", coverage.GetProperty("default_trace_growth_events_note").GetString());
+        });
+    }
+
     /// <summary>One collection cycle: <paramref name="stored"/> tempdb auto-grow rows the cap kept, and the cycle's log row carrying the
     /// collector's own measurement for <paramref name="dropped"/> (none when 0), rendered by the same note grammar the runner writes.</summary>
     private static async Task SeedCycleAsync(

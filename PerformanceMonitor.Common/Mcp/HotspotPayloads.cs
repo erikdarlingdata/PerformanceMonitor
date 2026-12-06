@@ -1132,6 +1132,8 @@ public static class HotspotPayloads
         IReadOnlyList<TempDbDefaultTraceGrowthEvent> defaultTraceEvents,
         DateTime? earliestTempDbUtc,
         DateTime? earliestQuerySnapshotUtc,
+        long tempDbAutoGrowsDropped = 0,
+        string? tempDbAutoGrowsNote = null,
         int budgetBytes = McpResponseBudget.DefaultBytes)
     {
         /* Determine effective_start_utc and window_truncated across tempdb_stats and query_snapshots. */
@@ -1619,6 +1621,11 @@ public static class HotspotPayloads
                     query_snapshots_in_window = effectiveQuerySnapshots.Count,
                     query_snapshots_truncated = querySnapshotsCapped,
                     default_trace_growth_events = defaultTraceEvents.Count,
+                    /* #10520: the collector stores at most 50 sub-second tempdb auto-grows per cycle, so the stored count above reads a
+                       grow storm as fewer grows than happened. The dropped count and its note come from the callers (the note lives in
+                       the collectors project, which this one cannot reference), the same two values get_default_trace_events returns. */
+                    default_trace_growth_events_dropped = tempDbAutoGrowsDropped,
+                    default_trace_growth_events_note = tempDbAutoGrowsNote,
                     nearest_database_size_stats_utc = nearestDbSizeUtc.HasValue ? FormatUtc(nearestDbSizeUtc.Value) : null,
                     nearest_database_size_stats_age_minutes = nearestDbSizeAgeMinutes,
                     query_snapshots_effective_start_utc = earliestQuerySnapshotUtc.HasValue ? FormatUtc(earliestQuerySnapshotUtc.Value) : null,

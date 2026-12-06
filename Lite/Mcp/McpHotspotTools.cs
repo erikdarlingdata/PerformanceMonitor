@@ -127,7 +127,7 @@ public sealed class McpHotspotTools
 
     [McpServerTool(Name = "analyze_window"), Description(
         "Drills into a specific UTC window (start_utc exclusive, end_utc inclusive, so a sample exactly on start_utc is not included) for an area (currently area='tempdb'), typically using next_call arguments from find_hotspots. " +
-        "Returns global capacity summary, coverage counts (including window_truncated when query_snapshots retention is shorter than tempdb_stats), capacity_timeline (with version store generation/cleanup rates when elevated), historical log_holders, MARS-collapsed active_requests and concurrent_statements, bracketing database_size_context, and global default_trace_growth_events. " +
+        "Returns global capacity summary, coverage counts (including window_truncated when query_snapshots retention is shorter than tempdb_stats), capacity_timeline (with version store generation/cleanup rates when elevated), historical log_holders, MARS-collapsed active_requests and concurrent_statements, bracketing database_size_context, and global default_trace_growth_events (sub-1-second tempdb auto-grows are stored at most 50 per collection cycle, so coverage.default_trace_growth_events_dropped is how many the cap dropped in the window, 0 when none: add it to coverage.default_trace_growth_events for the full count). " +
         "When session_id is provided, summary and capacity_timeline remain server-wide while attribution sections filter to that session. Returns raw ranked evidence only." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> AnalyzeWindow(
         LocalDataService dataService,
@@ -201,6 +201,10 @@ public sealed class McpHotspotTools
         var snapshots = await dataService.GetHotspotCollapsedQuerySnapshotsAsync(serverId, startUtc, endUtc);
         var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, serverId);
         var traceEvents = await dataService.GetHotspotTempDbDefaultTraceEventsAsync(serverId, startUtc, endUtc, serverClock);
+        /* #10520: the stored trace rows above stop at the collector's 50-per-cycle tempdb auto-grow cap, so read the count the cap
+           dropped over the same window, as get_default_trace_events does (#10366). Darling's twin does the same. */
+        var autogrowsDropped = await dataService.GetTempDbAutoGrowsDroppedAsync(
+            serverId, fromDate: startUtc, toDate: endUtc);
         var earliestTempDb = await dataService.GetHotspotEarliestTimeAsync(
             LocalDataService.HotspotEarliestTempDbHotSql, LocalDataService.HotspotEarliestTempDbTimeSql, serverId, startUtc);
         var earliestQs = await dataService.GetHotspotEarliestTimeAsync(
@@ -223,6 +227,8 @@ public sealed class McpHotspotTools
             traceEvents,
             earliestTempDb,
             earliestQs,
+            autogrowsDropped,
+            TempDbAutoGrowsDropped.NoteFor(autogrowsDropped),
             McpResponseBudget.DefaultBytes);
 
         return (obj, hasAnyData);

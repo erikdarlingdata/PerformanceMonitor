@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -143,6 +144,33 @@ public sealed class DefaultTraceTempDbAutoGrowsDroppedTests : IClassFixture<Shar
 
         using var doc = JsonDocument.Parse(json);
         Assert.Equal(10, doc.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
+    }
+
+    /// <summary>
+    /// #10520: <c>analyze_window</c> with area tempdb reads the stored growth rows too, so its coverage carries the same dropped count and
+    /// note as <c>get_default_trace_events</c>. A cycle that saw 60 grows stores 50 and drops 10, and the coverage says 50 stored and 10
+    /// dropped. A cycle outside the window, and another server's, are not in the count.
+    /// </summary>
+    [Fact]
+    public async Task AnalyzeWindowTempDb_ReportsTheDroppedCountAndNote_InCoverage()
+    {
+        var now = DateTime.UtcNow;
+        var anchor = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        await SeedCycleAsync(_serverId, ServerName, anchor.AddMinutes(-30), stored: 50, dropped: 10);
+        await SeedCycleAsync(_serverId, ServerName, anchor.AddHours(-9), stored: 0, dropped: 100);
+        await SeedCycleAsync(_otherServerId, OtherServerName, anchor.AddMinutes(-30), stored: 0, dropped: 1000);
+
+        var json = await McpHotspotTools.AnalyzeWindow(
+            _dataService, _serverManager, area: "tempdb",
+            start_utc: HotspotPayloads.FormatUtc(anchor.AddHours(-1)),
+            end_utc: HotspotPayloads.FormatUtc(anchor),
+            server_name: ServerName);
+
+        using var doc = JsonDocument.Parse(json);
+        var coverage = doc.RootElement.GetProperty("coverage");
+        Assert.Equal(50, coverage.GetProperty("default_trace_growth_events").GetInt32());
+        Assert.Equal(10, coverage.GetProperty("default_trace_growth_events_dropped").GetInt64());
+        Assert.Contains("capped at 50 per collection cycle", coverage.GetProperty("default_trace_growth_events_note").GetString());
     }
 
     private int AddServer(string name)

@@ -14,7 +14,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
 
@@ -222,7 +224,7 @@ public sealed class DarlingMcpHotspotTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "analyze_window"), Description(
         "Drills into a specific UTC window (start_utc exclusive, end_utc inclusive, so a sample exactly on start_utc is not included) for an area (currently area='tempdb'), typically using next_call arguments from find_hotspots. " +
-        "Returns global capacity summary, coverage counts (including window_truncated when query_snapshots retention is shorter than tempdb_stats), capacity_timeline (with version store generation/cleanup rates when elevated), historical log_holders, MARS-collapsed active_requests and concurrent_statements, bracketing database_size_context, and global default_trace_growth_events. " +
+        "Returns global capacity summary, coverage counts (including window_truncated when query_snapshots retention is shorter than tempdb_stats), capacity_timeline (with version store generation/cleanup rates when elevated), historical log_holders, MARS-collapsed active_requests and concurrent_statements, bracketing database_size_context, and global default_trace_growth_events (sub-1-second tempdb auto-grows are stored at most 50 per collection cycle, so coverage.default_trace_growth_events_dropped is how many the cap dropped in the window, 0 when none: add it to coverage.default_trace_growth_events for the full count). " +
         "When session_id is provided, summary and capacity_timeline remain server-wide while attribution sections filter to that session. Returns raw ranked evidence only." + McpHelpers.UtcStampsDescription)]
     public static Task<string> AnalyzeWindow(
         NpgsqlDataSource postgres,
@@ -315,6 +317,10 @@ public sealed class DarlingMcpHotspotTools
         var versionRates = await DarlingHotspotReader.GetTempDbVersionRatesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
         var snapshots = await DarlingHotspotReader.GetCollapsedQuerySnapshotsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
         var traceEvents = await DarlingHotspotReader.GetTempDbDefaultTraceEventsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+        /* #10520: the stored trace rows above stop at the collector's 50-per-cycle tempdb auto-grow cap, so read the count the cap
+           dropped over the same window, as get_default_trace_events does (#10366). The window covers tempdb, so no filter. */
+        var autogrowsDropped = await DarlingDefaultTraceReader.ReadTempDbAutoGrowsDroppedAsync(
+            postgres, serverId, startUtc, endUtc, DatabaseFilter.All, cancellationToken);
         var earliestTempDb = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, serverId, startUtc, cancellationToken);
         var earliestQs = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestQuerySnapshotTimeSql, serverId, startUtc, cancellationToken);
 
@@ -335,6 +341,8 @@ public sealed class DarlingMcpHotspotTools
             traceEvents,
             earliestTempDb,
             earliestQs,
+            autogrowsDropped,
+            TempDbAutoGrowsDropped.NoteFor(autogrowsDropped),
             McpResponseBudget.DefaultBytes);
 
         return (obj, hasAnyData);
