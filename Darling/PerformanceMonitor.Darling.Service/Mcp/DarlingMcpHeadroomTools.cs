@@ -49,6 +49,20 @@ public sealed class DarlingMcpHeadroomTools
 
     private static string Snake(string name) => JsonNamingPolicy.SnakeCaseLower.ConvertName(name);
 
+    /// <summary>A headroom state as the answers spell it, e.g. reached_at_today.</summary>
+    internal static string StateWord(PerfCastHeadroomState state) => Snake(state.ToString());
+
+    /// <summary>The CPU headroom as <c>get_headroom_projection</c> answers it in cpu.headroom, and <c>save_perfcast_projection</c> with it.</summary>
+    internal static object HeadroomNode(PerfCastHeadroom headroom) => new
+    {
+        state = StateWord(headroom.State),
+        growth_unit = headroom.GrowthUnit,
+        reached_at_multiplier = headroom.ReachedAtMultiplier,
+        highest_multiplier_offered = headroom.HighestMultiplierOffered,
+        reached_at_utc = Format(headroom.ReachedAtUtc),
+        sentence = headroom.Sentence,
+    };
+
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_headroom_projection"), Description(
         "CPU and storage headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it, and each data file's projected used size against its first limit, nearest first. <<GUIDE>> " +
@@ -82,68 +96,16 @@ public sealed class DarlingMcpHeadroomTools
     {
         if (offset < 0)
             return McpHelpers.Refusal("offset", $"Invalid offset value '{offset}'. Must be 0 or more: where the page of days, then hours, starts.");
-        if (lookback_days < 1 || lookback_days > MaxLookbackDays)
-            return McpHelpers.Refusal("lookback_days", $"Invalid lookback_days value '{lookback_days}'. Must be 1-{MaxLookbackDays}.");
-        if (lookahead_days < 1 || lookahead_days > MaxLookaheadDays)
-            return McpHelpers.Refusal("lookahead_days", $"Invalid lookahead_days value '{lookahead_days}'. Must be 1-{MaxLookaheadDays}.");
-        if (!double.IsFinite(queries_multiplier) || queries_multiplier <= 0 || queries_multiplier > MaxQueriesMultiplier)
-            return McpHelpers.Refusal("queries_multiplier", string.Create(CultureInfo.InvariantCulture, $"Invalid queries_multiplier value '{queries_multiplier}'. Must be above 0 and at most {MaxQueriesMultiplier:0}."));
-        LevelShiftChoice choice;
-        switch (level_shift?.Trim().ToLowerInvariant())
-        {
-            case null or "":
-                choice = LevelShiftChoice.Unresolved;
-                break;
-            case "since_step":
-                choice = LevelShiftChoice.SinceStep;
-                break;
-            case "exclude":
-                choice = LevelShiftChoice.Exclude;
-                break;
-            case "keep_both":
-                choice = LevelShiftChoice.KeepBoth;
-                break;
-            default:
-                return McpHelpers.Refusal("level_shift", $"Invalid level_shift value '{level_shift}'. Must be since_step, exclude or keep_both.");
-        }
-
-        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
-        if (error != null) return error;
-
-        var validation = DarlingReadWindow.Validate(lookback_days * 24, as_of, MaxLookbackDays * 24, out var windowEnd);
-        if (validation != null) return validation;
-        var start = windowEnd.AddDays(-lookback_days);
 
         try
         {
-            var read = await DarlingHeadroomReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            ReadScope.NoteSource(ReadScope.SourceRaw);
-
-            if (!read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes))
-            {
-                var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
-                if (unmet is not null) return unmet;
-                return McpHelpers.Status("unavailable", read.CpuHours.Count == 0
-                    ? $"No CPU sample in the {lookback_days}-day window ending {Format(windowEnd)}, so there is nothing to project from. The cpu_utilization collector has not run in it."
-                    : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {lookback_days}-day window ending {Format(windowEnd)}: {read.CpuHours.Count} hours hold CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from."));
-            }
-
-            var projection = CpuHeadroomEngine.Project(new CpuProjectionRequest(
-                read.CpuHours, read.CpuCounts, read.LoadHours, windowEnd, lookahead_days, queries_multiplier, choice,
-                CpuHeadroomEngine.DefaultLimitPercent, resolved.DisplayName, lookback_days));
-
-            var assumptions = projection.Summary.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
-            if (read.CpuCountSource == "vcore_count")
-                assumptions.Add(new { key = "cpu_count_source", sentence = "On an Azure SQL Database the CPU count is the vcore_count its service objective gives it, not the schedulers it can see." });
-            else if (read.CpuCountSource is null && ServerHardwareScope.HardwareIsTheHosts(read.EngineEdition))
-                assumptions.Add(new { key = "cpu_count_source", sentence = "The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies." });
-            if (read.LoadCollectionsWithoutInterval > 0)
-                assumptions.Add(new { key = "load_without_interval", sentence = string.Create(CultureInfo.InvariantCulture, $"{read.LoadCollectionsWithoutInterval} load collections carry no sample interval and are left out of Batch Requests/sec.") });
-            if (read.LoadSourceMissing)
-                assumptions.Add(new { key = "load_source_missing", sentence = "The store has no hourly Batch Requests/sec, so the queries multiplier is not offered." });
+            var (computed, refusal) = await ComputeAsync(postgres, server_name, lookback_days, lookahead_days, queries_multiplier, level_shift, as_of, NameClash.StoredNameWins, cancellationToken);
+            if (computed is null) return refusal!;
+            var (resolved, windowEnd, read, projection) = computed;
 
             /* #10531: the guardrail over the server's saved projection checks. Tripped, the answer is low confidence and shows the 95% band only. */
             var guardrail = await DarlingMcpPerfCastGuardrail.ReadAsync(postgres, resolved.ServerId, guardrailSetting, cancellationToken);
+            var assumptions = AssumptionsOf(computed).Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
             bool band = projection.BandMeasured;
             object HourNode(CpuProjectionHour h) => new
             {
@@ -210,15 +172,7 @@ public sealed class DarlingMcpHeadroomTools
                         today_cpu_count = projection.TodayCpuCount,
                         cpu_count_source = read.CpuCountSource,
                         limit = new { resource = summary.Limit.Resource, value = summary.Limit.Value, unit = summary.Limit.Unit, basis = summary.Limit.Basis },
-                        headroom = new
-                        {
-                            state = Snake(headroom.State.ToString()),
-                            growth_unit = headroom.GrowthUnit,
-                            reached_at_multiplier = headroom.ReachedAtMultiplier,
-                            highest_multiplier_offered = headroom.HighestMultiplierOffered,
-                            reached_at_utc = Format(headroom.ReachedAtUtc),
-                            sentence = headroom.Sentence,
-                        },
+                        headroom = HeadroomNode(headroom),
                         queries_multiplier_requested = queries_multiplier,
                         queries_multiplier_applied = projection.QueriesMultiplierApplied,
                         projected_weekly_peak_percent = projection.ProjectedWeeklyPeak,
@@ -389,5 +343,94 @@ public sealed class DarlingMcpHeadroomTools
             assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
         };
         return (node, null);
+    }
+
+    /// <summary>One CPU projection as <c>get_headroom_projection</c> computes it (#10531): the server, the window's end, the store read and
+    /// the engine's projection. <c>save_perfcast_projection</c> saves the same one.</summary>
+    internal sealed record HeadroomComputation(
+        (int ServerId, string ServerName, string DisplayName) Server, DateTime WindowEnd, HeadroomCpuRead Read, CpuProjection Projection);
+
+    /// <summary>A computation, or null with the refusal or status the tool answers instead.</summary>
+    internal sealed record HeadroomComputeAnswer(HeadroomComputation? Computation, string? Refusal);
+
+    /// <summary>The computation <c>save_perfcast_projection</c> saves (#10531): <see cref="ComputeAsync"/>, the path
+    /// <c>get_headroom_projection</c> answers from.</summary>
+    internal static Task<HeadroomComputeAnswer> ComputeProjectionAsync(
+        NpgsqlDataSource postgres, string? server_name, int lookback_days, int lookahead_days, double queries_multiplier, string? level_shift,
+        string? as_of, NameClash nameClash, CancellationToken cancellationToken) =>
+        ComputeAsync(postgres, server_name, lookback_days, lookahead_days, queries_multiplier, level_shift, as_of, nameClash, cancellationToken);
+
+    /// <summary>The arguments' checks, the server, the store read and the projection both <c>get_headroom_projection</c> and
+    /// <c>save_perfcast_projection</c> answer from (#10531).
+    /// <paramref name="nameClash"/> is how a name that fits more than one server is treated: a write refuses it.</summary>
+    private static async Task<HeadroomComputeAnswer> ComputeAsync(
+        NpgsqlDataSource postgres, string? server_name, int lookback_days, int lookahead_days, double queries_multiplier, string? level_shift,
+        string? as_of, NameClash nameClash, CancellationToken cancellationToken)
+    {
+        if (lookback_days < 1 || lookback_days > MaxLookbackDays)
+            return new(null, McpHelpers.Refusal("lookback_days", $"Invalid lookback_days value '{lookback_days}'. Must be 1-{MaxLookbackDays}."));
+        if (lookahead_days < 1 || lookahead_days > MaxLookaheadDays)
+            return new(null, McpHelpers.Refusal("lookahead_days", $"Invalid lookahead_days value '{lookahead_days}'. Must be 1-{MaxLookaheadDays}."));
+        if (!double.IsFinite(queries_multiplier) || queries_multiplier <= 0 || queries_multiplier > MaxQueriesMultiplier)
+            return new(null, McpHelpers.Refusal("queries_multiplier", string.Create(CultureInfo.InvariantCulture, $"Invalid queries_multiplier value '{queries_multiplier}'. Must be above 0 and at most {MaxQueriesMultiplier:0}.")));
+        LevelShiftChoice choice;
+        switch (level_shift?.Trim().ToLowerInvariant())
+        {
+            case null or "":
+                choice = LevelShiftChoice.Unresolved;
+                break;
+            case "since_step":
+                choice = LevelShiftChoice.SinceStep;
+                break;
+            case "exclude":
+                choice = LevelShiftChoice.Exclude;
+                break;
+            case "keep_both":
+                choice = LevelShiftChoice.KeepBoth;
+                break;
+            default:
+                return new(null, McpHelpers.Refusal("level_shift", $"Invalid level_shift value '{level_shift}'. Must be since_step, exclude or keep_both."));
+        }
+
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken, nameClash);
+        if (error != null) return new(null, error);
+
+        var validation = DarlingReadWindow.Validate(lookback_days * 24, as_of, MaxLookbackDays * 24, out var windowEnd);
+        if (validation != null) return new(null, validation);
+        var start = windowEnd.AddDays(-lookback_days);
+
+        var read = await DarlingHeadroomReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        ReadScope.NoteSource(ReadScope.SourceRaw);
+
+        if (!read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes))
+        {
+            var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
+            if (unmet is not null) return new(null, unmet);
+            return new(null, McpHelpers.Status("unavailable", read.CpuHours.Count == 0
+                ? $"No CPU sample in the {lookback_days}-day window ending {Format(windowEnd)}, so there is nothing to project from. The cpu_utilization collector has not run in it."
+                : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {lookback_days}-day window ending {Format(windowEnd)}: {read.CpuHours.Count} hours hold CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from.")));
+        }
+
+        var projection = CpuHeadroomEngine.Project(new CpuProjectionRequest(
+            read.CpuHours, read.CpuCounts, read.LoadHours, windowEnd, lookahead_days, queries_multiplier, choice,
+            CpuHeadroomEngine.DefaultLimitPercent, resolved.DisplayName, lookback_days));
+        return new(new HeadroomComputation(resolved, windowEnd, read, projection), null);
+    }
+
+    /// <summary>The assumptions a computation states: the engine's, then the store read's (the CPU count source, load collections with no
+    /// interval, no load source).</summary>
+    internal static List<PerfCastAssumption> AssumptionsOf(HeadroomComputation computed)
+    {
+        var (_, _, read, projection) = computed;
+        var assumptions = projection.Summary.Assumptions.ToList();
+        if (read.CpuCountSource == "vcore_count")
+            assumptions.Add(new("cpu_count_source", "On an Azure SQL Database the CPU count is the vcore_count its service objective gives it, not the schedulers it can see."));
+        else if (read.CpuCountSource is null && ServerHardwareScope.HardwareIsTheHosts(read.EngineEdition))
+            assumptions.Add(new("cpu_count_source", "The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies."));
+        if (read.LoadCollectionsWithoutInterval > 0)
+            assumptions.Add(new("load_without_interval", string.Create(CultureInfo.InvariantCulture, $"{read.LoadCollectionsWithoutInterval} load collections carry no sample interval and are left out of Batch Requests/sec.")));
+        if (read.LoadSourceMissing)
+            assumptions.Add(new("load_source_missing", "The store has no hourly Batch Requests/sec, so the queries multiplier is not offered."));
+        return assumptions;
     }
 }

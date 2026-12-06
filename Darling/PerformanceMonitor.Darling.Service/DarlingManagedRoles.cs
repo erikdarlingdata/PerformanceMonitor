@@ -1598,10 +1598,27 @@ GRANT INSERT, UPDATE, DELETE ON {config}.identity_capacity_exclusions TO {mcp};
 DO $$
 BEGIN
    IF pg_catalog.to_regclass('{config}.perfcast_problem_marks') IS NOT NULL THEN
-      EXECUTE $v337m$
+      EXECUTE $v338m$
 GRANT INSERT, UPDATE (dismissed_again_at, dismissed_again_by, dismissed_again_reason) ON {config}.perfcast_problem_marks TO {mcp};
 GRANT DELETE ON {config}.perfcast_problem_marks TO {mcp};
-$v337m$;
+$v338m$;
+   END IF;
+END $$;
+-- The MCP PerfCast save tool (#10531): save_perfcast_projection inserts one config.perfcast_saved_projections header and its
+-- config.perfcast_projection_hours, config.perfcast_projection_consumers and config.perfcast_projection_headroom rows in one
+-- transaction. INSERT only: a saved projection is never changed or removed over MCP, and the retention purge runs as the owner.
+-- The ids are GENERATED ALWAYS AS IDENTITY, so no sequence grant, and the header's RETURNING projection_id reads on SELECT on all
+-- of config. Created by V338 and guarded on the header table, so a store below V338 skips the grant and still commits the rest.
+-- No grant to web (no web route saves one).
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_saved_projections') IS NOT NULL THEN
+      EXECUTE $v338s$
+GRANT INSERT ON {config}.perfcast_saved_projections TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_hours TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_consumers TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_headroom TO {mcp};
+$v338s$;
    END IF;
 END $$;
 -- The MCP PerfCast maintenance job tools (#10527): set_maintenance_job upserts (INSERT, UPDATE) one row of

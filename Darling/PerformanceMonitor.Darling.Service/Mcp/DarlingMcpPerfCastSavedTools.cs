@@ -42,7 +42,7 @@ public sealed class DarlingMcpPerfCastSavedTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_saved_perfcast_projections"), Description(
-        "Lists one server's saved PerfCast projections, newest first, with the server's marks of resolved, or with projection_id one saved projection in full: its inputs, its hourly band, per hour the top consumers and per limit the headroom it reported. " +
+        "Lists one server's saved PerfCast projections, newest first, with the server's marks of resolved, or with projection_id one saved projection in full: its inputs, its hourly band, per hour the top consumers and per limit the headroom it reported. A projection appears only once save_perfcast_projection saves one, so the list is empty until then. " +
         "<<GUIDE>>" +
         "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database, multipliers, detail). " +
         "With projection_id the answer is that projection: hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
@@ -96,7 +96,7 @@ public sealed class DarlingMcpPerfCastSavedTools
             var listed = await PerfCastSavedProjectionStore.ListAsync(postgres, resolved.ServerId, MaxListed, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (listed.Total == 0 && read.Total == 0)
             {
-                return DarlingMcpAlertTools.Outcome("empty", $"Server '{resolved.DisplayName}' has no saved PerfCast projection and no mark of resolved.");
+                return DarlingMcpAlertTools.Outcome("empty", $"Server '{resolved.DisplayName}' has no saved PerfCast projection and no mark of resolved. A projection appears only once save_perfcast_projection saves one, so the list is empty until then.");
             }
 
             var facts = await PerfCastProjectionCheckStore.ReadFactsAsync(

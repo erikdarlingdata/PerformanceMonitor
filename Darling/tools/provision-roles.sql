@@ -3147,6 +3147,25 @@ BEGIN
    GRANT SELECT ON config.perfcast_projection_checks TO mcp, admin, viewer, web;
 END $do$;
 
+-- 3e7. PerfCast saved projections (#10531): the MCP save_perfcast_projection tool inserts one config.perfcast_saved_projections
+--      header and its hours, consumers and headroom rows in one transaction. INSERT only: a saved projection is never changed or
+--      removed over MCP, and the retention purge runs as the owner. The ids are GENERATED ALWAYS AS IDENTITY, so no sequence grant,
+--      and the header's RETURNING projection_id reads on SELECT on all of config (step 2). The tables are created by V338: on a
+--      store below it the block warns and skips, so the rest of the script still runs. Re-run the script once the service has
+--      migrated the store. Until then the save answers a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_saved_projections') IS NULL THEN
+      RAISE WARNING 'The PerfCast saved projections table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT ON config.perfcast_saved_projections TO mcp;
+   GRANT INSERT ON config.perfcast_projection_hours TO mcp;
+   GRANT INSERT ON config.perfcast_projection_consumers TO mcp;
+   GRANT INSERT ON config.perfcast_projection_headroom TO mcp;
+END $do$;
+
 -- 3f. The rest of the MCP tools' writes, mirroring managed provisioning's grants exactly:
 --     analyze_server persists its findings and mute_analysis_finding records a mute (INSERT, and DELETE for
 --     unmute_analysis_finding, #6383); update_alert_settings writes the singleton alert-settings row and the ONE non-secret
