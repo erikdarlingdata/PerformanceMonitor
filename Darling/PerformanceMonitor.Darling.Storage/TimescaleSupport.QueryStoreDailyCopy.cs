@@ -984,9 +984,21 @@ LIMIT 1";
         var cutRan = false;
         if (healMissingAboveFloor && legacyFirst is DateTime healFirst && healFirst < healUpper)
         {
+            /* #10560 Day D guard for the heal cut: every day in the cut range below the boundary day lies wholly below the source floor,
+               and the source's retention logs an invalidation over each range it drops, so the cut recomputes those days from nothing
+               and the boundary day from what is left of it. The heal's day list comes from the legacy daily, so a day the corrected daily
+               holds and the legacy daily lacks would be left short or empty with nothing to put back. The cut skips those days: it runs
+               once per sub-range between them, so every other day still loses its invalidation. A skipped day keeps its corrected rows
+               and any invalidation over it. The refresh policy starts DailyRefreshStartOffset back, inside the source's retention, so it
+               never reaches a day below the source floor. The hole walk refreshes only buckets the corrected daily lacks, and a skipped
+               day holds rows. A slice or repair refresh (RollupBackfill.RefreshAsync) is clamped to ReadQueryStoreDailyRefreshFloorAsync,
+               which is F here, so it can still reach a skipped day at or above F and recompute it from its source, as it could before
+               the cut ran. A skipped boundary day is not changed, so it is not owed. */
+            var correctedOnly = await QueryStoreDailyCopyCorrectedOnlyDaysAsync(connection, materialization, healFirst, healUpper, cancellationToken);
+            var boundaryKept = correctedOnly.Contains(boundaryDay);
             string? beforeCut = null;
             var owing = marker;
-            if (boundaryInHeal && marker.BoundaryRewrite != boundaryDay)
+            if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite != boundaryDay)
             {
                 /* The digest is kept with the owed day, so a pass stopped before the clear below (a cut cancelled while it waits on a
                    lock, a timeout, a shutdown) leaves the next pass the digest to compare against. */
@@ -996,7 +1008,7 @@ LIMIT 1";
                     BoundaryRewrite = boundaryDay, BoundaryDigest = beforeCut, BoundaryMaterialization = beforeCut is null ? null : identity,
                 };
             }
-            else if (boundaryInHeal && marker.BoundaryDigest is not null
+            else if (boundaryInHeal && !boundaryKept && marker.BoundaryDigest is not null
                 && string.Equals(marker.BoundaryMaterialization, identity, StringComparison.Ordinal))
             {
                 /* The boundary day is already owed by a pass that stopped before its clear: the digest that pass read before its cut is
@@ -1021,13 +1033,22 @@ LIMIT 1";
                 marker = owing;
             }
 
-            using (var cut = new NpgsqlCommand(
-                $"CALL refresh_continuous_aggregate('collect.{QueryStoreStatsCorrectedDailyView}', $1::timestamp, $2::timestamp)", connection)
-            { CommandTimeout = SetupTimeoutSeconds })
+            /* The ranges are whole days (bucket starts), so each covers at least one bucket. A day missing above F is one the legacy
+               daily holds, so at least one range is not empty. */
+            var cutFrom = healFirst;
+            foreach (var kept in correctedOnly)
             {
-                cut.Parameters.AddWithValue(healFirst);
-                cut.Parameters.AddWithValue(healUpper);
-                await cut.ExecuteNonQueryAsync(cancellationToken);
+                if (kept > cutFrom)
+                {
+                    await RefreshCorrectedDailyRangeAsync(connection, cutFrom, kept, cancellationToken);
+                }
+
+                cutFrom = kept.AddDays(1);
+            }
+
+            if (cutFrom < healUpper)
+            {
+                await RefreshCorrectedDailyRangeAsync(connection, cutFrom, healUpper, cancellationToken);
             }
 
             cutRan = true;
@@ -1462,6 +1483,49 @@ LIMIT 1";
         return await ScalarAsync(connection,
             $"SELECT count(*)::text || '/' || coalesce(sum(hashtextextended(m::text, 0)::numeric), 0)::text FROM {materialization} AS m WHERE m.bucket = '{at}'::timestamp",
             cancellationToken) as string;
+    }
+
+    /// <summary>The days in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) that the corrected daily's materialization
+    /// <paramref name="materialization"/> holds and the legacy daily lacks, oldest first (#10560). A skip scan over the materialization's
+    /// bucket index (one probe per day it holds in the range) with one probe of the legacy daily's bucket index per such day, so the read
+    /// is bounded by the days of the range.</summary>
+    internal static string QueryStoreDailyCopyCorrectedOnlyDaysSql(string materialization) => $@"
+WITH RECURSIVE d(day) AS (
+    SELECT (SELECT min(m.bucket) FROM {materialization} AS m WHERE m.bucket >= $1 AND m.bucket < $2)
+    UNION ALL
+    SELECT (SELECT min(m.bucket) FROM {materialization} AS m WHERE m.bucket > d.day AND m.bucket < $2)
+    FROM d WHERE d.day IS NOT NULL
+)
+SELECT d.day FROM d
+WHERE d.day IS NOT NULL
+AND NOT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} AS l WHERE l.bucket = d.day)
+ORDER BY d.day";
+
+    private static async Task<List<DateTime>> QueryStoreDailyCopyCorrectedOnlyDaysAsync(
+        NpgsqlConnection connection, string materialization, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
+    {
+        var days = new List<DateTime>();
+        using var command = new NpgsqlCommand(QueryStoreDailyCopyCorrectedOnlyDaysSql(materialization), connection) { CommandTimeout = SetupTimeoutSeconds };
+        command.Parameters.AddWithValue(fromUtc);
+        command.Parameters.AddWithValue(toUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            days.Add(reader.GetDateTime(0));
+        }
+
+        return days;
+    }
+
+    /// <summary>The heal cut over [<paramref name="fromUtc"/>, <paramref name="toUtc"/>): a refresh of the corrected daily over that range.</summary>
+    private static async Task RefreshCorrectedDailyRangeAsync(NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
+    {
+        using var cut = new NpgsqlCommand(
+            $"CALL refresh_continuous_aggregate('collect.{QueryStoreStatsCorrectedDailyView}', $1::timestamp, $2::timestamp)", connection)
+        { CommandTimeout = SetupTimeoutSeconds };
+        cut.Parameters.AddWithValue(fromUtc);
+        cut.Parameters.AddWithValue(toUtc);
+        await cut.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async Task<List<DateTime>> CopyDaysAsync(
