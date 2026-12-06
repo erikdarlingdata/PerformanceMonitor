@@ -227,7 +227,21 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
     [InlineData("sp_delete_backuphistory", "sp_delete_backuphistory", "Executed as user: X. The step succeeded.", false)]
     [InlineData("Nightly safety copy", "step one",
         "Processed 100 pages for database, file 1 on file 1. BACKUP DATABASE successfully processed 100 pages in 0.1 seconds.", true)]
-    public async Task AgentBackupJob_IsFoundByStepTextOrByName_AndHistoryCleanupIsNot(string jobName, string stepName, string stepText, bool isBackup)
+    /* A backup step beside a retention step in the same job: the cleanup words count against the step that holds them,
+       and against the job only through the job's own name. */
+    [InlineData("Nightly maintenance", "Back up databases", "Executed as user: X. The step succeeded.", true,
+        "Delete expired backup files", "Executed as user: X. The step succeeded.")]
+    [InlineData("DatabaseBackup - USER_DATABASES - FULL", "DatabaseBackup - USER_DATABASES - FULL", "Executed as user: X. The step succeeded.", true,
+        "Cleanup old backups", "Executed as user: X. The step succeeded.")]
+    [InlineData("Nightly backups", "Full copies", "Executed as user: X. The step succeeded.", true,
+        "Cleanup old files", "Executed as user: X. The step succeeded.")]
+    /* A job that verifies or restores backups is not a backup job, unless its step text shows a backup. */
+    [InlineData("Verify backup files", "Verify backup files", "Executed as user: X. The backup set on file 1 is valid. The step succeeded.", false)]
+    [InlineData("Restore backup", "Restore backup", "Executed as user: X. The step succeeded.", false)]
+    [InlineData("Backup and verify", "Backup and verify",
+        "Processed 100 pages for database, file 1 on file 1. BACKUP DATABASE successfully processed 100 pages in 0.1 seconds. The backup set on file 1 is valid.", true)]
+    public async Task AgentBackupJob_IsFoundByStepTextOrByName_AndHistoryCleanupIsNot(
+        string jobName, string stepName, string stepText, bool isBackup, string? secondStepName = null, string? secondStepText = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -243,6 +257,10 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
             var start = LocalDay(-1).AddHours(2);
             await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 0, start, 1, 60L, message: "The job succeeded.");
             await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 1, start, 1, 60L, message: stepText, stepName: stepName);
+            if (secondStepName is not null)
+            {
+                await SeedRun(connection, ct, BackupServerId, BackupServerName, jobName, 2, start.AddMinutes(1), 1, 5L, message: secondStepText, stepName: secondStepName);
+            }
         }
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -250,6 +268,114 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
 
         Assert.True(read.JobHistoryCollected);
         Assert.Equal(isBackup, read.HasAgentBackupJob);
+    }
+
+    private const string StaleSizeServerName = "darling-perfcast-maint-g";
+    private static readonly int StaleSizeServerId = ServerIdHelper.GetDeterministicHashCode(StaleSizeServerName);
+
+    [Fact]
+    public async Task TodaysSize_OlderThanTheSizeAge_GivesNoGrowthNumber_AndNamesItsDate()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast maintenance read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, StaleSizeServerId, StaleSizeServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes) VALUES ($1, $2, $3, $4, $5)",
+                CollectionIdGenerator.Next(), LocalDay(-30), StaleSizeServerId, StaleSizeServerName, 0);
+            /* Size totals at 00:30 UTC on days -13 to -3, then none: the newest is 83.5 hours before the as-of instant. Each
+               run at 01:00 pairs with its own day's total, 30 minutes old. */
+            for (var d = -13; d <= -3; d++)
+            {
+                var size = 1000m + 10m * d;
+                await SeedFile(connection, ct, StaleSizeServerId, StaleSizeServerName, LocalDay(d).AddMinutes(30), "SalesDb", 1, "ROWS", size);
+                await SeedRun(connection, ct, StaleSizeServerId, StaleSizeServerName, IndexJob, 0, LocalDay(d).AddHours(1), 1, 6000L + 4L * (long)size);
+            }
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var read = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, StaleSizeServerId, [IndexJob], AsOf, 14, 30, ct);
+
+        Assert.Null(read.CurrentDataSizeMb);
+        Assert.Equal(LocalDay(-3).AddMinutes(30), read.StaleDataSizeAtUtc);
+        Assert.Equal(11, Assert.Single(read.Jobs).Runs.Count(r => r.DataSizeMb is not null));
+
+        var result = await DarlingPerfCastMaintenanceReader.ProjectAsync(
+            dataSource, StaleSizeServerId, [new MaintenanceJobTag(IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0))], AsOf, 14, 1m, 30, ct);
+        var p = Assert.Single(result.Jobs);
+        Assert.Equal(MaintenanceProjectionStatus.NoGrowthNumber, p.Status);
+        Assert.Null(p.CrossingGrowth);
+        Assert.Null(p.CurrentDataSizeMb);
+        Assert.Contains(MaintenanceWindowProjection.StaleDataSizeAssumption(LocalDay(-3).AddMinutes(30)), result.Assumptions);
+    }
+
+    private const string FoldServerName = "darling-perfcast-maint-h";
+    private const string FoldLateBackupServerName = "darling-perfcast-maint-i";
+    private static readonly int FoldServerId = ServerIdHelper.GetDeterministicHashCode(FoldServerName);
+    private static readonly int FoldLateBackupServerId = ServerIdHelper.GetDeterministicHashCode(FoldLateBackupServerName);
+
+    /* 2026-11-01 06:15 UTC is 01:15 local in the second pass of the US fall-back hour (UTC-5). 05:45 UTC was 01:45 local
+       in the first pass (UTC-4), so its wall-clock value is later than the as-of instant's. */
+    private static readonly DateTime FoldAsOf = new(2026, 11, 1, 6, 15, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task RunsInBothPassesOfAFallBackHour_AreRead_AndRunsPastTheLookbackEdgesAreNot()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast maintenance read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            foreach (var (id, name) in new[] { (FoldServerId, FoldServerName), (FoldLateBackupServerId, FoldLateBackupServerName) })
+            {
+                await DarlingMcpTestData.RegisterServerAsync(connection, id, name, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes, time_zone_id) VALUES ($1, $2, $3, $4, $5, $6)",
+                    CollectionIdGenerator.Next(), new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Unspecified), id, name, -240, "Eastern Standard Time");
+            }
+
+            /* The one-day lookback starts 2026-10-31 06:15 UTC, 02:15 local daylight time. */
+            foreach (var local in new[]
+                     {
+                         new DateTime(2026, 10, 31, 2, 10, 0), /* 06:10 UTC, before the lookback */
+                         new DateTime(2026, 10, 31, 2, 20, 0), /* 06:20 UTC */
+                         new DateTime(2026, 11, 1, 1, 45, 0),  /* 05:45 UTC, the first pass */
+                         new DateTime(2026, 11, 1, 1, 5, 0),   /* 06:05 UTC, the second pass */
+                         new DateTime(2026, 11, 1, 2, 30, 0),  /* 07:30 UTC, after the as-of instant */
+                     })
+            {
+                await SeedRun(connection, ct, FoldServerId, FoldServerName, IndexJob, 0, local, 1, 600L);
+            }
+            /* An Agent backup job whose only run is in the first pass, and on the other server one whose only run is after
+               the as-of instant. */
+            await SeedRun(connection, ct, FoldServerId, FoldServerName, "Nightly full backup", 0, new DateTime(2026, 11, 1, 1, 50, 0), 1, 60L);
+            await SeedRun(connection, ct, FoldLateBackupServerId, FoldLateBackupServerName, "Nightly full backup", 0, new DateTime(2026, 11, 1, 2, 30, 0), 1, 60L);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var read = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, FoldServerId, [IndexJob], FoldAsOf, 1, 30, ct);
+
+        var job = Assert.Single(read.Jobs);
+        Assert.Equal(
+            new[] { new DateTime(2026, 10, 31, 2, 20, 0), new DateTime(2026, 11, 1, 1, 5, 0), new DateTime(2026, 11, 1, 1, 45, 0) },
+            job.Runs.Select(r => r.StartLocal).ToArray());
+        Assert.True(read.HasAgentBackupJob);
+
+        var late = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, FoldLateBackupServerId, [IndexJob], FoldAsOf, 1, 30, ct);
+        Assert.True(late.JobHistoryCollected);
+        Assert.False(late.HasAgentBackupJob);
     }
 
     private static async Task SeedDstAsync(NpgsqlConnection c, CancellationToken ct)

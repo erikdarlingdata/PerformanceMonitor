@@ -446,6 +446,43 @@ public sealed class MaintenanceWindowProjectionTests
     }
 
     [Fact]
+    public void StaleTodaysSize_GivesNoGrowthNumber_AndNamesItsDate()
+    {
+        /* The newest total was collected days before the as-of instant. The runs fit a line that crosses at 3x, but with
+           no size for today there is no base for a growth number, and the newest run's size is no stand-in. */
+        var collected = new DateTime(2026, 11, 27, 0, 30, 0, DateTimeKind.Unspecified);
+        var result = MaintenanceWindowProjection.Project(
+            [Tag(IndexJob, 6)], [new MaintenanceJobHistory(IndexJob, GrowingRuns(size => 6000 + 4 * (long)size))],
+            new MaintenanceServerFacts(StaleDataSizeAtUtc: collected), AsOf, 2m);
+
+        var job = Assert.Single(result.Jobs);
+        Assert.Equal(MaintenanceProjectionStatus.NoGrowthNumber, job.Status);
+        Assert.Null(job.CurrentDataSizeMb);
+        Assert.Null(job.CrossingGrowth);
+        Assert.Null(job.ProjectedSecondsAtMultiplier);
+        Assert.Contains("collected 2026-11-27 00:30 UTC", job.Summary);
+        Assert.Contains(MaintenanceWindowProjection.StaleDataSizeAssumption(collected), result.Assumptions);
+        Assert.Contains("2026-11-27 00:30 UTC", MaintenanceWindowProjection.StaleDataSizeAssumption(collected));
+    }
+
+    [Fact]
+    public void ShrinkingLine_AtTwiceTheData_ProjectsNoDuration_AndANegativeInterceptNeverProjectsBelowZero()
+    {
+        /* 15000 s less 10 s per MB: 5000 s today, inside the window, and -5000 s at 2x data. A line that does not grow with
+           size projects no duration. */
+        var shrinking = One(GrowingRuns(size => 15000 - 10 * (long)size), multiplier: 2m);
+        Assert.Equal(MaintenanceProjectionStatus.NotGrowingWithSize, shrinking.Status);
+        Assert.Null(shrinking.ProjectedSecondsAtMultiplier);
+
+        /* -5000 s plus 20 s per MB: 15000 s today, crossing at (18000 + 5000) / 20000 = 1.15x. At 0.2x data the line gives
+           -1000 s, so the projection is 0. */
+        var growing = One(GrowingRuns(size => -5000 + 20 * (long)size), multiplier: 0.2m);
+        Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, growing.Status);
+        Assert.Equal(1.15m, growing.CrossingGrowth);
+        Assert.Equal(0d, growing.ProjectedSecondsAtMultiplier);
+    }
+
+    [Fact]
     public void ServerWithNoClock_AndUnreadDatabases_SaysSo()
     {
         var result = MaintenanceWindowProjection.Project(

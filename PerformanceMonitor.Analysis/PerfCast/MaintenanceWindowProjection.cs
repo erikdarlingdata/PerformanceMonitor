@@ -70,8 +70,8 @@ public enum MaintenanceProjectionStatus
     /// <summary>The fit is <see cref="MaintenanceFitQuality.Weak"/>, so the answer states the fit and gives no growth
     /// number.</summary>
     WeakFit,
-    /// <summary>Today's data size is 0 or less, or the crossing does not compute, so the answer gives no growth number and
-    /// says why.</summary>
+    /// <summary>Today's data size is 0 or less or not known (the newest total is too old), or the crossing does not
+    /// compute, so the answer gives no growth number and says why.</summary>
     NoGrowthNumber,
     /// <summary>Too few successful runs with a data size to fit.</summary>
     TooFewRuns,
@@ -97,8 +97,12 @@ public sealed record MaintenanceDurationFit(
 /// <summary>One tagged job's projection (#10527). <see cref="WindowSeconds"/> is the median over the fitted runs of the
 /// time from each run's start to the first <see cref="MaintenanceJobTag.MustFinishBy"/> at or after it.
 /// <see cref="LatestStartLocal"/> is the newest run of any outcome, shown and never used for the window.
-/// <see cref="CurrentDataSizeMb"/> is the newest collected total. <see cref="CrossingGrowth"/> is the data multiplier at
-/// which the fitted duration fills the window. Runs left out of the fit are counted by outcome.</summary>
+/// <see cref="CurrentDataSizeMb"/> is today's data size, null when it is not known (the newest total is too old, or no
+/// run has a size).
+/// <see cref="CrossingGrowth"/> is the data multiplier at which the fitted duration fills the window.
+/// <see cref="ProjectedSecondsAtMultiplier"/> is the fitted duration at the multiplier times today's size, never below 0,
+/// and null when the status gives no growth number or the line does not grow with size. Runs left out of the fit are
+/// counted by outcome.</summary>
 public sealed record MaintenanceJobProjection(
     string JobName,
     MaintenanceJobKind Kind,
@@ -123,13 +127,16 @@ public sealed record MaintenanceJobProjection(
 /// <see cref="CurrentDataSizeMb"/> is the newest collected data size, null to take the newest run's size.
 /// <see cref="UnreadDatabases"/> counts databases left out of every size total because no collection read their used
 /// size. <see cref="ClockCollected"/> is false when no time zone or UTC offset is collected, so run starts were read as
-/// UTC.</summary>
+/// UTC. <see cref="StaleDataSizeAtUtc"/> is the collection time of the newest total when it is more than
+/// <see cref="MaintenanceWindowProjection.MaxDataSizeAgeHours"/> hours before the as-of instant: today's size is then
+/// not known, and no job gets a growth number.</summary>
 public sealed record MaintenanceServerFacts(
     bool JobHistoryCollected = true,
     bool HasAgentBackupJob = true,
     decimal? CurrentDataSizeMb = null,
     int UnreadDatabases = 0,
-    bool ClockCollected = true);
+    bool ClockCollected = true,
+    DateTime? StaleDataSizeAtUtc = null);
 
 /// <summary>The maintenance window projection for one server's tagged jobs (#10527). <see cref="Untested"/> is true until
 /// a lab window scores the duration fit.</summary>
@@ -155,7 +162,8 @@ public sealed record MaintenanceWindowResult(
 /// the median of those, so a manual daytime run or a failed run at an odd hour does not set it.</para>
 ///
 /// <para>The data multiplier at which the line's duration fills the window is the crossing growth, against the newest
-/// collected data size. Beyond <see cref="MaxProjectedGrowth"/> times today's data the answer is "fits at up to" that,
+/// collected data size. A newest total more than <see cref="MaxDataSizeAgeHours"/> hours old is not today's size, so it
+/// gives no growth number and the answer names its date. Beyond <see cref="MaxProjectedGrowth"/> times today's data the answer is "fits at up to" that,
 /// because a straight line carried that far is a guess. A crossing past the largest size the runs measured is marked as
 /// beyond measured size. A fit with R squared under <see cref="ModerateFitRSquared"/> is weak: the answer states the fit
 /// and gives no growth number. The cutoffs, 0.7 for strong and 0.4 for moderate, are the usual reading of R squared for
@@ -171,6 +179,9 @@ public static class MaintenanceWindowProjection
 
     /// <summary>The largest data multiplier the engine projects to.</summary>
     public const decimal MaxProjectedGrowth = 10m;
+
+    /// <summary>A data size total older than this many hours is not a run's size, nor today's.</summary>
+    public const int MaxDataSizeAgeHours = 24;
 
     /// <summary>R squared at or above which a fit is strong.</summary>
     public const double StrongFitRSquared = 0.7;
@@ -205,6 +216,14 @@ public static class MaintenanceWindowProjection
             ? "1 database had no readable used size in any collection of the lookback, such as an unreadable availability group secondary, and is left out of the data size."
             : $"{count.ToString(CultureInfo.InvariantCulture)} databases had no readable used size in any collection of the lookback, such as unreadable availability group secondaries, and are left out of the data size.";
 
+    /// <summary>The sentence a server gets when its newest data size total is too old to be today's, with that total's
+    /// collection time.</summary>
+    public static string StaleDataSizeAssumption(DateTime collectedUtc) =>
+        $"The newest data size total was collected {StaleText(collectedUtc)}, more than {MaxDataSizeAgeHours.ToString(CultureInfo.InvariantCulture)} hours before the as-of instant, so today's data size is not known and no job gets a growth number.";
+
+    private static string StaleText(DateTime collectedUtc) =>
+        collectedUtc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC";
+
     /// <summary>Projects every job in <paramref name="tags"/> from the runs in <paramref name="histories"/>, with job
     /// history taken as collected and today's data size as the newest run's.</summary>
     public static MaintenanceWindowResult Project(
@@ -219,7 +238,8 @@ public static class MaintenanceWindowProjection
     /// scaled by <paramref name="dataMultiplier"/> (above 0, 1 for today's data). <paramref name="facts"/> says what the
     /// store holds about the server. A backup tag counts as an Agent backup job. Today's data size, the base of every
     /// growth number, is <see cref="MaintenanceServerFacts.CurrentDataSizeMb"/>, else the size of the newest run that has
-    /// one, whatever its outcome. The multiplier scales the projected duration
+    /// one, whatever its outcome. With <see cref="MaintenanceServerFacts.StaleDataSizeAtUtc"/> set it is not known, and
+    /// a job that can be fitted gets no growth number. The multiplier scales the projected duration
     /// (<see cref="MaintenanceJobProjection.ProjectedSecondsAtMultiplier"/>) only. The status and the crossing are always
     /// against today's size.</summary>
     public static MaintenanceWindowResult Project(
@@ -246,10 +266,14 @@ public static class MaintenanceWindowProjection
                      .GroupBy(t => t.JobName, StringComparer.OrdinalIgnoreCase).Select(g => g.First()))
         {
             var runs = byName.TryGetValue(tag.JobName, out var found) ? found : new List<MaintenanceWindowRun>();
-            jobs.Add(ProjectJob(tag, runs, facts.CurrentDataSizeMb, dataMultiplier));
+            jobs.Add(ProjectJob(tag, runs, facts, dataMultiplier));
         }
 
         var assumptions = new List<string> { UntestedAssumption, ServerTotalSizeAssumption };
+        if (facts.StaleDataSizeAtUtc is { } staleAt)
+        {
+            assumptions.Add(StaleDataSizeAssumption(staleAt));
+        }
         if (!facts.ClockCollected)
         {
             assumptions.Add(NoServerClockAssumption);
@@ -296,7 +320,7 @@ public static class MaintenanceWindowProjection
     }
 
     private static MaintenanceJobProjection ProjectJob(
-        MaintenanceJobTag tag, List<MaintenanceWindowRun> runs, decimal? currentDataSizeMb, decimal multiplier)
+        MaintenanceJobTag tag, List<MaintenanceWindowRun> runs, MaintenanceServerFacts facts, decimal multiplier)
     {
         var failed = runs.Count(r => r.Outcome == MaintenanceRunOutcome.Failed);
         var canceled = runs.Count(r => r.Outcome == MaintenanceRunOutcome.Canceled);
@@ -309,8 +333,11 @@ public static class MaintenanceWindowProjection
            an odd hour does not set it, and a job with two schedules takes the window most of its fitted runs had. */
         double? window = fitted.Count == 0 ? null : Median(fitted.Select(r => WindowSecondsFrom(r.StartLocal, tag.MustFinishBy)).ToList());
         /* Today's size is the newest collected total. Without one it is the newest run's size whatever its outcome, so a
-           newer failed run at a larger size still moves it. */
-        var current = currentDataSizeMb ?? runs.Where(r => r.DataSizeMb is not null).OrderBy(r => r.StartLocal).LastOrDefault()?.DataSizeMb;
+           newer failed run at a larger size still moves it. A newest total too old to be today's leaves it unknown: a run's
+           size is older still, so it is no stand-in. */
+        var current = facts.StaleDataSizeAtUtc is not null
+            ? null
+            : facts.CurrentDataSizeMb ?? runs.Where(r => r.DataSizeMb is not null).OrderBy(r => r.StartLocal).LastOrDefault()?.DataSizeMb;
         var leftOut = LeftOutText(failed, canceled, retry, noSize);
 
         MaintenanceJobProjection Result(MaintenanceProjectionStatus status, MaintenanceDurationFit? fit,
@@ -333,11 +360,23 @@ public static class MaintenanceWindowProjection
         }
 
         var fit = Fit(sizes, fitted.Select(r => (double)r.DurationSeconds).ToList());
-        var m = (double)multiplier;
-        var currentMb = (double)current!.Value;
-        var projected = fit.InterceptSeconds + fit.SecondsPerMb * currentMb * m;
         var fitText = $" Fit: {Quality(fit.Quality)}, R squared {fit.RSquared.ToString("0.00", CultureInfo.InvariantCulture)} over {fit.Runs} runs.";
         var windowText = $"the window to {tag.MustFinishBy.ToString("HH:mm", CultureInfo.InvariantCulture)} ({Duration(window!.Value)}, the median from each fitted run's start)";
+
+        if (current is null)
+        {
+            var why = facts.StaleDataSizeAtUtc is { } staleAt
+                ? $"the newest total was collected {StaleText(staleAt)}, more than {MaxDataSizeAgeHours.ToString(CultureInfo.InvariantCulture)} hours before the as-of instant"
+                : "no data size total was collected";
+            return Result(MaintenanceProjectionStatus.NoGrowthNumber, fit, null, null, false,
+                $"Today's data size is not known: {why}, so no growth number is given against {windowText}." + fitText);
+        }
+
+        var m = (double)multiplier;
+        var currentMb = (double)current.Value;
+        /* A line that does not grow with size projects no duration at a multiplier, and a line through a negative
+           intercept never projects a negative one. */
+        double? projected = fit.SecondsPerMb > 0 ? Math.Max(0, fit.InterceptSeconds + fit.SecondsPerMb * currentMb * m) : null;
 
         /* An overrun today comes first, whatever the slope: a flat or shrinking line that already ends past the window is
            past it now. */
@@ -350,13 +389,13 @@ public static class MaintenanceWindowProjection
 
         if (currentMb <= 0)
         {
-            return Result(MaintenanceProjectionStatus.NoGrowthNumber, fit, projected, null, false,
+            return Result(MaintenanceProjectionStatus.NoGrowthNumber, fit, null, null, false,
                 $"Today's data size is {current.Value.ToString("0.##", CultureInfo.InvariantCulture)} MB, so growth has no base and no growth number is given against {windowText}." + fitText);
         }
 
         if (fit.SecondsPerMb <= 0)
         {
-            return Result(MaintenanceProjectionStatus.NotGrowingWithSize, fit, projected, null, false,
+            return Result(MaintenanceProjectionStatus.NotGrowingWithSize, fit, null, null, false,
                 $"Duration does not grow with data size in the fitted runs, so data growth does not move it past {windowText}." + fitText);
         }
 
@@ -370,7 +409,7 @@ public static class MaintenanceWindowProjection
         var crossingRaw = (window.Value - fit.InterceptSeconds) / (fit.SecondsPerMb * currentMb);
         if (!double.IsFinite(crossingRaw))
         {
-            return Result(MaintenanceProjectionStatus.NoGrowthNumber, fit, projected, null, false,
+            return Result(MaintenanceProjectionStatus.NoGrowthNumber, fit, null, null, false,
                 $"The growth at which the fitted duration fills {windowText} does not compute, so no growth number is given." + fitText);
         }
         if (crossingRaw > (double)MaxProjectedGrowth)
