@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -537,6 +538,69 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         """;
     }
 
+    /// <summary>#10415: the columns of the <c>tail</c> arm, in the order <see cref="BuildQueryStoreTailSql"/> returns them and the rest statement's
+    /// <c>unnest</c> takes them back.</summary>
+    private const string QueryStoreTailColumns = "server_id, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour";
+
+    /// <summary>#10415: the first parameter of the tail's seven arrays in the rest statement: after $1 to $6 in the one-relation statement, after $8 in the daily-mid one.</summary>
+    private const int QueryStoreRestTailArrayFirst = 7;
+
+    private const int QueryStoreMidRestTailArrayFirst = 9;
+
+    /// <summary>#10415: the raw tail on its own: the <c>placed</c> and <c>tail</c> arms of <see cref="QueryStoreTailCtes"/> and their rows, one per
+    /// server and database. $1 query_hash, $2/$3 window, $4 the instant raw takes over, as in the whole statement, and $5 the web server allowlist
+    /// (NULL for none).
+    /// <para>#10415: the one statement's outer filter on the allowlist ($6) pushes down into its tail arm. Split off, the tail has no outer query, so it takes
+    /// the allowlist itself: a web user limited to a few servers reads only those servers' tail rows, not every server's rows for the rest statement to
+    /// discard. The grouping and the window partitions lead with <c>server_id</c>, so the filter reaches the scan. <see cref="QueryStoreTailCtes"/> is shared
+    /// with the one statement and stays as it is.</para></summary>
+    internal static string BuildQueryStoreTailSql(bool byServerIndex)
+    {
+        var ctes = QueryStoreTailCtes(byServerIndex).TrimEnd();
+        return $"""
+        WITH {ctes[..^1]}
+        SELECT {QueryStoreTailColumns} FROM tail
+        WHERE ($5::integer[] IS NULL OR server_id = ANY($5))
+        """;
+    }
+
+    /// <summary>#10415: binds $1 to $5 of <see cref="BuildQueryStoreTailSql"/>: the values and types <see cref="BindFleetParameters"/> binds for $1 to $4 and
+    /// $6, with the allowlist (NULL when the read has none) as $5.</summary>
+    internal static void BindQueryStoreTailParameters(
+        NpgsqlCommand command, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, IReadOnlyList<int>? allowedServerIds)
+    {
+        DarlingMcpReadParameters.AddText(command, hash);
+        DarlingMcpReadParameters.AddTimestamp(command, start);
+        DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
+        DarlingMcpReadParameters.AddTimestamp(command, rawFrom);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, (object?)allowedServerIds?.ToArray() ?? DBNull.Value);
+    }
+
+    /// <summary>#10415: the seconds the rest statement of the split read may run: what is left of one <see cref="McpCommandDeadlines.ReadSeconds"/> after the
+    /// setup and the tail took <paramref name="elapsed"/>, rounded up, never below 1 (a command timeout of 0 means no limit). The one statement had one
+    /// deadline, so the split read does not get two.</summary>
+    internal static int RestCommandTimeoutSeconds(TimeSpan elapsed, int readSeconds = McpCommandDeadlines.ReadSeconds) =>
+        Math.Max(1, (int)Math.Ceiling(readSeconds - elapsed.TotalSeconds));
+
+    /// <summary>#10415: the <c>tail</c> arm of the rest statement: the rows <see cref="BuildQueryStoreTailSql"/> returned, passed back as seven arrays
+    /// from parameter <paramref name="first"/> on, typed as the tail arm types them.</summary>
+    private static string QueryStoreTailFromArrays(int first) => $"""
+        tail AS
+        (
+            SELECT t.server_id, t.database_name, t.executions, t.cpu_us, t.elapsed_us, t.first_hour, t.last_hour
+            FROM unnest(${first}::integer[], ${first + 1}::text[], ${first + 2}::double precision[], ${first + 3}::double precision[], ${first + 4}::double precision[],
+                        ${first + 5}::timestamp[], ${first + 6}::timestamp[]) AS t({QueryStoreTailColumns})
+        ),
+        """;
+
+    /// <summary>#10415: the Query Store statement on a store with the rollup, without its raw tail: the same text as <see cref="BuildQueryStoreMidSql"/>
+    /// (with <paramref name="mid"/>) or <see cref="BuildQueryStoreSql"/> with the rollup, with the <c>tail</c> arm read from the arrays
+    /// <see cref="BuildQueryStoreTailSql"/>'s rows fill (<see cref="QueryStoreTailFromArrays"/>).</summary>
+    internal static string BuildQueryStoreRestSql(bool mid) =>
+        mid
+            ? QueryStoreMidSqlWith(QueryStoreTailFromArrays(QueryStoreMidRestTailArrayFirst))
+            : QueryStoreSqlWith(useRollup: true, QueryStoreTailFromArrays(QueryStoreRestTailArrayFirst));
+
     /// <summary>
     /// The Query Store fleet statement (#7609), same row shape as <see cref="BuildSql"/>: server_name, display_name, database_name, executions,
     /// cpu_us, elapsed_us, first_hour, last_hour, pairs. It reads <c>query_store_stats_corrected_hourly</c> (never <c>query_store_stats_hourly</c>,
@@ -548,7 +612,11 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// to the dedup partition because this read has no server filter. That arm is welded to its own <c>server_id = $1</c> filter, optional database
     /// filter and column list, so sharing it would mean reshaping the statement <c>get_query_store_duration_trend</c> runs (#7667).</para>
     /// </summary>
-    public static string BuildQueryStoreSql(bool useRollup, bool byServerIndex = false)
+    public static string BuildQueryStoreSql(bool useRollup, bool byServerIndex = false) => QueryStoreSqlWith(useRollup, QueryStoreTailCtes(byServerIndex));
+
+    /// <summary><see cref="BuildQueryStoreSql"/> with <paramref name="tailCtes"/> as its <c>tail</c> arm: the raw arms of <see cref="QueryStoreTailCtes"/>, or the
+    /// arrays of <see cref="QueryStoreTailFromArrays"/> (#10415).</summary>
+    private static string QueryStoreSqlWith(bool useRollup, string tailCtes)
     {
         var hourly = useRollup
             ? $"""
@@ -570,7 +638,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
         return $"""
         WITH {hourly}
-        {QueryStoreTailCtes(byServerIndex)}
+        {tailCtes}
         pairs AS
         (
             SELECT server_id, database_name,
@@ -626,7 +694,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// <para>#10415: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the probes run after them, once
     /// for each row the reply lists and never for a pair the cap or the server filter drops. Each probe is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the mid.</para>
     /// </summary>
-    public static string BuildQueryStoreMidSql(bool byServerIndex = false)
+    public static string BuildQueryStoreMidSql(bool byServerIndex = false) => QueryStoreMidSqlWith(QueryStoreTailCtes(byServerIndex));
+
+    /// <summary><see cref="BuildQueryStoreMidSql"/> with <paramref name="tailCtes"/> as its <c>tail</c> arm (#10415), as <see cref="QueryStoreSqlWith"/>.</summary>
+    private static string QueryStoreMidSqlWith(string tailCtes)
     {
         var hourlyRelation = $"{TimescaleSupport.QueryStoreStatsCorrectedHourlyView} AS f";
         var dailyRelation = $"{TimescaleSupport.QueryStoreStatsCorrectedDailyView} AS d";
@@ -665,7 +736,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             AND   d.bucket < $8
             GROUP BY d.server_id, d.database_name
         ),
-        {QueryStoreTailCtes(byServerIndex)}
+        {tailCtes}
         pairs AS
         (
             SELECT server_id, database_name,
@@ -716,7 +787,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         """;
     }
 
-    private sealed record FleetRow(string Server, string? Display, string Database, string Source, long Executions, long CpuUs, long ElapsedUs, DateTime First, DateTime Last);
+    internal sealed record FleetRow(string Server, string? Display, string Database, string Source, long Executions, long CpuUs, long ElapsedUs, DateTime First, DateTime Last);
 
     /// <summary>
     /// The plan-cache source: the hourly tier <paramref name="tier"/> names, with whole closed days from the daily tier when every guard
@@ -805,15 +876,29 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             }
         }
 
-        var (rows, pairs) = await ReadFleetAsync(
-            postgres, await BuildQueryStoreStatementAsync(postgres, qsRoute.UseRollup, qsMid is not null, cancellationToken), QueryStoreSource, hash, qsStart, windowEnd,
-            qsRoute.UseRollup ? qsRoute.RawStartUtc : qsStart, limit, cancellationToken, qsMid);
+        /* #10415: on a store with the rollup the raw tail is the rows past the rollup's boundary, and it runs as its own statement before the rest
+           (ReadQueryStoreSplitAsync). A store with no rollup reads its whole window raw, which reaches the compressed raw chunks, and keeps the one statement. */
+        var (rows, pairs) = qsRoute.UseRollup
+            ? await ReadQueryStoreSplitAsync(
+                postgres, await BuildQueryStoreTailStatementAsync(postgres, cancellationToken), BuildQueryStoreRestSql(qsMid is not null), hash, qsStart, windowEnd,
+                qsRoute.RawStartUtc, limit, cancellationToken, qsMid)
+            : await ReadFleetAsync(
+                postgres, await BuildQueryStoreStatementAsync(postgres, useRollup: false, mid: false, cancellationToken), QueryStoreSource, hash, qsStart, windowEnd,
+                qsStart, limit, cancellationToken);
         return (qsRoute, rows, pairs);
     }
 
     /// <summary>
-    /// #9223: the Query Store statement the call runs: the daily-mid one when <paramref name="mid"/>, else the one-relation one, with the raw tail read per
+    /// #10415: the raw tail statement the call runs on a store with the rollup (<see cref="BuildQueryStoreTailSql"/>), per server or in its one-filter shape
+    /// as <see cref="BuildQueryStoreStatementAsync"/> chooses.
+    /// </summary>
+    internal static async Task<string> BuildQueryStoreTailStatementAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken) =>
+        BuildQueryStoreTailSql(await QueryStoreHashIndexIsReadyAsync(postgres, cancellationToken));
+
+    /// <summary>
+    /// #9223: the Query Store statement as one statement: the daily-mid one when <paramref name="mid"/>, else the one-relation one, with the raw tail read per
     /// server through <see cref="PgTableTuning.QueryStoreServerHashIndexName"/> when the service's tuning pass has built it, and in its one-filter shape when not.
+    /// The call runs it on a store with no rollup. With the rollup it runs the same read as two statements (<see cref="ReadQueryStoreSplitAsync"/>).
     /// </summary>
     internal static async Task<string> BuildQueryStoreStatementAsync(NpgsqlDataSource postgres, bool useRollup, bool mid, CancellationToken cancellationToken)
     {
@@ -837,14 +922,114 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private static async Task<(List<FleetRow> Rows, int Pairs)> ReadFleetAsync(
+    internal static async Task<(List<FleetRow> Rows, int Pairs)> ReadFleetAsync(
         NpgsqlDataSource postgres, string sql, string source, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, int limit,
         CancellationToken cancellationToken, DailyMidPlan? mid = null, DateTime? hoursFrom = null)
     {
-        var rows = new List<FleetRow>();
-        var pairs = 0;
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        BindFleetParameters(command, hash, start, windowEnd, rawFrom, limit, mid, hoursFrom);
+        return await ReadFleetRowsAsync(command, source, cancellationToken);
+    }
+
+    /// <summary>Test-only: when set, runs on the Query Store read's connection and transaction right before each of its two statements, with
+    /// <see cref="QueryStoreTailStage"/> or <see cref="QueryStoreRestStage"/>, so a test can read the session's planner settings each statement runs
+    /// under. Never set by product code.</summary>
+    internal static readonly AsyncLocal<Func<NpgsqlConnection, NpgsqlTransaction, string, CancellationToken, Task>?> TestOnlyBeforeQueryStoreStatement = new();
+
+    internal const string QueryStoreTailStage = "tail";
+
+    internal const string QueryStoreRestStage = "rest";
+
+    /// <summary>#10415: the planner settings the raw tail statement runs under, inside <see cref="QueryStoreTailSavepoint"/>.</summary>
+    private const string QueryStoreTailPlannerSql = "SET LOCAL enable_indexscan = off; SET LOCAL enable_indexonlyscan = off";
+
+    private const string QueryStoreTailSavepoint = "query_store_tail";
+
+    /// <summary>
+    /// #10415: the Query Store read on a store with the rollup, as two statements in one read-only repeatable-read transaction, so both read one snapshot
+    /// as the single statement does. The raw tail (<paramref name="tailSql"/>, <see cref="BuildQueryStoreTailSql"/>) runs first, and the rest
+    /// (<paramref name="restSql"/>, <see cref="BuildQueryStoreRestSql"/>) takes its rows as array parameters. Same rows as the one statement.
+    /// <para>The tail is every raw row of one hash past the rollup's boundary, on every server, scattered over the newest raw chunks' heap. Read through
+    /// its index one row at a time, each heap page is one synchronous read (about one page a row on a busy store). With index scans off the planner reads
+    /// the same index into a bitmap and then the heap in block order, and PostgreSQL 18 reads those pages ahead. The rest keeps the planner's own choice:
+    /// its rollup arms read covering indexes that a bitmap scan would make slower. So the tail's settings are SET LOCAL inside a savepoint, and the rollback
+    /// to that savepoint restores the session's own values before the rest runs.</para>
+    /// </summary>
+    internal static async Task<(List<FleetRow> Rows, int Pairs)> ReadQueryStoreSplitAsync(
+        NpgsqlDataSource postgres, string tailSql, string restSql, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, int limit,
+        CancellationToken cancellationToken, DailyMidPlan? mid = null)
+    {
+        var readClock = Stopwatch.StartNew();
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        await using (var readOnly = new NpgsqlCommand(DarlingDataReader.SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            await readOnly.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.SaveAsync(QueryStoreTailSavepoint, cancellationToken);
+        await using (var planner = new NpgsqlCommand(QueryStoreTailPlannerSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            await planner.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (TestOnlyBeforeQueryStoreStatement.Value is { } beforeTail)
+        {
+            await beforeTail(connection, transaction, QueryStoreTailStage, cancellationToken);
+        }
+
+        var serverIds = new List<int>();
+        var databases = new List<string?>();
+        var executions = new List<double?>();
+        var cpuUs = new List<double?>();
+        var elapsedUs = new List<double?>();
+        var firstHours = new List<DateTime?>();
+        var lastHours = new List<DateTime?>();
+        await using (var tail = new NpgsqlCommand(tailSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            BindQueryStoreTailParameters(tail, hash, start, windowEnd, rawFrom, DarlingServerResolver.WebAllowedServerIds);
+            await using var reader = await tail.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                serverIds.Add(reader.GetInt32(0));
+                databases.Add(reader.IsDBNull(1) ? null : reader.GetString(1));
+                executions.Add(reader.IsDBNull(2) ? null : reader.GetDouble(2));
+                cpuUs.Add(reader.IsDBNull(3) ? null : reader.GetDouble(3));
+                elapsedUs.Add(reader.IsDBNull(4) ? null : reader.GetDouble(4));
+                firstHours.Add(reader.IsDBNull(5) ? null : reader.GetDateTime(5));
+                lastHours.Add(reader.IsDBNull(6) ? null : reader.GetDateTime(6));
+            }
+        }
+
+        await transaction.RollbackAsync(QueryStoreTailSavepoint, cancellationToken);
+        if (TestOnlyBeforeQueryStoreStatement.Value is { } beforeRest)
+        {
+            await beforeRest(connection, transaction, QueryStoreRestStage, cancellationToken);
+        }
+
+        (List<FleetRow> Rows, int Pairs) result;
+        await using (var rest = new NpgsqlCommand(restSql, connection) { Transaction = transaction, CommandTimeout = RestCommandTimeoutSeconds(readClock.Elapsed) })
+        {
+            BindFleetParameters(rest, hash, start, windowEnd, rawFrom, limit, mid, hoursFrom: null);
+            rest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, Value = serverIds.ToArray() });
+            rest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = databases.ToArray() });
+            rest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Double, Value = executions.ToArray() });
+            rest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Double, Value = cpuUs.ToArray() });
+            rest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Double, Value = elapsedUs.ToArray() });
+            rest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Timestamp, Value = firstHours.ToArray() });
+            rest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Timestamp, Value = lastHours.ToArray() });
+            result = await ReadFleetRowsAsync(rest, QueryStoreSource, cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    /// <summary>Binds $1 to $6 of every fleet statement, then $7 and $8 of the daily-mid one or $7 of the raw-tier one.</summary>
+    private static void BindFleetParameters(
+        NpgsqlCommand command, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, int limit, DailyMidPlan? mid, DateTime? hoursFrom)
+    {
         DarlingMcpReadParameters.AddText(command, hash);
         DarlingMcpReadParameters.AddTimestamp(command, start);
         DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
@@ -860,7 +1045,12 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         {
             DarlingMcpReadParameters.AddTimestamp(command, firstHour);
         }
+    }
 
+    private static async Task<(List<FleetRow> Rows, int Pairs)> ReadFleetRowsAsync(NpgsqlCommand command, string source, CancellationToken cancellationToken)
+    {
+        var rows = new List<FleetRow>();
+        var pairs = 0;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

@@ -30,7 +30,7 @@ public static class TempDbAutoGrowsDropped
     /// as <c>tempdb_autogrows_note</c>.
     /// </summary>
     public const string Note =
-        "Stored sub-second tempdb auto-grows are capped at 50 per collection cycle. tempdb_autogrows_dropped is how many the cap dropped in this window, so add it to the stored tempdb auto-grows for the full count. by_event counts every database, so read it with database_name = tempdb for the stored tempdb figure.";
+        "Stored sub-second tempdb auto-grows are capped at 50 per collection cycle. tempdb_autogrows_dropped is how many the cap dropped in the collection cycles stamped inside this window, so add it to the stored tempdb auto-grows for the full count. A cycle is stamped after its events, so the dropped grows of a cycle at either edge can belong to the neighbouring window. by_event counts every database, so read it with database_name = tempdb for the stored tempdb figure.";
 
     /// <summary>
     /// The notes of the cycles in a window that dropped tempdb auto-grows, read from the hot <c>collection_log</c>

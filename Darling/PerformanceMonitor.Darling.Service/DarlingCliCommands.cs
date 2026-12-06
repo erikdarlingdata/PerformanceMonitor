@@ -10236,7 +10236,12 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
             }
 
             plans.Add((target, RollupBackfill.Plan(
-                target.View, RollupBackfill.EventualSourceFloor(probe.SourceOldestUtc, rootRawOldest), probe.CoverageOldestUtc,
+                /* A rollup with its own row filter reads its raw table directly, so its floor is its probe's, which applies the filter (#10530). */
+                target.View,
+                RollupBackfill.SourceOldestFilterFor(target.View).Length > 0
+                    ? probe.SourceOldestUtc
+                    : RollupBackfill.EventualSourceFloor(probe.SourceOldestUtc, rootRawOldest),
+                probe.CoverageOldestUtc,
                 probe.MaterializedBuckets, probe.MaterializedBytes, rawBytes,
                 target.BucketWidth)));
         }

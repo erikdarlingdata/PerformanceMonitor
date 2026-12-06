@@ -4220,6 +4220,14 @@ END $$;";
         /* V336 (#10154): config.identity_capacity_exclusions, the identity columns an operator excludes from Identity Capacity (one server or every
            server, the database by LIKE). A new empty table, so no row moves. An older build never reads it: see the rollback list. */
         new Migration(IdentityCapacityExclusionStore.Version, "identity-capacity-exclusions", IdentityCapacityExclusionStore.MigrationSql),
+        /* V337 (#10530): the hourly CPU rollups kept 13 months, collect.cpu_utilization_hourly over cpu_utilization_stats and
+           collect.pg_cpu_utilization_hourly over pg_cpu_utilization, keyed (server_id, bucket, sample_hour). V273's shape per rollup: the
+           continuous aggregate WITH NO DATA where the raw table is a hypertable (catalog-only), else the plain view, which the ensure sweep
+           replaces once the table is a hypertable. The sweep adds the refresh policy and the retention. It moves the server_properties
+           schedule row from 365 to 396 days where it held 365, and writes a #10320 refill marker for each rollup it creates over a raw table
+           that holds rows (milliseconds, see the census). An older build never reads the rollups, and its ensure sweep leaves them with the
+           policy and retention this build gave them. */
+        new Migration(CpuHourlyRollup.Version, "cpu-hourly-rollup", CpuHourlyRollup.MigrationSql),
     };
 
     /// <summary>

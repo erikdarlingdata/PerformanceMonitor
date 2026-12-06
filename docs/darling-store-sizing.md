@@ -54,7 +54,8 @@ The sizes above assume the default retention horizons. If you change a horizon, 
 | `collection_log` | 60 days |
 | Hourly history rollups | 90 days |
 | Size, index, bloat and replication tables, and `config_alert_log` | 90 days |
-| `server_properties`, `job_history`, the yearly PostgreSQL tables and `collect.plan_force_actions` | 365 days |
+| `job_history`, the yearly PostgreSQL tables and `collect.plan_force_actions` | 365 days |
+| `server_properties` | 396 days |
 | Daily history rollups | Kept with no limit |
 
 With TimescaleDB, the service compresses each 1-day chunk when it is older than 1 day (`TimescaleSupport.CompressAfterDays` is 1, [#4211](https://github.com/erikdarlingdata/PerformanceMonitor/issues/4211) decision 1). Without TimescaleDB, nothing is compressed, and the store is larger than these numbers.

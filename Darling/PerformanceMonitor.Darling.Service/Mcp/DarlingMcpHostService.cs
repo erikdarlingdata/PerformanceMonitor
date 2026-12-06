@@ -1555,8 +1555,12 @@ public sealed class DarlingMcpHostService : BackgroundService
     /// site passes exactly this <paramref name="declaredPeers"/> snapshot — see <c>TryStartServerAsync</c>.
     /// Every line below is identical to before the extraction; only the receiver (<c>builder.Services</c>
     /// there vs. the parameter here) changes.
+    /// <para><paramref name="databaseNameLookupDeadline"/> (#10556) is the <c>database_name</c> lookup's deadline, for the filter and for each of
+    /// the lookup's statements. The service never passes it, so a real host gives the lookup <see cref="McpDatabaseNameFilter.LookupDeadline"/>.
+    /// A test that checks the resolved spelling on a box running other jobs passes a longer one, so a lookup slowed by the box is waited out
+    /// instead of expiring and letting the call run as given. Lite's host has the same hook (#9375).</para>
     /// </summary>
-    internal static void ConfigureMcpServices(IServiceCollection services, DarlingPeerDirectory.Snapshot declaredPeers, ReadLatencyAccumulator? readLatency = null, ILogger? readLatencyLogger = null, SlowReadLog? slowReads = null, DarlingMcpWritePolicy.Effective writes = default, DarlingMcpAddServersPolicy? addServers = null, ReadAdmission? readAdmission = null, string? publicBaseUrl = null, DarlingMcpTokenSet? tokens = null, DarlingFrontDoorRouter? frontDoor = null, bool agentMuteRules = true, Func<bool>? storeReady = null)
+    internal static void ConfigureMcpServices(IServiceCollection services, DarlingPeerDirectory.Snapshot declaredPeers, ReadLatencyAccumulator? readLatency = null, ILogger? readLatencyLogger = null, SlowReadLog? slowReads = null, DarlingMcpWritePolicy.Effective writes = default, DarlingMcpAddServersPolicy? addServers = null, ReadAdmission? readAdmission = null, string? publicBaseUrl = null, DarlingMcpTokenSet? tokens = null, DarlingFrontDoorRouter? frontDoor = null, bool agentMuteRules = true, Func<bool>? storeReady = null, TimeSpan? databaseNameLookupDeadline = null)
     {
         /* #6542: with named tokens served, the policy a tool sees is the one its request's token is served (the bearer gate stored
            the caller on the request), not the start-wide union. Without them it is the start's policy, a singleton, as before. */
@@ -1881,7 +1885,11 @@ public sealed class DarlingMcpHostService : BackgroundService
                 {
                     filters.AddCallToolFilter(toolLatency.AsFilter());
                     filters.AddCallToolFilter(GcfCallToolFilter.Instance);
-                    filters.AddCallToolFilter(McpDatabaseNameFilter.Using(DarlingMcpDatabaseNames.CandidatesAsync));
+                    var lookupDeadline = databaseNameLookupDeadline ?? McpDatabaseNameFilter.LookupDeadline;
+                    filters.AddCallToolFilter(McpDatabaseNameFilter.Using(
+                        (requestServices, serverName, databaseName, changesState, cancellationToken) => DarlingMcpDatabaseNames.CandidatesAsync(
+                            requestServices, serverName, databaseName, changesState, lookupDeadline, cancellationToken),
+                        lookupDeadline));
                 }
 
                 filters.AddCallToolFilter(McpDataDetailFilter.Instance);

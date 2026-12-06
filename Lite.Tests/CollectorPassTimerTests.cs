@@ -23,9 +23,13 @@ namespace PerformanceMonitorLite.Tests;
 /// #9195: the fact pass awaits its collectors one after another, and a field log could only say the pass was slow. Each collector logs its own
 /// elapsed time at Debug, and a pass over the slow-pass threshold logs one Info line naming its three slowest collectors.
 ///
-/// <para>Collection <c>app-logger-statics</c>: the assertions drain the process-wide log buffer and change its level.</para>
+/// <para>Collection <c>timing</c> (#10541): the slow-pass test orders three collectors by how long a 250, 320 and 400 ms
+/// delay took, and the timer reads a real clock, so a runner busy with two other test processes swapped two of them. The
+/// assertions also drain the process-wide log buffer and change its level, which <c>app-logger-statics</c> guarded. Every
+/// collection that disables parallelization runs on its own, so <c>timing</c> keeps that guard, and CI runs it alone in the
+/// final phase.</para>
 /// </summary>
-[Collection("app-logger-statics")]
+[Collection("timing")]
 public sealed class CollectorPassTimerTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private readonly DuckDbInitializer _duckDb;
