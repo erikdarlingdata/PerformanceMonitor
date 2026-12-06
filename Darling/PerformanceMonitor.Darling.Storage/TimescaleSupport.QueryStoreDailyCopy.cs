@@ -675,9 +675,8 @@ LIMIT $3";
                    so a store that upgrades after 00:00Z nearly always has HealedDay == today, and the shortcut would skip the one-time
                    boundary day rewrite (below) until the next UTC day, by which time the boundary has usually moved. The rewrite would then
                    land on the new, intact boundary day, write the key, and leave the day an older build's cut damaged below the source for
-                   good. The key is written by that rewrite, by a first copy completed on this build, or by the heal when the legacy daily has
-                   nothing to rewrite the boundary day from (no row for it, or no row at all), so the store takes the shortcut again
-                   afterwards. It is the last condition, so a store that would not take the shortcut anyway reads nothing more, and a
+                   good. The key is written by that rewrite (or by a first copy completed on this build), so the store takes the shortcut
+                   again afterwards. It is the last condition, so a store that would not take the shortcut anyway reads nothing more, and a
                    store whose key is present reads nothing more either. */
                 && !(marker.BoundaryRewritten is null
                     && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false))
@@ -960,11 +959,9 @@ LIMIT 1";
            --backfill-rollups refills the source and the corrected daily from the raw table. The freeze day (partial: the legacy hourly
            stopped during it) stays out. With the source empty and raw rows left, the heal above F waits for the source to refill. */
         var healUpper = marker.Floor;
-        var frozenAndDone = marker.IsDone && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false;
-        var legacyLastDay = frozenAndDone
-            ? await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) as DateTime?
-            : null;
-        if (legacyLastDay is DateTime freezeDay)
+        if (marker.IsDone
+            && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false
+            && await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) is DateTime freezeDay)
         {
             var source = await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
             var raw = await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) as DateTime?;
@@ -983,18 +980,6 @@ LIMIT 1";
                 var top = CeilDay(bound) < freezeDay ? CeilDay(bound) : freezeDay;
                 healUpper = top > healUpper ? top : healUpper;
             }
-        }
-
-        /* #10581: a frozen, whole copy with no boundary_done key whose legacy daily holds no day has nothing to rewrite a boundary day
-           from, now or later (a legacy hourly rebuilt with CASCADE, #10343), and no older build cut a day above the floor that a later
-           boundary could land on. The key is written now, with the marker's floor, so the done shortcut (which a frozen store with no key
-           never takes, below) can fire: with no key the full heal check, CopyDaysAsync included, would run every pass for good. The
-           heal stamp is cleared in the same write, so the shortcut waits for a check that reaches the end of its range. No store read is
-           added: the frozen check and the legacy daily's last day are the ones the heal's upper edge needs above. */
-        if (frozenAndDone && legacyLastDay is null && marker.BoundaryRewritten is null)
-        {
-            marker = marker with { BoundaryRewritten = marker.Floor, HealedDay = null };
-            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
         }
 
         /* Before the heal batches above F: the cut of [legacy first, the heal's upper edge), so a rebuilt corrected daily's
@@ -1140,25 +1125,8 @@ LIMIT 1";
         }
 
         /* #10581: an owed day cleared above with no rewrite does not settle the boundary day, so this runs after it, not instead of it. */
-        var legacyHoldsBoundary = false;
-        if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
-        {
-            legacyHoldsBoundary = await ScalarAsync(
-                connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, boundaryDay) is true;
-            if (!legacyHoldsBoundary)
-            {
-                /* #10581: a frozen store (the heal range exists only on one) whose legacy daily has no row for the boundary day has nothing
-                   to rewrite it from, and the frozen legacy daily never gets one. Left unwritten the key would stay null, every pass would
-                   skip the done shortcut, and when retention moved the boundary onto an intact day the one-time rewrite would land there
-                   and replace that day's corrected rows with the legacy sums, which count a twice-seen interval twice. The key names the
-                   boundary day now. The heal stamp is cleared in the same write, so the shortcut waits for a check that reaches the end of
-                   its range. The EXISTS above is the one this block already read. */
-                marker = marker with { BoundaryRewritten = boundaryDay, HealedDay = null };
-                await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
-            }
-        }
-
-        if (legacyHoldsBoundary)
+        if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null
+            && await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, boundaryDay) is true)
         {
             /* #10581: a marker with no boundary_done key is one an older build wrote, and the boundary day it faces is rewritten once,
                whatever it holds. That older build's cut ran every pass, so it could leave every key of the boundary day with smaller
@@ -1324,12 +1292,6 @@ LIMIT 1";
                 /* #10581: the commit that writes the boundary day from the legacy daily names it in the marker, in the same transaction. */
                 var boundaryNamed = boundaryInHeal && !firstCopy && lastSlice && days.Contains(boundaryDay);
                 DateTime? rewritten = boundaryNamed ? boundaryDay : marker.BoundaryRewritten;
-
-                /* #10581: a commit that sets the key from null also clears the heal stamp. On the day a store upgrades the stamp is the
-                   older build's (HealedDay == today), and a pass stopped by the budget after this commit does not stamp, so the next
-                   pass that day would pass every shortcut condition and leave a day above the stamp's floor that this pass did not
-                   reach empty until the next UTC day. A cleared stamp waits for a check that reaches the end of its range. */
-                DateTime? healedDay = boundaryNamed && marker.BoundaryRewritten is null ? null : marker.HealedDay;
                 if (sliced)
                 {
                     /* The cursor and the low edge move with the slice, in its transaction: the last slice of a day clears the cursor and
@@ -1343,7 +1305,6 @@ LIMIT 1";
                             BoundaryDigest = owedDone ? null : marker.BoundaryDigest,
                             BoundaryMaterialization = owedDone ? null : marker.BoundaryMaterialization,
                             BoundaryRewritten = rewritten,
-                            HealedDay = healedDay,
                         };
                     await WriteQueryStoreDailyCopyStateAsync(connection, tx, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
                 }
@@ -1353,7 +1314,6 @@ LIMIT 1";
                     {
                         Low = firstCopy ? low : marker.Low,
                         BoundaryRewritten = rewritten,
-                        HealedDay = healedDay,
                         BoundaryRewrite = owedDone ? null : marker.BoundaryRewrite,
                         BoundaryDigest = owedDone ? null : marker.BoundaryDigest,
                         BoundaryMaterialization = owedDone ? null : marker.BoundaryMaterialization,
