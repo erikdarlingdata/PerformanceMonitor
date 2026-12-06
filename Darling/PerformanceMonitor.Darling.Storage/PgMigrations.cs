@@ -4234,6 +4234,10 @@ END $$;";
         /* V339 (#10527): config.perfcast_maintenance_jobs, the Agent jobs a user tags as maintenance for PerfCast, with each job's kind and the
            server-local time it must finish by. A new empty table, so no row moves. An older build never reads it: see the rollback list. */
         new Migration(PerfCastMaintenanceJobStore.Version, "perfcast-maintenance-jobs", PerfCastMaintenanceJobStore.MigrationSql),
+        /* V341 (#10573): collect.server_properties.virtual_machine_type and database_name, the host type and connected database the PerfCast
+           edition limits read. Nullable, no DEFAULT, no backfill. The COPY names its columns, so an older build writes NULL there and reads
+           nothing different. */
+        new Migration(ServerPropertiesHostFacts.Version, "server-properties-host-facts", ServerPropertiesHostFacts.MigrationSql),
     };
 
     /// <summary>

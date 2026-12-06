@@ -76,7 +76,12 @@ public sealed class ServerPropertiesCollector : CollectorDefinitionBase<ServerPr
         int? UtcOffsetMinutes,
         /* #3653 item 13 (Q8): CURRENT_TIMEZONE_ID() on SQL Server 2022+ / Azure SQL DB / Managed Instance;
            NULL on every older engine, where only the offset is known. */
-        string? TimeZoneId);
+        string? TimeZoneId,
+        /* #10573: sys.dm_os_sys_info.virtual_machine_type_desc (NONE, HYPERVISOR or OTHER), and DB_NAME() of the connection the row
+           is read in. Neither is a payload column: PayloadColumns is shared with Lite's DuckDB schema, which has neither, so WritePayload
+           leaves them out and Darling stamps them onto the stored row after its COPY (ServerPropertiesHostFacts). */
+        string? VirtualMachineType = null,
+        string? DatabaseName = null);
 
     private const string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -156,6 +161,20 @@ BEGIN TRY
 END TRY
 BEGIN CATCH
     /* Permission denied (or the DMV is unavailable): leave every hardware value NULL. */
+END CATCH;
+
+/* #10573: whether the engine runs on a physical host or in a virtual machine, which decides whether the edition core limit counts
+   cores or logical processors. Read in its own sp_executesql batch inside TRY/CATCH, so an engine whose sys.dm_os_sys_info lacks the
+   column or refuses the read leaves NULL instead of failing the row, the isolation the time zone read below has. */
+DECLARE @virtual_machine_type nvarchar(60) = NULL;
+
+BEGIN TRY
+    EXEC sys.sp_executesql
+        N'SELECT /* PerformanceMonitorLite */ @vm = osi.virtual_machine_type_desc FROM sys.dm_os_sys_info AS osi;',
+        N'@vm nvarchar(60) OUTPUT', @vm = @virtual_machine_type OUTPUT;
+END TRY
+BEGIN CATCH
+    SET @virtual_machine_type = NULL;
 END CATCH;
 
 /* #3653 item 13 (Q8): the engine's own time-zone id, beside the offset the projection below computes.
@@ -244,7 +263,12 @@ SELECT /* PerformanceMonitorLite */
         DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()),
     /* #3653 item 13 (Q8): the gated CURRENT_TIMEZONE_ID() read above; NULL where the engine cannot say. */
     time_zone_id =
-        @time_zone_id
+        @time_zone_id,
+    /* #10573: read by Darling only, after every payload column. */
+    virtual_machine_type =
+        @virtual_machine_type,
+    database_name =
+        CONVERT(nvarchar(128), DB_NAME())
 OPTION(RECOMPILE);";
 
     private const string ServerHealthQueryText = @"
@@ -398,6 +422,9 @@ SELECT /* PerformanceMonitorLite */
            CURRENT_TIMEZONE_ID() local — NULL is the expected value on a pre-2022 engine (#3653 item 13). */
         var utcOffsetMinutes = reader.IsDBNull(17) ? (int?)null : reader.GetInt32(17);
         var timeZoneId = reader.IsDBNull(18) ? null : reader.GetString(18);
+        /* #10573: virtual_machine_type (19) and database_name (20), the two non-payload outputs. */
+        var virtualMachineType = reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : null;
+        var databaseName = reader.FieldCount > 20 && !reader.IsDBNull(20) ? reader.GetString(20) : null;
 
         /* For Azure SQL DB, sys.dm_os_sys_info.cpu_count returns the compute node's total cores,
            not the per-database vCore allocation. Parse the actual vCore count from the service
@@ -430,7 +457,9 @@ SELECT /* PerformanceMonitorLite */
             HostOsVersion: hostOsVersion,
             AgReplicaRole: agReplicaRole,
             UtcOffsetMinutes: utcOffsetMinutes,
-            TimeZoneId: timeZoneId));
+            TimeZoneId: timeZoneId,
+            VirtualMachineType: virtualMachineType,
+            DatabaseName: databaseName));
 
         return rows;
     }

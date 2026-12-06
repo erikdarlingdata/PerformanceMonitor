@@ -99,7 +99,9 @@ public sealed record IdentityCapacityLink(
 /// the CPU slice's per-server queries check: the multiplier scales worker threads only where it passes.
 /// <paramref name="BufferPoolMb"/> is the newest buffer pool size, or null when none was collected.
 /// <paramref name="CpuCount"/> is the logical CPU count. <paramref name="SocketCount"/> and <paramref name="CoresPerSocket"/> are
-/// the sockets the server presents and the cores in each, or null.
+/// the sockets the server presents and the cores in each, or null. <paramref name="VirtualMachineType"/> is
+/// <c>sys.dm_os_sys_info.virtual_machine_type_desc</c>: NONE on a physical host, HYPERVISOR or OTHER in a virtual machine, or null when the
+/// row does not carry it (#10573).
 /// </summary>
 public sealed record SqlLimitsRequest(
     SqlServerEditionInfo Edition,
@@ -113,7 +115,8 @@ public sealed record SqlLimitsRequest(
     IReadOnlyList<DatabaseFileSize> Files,
     IReadOnlyList<IdentityCapacityLink> IdentityColumns,
     int? SocketCount = null,
-    int? CoresPerSocket = null);
+    int? CoresPerSocket = null,
+    string? VirtualMachineType = null);
 
 /// <summary>
 /// A limit as a finding states it, the same shape as the CPU slice's limit (#10523): what is limited, the limit in its

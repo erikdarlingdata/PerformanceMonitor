@@ -31,9 +31,10 @@ public sealed class PerfCastSqlLimitsEngineTests
         IReadOnlyList<DatabaseFileSize>? files = null,
         IReadOnlyList<IdentityCapacityLink>? identity = null,
         int? sockets = null,
-        int? coresPerSocket = null) =>
+        int? coresPerSocket = null,
+        string? virtualMachineType = null) =>
         new(edition, cpuCount, multiplier, checkPassed, coresNeeded, memoryMb, databases,
-            workers ?? [], files ?? [], identity ?? [], sockets, coresPerSocket);
+            workers ?? [], files ?? [], identity ?? [], sockets, coresPerSocket, virtualMachineType);
 
     private const double Gb = 1024d;
     private const double Tb = 1024d * 1024d;
@@ -618,6 +619,50 @@ public sealed class PerfCastSqlLimitsEngineTests
             "At today's queries, CPU needs 60 logical CPUs, which is 30 cores on this server, and this edition can use 24 cores on a physical host or 24 logical CPUs in a virtual machine.",
             over.Sentence);
         Assert.DoesNotContain(wellOver.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+    }
+
+    [Fact]
+    public void AKnownHostTypeReadsOneCountAndAnUnknownOneKeepsTheAssumption()
+    {
+        /* #10573: 2 sockets of 8 cores with two threads a core, 16 cores and 32 logical CPUs, on Standard (24 cores). The two readings differ:
+           16 cores are within 24 and 32 logical CPUs are over 24. */
+        var physical = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, coresNeeded: 40, sockets: 2, coresPerSocket: 8,
+            virtualMachineType: "NONE"));
+        Assert.DoesNotContain(physical.Findings, f => f.Subject == "cores today");
+        Assert.DoesNotContain(physical.Assumptions, a => a.Key.Contains("host_type_unknown", StringComparison.Ordinal));
+        var physicalNeeded = Assert.Single(physical.Findings, f => f.Subject == "cores needed");
+        Assert.False(physicalNeeded.Crossed);
+        Assert.Equal(20, physicalNeeded.Used);
+        Assert.Equal("At today's queries, CPU needs 20 cores on this physical host, within the 24 this edition can use.", physicalNeeded.Sentence);
+
+        var vm = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, coresNeeded: 40, sockets: 2, coresPerSocket: 8,
+            virtualMachineType: "HYPERVISOR"));
+        Assert.DoesNotContain(vm.Assumptions, a => a.Key.Contains("host_type_unknown", StringComparison.Ordinal));
+        var vmToday = Assert.Single(vm.Findings, f => f.Subject == "cores today");
+        Assert.True(vmToday.Crossed);
+        Assert.Equal(32, vmToday.Used);
+        Assert.Equal("logical CPUs", vmToday.Limit.Unit);
+        Assert.Equal("This server is a virtual machine with 32 logical CPUs, and this edition can use 24 logical CPUs in a virtual machine.", vmToday.Sentence);
+        var vmNeeded = Assert.Single(vm.Findings, f => f.Subject == "cores needed");
+        Assert.True(vmNeeded.Crossed);
+        Assert.Equal(40, vmNeeded.Used);
+        Assert.Equal("At today's queries, CPU needs 40 logical CPUs, more than the 24 this edition can use in a virtual machine.", vmNeeded.Sentence);
+
+        // OTHER is a virtual machine too.
+        Assert.True(Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, sockets: 2, coresPerSocket: 8,
+            virtualMachineType: "OTHER")).Findings, f => f.Subject == "cores today").Crossed);
+
+        // A null type, and a value the engine does not know, keep today's both-readings answer and its assumption.
+        foreach (var unknown in new string?[] { null, "SOMETHING_NEW" })
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, coresNeeded: 40, sockets: 2, coresPerSocket: 8,
+                virtualMachineType: unknown));
+            Assert.DoesNotContain(result.Findings, f => f.Subject == "cores today");
+            Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_today_host_type_unknown");
+            var needed = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+            Assert.False(needed.Crossed);
+            Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+        }
     }
 
     [Fact]

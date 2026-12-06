@@ -41,7 +41,8 @@ public sealed record SqlLimitsStoreFacts(
     int? CoresPerSocket,
     DateTime? PropertiesCollectedAtUtc,
     DateTime? MemoryCollectedAtUtc,
-    DateTime? FilesCollectedAtUtc)
+    DateTime? FilesCollectedAtUtc,
+    string? VirtualMachineType = null)
 {
     /// <summary>
     /// The engine's request from these facts and the CPU slice's figures (#10524): its projected peak cores at the multiplier and its
@@ -50,7 +51,7 @@ public sealed record SqlLimitsStoreFacts(
     public SqlLimitsRequest? ToRequest(double queriesMultiplier, bool queriesCheckPassed, double? coresNeeded) =>
         Status == DarlingSqlLimitsReader.StatusOk && Edition is not null
             ? new SqlLimitsRequest(Edition, CpuCount, queriesMultiplier, queriesCheckPassed, coresNeeded, BufferPoolMb, DatabaseCount,
-                WorkerSamples, Files, IdentityColumns, SocketCount, CoresPerSocket)
+                WorkerSamples, Files, IdentityColumns, SocketCount, CoresPerSocket, VirtualMachineType)
             : null;
 }
 
@@ -94,7 +95,8 @@ WHERE server_id = $1";
 
     /// <summary>$1 server_id, $2 as_of.</summary>
     public const string PropertiesSql = @"
-SELECT edition, product_version, engine_edition, cpu_count, vcore_count, service_objective, socket_count, cores_per_socket, collection_time
+SELECT edition, product_version, engine_edition, cpu_count, vcore_count, service_objective, socket_count, cores_per_socket, collection_time,
+       virtual_machine_type, database_name
 FROM server_properties
 WHERE server_id = $1
 AND   collection_time <= $2
@@ -252,7 +254,7 @@ ORDER BY d.database_name, d.file_name";
         if (MonitoredEngineKind.IsPostgres(engineKind))
             return Empty(StatusNotCollected, PostgresReason(serverName, engineKind), null);
 
-        string? edition = null, productVersion = null, serviceObjective = null;
+        string? edition = null, productVersion = null, serviceObjective = null, virtualMachineType = null, databaseName = null;
         int? engineEdition = null, cpuCount = null, vcoreCount = null, socketCount = null, coresPerSocket = null;
         DateTime? propertiesAt = null;
         var hasProperties = false;
@@ -274,6 +276,9 @@ ORDER BY d.database_name, d.file_name";
                 socketCount = reader.IsDBNull(6) ? null : Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture);
                 coresPerSocket = reader.IsDBNull(7) ? null : Convert.ToInt32(reader.GetValue(7), CultureInfo.InvariantCulture);
                 propertiesAt = DateTime.SpecifyKind(reader.GetDateTime(8), DateTimeKind.Utc);
+                // V341 (#10573): both NULL on a row collected before the rung.
+                virtualMachineType = reader.IsDBNull(9) ? null : reader.GetString(9);
+                databaseName = reader.IsDBNull(10) ? null : reader.GetString(10);
             }
         }
 
@@ -287,15 +292,16 @@ ORDER BY d.database_name, d.file_name";
         if (PlatformOf(engineEdition.Value) is not { } platform)
             return Empty(StatusNotCollected, EngineEditionReason(serverName, engineEdition.Value), engineEdition);
 
-        // DatabaseName stays null: server_properties does not record which database its row was read in, so on Azure SQL Database
-        // the engine checks no database's size against the service objective's tier and says so.
+        // On Azure SQL Database the service objective describes the database the row was read in (database_name, V341), so the engine
+        // checks that database's size against the tier. A row collected before V341 has no name, and the engine checks no database's
+        // size against the tier and says so.
         var info = new SqlServerEditionInfo(
             platform,
             platform == PerfCastPlatform.SqlServer ? MajorVersionOf(productVersion) : null,
             EditionTextFor(platform, edition),
             engineEdition,
             platform == PerfCastPlatform.AzureSqlDatabase ? serviceObjective : null,
-            DatabaseName: null);
+            DatabaseName: platform == PerfCastPlatform.AzureSqlDatabase ? databaseName : null);
 
         var workers = new List<WorkerThreadSample>();
         await using (var command = postgres.CreateCommand(WorkersSql))
@@ -380,7 +386,8 @@ ORDER BY d.database_name, d.file_name";
             platform == PerfCastPlatform.SqlServer ? coresPerSocket : null,
             propertiesAt,
             memoryAt,
-            filesAt);
+            filesAt,
+            platform == PerfCastPlatform.SqlServer ? virtualMachineType : null);
     }
 
     /// <summary>

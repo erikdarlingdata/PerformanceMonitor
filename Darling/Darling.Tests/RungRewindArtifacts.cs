@@ -1123,6 +1123,9 @@ END $$;"),
         new(338, "hasPerfCastSavedProjections", "DROP TABLE IF EXISTS config.perfcast_projection_hours; DROP TABLE IF EXISTS config.perfcast_projection_consumers; DROP TABLE IF EXISTS config.perfcast_projection_headroom; DROP TABLE IF EXISTS config.perfcast_saved_projections; DROP TABLE IF EXISTS config.perfcast_problem_marks;"),
         // V339 (#10527): the PerfCast maintenance job tags table, the probe's newest sentinel. The rewind drops it, so a re-run of V339 creates it again, empty.
         new(339, "hasPerfCastMaintenanceJobs", "DROP TABLE IF EXISTS config.perfcast_maintenance_jobs;"),
+        // V341 (#10573): the server_properties host type and database name columns, the probe's newest sentinel. The rewind drops both, so a re-run of
+        // V341 adds them again, NULL on every row.
+        new(341, "hasServerPropertiesHostFacts", "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS database_name; ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS virtual_machine_type;"),
     ];
 
     /// <summary>
