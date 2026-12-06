@@ -85,6 +85,9 @@ public static class PerfCastSavedProjectionStore
     /// <summary>The longest problem key a mark holds.</summary>
     public const int MaxProblemKeyLength = 200;
 
+    /// <summary>The most marks one read of a server returns, newest activity first.</summary>
+    public const int MaxMarksRead = 500;
+
     /// <summary>The kinds of consumer a projected hour lists: queries and procedures by CPU share, databases by CPU, IO and size, waits by
     /// type, and SQL Server against other-process CPU.</summary>
     public static readonly IReadOnlyList<string> ConsumerKinds =
@@ -176,6 +179,7 @@ CREATE TABLE IF NOT EXISTS config.perfcast_problem_marks
     reason text,
     seen_since timestamptz,
     last_seen_at timestamptz,
+    last_checked_at timestamptz,
     dismissed_again_at timestamptz,
     dismissed_again_by text,
     dismissed_again_reason text,
@@ -211,10 +215,18 @@ CREATE TABLE IF NOT EXISTS config.perfcast_problem_marks
         "SELECT limit_name, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on FROM config.perfcast_projection_headroom WHERE projection_id = $1 ORDER BY limit_name";
 
     private const string MarkColumns =
-        "mark_id, server_id, problem_key, marked_at, marked_by, reason, seen_since, last_seen_at, dismissed_again_at, dismissed_again_by, dismissed_again_reason";
+        "mark_id, server_id, problem_key, marked_at, marked_by, reason, seen_since, last_seen_at, dismissed_again_at, dismissed_again_by, dismissed_again_reason, last_checked_at";
 
-    /// <summary>A server's marks of resolved.</summary>
-    public const string MarksSql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks WHERE server_id = $1 ORDER BY problem_key";
+    /// <summary>A mark's last activity: its mark, its latest sighting or its second dismissal. A check that did not see the problem is not
+    /// activity, so the rule checking every mark every run neither reorders the marks nor keeps one past its year.</summary>
+    private const string LastActivity = "greatest(marked_at, last_seen_at, dismissed_again_at)";
+
+    /// <summary>A server's marks of resolved, newest activity first, at most $2, each row with the server's total count of marks.</summary>
+    public const string MarksSql = "SELECT " + MarkColumns + ", count(*) OVER () FROM config.perfcast_problem_marks WHERE server_id = $1 ORDER BY " +
+        LastActivity + " DESC, mark_id DESC LIMIT $2";
+
+    /// <summary>One server's mark of one problem.</summary>
+    public const string MarkByKeySql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = $2";
 
     /// <summary>Marks one problem resolved. A problem already marked keeps its row: the answer is the row as it stands.</summary>
     public const string MarkSql = """
@@ -231,20 +243,31 @@ WHERE server_id = $1 AND problem_key = $2 AND dismissed_again_at IS NULL
 """;
 
     /// <summary>The rule that raised a problem saw it in the data at $3: the first sighting at or after the mark sets <c>seen_since</c>, and
-    /// every one moves <c>last_seen_at</c> forward. A sighting before the mark changes nothing.</summary>
+    /// every one moves <c>last_seen_at</c> forward. A sighting is also a check, so it moves <c>last_checked_at</c> forward too. A sighting
+    /// before the mark changes nothing.</summary>
     public const string RecordSeenSql = """
 UPDATE config.perfcast_problem_marks
 SET seen_since = coalesce(seen_since, $3),
-    last_seen_at = greatest(last_seen_at, $3)
+    last_seen_at = greatest(last_seen_at, $3),
+    last_checked_at = greatest(last_checked_at, $3)
+WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
+""";
+
+    /// <summary>The rule that raised a problem checked the data for it at $3, whether or not it saw it: <c>last_checked_at</c> moves forward.
+    /// A check before the mark changes nothing.</summary>
+    public const string RecordCheckedSql = """
+UPDATE config.perfcast_problem_marks
+SET last_checked_at = greatest(last_checked_at, $3)
 WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
 """;
 
     /// <summary>Every saved projection saved before $1 goes, its rows with it.</summary>
     public const string PurgeProjectionsSql = "DELETE FROM config.perfcast_saved_projections WHERE saved_at < $1";
 
-    /// <summary>Every mark whose last activity (marked, seen or dismissed again) is before $1 goes.</summary>
+    /// <summary>Every mark whose last activity (marked, seen or dismissed again) is before $1 goes. A dismissed mark whose problem the rule
+    /// still sees keeps a recent sighting, so it stays dismissed. It goes once its problem has not been seen for a year.</summary>
     public const string PurgeMarksSql =
-        "DELETE FROM config.perfcast_problem_marks WHERE greatest(marked_at, last_seen_at, dismissed_again_at) < $1";
+        "DELETE FROM config.perfcast_problem_marks WHERE " + LastActivity + " < $1";
 
     /// <summary>Saves one projection with its hours, consumers and headroom in one transaction, and returns its id.</summary>
     public static async Task<long> SaveAsync(
@@ -404,30 +427,50 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         return new PerfCastSavedProjectionDetail(header, hours, consumers, headroom);
     }
 
-    /// <summary>A server's marks of resolved.</summary>
-    public static async Task<List<PerfCastProblemMark>> ReadMarksAsync(
-        NpgsqlDataSource postgres, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    /// <summary>A server's marks of resolved, newest activity first, at most <paramref name="limit"/>, with the server's total count.</summary>
+    public static async Task<PerfCastMarksRead> ReadMarksAsync(
+        NpgsqlDataSource postgres, int serverId, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         await using var command = postgres.CreateCommand(MarksSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(limit);
         var marks = new List<PerfCastProblemMark>();
+        long total = 0;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            marks.Add(new PerfCastProblemMark(
-                reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), AsUtc(reader.GetDateTime(3)), reader.GetString(4),
-                reader.IsDBNull(5) ? null : reader.GetString(5),
-                reader.IsDBNull(6) ? null : AsUtc(reader.GetDateTime(6)),
-                reader.IsDBNull(7) ? null : AsUtc(reader.GetDateTime(7)),
-                reader.IsDBNull(8) ? null : AsUtc(reader.GetDateTime(8)),
-                reader.IsDBNull(9) ? null : reader.GetString(9),
-                reader.IsDBNull(10) ? null : reader.GetString(10)));
+            marks.Add(ReadMark(reader));
+            total = reader.GetInt64(12);
         }
 
-        return marks;
+        return new PerfCastMarksRead(marks, (int)total);
     }
+
+    /// <summary>One server's mark of one problem, or null when the problem has no mark there.</summary>
+    public static async Task<PerfCastProblemMark?> ReadMarkAsync(
+        NpgsqlDataSource postgres, int serverId, string problemKey, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(MarkByKeySql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(problemKey);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadMark(reader) : null;
+    }
+
+    private static PerfCastProblemMark ReadMark(NpgsqlDataReader reader) =>
+        new(
+            reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), AsUtc(reader.GetDateTime(3)), reader.GetString(4),
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.IsDBNull(6) ? null : AsUtc(reader.GetDateTime(6)),
+            reader.IsDBNull(7) ? null : AsUtc(reader.GetDateTime(7)),
+            reader.IsDBNull(8) ? null : AsUtc(reader.GetDateTime(8)),
+            reader.IsDBNull(9) ? null : reader.GetString(9),
+            reader.IsDBNull(10) ? null : reader.GetString(10),
+            reader.IsDBNull(11) ? null : AsUtc(reader.GetDateTime(11)));
 
     /// <summary>Marks a problem resolved; true when the mark is new, false when the problem was already marked.</summary>
     public static async Task<bool> MarkAsync(
@@ -474,6 +517,20 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>Records that the rule that raised a marked problem checked the data for it at <paramref name="checkedAt"/>. The rule calls it
+    /// on a run that did not see the problem, and <see cref="RecordSeenAsync"/>, which records the check too, on a run that did.</summary>
+    public static async Task RecordCheckedAsync(
+        NpgsqlDataSource postgres, int serverId, string problemKey, DateTime checkedAt, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(RecordCheckedSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(problemKey);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(checkedAt) });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private static async Task<List<PerfCastSavedProjection>> ReadHeadersAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
         var rows = new List<PerfCastSavedProjection>();
@@ -509,7 +566,16 @@ public enum PerfCastMarkState
     DismissedAgain,
 }
 
-/// <summary>One mark of resolved: who marked the problem, when and why, and what the rule that raised it has seen since.</summary>
+/// <summary>One read of a server's marks: at most <see cref="PerfCastSavedProjectionStore.MaxMarksRead"/>, newest activity first, and the
+/// server's total count of marks.</summary>
+public sealed record PerfCastMarksRead(IReadOnlyList<PerfCastProblemMark> Marks, int Total)
+{
+    /// <summary>True when the server has more marks than the read returned.</summary>
+    public bool Truncated => Total > Marks.Count;
+}
+
+/// <summary>One mark of resolved: who marked the problem, when and why, what the rule that raised it has seen since, and when that rule last
+/// checked the data for it.</summary>
 public sealed record PerfCastProblemMark(
     long MarkId,
     int ServerId,
@@ -521,7 +587,8 @@ public sealed record PerfCastProblemMark(
     DateTime? LastSeenAt,
     DateTime? DismissedAgainAt,
     string? DismissedAgainBy,
-    string? DismissedAgainReason)
+    string? DismissedAgainReason,
+    DateTime? LastCheckedAt = null)
 {
     /// <summary>How long after the mark a problem still in the data comes back.</summary>
     public static readonly TimeSpan ComeBackAfter = TimeSpan.FromDays(7);
@@ -538,10 +605,15 @@ public sealed record PerfCastProblemMark(
             : PerfCastMarkState.Hidden;
     }
 
-    /// <summary>True when the data confirms the resolution at <paramref name="asOf"/>: 7 days have passed since the mark and the rule has not seen
-    /// the problem in the data since then. A mark the data has not confirmed yet is counted apart.</summary>
-    public bool ConfirmedByDataAt(DateTime asOf) =>
-        asOf >= MarkedAt + ComeBackAfter && (LastSeenAt is null || LastSeenAt < MarkedAt + ComeBackAfter);
+    /// <summary>True when the data confirms the resolution at <paramref name="asOf"/>: the rule that raised the problem checked the data for it at
+    /// or after 7 days from the mark, by <paramref name="asOf"/>, and has not seen it at or after that point. A mark no rule has checked since
+    /// day 7 is not confirmed yet, however old it is, and is counted apart.</summary>
+    public bool ConfirmedByDataAt(DateTime asOf)
+    {
+        var confirmFrom = MarkedAt + ComeBackAfter;
+        return LastCheckedAt is { } checkedAt && checkedAt >= confirmFrom && asOf >= checkedAt
+            && (LastSeenAt is null || LastSeenAt < confirmFrom);
+    }
 
     /// <summary>The sentence a mark that came back carries, as "marked resolved on 12-03, still in the data since 12-04", else null.</summary>
     public string? CameBackText(DateTime asOf) =>
