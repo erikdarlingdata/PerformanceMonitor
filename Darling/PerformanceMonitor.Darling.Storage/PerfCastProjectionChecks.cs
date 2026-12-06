@@ -71,11 +71,21 @@ ALTER TABLE config.perfcast_saved_projections ADD COLUMN IF NOT EXISTS outcome_c
 ALTER TABLE config.perfcast_saved_projections ADD COLUMN IF NOT EXISTS outcome_at timestamptz;
 """;
 
+    /* A saved period is still checkable while it ended under PerfCastProjectionCheckRules.GiveUpAfter (3 days) ago: a storage row's period
+       is its UTC day, a CPU row's its hour. One not checked by then is never checked, so a projection stops being read once its periods are
+       checked or given up and its outcome is written. The same rule with the time as $2 or $3. */
+    private const string StillCheckableAt2 =
+        "(h.hour_start + CASE WHEN starts_with(h.metric, 'storage_used_mb:') THEN interval '1 day' ELSE interval '1 hour' END + interval '3 days' > $2)";
+
+    private const string StillCheckableAt3 =
+        "(h.hour_start + CASE WHEN starts_with(h.metric, 'storage_used_mb:') THEN interval '1 day' ELSE interval '1 hour' END + interval '3 days' > $3)";
+
     /// <summary>A saved projection that has a decision: a decision object and no <c>what_if</c> true. Every other projection is a what-if.</summary>
     internal const string HasDecision =
         "(jsonb_typeof(p.detail -> 'decision') = 'object' AND (p.detail -> 'what_if') IS DISTINCT FROM 'true'::jsonb)";
 
-    /// <summary>Every saved projection with a decision whose outcome is not written yet, or that has an unchecked hour starting at or before $1.</summary>
+    /// <summary>Every saved projection with a decision whose outcome is not written yet, or that has an unchecked period starting at or before
+    /// $1 and still checkable at $2.</summary>
     internal const string PendingSql = """
 SELECT p.projection_id, p.server_id, p.saved_at, p.cpu_count, p.detail::text
 FROM config.perfcast_saved_projections AS p
@@ -91,6 +101,9 @@ AND
         FROM config.perfcast_projection_hours AS h
         WHERE h.projection_id = p.projection_id
         AND   h.hour_start <= $1
+        AND
+""" + StillCheckableAt2 + """
+
         AND   NOT EXISTS
               (
                   SELECT 1
@@ -104,12 +117,15 @@ AND
 ORDER BY p.server_id, p.projection_id
 """;
 
-    /// <summary>One projection's unchecked hours starting at or before $2, by metric and hour.</summary>
+    /// <summary>One projection's unchecked periods starting at or before $2 and still checkable at $3, by metric and period.</summary>
     internal const string UncheckedHoursSql = """
 SELECT h.metric, h.hour_start, h.inner_low, h.inner_high
 FROM config.perfcast_projection_hours AS h
 WHERE h.projection_id = $1
 AND   h.hour_start <= $2
+AND
+""" + StillCheckableAt3 + """
+
 AND   NOT EXISTS
       (
           SELECT 1
@@ -304,8 +320,8 @@ LIMIT $2
     /// <item>Storage (<see cref="PerfCastSavedMetricKeys.StorageUsedMb"/>): a day is checked once the UTC day is over and the server has a size
     /// collection at or after its end. The actual is the file's used size that day by <see cref="DarlingPerfCastStorageReader"/>'s last
     /// sample of the day rule. A storage miss has no tolerance.</item>
-    /// <item>A period still unmeasured <see cref="PerfCastProjectionCheckRules.GiveUpAfter"/> after it ended is never checked, and stops
-    /// holding back the outcome.</item>
+    /// <item>A period not checked by <see cref="PerfCastProjectionCheckRules.GiveUpAfter"/> after it ended (it stayed unmeasured that long)
+    /// is never checked, and stops holding back the outcome.</item>
     /// </list>
     /// A failure on one server's read is logged and counted, and the pass goes on to the next server.
     /// </summary>
@@ -336,6 +352,7 @@ LIMIT $2
             {
                 command.CommandTimeout = (int)Math.Max(1, Math.Ceiling(budget.TotalSeconds));
                 command.Parameters.Add(Stamp(latestHour));
+                command.Parameters.Add(Stamp(now));
                 await using var reader = await command.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token))
                 {
@@ -361,7 +378,7 @@ LIMIT $2
                     var hours = new Dictionary<long, List<HourRow>>();
                     foreach (var p in projections)
                     {
-                        hours[p.ProjectionId] = await ReadUncheckedAsync(postgres, p.ProjectionId, latestHour, token);
+                        hours[p.ProjectionId] = await ReadUncheckedAsync(postgres, p.ProjectionId, latestHour, now, token);
                     }
 
                     var cpu = await ReadCpuAsync(postgres, server.Key, hours.Values.SelectMany(h => h).Where(h => PerfCastSavedMetricKeys.IsCpu(h.Metric)), now, token);
@@ -422,12 +439,14 @@ LIMIT $2
         return new PerfCastCheckPassResult(checkedCount, missedCount, skipped, outcomes, deferred, failed, deadlineReached);
     }
 
-    private static async Task<List<HourRow>> ReadUncheckedAsync(NpgsqlDataSource postgres, long projectionId, DateTime latestHour, CancellationToken token)
+    private static async Task<List<HourRow>> ReadUncheckedAsync(
+        NpgsqlDataSource postgres, long projectionId, DateTime latestHour, DateTime now, CancellationToken token)
     {
         var rows = new List<HourRow>();
         await using var command = postgres.CreateCommand(UncheckedHoursSql);
         command.Parameters.AddWithValue(projectionId);
         command.Parameters.Add(Stamp(latestHour));
+        command.Parameters.Add(Stamp(now));
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
         {
@@ -541,7 +560,13 @@ LIMIT $2
         }
 
         await batch.ExecuteNonQueryAsync(token);
-        return batch.BatchCommands.Sum(b => b.RecordsAffected > 0 ? 1 : 0);
+        var written = 0;
+        foreach (NpgsqlBatchCommand command in batch.BatchCommands)
+        {
+            written += command.RecordsAffected > 0 ? 1 : 0;
+        }
+
+        return written;
     }
 
     /// <summary>Writes the outcome once it is due: by_utc has passed and every hour of the decision's metric overlapping [saved_at, by_utc) is
