@@ -120,20 +120,23 @@ public sealed class LiteInvestigationEvidenceCapture
         return map;
     }
 
-    /// <summary>The collector (<c>collection_log.collector_name</c>) that feeds each section.</summary>
-    public static readonly IReadOnlyDictionary<string, string> SectionCollectors = new Dictionary<string, string>(StringComparer.Ordinal)
+    /// <summary>The collectors (<c>collection_log.collector_name</c>) that feed each section. A section is ready when EVERY
+    /// collector it names has a run past the window end. <c>tempdb</c> reads <c>tempdb_stats</c> and <c>query_snapshots</c>, so it
+    /// must not freeze on the first alone (#10519). Once its grace is over it freezes with the collectors that did run, so a
+    /// disabled one never holds it pending for good.</summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SectionCollectors = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
     {
-        ["top_statements"] = "query_stats",
-        ["active_requests"] = "query_snapshots",
-        ["query_store"] = "query_store_health",
-        ["jobs"] = "running_jobs",
-        ["waits"] = "wait_stats",
-        ["deadlocks"] = "deadlocks",
-        ["blocking_chains"] = "blocked_process_report",
-        ["head_blocker"] = "blocked_process_report",
-        ["regression_targets"] = "query_store",
-        ["client_timeouts"] = AttentionWindowSql.CollectorName,
-        ["tempdb"] = "tempdb_stats",
+        ["top_statements"] = new[] { "query_stats" },
+        ["active_requests"] = new[] { "query_snapshots" },
+        ["query_store"] = new[] { "query_store_health" },
+        ["jobs"] = new[] { "running_jobs" },
+        ["waits"] = new[] { "wait_stats" },
+        ["deadlocks"] = new[] { "deadlocks" },
+        ["blocking_chains"] = new[] { "blocked_process_report" },
+        ["head_blocker"] = new[] { "blocked_process_report" },
+        ["regression_targets"] = new[] { "query_store" },
+        ["client_timeouts"] = new[] { AttentionWindowSql.CollectorName },
+        ["tempdb"] = new[] { "tempdb_stats", "query_snapshots" },
     };
 
     internal const string CollectorRunsSql = @"
@@ -423,7 +426,8 @@ ORDER BY collection_time DESC";
     /// <summary>How long after the request opened a section may wait for its collector's run before it is <c>not_collected</c>.</summary>
     public TimeSpan GraceFor(string section, int serverId)
     {
-        var interval = TimeSpan.FromMinutes(_collectorIntervalMinutes(SectionCollectors[section], serverId));
+        /* #10519: a section on several collectors waits for the slowest of them. */
+        var interval = TimeSpan.FromMinutes(SectionCollectors[section].Max(collector => _collectorIntervalMinutes(collector, serverId)));
         var slow = TimeSpan.FromTicks(interval.Ticks * SlowCollectorGraceMultiplier);
         var grace = slow > PendingGrace ? slow : PendingGrace;
         return grace > CaptureHorizon ? CaptureHorizon : grace;
@@ -493,7 +497,11 @@ ORDER BY collection_time DESC";
                     runsByWindowEnd[to] = ran;
                 }
 
-                if (ran.Contains(SectionCollectors[section]))
+                /* #10519: every collector the section names must have run past the window end. Once the grace is over, a section
+                   whose collectors ran in part freezes with the ones that did, and one where none ran is not_collected. */
+                var collectors = SectionCollectors[section];
+                var ranCount = collectors.Count(ran.Contains);
+                if (ranCount == collectors.Count || (over && ranCount > 0))
                 {
                     var rows = await ReadSectionAsync(section, request, from, to, readToken);
                     var scrubbed = ScrubRows(rows.Rows, readToken);

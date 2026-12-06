@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 /// hash and never XML), <c>active_requests</c> (requests by host, program and login, each request counted once), <c>query_store</c>
 /// (the latest Query Store health), <c>jobs</c> and <c>waits</c>.
 ///
-/// <para><b>States.</b> A section is <c>ready</c> when the collector that feeds it (<see cref="SectionCollectors"/>) has COMPLETED
+/// <para><b>States.</b> A section is <c>ready</c> when the collectors that feed it (<see cref="SectionCollectors"/>) have each COMPLETED
 /// a run on the server at or after the window end, read from the run record: a run that found nothing is still a run, so a ready
 /// section with no rows carries an empty list. The section is then FROZEN: the store never rewrites it. Until that run it is
 /// <c>pending</c> and looked at again every pass, whatever rows the window holds so far (rows landing inside the window after the
@@ -163,21 +163,24 @@ public sealed partial class InvestigationEvidenceCapture
         return map;
     }
 
-    /// <summary>The collector (<c>collect.collection_log.collector_name</c>) that feeds each section. A section is ready when its
-    /// collector has completed a run at or after the window end, whether or not that run found anything.</summary>
-    public static readonly IReadOnlyDictionary<string, string> SectionCollectors = new Dictionary<string, string>(StringComparer.Ordinal)
+    /// <summary>The collectors (<c>collect.collection_log.collector_name</c>) that feed each section. A section is ready when EVERY
+    /// collector it names has completed a run at or after the window end, whether or not that run found anything. A section that
+    /// reads two collectors' tables (<c>tempdb</c>: the timeline from <c>tempdb_stats</c>, <c>active_queries</c> from
+    /// <c>query_snapshots</c>) must not freeze on the first one alone (#10519): once its grace is over it freezes with the
+    /// collectors that did run, so a disabled one never holds it pending for good.</summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SectionCollectors = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
     {
-        ["top_statements"] = "query_stats",
-        ["active_requests"] = "query_snapshots",
-        ["query_store"] = "query_store_health",
-        ["jobs"] = "running_jobs",
-        ["waits"] = "wait_stats",
-        ["deadlocks"] = "deadlocks",
-        ["blocking_chains"] = "blocked_process_report",
-        ["head_blocker"] = "blocked_process_report",
-        ["regression_targets"] = "query_store",
-        ["client_timeouts"] = AttentionWindowSql.CollectorName,
-        ["tempdb"] = "tempdb_stats",
+        ["top_statements"] = new[] { "query_stats" },
+        ["active_requests"] = new[] { "query_snapshots" },
+        ["query_store"] = new[] { "query_store_health" },
+        ["jobs"] = new[] { "running_jobs" },
+        ["waits"] = new[] { "wait_stats" },
+        ["deadlocks"] = new[] { "deadlocks" },
+        ["blocking_chains"] = new[] { "blocked_process_report" },
+        ["head_blocker"] = new[] { "blocked_process_report" },
+        ["regression_targets"] = new[] { "query_store" },
+        ["client_timeouts"] = new[] { AttentionWindowSql.CollectorName },
+        ["tempdb"] = new[] { "tempdb_stats", "query_snapshots" },
     };
 
     /// <summary>The collectors that have a successful run at or after <c>$3</c> for server <c>$1</c> ($2 the collector names).
@@ -353,7 +356,8 @@ LIMIT 10";
     /// the section <c>pending</c> for good.</summary>
     public TimeSpan GraceFor(string section, int serverId)
     {
-        var interval = TimeSpan.FromMinutes(_collectorIntervalMinutes(SectionCollectors[section], serverId));
+        /* #10519: a section on several collectors waits for the slowest of them. */
+        var interval = TimeSpan.FromMinutes(SectionCollectors[section].Max(collector => _collectorIntervalMinutes(collector, serverId)));
         var slow = TimeSpan.FromTicks(interval.Ticks * SlowCollectorGraceMultiplier);
         var grace = slow > PendingGrace ? slow : PendingGrace;
         return grace > CaptureHorizon ? CaptureHorizon : grace;
@@ -454,7 +458,11 @@ LIMIT 10";
                     runsByWindowEnd[to] = ran;
                 }
 
-                if (ran.Contains(SectionCollectors[section]))
+                /* #10519: every collector the section names must have run past the window end. Once the grace is over, a section
+                   whose collectors ran in part freezes with the ones that did, and one where none ran is not_collected. */
+                var collectors = SectionCollectors[section];
+                var ranCount = collectors.Count(ran.Contains);
+                if (ranCount == collectors.Count || (over && ranCount > 0))
                 {
                     var rows = await ReadSectionAsync(section, request, from, to, readToken).ConfigureAwait(false);
                     var scrubbed = ScrubRows(rows.Rows, readToken);
@@ -605,7 +613,7 @@ GROUP BY database_name";
         await using var command = _store.CreateCommand(CollectorRunsSql);
         command.CommandTimeout = CommandTimeoutSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
-        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = SectionCollectors.Values.Distinct().ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = SectionCollectors.Values.SelectMany(names => names).Distinct().ToArray() });
         DarlingMcpReadParameters.AddTimestamp(command, since);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
