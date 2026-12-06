@@ -87,7 +87,8 @@ public sealed record CpuCountChange(DateTime ChangedAtUtc, int From, int To);
 
 /// <summary>
 /// A step in the daily level inside the lookback with no CPU count change (#10524). <paramref name="EndUtc"/> is null
-/// while the step runs to the end of the lookback.
+/// while the step runs to the end of the lookback. <paramref name="LevelOutside"/> and <paramref name="LevelInside"/> are
+/// the mean daily CPU level of the counted days outside and inside the step, as measured.
 /// </summary>
 public sealed record CpuLevelStep(
     DateTime StartUtc,
@@ -115,7 +116,8 @@ public sealed record QueriesMultiplierCheck(
 /// <summary>
 /// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty, when the
 /// history holds no hour to project from. <paramref name="Hours"/> is empty on a quiet answer, which carries only
-/// its sentence.
+/// its sentence. <paramref name="ProjectedWeeklyPeak"/> is the highest projected hourly 95th percentile over the first
+/// week at <paramref name="QueriesMultiplierApplied"/>, the same multiplier as <paramref name="Hours"/>.
 /// </summary>
 public sealed record CpuProjection(
     string? NoProjectionReason,

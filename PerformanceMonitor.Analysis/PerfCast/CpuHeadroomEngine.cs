@@ -76,7 +76,8 @@ public static class CpuHeadroomEngine
     {
         ArgumentNullException.ThrowIfNull(request);
         int lookaheadDays = Math.Clamp(request.LookaheadDays, 1, MaxLookaheadDays);
-        double limitPercent = request.LimitPercent > 0 ? request.LimitPercent : DefaultLimitPercent;
+        double limitPercent = request.LimitPercent > 0 && double.IsFinite(request.LimitPercent) ? request.LimitPercent : DefaultLimitPercent;
+        double requestedMultiplier = double.IsFinite(request.QueriesMultiplier) ? request.QueriesMultiplier : 1.0;
 
         var counted = request.CpuHours
             .Where(h => h.SampledMinutes >= MinimumSampledMinutes)
@@ -108,6 +109,7 @@ public static class CpuHeadroomEngine
         var assumptions = new List<PerfCastAssumption>
         {
             new("counted_hours", string.Create(CultureInfo.InvariantCulture, $"An hour counts when at least {MinimumSampledMinutes} of its minutes were sampled.")),
+            new("utc_hours", "Hours are UTC. A daylight saving change inside the lookback moves local-time peaks by an hour."),
             todayCount is int c
                 ? new PerfCastAssumption("cores_used", string.Create(CultureInfo.InvariantCulture, $"CPU is cores used, each hour's CPU percent times that hour's CPU count, shown as a percent of today's {c} CPUs."))
                 : new PerfCastAssumption("cores_used", "No CPU count was collected, so CPU percent is used as it was sampled."),
@@ -168,8 +170,17 @@ public static class CpuHeadroomEngine
         var meanModel = HourOfWeekModel.Fit(used, h => h.Mean);
         var weeks = used.Select(h => WeekIndex(h.HourUtc, lookbackEnd)).Distinct().OrderBy(w => w).ToList();
         int n = weeks.Count;
+
+        // Thin history: fewer than 2 week blocks, or hours used spanning under 2 weeks (a since_step choice near the end).
+        // It gets no band and no quiet claim, and is low confidence.
+        bool thin = n < 2 || used.Count == 0 || (lookbackEnd - used[0].HourUtc).TotalDays < 14;
+        if (thin)
+        {
+            lowConfidence = true;
+        }
+
         var residuals = new List<double>();
-        if (n >= 2)
+        if (!thin)
         {
             foreach (int w in weeks)
             {
@@ -185,13 +196,13 @@ public static class CpuHeadroomEngine
         double r10 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.10);
         double r90 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.90);
         double r975 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.975);
-        HourOfWeekModel? insideModel = keepBothInside is { Count: > 0 } ? HourOfWeekModel.Fit(keepBothInside, h => h.P95) : null;
-        HourOfWeekModel? outsideModel = keepBothOutside is { Count: > 0 } ? HourOfWeekModel.Fit(keepBothOutside, h => h.P95) : null;
+        HourOfWeekModel? insideModel = !thin && keepBothInside is { Count: > 0 } ? HourOfWeekModel.Fit(keepBothInside, h => h.P95) : null;
+        HourOfWeekModel? outsideModel = !thin && keepBothOutside is { Count: > 0 } ? HourOfWeekModel.Fit(keepBothOutside, h => h.P95) : null;
 
         assumptions.Add(new("model", string.Create(CultureInfo.InvariantCulture, $"Each hour of the week is projected as the median of that hour over the {n} lookback weeks used, for the hourly 95th percentile and the hourly mean.")));
-        assumptions.Add(n >= 2
+        assumptions.Add(!thin
             ? new PerfCastAssumption("band", "The band comes from predicting each lookback week from the others. It widens for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule not yet checked against later data.")
-            : new PerfCastAssumption("band", "The lookback holds fewer than 2 weeks, so the band cannot be measured and shows the projection alone."));
+            : new PerfCastAssumption("band", "The history used spans less than 2 weeks, so there is too little history for a band. The band shows the projection alone and the projection is low confidence."));
         assumptions.Add(new("no_trend", "No CPU trend line is drawn. A trend needs 8 weeks of history and this read uses at most 4."));
 
         // Queries multiplier.
@@ -203,11 +214,11 @@ public static class CpuHeadroomEngine
         var loadModel = HourOfWeekModel.Fit(
             used.Where(h => loadByHour.ContainsKey(h.HourUtc)).ToList(),
             h => loadByHour[h.HourUtc]);
-        double multiplier = check.Passed ? Math.Max(0, request.QueriesMultiplier) : 1.0;
+        double multiplier = check.Passed ? Math.Max(0, requestedMultiplier) : 1.0;
         assumptions.Add(new("queries_multiplier", check.Sentence));
-        if (!check.Passed && request.QueriesMultiplier != 1.0)
+        if (!check.Passed && requestedMultiplier != 1.0)
         {
-            assumptions.Add(new("queries_multiplier_ignored", string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {request.QueriesMultiplier:0.##}x was not applied, because the multiplier is not offered for this server.")));
+            assumptions.Add(new("queries_multiplier_ignored", string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {requestedMultiplier:0.##}x was not applied, because the multiplier is not offered for this server.")));
         }
 
         if (check.Passed)
@@ -248,7 +259,7 @@ public static class CpuHeadroomEngine
                 double delta = check.Slope * (m - 1.0) * load;
                 double asked = m * load;
                 double stretch = 1.0;
-                if (check.HighestLoad > 0 && asked > check.HighestLoad)
+                if (check.HighestLoad > 0 && asked > check.HighestLoad * (1.0 + 1e-9))
                 {
                     beyond = true;
                     stretch = asked / check.HighestLoad;
@@ -274,20 +285,21 @@ public static class CpuHeadroomEngine
                 beyond);
         }
 
-        // Headroom: the multiplier at which the projected weekly peak of the hourly 95th percentile reaches the limit.
+        // Headroom: the multiplier at which the projected weekly peak of the hourly 95th percentile reaches the limit, judged
+        // at today's queries. The date is the first projected hour at or over the limit at the multiplier applied.
         var weekHours = Enumerable.Range(0, HoursPerWeek).Select(i => start.AddHours(i)).ToList();
         double peak = weekHours.Max(h => p95Model.Predict(h));
+        double peakAtMultiplier = weekHours.Max(h => ProjectHour(h, multiplier).ProjectedP95);
+        DateTime? reachedAtUtc = projected.FirstOrDefault(h => h.ProjectedP95 >= limitPercent)?.HourUtc;
         double highestOffered = check.Passed ? check.HighestMultiplier : 1.0;
         string lookaheadWords = lookaheadDays % 7 == 0
             ? string.Create(CultureInfo.InvariantCulture, $"{lookaheadDays / 7} week{(lookaheadDays == 7 ? "" : "s")}")
             : string.Create(CultureInfo.InvariantCulture, $"{lookaheadDays} day{(lookaheadDays == 1 ? "" : "s")}");
         double? reachedAt = null;
-        DateTime? reachedAtUtc = null;
         string headroomSentence;
         if (peak >= limitPercent)
         {
             reachedAt = 1.0;
-            reachedAtUtc = projected.FirstOrDefault(h => h.ProjectedP95 >= limitPercent)?.HourUtc;
             headroomSentence = string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak ({peak:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries.");
         }
         else if (check.Passed)
@@ -311,7 +323,9 @@ public static class CpuHeadroomEngine
             }
             else
             {
-                headroomSentence = string.Create(CultureInfo.InvariantCulture, $"The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {highestOffered:0.0#}x queries, the highest load the server has shown.");
+                headroomSentence = thin
+                    ? string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak stays under the {limitPercent:0.#}% limit at up to {highestOffered:0.0#}x queries, the highest load the server has shown.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {highestOffered:0.0#}x queries, the highest load the server has shown.");
             }
         }
         else
@@ -319,10 +333,15 @@ public static class CpuHeadroomEngine
             headroomSentence = string.Create(CultureInfo.InvariantCulture, $"The projected weekly CPU peak is {peak:0.#}%, under the {limitPercent:0.#}% limit at today's queries. The queries multiplier is not offered for this server.");
         }
 
-        // Quiet: the outer band at the highest multiplier offered stays far under the limit.
+        if (thin)
+        {
+            headroomSentence += " There is too little history for a band, so the projection is low confidence.";
+        }
+
+        // Quiet: the outer band at the highest multiplier offered stays far under the limit, on a measured band.
         string? quietSentence = null;
         var atHighest = projected.Select(h => ProjectHour(h.HourUtc, highestOffered)).ToList();
-        if (reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
+        if (!thin && reachedAt is null && reachedAtUtc is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
         {
             quietSentence = check.Passed
                 ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {highestOffered:0.0#}x queries.")
@@ -345,7 +364,7 @@ public static class CpuHeadroomEngine
             todayCount,
             n,
             multiplier,
-            Round(peak),
+            Round(peakAtMultiplier),
             quietSentence is null ? projected : Array.Empty<CpuProjectionHour>(),
             changes,
             countSentence,
@@ -355,8 +374,11 @@ public static class CpuHeadroomEngine
     }
 
     /// <summary>The UTC hour that holds <paramref name="time"/>.</summary>
-    public static DateTime HourOf(DateTime time) =>
-        new(time.Year, time.Month, time.Day, time.Hour, 0, 0, DateTimeKind.Utc);
+    public static DateTime HourOf(DateTime time)
+    {
+        DateTime utc = time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : time;
+        return new(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, DateTimeKind.Utc);
+    }
 
     /// <summary>The continuous percentile of an ascending array (linear between ranks, as percentile_cont).</summary>
     public static double PercentileSorted(IReadOnlyList<double> sorted, double fraction)
@@ -441,6 +463,8 @@ public static class CpuHeadroomEngine
     /// candidate. It runs to the end of the lookback (a new level) or ends earlier (an event the level came back from).
     /// It is a step when the inside and outside means differ by at least <see cref="StepMinimumPoints"/> points and
     /// <see cref="StepMinimumFraction"/> of the outside mean. A window edge within a day of a CPU count change is skipped.
+    /// The adjusted levels only choose and judge the window: the step reports the mean daily level of the counted days
+    /// inside and outside it, as measured.
     /// </summary>
     private static StepWindow? FindLevelStep(List<ScaledHour> hours, List<CpuCountChange> changes)
     {
@@ -463,6 +487,7 @@ public static class CpuHeadroomEngine
         bool NearChange(DateTime day) => changes.Any(c => Math.Abs((c.ChangedAtUtc - day).TotalHours) <= 24);
 
         StepWindow? best = null;
+        int bestA = 0, bestB = 0;
         double bestSse = double.MaxValue;
         // The window starts after at least StepMinimumDays of baseline, so the earlier level is the one a step moves from.
         for (int a = StepMinimumDays; a < count; a++)
@@ -510,6 +535,8 @@ public static class CpuHeadroomEngine
                 if (sse < bestSse)
                 {
                     bestSse = sse;
+                    bestA = a;
+                    bestB = b;
                     best = new StepWindow(days[a].Day, b < count ? days[b].Day : null, mi, mo);
                 }
             }
@@ -521,7 +548,14 @@ public static class CpuHeadroomEngine
         }
 
         double diff = Math.Abs(w.Inside - w.Outside);
-        return diff >= StepMinimumPoints && diff >= StepMinimumFraction * Math.Abs(w.Outside) ? w : null;
+        if (diff < StepMinimumPoints || diff < StepMinimumFraction * Math.Abs(w.Outside))
+        {
+            return null;
+        }
+
+        double rawInside = days.Where((_, i) => i >= bestA && i < bestB).Average(d => d.Level);
+        double rawOutside = days.Where((_, i) => i < bestA || i >= bestB).Average(d => d.Level);
+        return w with { Inside = rawInside, Outside = rawOutside };
     }
 
     private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour)

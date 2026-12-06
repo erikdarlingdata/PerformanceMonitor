@@ -26,12 +26,13 @@ public sealed record PerfCastLimit(string Resource, double Value, string Unit, s
 /// How much growth fits before a limit is reached (#10523). <paramref name="ReachedAtMultiplier"/> is the growth at
 /// which the projection reaches the limit, null when it is not reached at any growth offered. A value at or below 1
 /// means the limit is reached by today's workload carried forward. <paramref name="ReachedAtUtc"/> is the first
-/// projected time the limit is reached at today's workload, for a resource that has a date.
+/// projected hour at or over the limit at the growth the projection applies (the requested multiplier when it is offered,
+/// else 1), for a resource that has a date, and null when no projected hour reaches the limit.
 /// </summary>
 /// <param name="GrowthUnit">What the multiplier multiplies, for example "queries" or "data".</param>
 /// <param name="ReachedAtMultiplier">The growth at which the limit is reached, or null.</param>
 /// <param name="HighestMultiplierOffered">The highest growth the projection supports. 1 when no growth is offered.</param>
-/// <param name="ReachedAtUtc">The first projected time the limit is reached, or null.</param>
+/// <param name="ReachedAtUtc">The first projected hour at or over the limit at the growth applied, or null.</param>
 /// <param name="Sentence">The headroom in a plain sentence.</param>
 public sealed record PerfCastHeadroom(
     string GrowthUnit,
@@ -59,7 +60,8 @@ public sealed record PerfCastBandPoint(
 
 /// <summary>
 /// The answer every PerfCast resource gives: its limit, its headroom, the assumptions and whether the projection is low
-/// confidence, plus a plain sentence for a quiet answer (#10523). Each resource's own result carries one.
+/// confidence, plus a plain sentence for a quiet answer (#10523). Each resource's own result carries one. A projection
+/// on too little history for a band is low confidence and gives no quiet answer.
 /// </summary>
 public sealed record PerfCastSummary(
     PerfCastLimit Limit,

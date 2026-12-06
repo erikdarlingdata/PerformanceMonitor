@@ -76,6 +76,72 @@ public sealed class PerfCastCpuHeadroomEngineTests
         var firstWeek = result.Hours[0];
         var lastWeek = result.Hours[result.Hours.Count - 24];
         Assert.True(lastWeek.Upper95 - lastWeek.Lower95 > firstWeek.Upper95 - firstWeek.Lower95);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "utc_hours");
+    }
+
+    [Fact]
+    public void BandWidensBySquareRootOfOnePlusWeeksAheadOverLookbackWeeks()
+    {
+        // The first lookback week runs 3 points over the other three, so the leave-one-week-out residuals are 504 zeros
+        // and 168 threes: the 2.5th and 10th percentiles are 0 and the 90th and 97.5th are 3. Week k ahead of the 4
+        // lookback weeks widens them by sqrt(1 + k/4).
+        var result = Project(Cpu((h, i) => Pattern(h) + (i < 168 ? 3.0 : 0.0)));
+
+        Assert.Equal(4, result.LookbackWeeksUsed);
+        Assert.Null(result.LevelStep);
+        Assert.Equal(28 * 24, result.Hours.Count);
+        for (int k = 1; k <= 4; k++)
+        {
+            double expected = 3.0 * Math.Sqrt(1.0 + k / 4.0);
+            foreach (var hour in result.Hours.Skip((k - 1) * 168).Take(168))
+            {
+                Assert.Equal(Pattern(hour.HourUtc) + P95Lift, hour.ProjectedP95, 6);
+                Assert.Equal(hour.ProjectedP95, hour.Lower95, 6);
+                Assert.Equal(hour.ProjectedP95, hour.Lower80, 6);
+                Assert.InRange(hour.Upper80 - hour.ProjectedP95, expected - 0.011, expected + 0.011);
+                Assert.InRange(hour.Upper95 - hour.ProjectedP95, expected - 0.011, expected + 0.011);
+            }
+        }
+    }
+
+    [Fact]
+    public void ThreeDaysOfHistoryAreLowConfidenceWithNoBandAndNoQuietClaim()
+    {
+        var cpu = LookbackHours().Where(h => h.Hour >= AsOf.AddDays(-3)).Select(h => new CpuHourSample(h.Hour, 60, 10.0, 10.0)).ToList();
+
+        var result = Project(cpu);
+
+        Assert.Equal(1, result.LookbackWeeksUsed);
+        Assert.True(result.Summary!.LowConfidence);
+        Assert.Null(result.Summary.QuietSentence);
+        Assert.Null(result.Summary.Headroom.ReachedAtMultiplier);
+        Assert.DoesNotContain("No CPU limit within", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.Contains("too little history for a band", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "band" && a.Sentence.Contains("too little history for a band", StringComparison.Ordinal));
+        Assert.NotEmpty(result.Hours);
+        Assert.All(result.Hours, h => Assert.True(
+            h.Lower95 == h.ProjectedP95 && h.Lower80 == h.ProjectedP95 && h.Upper80 == h.ProjectedP95 && h.Upper95 == h.ProjectedP95,
+            $"band at {h.HourUtc:MM-dd HH:mm} is {h.Lower95} to {h.Upper95} around {h.ProjectedP95}"));
+    }
+
+    [Fact]
+    public void SinceStepThatLeavesUnderTwoWeeksIsLowConfidenceWithNoBand()
+    {
+        DateTime stepAt = AsOf.AddDays(-10);
+        var cpu = Cpu((h, i) => Pattern(h) + Noise(i) + (h >= stepAt ? 20.0 : 0.0));
+
+        var since = Project(cpu, choice: LevelShiftChoice.SinceStep);
+
+        Assert.NotNull(since.LevelStep);
+        Assert.Equal(stepAt, since.LevelStep!.StartUtc);
+        Assert.Equal(2, since.LookbackWeeksUsed);
+        Assert.True(since.Summary!.LowConfidence);
+        Assert.Null(since.Summary.QuietSentence);
+        Assert.Contains("too little history for a band", since.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.NotEmpty(since.Hours);
+        Assert.All(since.Hours, h => Assert.True(
+            h.Lower95 == h.ProjectedP95 && h.Upper95 == h.ProjectedP95,
+            $"band at {h.HourUtc:MM-dd HH:mm} is {h.Lower95} to {h.Upper95} around {h.ProjectedP95}"));
     }
 
     [Fact]
@@ -130,6 +196,11 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Null(unresolved.LevelStep.EndUtc);
         Assert.True(unresolved.Summary!.LowConfidence);
         Assert.Equal(4, unresolved.LookbackWeeksUsed);
+
+        // The measured daily means: weekdays 33.3% and weekends 10% before the step, 20 points more inside it.
+        Assert.InRange(unresolved.LevelStep.LevelInside, 46.6, 46.75);
+        Assert.InRange(unresolved.LevelStep.LevelOutside, 26.6, 26.75);
+        Assert.StartsWith("The daily CPU level was 46.7% from 11-16 to the end of the lookback against 26.7% outside it", unresolved.LevelStep.Sentence, StringComparison.Ordinal);
 
         var since = Project(cpu, choice: LevelShiftChoice.SinceStep);
         Assert.False(since.Summary!.LowConfidence);
@@ -219,6 +290,36 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
         Assert.NotNull(result.Summary!.Headroom.ReachedAtMultiplier);
         Assert.InRange(result.Summary.Headroom.ReachedAtMultiplier!.Value, 1.05, 1.15);
+    }
+
+    [Fact]
+    public void PeakAlreadyAtTheLimitIsReachedAtTodaysQueriesFromItsFirstHour()
+    {
+        // 30 + 0.4 x load + 5: 21:00 projects 81%, the first hour at or over 80%, 20:00 projects 79% and 23:00 peaks at 85%.
+        var result = Project(Cpu((h, i) => 30.0 + 0.4 * Load(h) + Noise(i)));
+
+        Assert.Equal(1.0, result.Summary!.Headroom.ReachedAtMultiplier);
+        Assert.Equal(AsOf.AddHours(21), result.Summary.Headroom.ReachedAtUtc);
+        Assert.Contains("already reaches the 80% limit at today's queries", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.Null(result.Summary.QuietSentence);
+        Assert.InRange(result.ProjectedWeeklyPeak, 84.5, 85.5);
+    }
+
+    [Fact]
+    public void LimitReachedOnlyThroughTheMultiplierHasItsFirstHourAndPeakAtThatMultiplier()
+    {
+        // 18.6 + 0.4 x load + 5 peaks at 73.6% at 1x, so 80% is reached at 1 + 6.4 / 50 = 1.13x. At 1.2x each hour adds
+        // 0.08 x load: 22:00 projects 81.2%, the first hour at or over 80%, 21:00 projects 78.8% and 23:00 peaks at 83.6%.
+        var cpu = Cpu((h, i) => 18.6 + 0.4 * LoadWithSpike(h) + Noise(i));
+
+        var result = Project(cpu, load: LoadHours(), multiplier: 1.2);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.Equal(1.2, result.QueriesMultiplierApplied);
+        Assert.InRange(result.Summary!.Headroom.ReachedAtMultiplier!.Value, 1.1, 1.16);
+        Assert.Equal(AsOf.AddHours(22), result.Summary.Headroom.ReachedAtUtc);
+        Assert.InRange(result.ProjectedWeeklyPeak, 83.1, 84.1);
+        Assert.Equal(result.Hours.Take(168).Max(h => h.ProjectedP95), result.ProjectedWeeklyPeak, 2);
     }
 
     [Fact]
