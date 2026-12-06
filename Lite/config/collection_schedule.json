@@ -222,7 +222,7 @@
       "name": "server_properties",
       "enabled": true,
       "frequency_minutes": 0,
-      "retention_days": 365,
+      "retention_days": 396,
       "description": "Server edition, licensing, CPU/memory hardware metadata (on-load only)"
     },
     {
