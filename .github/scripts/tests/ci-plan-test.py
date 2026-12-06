@@ -859,6 +859,8 @@ with tempfile.TemporaryDirectory() as groot:
     put("Lite.Tests/ColorTests.cs", "class ColorTests { [Fact] public void T() { var c = Color.Red; } }\n")
     put("Lite/User.cs", "class User { int y = Foo.Shown; }\n")
     put("Lite/Words.cs", "class Words { int Shown = 1; }\n")
+    put("Lite/Status.cs", "public enum Status { Shown, Hidden }\n")
+    put("Lite.Tests/StatusTests.cs", "class StatusTests { [Fact] public void T() { var s = Status.Hidden; } }\n")
     run_git("init", "-q")
     run_git("add", "-A")
     run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
@@ -873,6 +875,7 @@ with tempfile.TemporaryDirectory() as groot:
           _qgot["named"], {"lite": {"QualifiedTests", "NestedTests", "StaticTests", "DerivedTests", "DerivedWideTests"}})
     check("compiled: the product files that read the changed const are the type's own file and its qualified readers (#10608)",
           sorted(_qgot["files"]), sorted([COLL, "Lite/User.cs"]))
+    check("compiled: an enum with a member that shares the const's name is not a changed value (#10608)", "StatusTests" in _qgot["named"]["lite"], False)
     _egot = cs.compiled_readers(groot, {"Color"}, cs.test_file_index(groot))
     check("compiled: a changed enum is read by its own name (#10608)", _egot["named"], {"lite": {"ColorTests"}})
 

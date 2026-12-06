@@ -1720,7 +1720,13 @@ def _declarations(text: str) -> "list[tuple[str, set[str]]]":
         while j < len(text) and depth:
             depth += (text[j] == "{") - (text[j] == "}")
             j += 1
-        decls.append((em.group(1), set(re.findall(r"\w+", text[em.end():j]))))
+        # #10608: only a member's initializer reads a value, so a member that shares a changed const's name (`Shown,`) does
+        # not make its enum a changed value too.
+        words: "set[str]" = set()
+        for seg in _split_top_level(text[em.end():j]):
+            if "=" in seg:
+                words.update(re.findall(r"\w+", seg.split("=", 1)[1]))
+        decls.append((em.group(1), words))
     return decls
 
 
