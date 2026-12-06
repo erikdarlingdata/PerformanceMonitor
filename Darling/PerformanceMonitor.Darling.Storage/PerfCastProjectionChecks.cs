@@ -202,7 +202,9 @@ FROM config.perfcast_saved_projections AS p
 WHERE p.server_id = $1
 """;
 
-    /// <summary>The newest checked cpu_p95 hours of server $1, across its saved projections that have a decision, newest first, at most $2.</summary>
+    /// <summary>The newest checked cpu_p95 hours of server $1, across its saved projections that have a decision and a measured band, newest
+    /// first, at most $2. A projection saved with <c>band_measured</c> false has an 80% band equal to its point, so its hours have no band
+    /// to miss and are left out. A detail with no <c>band_measured</c> key counts as measured.</summary>
     internal const string LastCpuChecksSql = """
 SELECT c.missed
 FROM config.perfcast_projection_checks AS c
@@ -210,6 +212,7 @@ JOIN config.perfcast_saved_projections AS p
     ON p.projection_id = c.projection_id
 WHERE p.server_id = $1
 AND   c.metric = 'cpu_p95'
+AND   (p.detail -> 'band_measured') IS DISTINCT FROM 'false'::jsonb
 AND
 """ + HasDecision + """
 

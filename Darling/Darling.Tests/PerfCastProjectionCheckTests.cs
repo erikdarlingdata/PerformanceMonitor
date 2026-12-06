@@ -582,4 +582,37 @@ VALUES ($1, $2, $3, $4, $5, $6, $5 || '_' || $6::text, 'ROWS', $7, $7 + 100, -1,
             }
         });
     }
+
+    /* A projection saved without a measured band has an 80% band equal to its point, so it has no band to miss: its checked hours never
+       feed the guardrail. Five of them missed leave get_headroom_projection untripped, with the 80% band shown. */
+    [Fact]
+    public async Task TheGuardrail_LeavesOutTheChecksOfAProjectionSavedWithoutAMeasuredBand()
+    {
+        var asOf = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, asOf.AddDays(-14), asOf, 50);
+            await CountsAsync(c, ct, asOf.AddDays(-14), asOf, 8);
+        }, async (postgres, ct) =>
+        {
+            var detail = DecisionDetail(crosses: false, S.AddDays(20))
+                .Replace("{\"cpu_count_changes\": [], ", "{\"cpu_count_changes\": [], \"band_measured\": false, ", StringComparison.Ordinal);
+            Assert.Contains("\"band_measured\": false", detail, StringComparison.Ordinal);
+            var id = await SaveAsync(postgres, ct, detail, CpuHours(5, 50, 50));
+            await using (var insert = postgres.CreateCommand(
+                "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) SELECT $1, 'cpu_p95', $2::timestamptz + g * interval '1 hour', 60, true, $2 FROM generate_series(0, 4) AS g"))
+            {
+                insert.Parameters.AddWithValue(id);
+                insert.Parameters.AddWithValue(S);
+                await insert.ExecuteNonQueryAsync(ct);
+            }
+
+            var root = JsonDocument.Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(
+                postgres, Server, lookback_days: 14, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct)).RootElement;
+            var cpu = root.GetProperty("cpu");
+            Assert.True(cpu.GetProperty("band_measured").GetBoolean(), root.ToString());
+            Assert.False(cpu.GetProperty("guardrail").GetProperty("tripped").GetBoolean(), root.ToString());
+            Assert.Equal(JsonValueKind.Number, cpu.GetProperty("days")[0].GetProperty("peak").GetProperty("lower_80").ValueKind);
+        });
+    }
 }
