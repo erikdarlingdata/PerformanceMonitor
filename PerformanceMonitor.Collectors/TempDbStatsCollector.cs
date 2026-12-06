@@ -211,7 +211,8 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
                           internal_pages = tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count
                       FROM sys.dm_db_task_space_usage AS tsu
                   ) AS x
-                  GROUP BY x.session_id
+                  GROUP BY
+                      x.session_id
               ) AS u
               CROSS JOIN
               (
@@ -226,7 +227,9 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
               total_sessions = COUNT_BIG(*) OVER ()
           FROM held AS h
           WHERE h.page_count > 0
-          ORDER BY h.page_count DESC, h.session_id ASC
+          ORDER BY
+              h.page_count DESC,
+              h.session_id ASC
           OPTION(RECOMPILE);";
 
     private static readonly string QueryText = @"
@@ -381,7 +384,10 @@ BEGIN
               WHERE dt.database_id = 2
               AND   dt.database_transaction_begin_time IS NOT NULL
               AND   dt.database_transaction_begin_lsn IS NOT NULL
-              ORDER BY dt.database_transaction_begin_lsn ASC, dt.database_transaction_begin_time ASC, st.session_id ASC;',
+              ORDER BY
+                  dt.database_transaction_begin_lsn ASC,
+                  dt.database_transaction_begin_time ASC,
+                  st.session_id ASC;',
             N'@session_id int OUTPUT, @login_name nvarchar(128) OUTPUT, @program_name nvarchar(128) OUTPUT, @begin_time_utc datetime OUTPUT, @log_bytes_used bigint OUTPUT, @log_bytes_reserved bigint OUTPUT',
             @session_id = @holder_session_id OUTPUT,
             @login_name = @holder_login_name OUTPUT,

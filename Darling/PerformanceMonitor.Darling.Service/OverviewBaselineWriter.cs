@@ -130,9 +130,17 @@ internal static class OverviewBaselineWriter
                 logger.LogWarning(
                     "Overview baselines: the {Metric} entry for server {ServerId} could not be written; the next hourly tick tries it again: {Message}",
                     metric, serverId, ex.Message);
-                await TimescaleSupport.ReopenBrokenConnectionAsync(
-                    connection, logger, cancellationToken,
-                    "Overview baselines: the store connection is closed and could not be reopened, so the entries after it fail this tick; the next tick tries again: {Message}");
+
+                /* #10521: a false reopen ends the pass, as it does for the function's other callers. Without the break every entry after
+                   this one computed on its own pool connection, failed its upsert on the closed pass connection, and counted as failed
+                   instead of deferred. The entry that broke the connection is the one failed, the rest carry to the next tick. */
+                if (!await TimescaleSupport.ReopenBrokenConnectionAsync(
+                        connection, logger, cancellationToken,
+                        "Overview baselines: the store connection is closed and could not be reopened, so the rest of this tick is deferred; the next tick tries again: {Message}"))
+                {
+                    next++;
+                    break;
+                }
             }
         }
 
