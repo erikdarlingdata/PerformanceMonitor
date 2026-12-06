@@ -218,6 +218,10 @@ public static partial class DarlingWebEndpoints
         "remove_identity_capacity_exclusion",
         /* #10524: the headroom projection is read over MCP only; the web has no page for it. */
         "get_headroom_projection",
+        /* #10527: the PerfCast maintenance job tags are set and listed over MCP only. */
+        "get_maintenance_jobs",
+        "set_maintenance_job",
+        "remove_maintenance_job",
         /* #6400: the web has its own routes for these seven (PUT /api/investigation-notes, .../approve, .../reject,
            /api/investigation-requests/{id}/close, /api/investigation-practice-requests/{id}, /api/environment-profiles and
            /api/investigation-feedback/{id}); the MCP tools are not dispatched through /api/read. */
@@ -332,6 +336,12 @@ public static partial class DarlingWebEndpoints
         "find_schema_objects",
         "get_object_definition",
         "get_schema_changes",
+        /* #10531: a PerfCast mark of resolved, its second dismissal and its removal are MCP writes under mcp.allowWrites. The web has no route for them. */
+        "mark_perfcast_problem_resolved",
+        "dismiss_perfcast_problem",
+        "remove_perfcast_problem_mark",
+        /* #10531: the saved PerfCast projections and their marks are read over MCP only. No web page shows them yet. */
+        "get_saved_perfcast_projections",
     };
 
     /// <summary>

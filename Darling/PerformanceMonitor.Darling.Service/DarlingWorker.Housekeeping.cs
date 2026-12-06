@@ -706,21 +706,38 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// #10609: a retention pass step's budget, capped so the pass keeps its tail reserve (the coverage sweep, the raw purge trigger and
+    /// the epoch relaunch): the smaller of the step's own budget and what the pass has left after the reserve. Zero or less means the
+    /// step has no time this pass and is skipped. A capped value under <paramref name="minimumBudget"/> also returns
+    /// <see cref="TimeSpan.Zero"/>, so a step is never started on a budget too small to do anything. No I/O.
+    /// </summary>
+    internal static TimeSpan CapRetentionStepBudget(TimeSpan stepBudget, TimeSpan passBudget, TimeSpan elapsed, TimeSpan tailReserve, TimeSpan minimumBudget)
+    {
+        var remaining = passBudget - elapsed - tailReserve;
+        var capped = remaining < stepBudget ? remaining : stepBudget;
+        return capped < minimumBudget ? TimeSpan.Zero : capped;
+    }
+
+    /// <summary>
     /// The retention re-evaluation pass's refill of the rollups the ensure sweep rebuilt WITH NO DATA (#10320,
-    /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its own child budget (<c>s_rebuiltRollupRefillBudget</c>) linked to
+    /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its own child budget (<paramref name="stepBudget"/>, which the caller caps at
+    /// <c>s_rebuiltRollupRefillBudget</c> and at what the pass has left after the tail reserve, #10609) linked to
     /// the pass's token and a slice cap, the seam repair's shape: a budget cut leaves the markers and the floor inside refreshed
     /// ground, and the next pass resumes from the measured floor. Failure-isolated: only the pass's own budget or shutdown passes
     /// through, so the coverage sweep and the purge trigger after it still run.
     /// </summary>
-    private async Task RefillRebuiltRollupsWithinBudgetAsync(NpgsqlConnection connection, CancellationToken passToken, CancellationToken stoppingToken)
+    private async Task RefillRebuiltRollupsWithinBudgetAsync(NpgsqlConnection connection, TimeSpan stepBudget, CancellationToken passToken, CancellationToken stoppingToken)
     {
         using var refillBudget = CancellationTokenSource.CreateLinkedTokenSource(passToken);
-        refillBudget.CancelAfter(s_rebuiltRollupRefillBudget);
+        refillBudget.CancelAfter(stepBudget);
         try
         {
             var refill = await TimescaleSupport.RefillRebuiltRollupsAsync(
                 connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
                 token => DarlingCliCommands.ResolveStoreFreeSpaceAsync(connection, null, token),
+                /* #10609: the width rule and the 55P03 wait judge a cut against the refill's full budget, not the capped one. A cut the tail
+                   cap caused then counts as "reached with seconds left" (RebuiltRollupRefill's contract), exactly as when the pass's own
+                   budget cut the refill, instead of halving the width or writing the once-a-day no-progress WARNING that blames the rollup. */
                 s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings);
             if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
             {
@@ -733,7 +750,7 @@ public sealed partial class DarlingWorker
         {
             _logger.LogInformation(
                 "Retention re-evaluation: rebuilt rollup refill paused at the {BudgetSeconds}-second budget; resumes next pass from the measured floor.",
-                (long)s_rebuiltRollupRefillBudget.TotalSeconds);
+                (long)stepBudget.TotalSeconds);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -809,11 +826,12 @@ public sealed partial class DarlingWorker
                ANALYZE of the copied chunks, the heal stamp and the pass record) runs on a budget of its own, QueryStoreDailyCopyFinishBudget:
                when it runs out the chunks not analyzed yet stay pending in the copy's marker for a later pass and the step returns. Either
                way the steps after it still run this pass. Once that finish budget is spent, up to three writes (the marker, the heal
-               stamp and the pass record) still run on a 10 s timeout each, so up to 30 s more fall outside the reserve and come out of
-               the minute left for the coverage sweep and the purge trigger. */
+               stamp and the pass record) still run on a 10 s timeout each. Those up to 30 s come out of the seam repair's and the
+               refill's budgets below, which are capped against the pass clock and the tail reserve (#10609), not out of the reserve
+               itself. */
             await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
                 connection, _logger, DateTime.UtcNow, s_retentionReevaluationBudget - passClock.Elapsed,
-                TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + TimeSpan.FromMinutes(1), budget.Token);
+                RetentionCopyReserve, budget.Token);
 
             /* #10429: the copy's refusal on a 53400 closed this connection, and every step below failed with "Connection is not open". */
             await ReopenPassConnectionAsync(connection, "the Query Store corrected daily copy", _logger, budget.Token);
@@ -834,18 +852,25 @@ public sealed partial class DarlingWorker
                Skipped entirely while _materializationHoleRepairRunning is true: the start-path (or a stale-
                epoch relaunch) full walk covers every seam this seam-only pass would, and running both at once
                would refresh the same aggregate on two connections at the same time for no gain. */
+            /* #10609: capped at what the pass has left after the tail reserve, so the seam repair cannot take the time the coverage sweep and
+               the purge trigger keep. A step with nothing left is skipped, and the next pass resumes it. */
+            var seamStepBudget = CapRetentionStepBudget(s_seamRepairBudget, s_retentionReevaluationBudget, passClock.Elapsed, s_retentionTailReserve, s_retentionStepMinimumBudget);
             if (_materializationHoleRepairRunning)
             {
                 _logger.LogDebug("Retention re-evaluation: skipping the seam-only repair this pass — a full materialization-hole repair is already running in this process and covers the same seam.");
             }
+            else if (seamStepBudget <= TimeSpan.Zero)
+            {
+                _logger.LogInformation("Retention re-evaluation: skipped the seam repair this pass to keep the reserve for the policy sweep and the raw purge; the next pass resumes it.");
+            }
             else
             {
-                /* #4300: the seam repair's own child budget (s_seamRepairBudget), linked to the pass's budget
-                   rather than sharing it unbounded — a seam wide enough to spend the whole pass budget would
+                /* #4300: the seam repair's own child budget (s_seamRepairBudget, capped by #10609 at what the pass
+                   has left after the tail reserve), linked to the pass's budget rather than sharing it unbounded — a seam wide enough to spend the whole pass budget would
                    otherwise starve the coverage sweep, the purge trigger and the epoch relaunch below for that
                    hour, on every hour the seam stays open on a slow store. */
                 using var seamBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
-                seamBudget.CancelAfter(s_seamRepairBudget);
+                seamBudget.CancelAfter(seamStepBudget);
 
                 try
                 {
@@ -877,10 +902,20 @@ public sealed partial class DarlingWorker
                        cut it off mid-statement) must not stop the coverage sweep, the purge trigger or the
                        epoch relaunch below, the exact isolation this whole catch exists to preserve. An
                        unreadable count logs as "unknown" rather than ending the pass here. */
+                    /* #10609: the capped seam repair can end at exactly the pass budget less the tail reserve, so this re-read runs inside the
+                       reserve. Its own short budget, linked to the pass token, bounds it: a cut by that budget logs "unknown" like a failed
+                       read, while the pass's own cancel and shutdown still pass through. Without it the pass token could fire in the re-read,
+                       escape the filter below and skip the coverage sweep and the purge. */
                     string hoursDeferred;
+                    using var reread = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                    reread.CancelAfter(s_seamRereadBudget);
                     try
                     {
-                        hoursDeferred = (await TimescaleSupport.CountOpenSeamHoursAsync(connection, DateTime.UtcNow, budget.Token)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        hoursDeferred = (await TimescaleSupport.CountOpenSeamHoursAsync(connection, DateTime.UtcNow, reread.Token)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                    catch (OperationCanceledException) when (reread.IsCancellationRequested && !budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                        hoursDeferred = "unknown";
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -888,8 +923,8 @@ public sealed partial class DarlingWorker
                     }
 
                     _logger.LogWarning(
-                        "Retention re-evaluation: seam repair paused at the {BudgetMinutes}-minute budget; resumes next hour; {HoursDeferred} hour(s) still deferred.",
-                        (long)s_seamRepairBudget.TotalMinutes, hoursDeferred);
+                        "Retention re-evaluation: seam repair paused at the {BudgetSeconds}-second budget; resumes next hour; {HoursDeferred} hour(s) still deferred.",
+                        (long)seamStepBudget.TotalSeconds, hoursDeferred);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -915,8 +950,17 @@ public sealed partial class DarlingWorker
             }
             else
             {
-                await RefillRebuiltRollupsWithinBudgetAsync(connection, budget.Token, cancellationToken);
-                await ReopenPassConnectionAsync(connection, "the rebuilt rollup refill", _logger, budget.Token);
+                /* #10609: capped the same way as the seam repair, so the refill cannot take the tail reserve either. */
+                var refillStepBudget = CapRetentionStepBudget(s_rebuiltRollupRefillBudget, s_retentionReevaluationBudget, passClock.Elapsed, s_retentionTailReserve, s_retentionStepMinimumBudget);
+                if (refillStepBudget <= TimeSpan.Zero)
+                {
+                    _logger.LogInformation("Retention re-evaluation: skipped the rebuilt rollup refill this pass to keep the reserve for the policy sweep and the raw purge; the next pass resumes it.");
+                }
+                else
+                {
+                    await RefillRebuiltRollupsWithinBudgetAsync(connection, refillStepBudget, budget.Token, cancellationToken);
+                    await ReopenPassConnectionAsync(connection, "the rebuilt rollup refill", _logger, budget.Token);
+                }
             }
 
             await TimescaleSupport.EnsureRetentionPoliciesAsync(
