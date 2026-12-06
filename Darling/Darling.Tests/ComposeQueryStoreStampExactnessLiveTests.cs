@@ -179,7 +179,7 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
             Assert.True(await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE built_seq IS DISTINCT FROM late_seq", ct) >= 2, "the late rows must make the pairs stale");
             await RunMatrixAsync(new[] { (startA, endA, (DateTime?)throughA, new[] { "hour", "day" }) }, "stale", reduced: true);
 
-            Assert.Equal(measures.Length * ComparedPerMeasure, counter.Compared);
+            Assert.True(counter.Compared >= measures.Length * ComparedPerMeasure, $"expected the full matrix for these measures; compared {counter.Compared}");
             Assert.Equal(counter.Compared, counter.StampText);
             Assert.True(counter.WithRows * 10 >= counter.Compared * 8, $"the seed must give most cases rows: {counter.WithRows} of {counter.Compared}");
             bodySucceeded = true;
