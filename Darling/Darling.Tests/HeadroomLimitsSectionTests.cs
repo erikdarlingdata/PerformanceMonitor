@@ -95,7 +95,11 @@ public sealed class HeadroomLimitsSectionTests
         Assert.Single(Findings(root, "worker_threads"));
         Assert.Equal(2.0, Assert.Single(Findings(root, "databases_per_instance")).GetProperty("used").GetDouble());
 
-        // A name matched as given: another case is another database.
+        // Spaces around the name are trimmed, as the storage section and the reply's database field trim them.
+        var padded = Section(DarlingMcpHeadroomLimits.Build(Facts(files, identity), CpuRequest, Projection(), " db2 "));
+        Assert.Equal("db2 b", Assert.Single(Findings(padded, "file_size")).GetProperty("subject").GetString());
+
+        // Then the name is matched exactly: another case is another database.
         var other = Section(DarlingMcpHeadroomLimits.Build(Facts(files, identity), CpuRequest, Projection(), "DB2"));
         Assert.Empty(Findings(other, "file_size"));
         var keys = other.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();

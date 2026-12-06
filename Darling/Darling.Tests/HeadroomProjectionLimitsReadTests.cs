@@ -25,7 +25,8 @@ namespace Darling.Tests;
 /// <summary>
 /// #10526: the limits section of get_headroom_projection on a live scratch store: a served section with an edition core cap crossed at
 /// growth, a PostgreSQL target, a server with no server_properties row, a read that fails, many crossed files bounded under the reply
-/// budget while the CPU days and hours still page, and database_name narrowing the file findings.
+/// budget while the CPU days and hours still page, the CPU, storage and limits sections together at their listing caps with the longest
+/// names inside the reply budget, and database_name narrowing the file findings.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class HeadroomProjectionLimitsReadLiveTests
@@ -306,6 +307,101 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
             Assert.Equal(28, days.Count);
             Assert.Equal(28 * 24, hours.Count);
             Assert.Equal(28 * 24, hours.Distinct(StringComparer.Ordinal).Count());
+        });
+    }
+
+    /// <summary>A name of SQL Server's 128-character sysname maximum, distinct by <paramref name="n"/>.</summary>
+    private static string Longest(char fill, int n) => n.ToString("00", CultureInfo.InvariantCulture) + new string(fill, 126);
+
+    /* The whole reply with every section at its listing cap and every name at its maximum length: 28 days of CPU, 30 data files of
+       30 databases that each reach their volume's limit inside the lookahead (storage lists 25), so limits counts 30 files and 30
+       databases against SQL Server 2022 Express's 10 GB and lists 10 and 5, and 8 identity columns, 5 listed. Database, file, schema,
+       table and column names are 128 characters and the volume mount point 256 (sys.dm_os_volume_stats's nvarchar(256)). Every page
+       stays inside the MCP reply budget, and the CPU days still all read once across the pages. */
+    [Fact]
+    public async Task AllThreeSectionsAtTheirListingCapsWithTheLongestNamesFitTheReplyBudget()
+    {
+        const int databaseCount = 30;
+        const int identityCount = 8;
+        var from = AsOf.AddDays(-28);
+        var volume = "D:\\" + new string('v', 252) + "\\";
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 4);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, 'Express Edition (64-bit)', '16.0.4135.4', 4, 4, 1, 4)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer);
+            for (var n = 1; n <= databaseCount; n++)
+            {
+                /* One size row a day at 18:00 for 60 days, growing 10 MB a day to 1,000 MB with 150 + n MB free: full in about 15 days. */
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
+     used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT 8000000000000 + $1::bigint * 1000 + 500 + d, $2::timestamp + d * interval '1 day', $3, $4, $5, 1, $6, 'ROWS',
+       1000 + 10 * d, 1000 + 10 * d, -1, $7, $8, 64
+FROM generate_series(-59, 0) AS d",
+                    n, DarlingMcpTestData.Naive(AsOf.AddHours(-6)), BoxId, BoxServer, Longest('d', n), Longest('f', n), volume, 150m + n);
+            }
+
+            for (var n = 1; n <= identityCount; n++)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, $5)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, Longest('d', n));
+                await DarlingMcpTestData.ExecAsync(c, ct, @"
+INSERT INTO collect.identity_capacity
+(collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, data_type, type_precision, last_value, seed_value, increment_value, percent_used)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::numeric, $10)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, Longest('d', n), Longest('s', n), Longest('t', n), Longest('c', n),
+                    (int.MaxValue / 100L * (50 + n)).ToString(CultureInfo.InvariantCulture), 50.0 + n);
+            }
+        }, async (postgres, ct) =>
+        {
+            var days = new List<string>();
+            int offset = 0;
+            int pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                var storage = root.GetProperty("storage");
+                var limits = root.GetProperty("limits");
+                int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
+                var size = string.Create(CultureInfo.InvariantCulture,
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(storage)}, limits {Size(limits)}");
+                TestContext.Current.TestOutputHelper?.WriteLine(size);
+                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+
+                Assert.Equal(databaseCount, storage.GetProperty("files_reaching_limit").GetInt32());
+                Assert.Equal(DarlingMcpHeadroomTools.StorageFilesShownMost, storage.GetProperty("files").GetArrayLength());
+                Assert.All(storage.GetProperty("files").EnumerateArray(), f => Assert.Equal(128, f.GetProperty("database").GetString()!.Length));
+
+                Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+                var findings = Findings(limits);
+                Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, findings.Count(f => f.GetProperty("kind").GetString() == "file_size"));
+                Assert.Equal(DarlingMcpHeadroomLimits.DatabasesListed, findings.Count(f => f.GetProperty("kind").GetString() == "database_size"));
+                Assert.Equal(DarlingMcpHeadroomLimits.IdentityColumnsListed, findings.Count(f => f.GetProperty("kind").GetString() == "identity_column"));
+
+                var cpu = root.GetProperty("cpu");
+                Assert.Equal(28, cpu.GetProperty("days_total").GetInt32());
+                days.AddRange(cpu.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("day").GetString()!));
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    break;
+                }
+
+                Assert.True(root.GetProperty("next_offset").GetInt32() > offset);
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 30, "paging does not end");
+            }
+
+            Assert.Equal(28, days.Count);
+            Assert.Equal(28, days.Distinct(StringComparer.Ordinal).Count());
         });
     }
 
