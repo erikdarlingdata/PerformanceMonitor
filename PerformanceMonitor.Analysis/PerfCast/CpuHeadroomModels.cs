@@ -1,0 +1,131 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace PerformanceMonitor.Analysis.PerfCast;
+
+/// <summary>
+/// One hour of sampled CPU (#10524): how many of its minutes were sampled, and the mean and 95th percentile of the
+/// sampled minutes' CPU percent. The percentile is the continuous one (linear between ranks), the same as PostgreSQL's
+/// percentile_cont, so an hour aggregated in the store and one built here by <see cref="FromMinutes"/> agree.
+/// </summary>
+public sealed record CpuHourSample(DateTime HourUtc, int SampledMinutes, double MeanPercent, double P95Percent)
+{
+    /// <summary>Aggregates minute samples into hours, one row per UTC hour that holds a sample.</summary>
+    public static IReadOnlyList<CpuHourSample> FromMinutes(IEnumerable<(DateTime SampleTimeUtc, double CpuPercent)> minutes)
+    {
+        ArgumentNullException.ThrowIfNull(minutes);
+        return minutes
+            .GroupBy(m => CpuHeadroomEngine.HourOf(m.SampleTimeUtc))
+            .OrderBy(g => g.Key)
+            .Select(g =>
+            {
+                var values = g.Select(m => m.CpuPercent).OrderBy(v => v).ToArray();
+                return new CpuHourSample(g.Key, values.Length, values.Average(), CpuHeadroomEngine.PercentileSorted(values, 0.95));
+            })
+            .ToList();
+    }
+}
+
+/// <summary>A CPU count reading (#10524): the number of CPUs the server had at that time.</summary>
+public sealed record CpuCountSample(DateTime SampleTimeUtc, int CpuCount);
+
+/// <summary>One hour of load (#10524): Batch Requests/sec over the hour.</summary>
+public sealed record LoadHourSample(DateTime HourUtc, double BatchRequestsPerSecond);
+
+/// <summary>How a level step in the lookback is treated (#10524).</summary>
+public enum LevelShiftChoice
+{
+    /// <summary>Use every week and mark the projection low confidence while the step is unresolved.</summary>
+    Unresolved = 0,
+
+    /// <summary>Refit from the step's start.</summary>
+    SinceStep = 1,
+
+    /// <summary>Leave the step's window out.</summary>
+    Exclude = 2,
+
+    /// <summary>Use every week, and widen the band to cover both levels.</summary>
+    KeepBoth = 3,
+}
+
+/// <summary>What the CPU projection is asked for (#10524). The clock is passed in as <paramref name="AsOfUtc"/>.</summary>
+public sealed record CpuProjectionRequest(
+    IReadOnlyList<CpuHourSample> CpuHours,
+    IReadOnlyList<CpuCountSample> CpuCounts,
+    IReadOnlyList<LoadHourSample> LoadHours,
+    DateTime AsOfUtc,
+    int LookaheadDays = CpuHeadroomEngine.MaxLookaheadDays,
+    double QueriesMultiplier = 1.0,
+    LevelShiftChoice LevelShift = LevelShiftChoice.Unresolved,
+    double LimitPercent = CpuHeadroomEngine.DefaultLimitPercent);
+
+/// <summary>
+/// One projected hour (#10524), in percent of today's CPUs at the queries multiplier applied. The band is around the
+/// hourly 95th percentile projection.
+/// </summary>
+public sealed record CpuProjectionHour(
+    DateTime HourUtc,
+    double ProjectedP95,
+    double ProjectedMean,
+    double Lower80,
+    double Upper80,
+    double Lower95,
+    double Upper95,
+    bool BeyondMeasuredLoad);
+
+/// <summary>A CPU count change inside the lookback (#10524).</summary>
+public sealed record CpuCountChange(DateTime ChangedAtUtc, int From, int To);
+
+/// <summary>
+/// A step in the daily level inside the lookback with no CPU count change (#10524). <paramref name="EndUtc"/> is null
+/// while the step runs to the end of the lookback.
+/// </summary>
+public sealed record CpuLevelStep(
+    DateTime StartUtc,
+    DateTime? EndUtc,
+    double LevelOutside,
+    double LevelInside,
+    LevelShiftChoice Treatment,
+    string Sentence);
+
+/// <summary>
+/// The per-server queries multiplier check (#10524): CPU fitted against Batch Requests/sec on the quieter 80% of hours
+/// by load, judged on the busiest 20%.
+/// </summary>
+public sealed record QueriesMultiplierCheck(
+    bool Passed,
+    int Hours,
+    double Slope,
+    double Intercept,
+    double InSampleError,
+    double BusyHourError,
+    double HighestLoad,
+    double HighestMultiplier,
+    string Sentence);
+
+/// <summary>
+/// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty, when the
+/// history holds no hour to project from. <paramref name="Hours"/> is empty on a quiet answer, which carries only
+/// its sentence.
+/// </summary>
+public sealed record CpuProjection(
+    string? NoProjectionReason,
+    int? TodayCpuCount,
+    int LookbackWeeksUsed,
+    double QueriesMultiplierApplied,
+    double ProjectedWeeklyPeak,
+    IReadOnlyList<CpuProjectionHour> Hours,
+    IReadOnlyList<CpuCountChange> CpuCountChanges,
+    string? CpuCountSentence,
+    CpuLevelStep? LevelStep,
+    QueriesMultiplierCheck? Multiplier,
+    PerfCastSummary? Summary);
