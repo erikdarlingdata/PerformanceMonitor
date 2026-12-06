@@ -399,16 +399,19 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
-    public void AFileWithGrowthDisabledIsCrossedAtItsCurrentSize()
+    public void AFileWithGrowthDisabledAndNoUsedSpaceIsListedAtItsCurrentSizeWithoutACrossing()
     {
+        // max_size 0 in a database the used space probe could not enter: used_size_mb is NULL.
         var files = new[] { new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 9_000, MaxSizeMb: 0) };
 
         var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
 
         var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
         Assert.Equal(9_000, file.Limit.Value);
-        Assert.True(file.Crossed);
+        Assert.False(file.Crossed);
         Assert.Equal("The data file db1_data in db1 cannot grow past 9,000 MB, because its growth is disabled.", file.Sentence);
+        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so it is listed without a crossing being claimed.",
+            Assert.Single(result.Assumptions, a => a.Key == "file_used_not_collected").Sentence);
     }
 
     [Fact]
@@ -521,10 +524,11 @@ public sealed class PerfCastSqlLimitsEngineTests
         var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
         var listed = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).ToDictionary(f => f.Subject);
 
+        // The fixed files have no used space collected, so none is crossed, and each is still listed outside the nearest ten.
         Assert.Equal(22, listed.Count);
         for (var i = 1; i <= 12; i++)
         {
-            Assert.True(listed[$"fixed x{i:00}"].Crossed);
+            Assert.False(listed[$"fixed x{i:00}"].Crossed);
         }
 
         for (var i = 3; i <= 12; i++)
@@ -734,8 +738,8 @@ public sealed class PerfCastSqlLimitsEngineTests
 
         var unknown = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
             files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1, GrowthDisabled: true)]));
-        Assert.True(Assert.Single(unknown.Findings, f => f.Kind == SqlLimitKind.FileSize).Crossed);
-        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so it is taken as full at its current size.",
+        Assert.False(Assert.Single(unknown.Findings, f => f.Kind == SqlLimitKind.FileSize).Crossed);
+        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so it is listed without a crossing being claimed.",
             Assert.Single(unknown.Assumptions, a => a.Key == "file_used_not_collected").Sentence);
     }
 

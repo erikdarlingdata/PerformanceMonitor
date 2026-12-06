@@ -124,13 +124,14 @@ public sealed class PerfCastSqlLimitsReaderTests
             await DarlingMcpTestData.ExecAsync(c, ct, fileSql, CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), id, SqlServerName, db, fileId, type, file, size, max);
         }
 
-        /* In the newest snapshot: a FILEGROWTH 0 file with an unlimited max size, a percent growth file at 0%, one at 10%, and a FILESTREAM container. */
+        /* In the newest snapshot: a FILEGROWTH 0 file with an unlimited max size, a percent growth file at 0%, one at 10%, and a FILESTREAM
+           container as the collector writes it, with a growth of 0 and no used space. */
         foreach (var (db, fileId, type, file, size, used, growthMb, isPercent, growthPct) in new (string, int, string, string, decimal, decimal?, decimal?, bool?, int?)[]
         {
             ("Sales", 3, "ROWS", "Sales_fixed", 300m, 297m, 0m, false, null),
             ("Archive", 2, "ROWS", "Archive_pct", 100m, 50m, null, true, 0),
             ("Archive", 3, "ROWS", "Archive_ten", 100m, 50m, null, true, 10),
-            ("Sales", 4, "FILESTREAM", "Sales_fs", 5000m, null, null, false, null),
+            ("Sales", 4, "FILESTREAM", "Sales_fs", 5000m, null, 0m, false, null),
         })
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
@@ -248,7 +249,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Equal(new[] { "Archive_data", "Archive_pct", "Archive_ten", "Sales_data", "Sales_fixed", "Sales_fs", "Sales_log" }, facts.Files.Select(f => f.FileName).ToArray());
 
         /* A growth increment of 0 is growth disabled whatever the max size, a NULL increment is not, and the used space is read. */
-        Assert.Equal(new[] { "Archive_pct", "Sales_fixed" }, facts.Files.Where(f => f.GrowthDisabled).Select(f => f.FileName).ToArray());
+        Assert.Equal(new[] { "Archive_pct", "Sales_fixed", "Sales_fs" }, facts.Files.Where(f => f.GrowthDisabled).Select(f => f.FileName).ToArray());
         Assert.Equal((double?)297, facts.Files.Single(f => f.FileName == "Sales_fixed").UsedSizeMb);
         Assert.Null(facts.Files.Single(f => f.FileName == "Sales_data").UsedSizeMb);
         Assert.Equal(new[] { "Sales_fs" }, facts.Files.Where(f => f.IsFilestream).Select(f => f.FileName).ToArray());
@@ -282,6 +283,12 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Contains(cores, f => f.Crossed && f.Sentence.Contains("this edition can use 24", StringComparison.Ordinal));
         Assert.Contains(cores, f => f.Subject == "cores today" && f.Crossed && f.Sentence == "This server has 32 cores, and this edition can use 24.");
         Assert.Contains(result.Findings, f => f.Kind == SqlLimitKind.IdentityColumn && f.ReachedAtUtc == link.ProjectedExhaustionUtc);
+
+        /* The FILESTREAM container is not judged as a growth disabled data file, and the other files still are. */
+        var files = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).Select(f => f.Subject).ToList();
+        Assert.DoesNotContain("Sales Sales_fs", files);
+        Assert.Contains("Sales Sales_fixed", files);
+        Assert.Single(result.Assumptions, a => a.Key == "file_filestream_not_checked");
     });
 
     [Fact]

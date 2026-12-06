@@ -228,7 +228,7 @@ public static class SqlLimitsEngine
             return;
         }
 
-        var ranked = new List<(SqlLimitFinding Finding, double Ratio)>();
+        var ranked = new List<(SqlLimitFinding Finding, double Ratio, bool Unmeasured)>();
         var usedUnknown = 0;
         var containers = 0;
         foreach (var f in files)
@@ -246,8 +246,9 @@ public static class SqlLimitsEngine
             if (f is { GrowthDisabled: true } or { MaxSizeMb: 0d })
             {
                 // max_size 0 and a growth increment of 0 (FILEGROWTH = 0, whatever the max size) both mean the file cannot autogrow: its
-                // cap is its current size, and how near it is the space used inside it. With no used space collected the file is taken as
-                // full, so it is crossed and listed with every crossed file instead of taking one of the nearest slots.
+                // cap is its current size, and how near it is the space used inside it. With no used space collected (a database the probe
+                // could not enter) no crossing is claimed, because an uncollected value never crosses. The file is still listed, beside every
+                // crossed file, so it never takes one of the nearest slots.
                 var fill = f.UsedSizeMb ?? f.SizeMb;
                 if (f.UsedSizeMb is null)
                 {
@@ -259,14 +260,14 @@ public static class SqlLimitsEngine
                     subject,
                     fill,
                     new($"{kind} file size", f.SizeMb, "MB", "the file's current size, because its growth is disabled"),
-                    Crossed: fill >= f.SizeMb,
+                    Crossed: f.UsedSizeMb is { } used && used >= f.SizeMb,
                     Untested: false,
                     f.UsedSizeMb is { } u
                         ? $"The {kind} file {f.FileName} in {f.DatabaseName} has {Mb(u)} used of {Mb(f.SizeMb)} and cannot grow past {Mb(f.SizeMb)}, because its growth is disabled."
                         : $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled.",
                     null,
                     null,
-                    null), f.SizeMb > 0d ? fill / f.SizeMb : 1d));
+                    null), f.SizeMb > 0d ? fill / f.SizeMb : 1d, f.UsedSizeMb is null));
                 continue;
             }
 
@@ -287,11 +288,14 @@ public static class SqlLimitsEngine
                 $"The {kind} file {f.FileName} in {f.DatabaseName} is {Mb(f.SizeMb)} of {basis}.",
                 useOwn ? null : engine.SourceUrl,
                 useOwn ? null : engine.CheckedOn,
-                null), f.SizeMb / cap));
+                null), f.SizeMb / cap, false));
         }
 
-        var ordered = ranked.OrderByDescending(x => x.Finding.Crossed).ThenByDescending(x => x.Ratio).Select(x => x.Finding).ToList();
-        var listed = ordered.Where(x => x.Crossed).Concat(ordered.Where(x => !x.Crossed).Take(NearestFilesListed)).ToList();
+        var ordered = ranked.OrderByDescending(x => x.Finding.Crossed).ThenByDescending(x => x.Ratio).ToList();
+        var listed = ordered.Where(x => x.Finding.Crossed || x.Unmeasured)
+            .Concat(ordered.Where(x => !x.Finding.Crossed && !x.Unmeasured).Take(NearestFilesListed))
+            .Select(x => x.Finding)
+            .ToList();
         findings.AddRange(listed);
         var rest = ordered.Count - listed.Count;
         if (rest > 0)
@@ -303,8 +307,8 @@ public static class SqlLimitsEngine
         if (usedUnknown > 0)
         {
             assumptions.Add(new("file_used_not_collected", usedUnknown == 1
-                ? "The used space of 1 file whose growth is disabled was not collected, so it is taken as full at its current size."
-                : $"The used space of {usedUnknown.ToString("N0", Inv)} files whose growth is disabled was not collected, so each is taken as full at its current size."));
+                ? "The used space of 1 file whose growth is disabled was not collected, so it is listed without a crossing being claimed."
+                : $"The used space of {usedUnknown.ToString("N0", Inv)} files whose growth is disabled was not collected, so they are listed without a crossing being claimed."));
         }
 
         if (containers > 0)
