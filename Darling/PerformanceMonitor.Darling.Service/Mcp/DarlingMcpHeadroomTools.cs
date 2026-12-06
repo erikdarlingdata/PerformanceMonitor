@@ -135,15 +135,8 @@ public sealed class DarlingMcpHeadroomTools
             var projection = CpuHeadroomEngine.Project(cpuRequest);
             var limits = await DarlingMcpHeadroomLimits.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, cpuRequest, projection, database_name, logger, cancellationToken);
 
-            var assumptions = projection.Summary.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
-            if (read.CpuCountSource == "vcore_count")
-                assumptions.Add(new { key = "cpu_count_source", sentence = "On an Azure SQL Database the CPU count is the vcore_count its service objective gives it, not the schedulers it can see." });
-            else if (read.CpuCountSource is null && ServerHardwareScope.HardwareIsTheHosts(read.EngineEdition))
-                assumptions.Add(new { key = "cpu_count_source", sentence = "The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies." });
-            if (read.LoadCollectionsWithoutInterval > 0)
-                assumptions.Add(new { key = "load_without_interval", sentence = string.Create(CultureInfo.InvariantCulture, $"{read.LoadCollectionsWithoutInterval} load collections carry no sample interval and are left out of Batch Requests/sec.") });
-            if (read.LoadSourceMissing)
-                assumptions.Add(new { key = "load_source_missing", sentence = "The store has no hourly Batch Requests/sec, so the queries multiplier is not offered." });
+            /* The engine's assumptions, then the read's own, the same list the Viewer's PerfCast tab shows (#10529). */
+            var assumptions = projection.Summary.Assumptions.Concat(read.ReadAssumptions()).Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
 
             bool band = projection.BandMeasured;
             object HourNode(CpuProjectionHour h) => new

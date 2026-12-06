@@ -37,8 +37,9 @@ internal readonly record struct HeadroomLimitsListing(int Files, int Databases, 
 
 /// <summary>
 /// #10526: the SQL Server and edition limits section of <c>get_headroom_projection</c>. The facts are read through
-/// <see cref="DarlingSqlLimitsReader"/> at the tool's as_of over its lookback, judged by the pure <see cref="SqlLimitsEngine"/> with the
-/// CPU slice's cores needed and queries check, and mapped through <see cref="SqlLimitsSummaries"/>. The section is built once and is the
+/// <see cref="DarlingSqlLimitsReader"/> at the tool's as_of over its lookback, judged by <see cref="SqlLimitsJudge"/> (the pure
+/// <see cref="SqlLimitsEngine"/> with the CPU slice's cores needed and queries check, mapped through <see cref="SqlLimitsSummaries"/>),
+/// the same step the Viewer's PerfCast limits table takes. The section is built once and is the
 /// same in every page, so its size is bounded here: files, databases and identity columns each list a fixed number, crossed first, and
 /// fewer when the reply's storage and limits sections together would pass <see cref="DarlingMcpHeadroomTools.SectionsBytes"/>.
 /// </summary>
@@ -67,10 +68,7 @@ internal static class DarlingMcpHeadroomLimits
     /// The cores the CPU slice needs at the multiplier it applied: its projected weekly 95th percentile peak in percent of today's CPU
     /// count, times that count, over 100. Null when there is no projection or no CPU count today.
     /// </summary>
-    internal static double? CoresNeeded(CpuProjection projection) =>
-        projection.NoProjectionReason is null && projection.TodayCpuCount is { } count && double.IsFinite(projection.ProjectedWeeklyPeak)
-            ? projection.ProjectedWeeklyPeak * count / 100d
-            : null;
+    internal static double? CoresNeeded(CpuProjection projection) => SqlLimitsJudge.CoresNeeded(projection);
 
     /// <summary>
     /// Reads and builds the section. A read that throws or times out answers <see cref="StatusFailed"/> with a null section and a note,
@@ -102,54 +100,14 @@ internal static class DarlingMcpHeadroomLimits
         ArgumentNullException.ThrowIfNull(facts);
         ArgumentNullException.ThrowIfNull(projection);
 
-        var check = projection.Multiplier;
-        var passed = check?.Passed == true;
-        var applied = projection.QueriesMultiplierApplied;
-        var request = facts.ToRequest(applied, passed, CoresNeeded(projection));
-        if (request is null)
+        // The judging step is SqlLimitsJudge's, shared with the Viewer's PerfCast limits table (#10529).
+        var judged = SqlLimitsJudge.Judge(facts, cpuRequest, projection, databaseName);
+        if (judged.Result is not { } result)
         {
-            return new HeadroomLimitsSection(facts.Status == DarlingSqlLimitsReader.StatusOk ? DarlingSqlLimitsReader.StatusUnavailable : facts.Status, null,
-                facts.Reason ?? "The store holds no edition for this server, so no SQL Server limit is stated.");
+            return new HeadroomLimitsSection(judged.Status, null, judged.Reason);
         }
 
-        // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
-        // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched
-        // trimmed, as the storage section and the reply's database field read it, and then exactly: on an MCP call
-        // McpDatabaseNameFilter has already resolved the caller's spelling to the stored one.
-        var narrowed = !string.IsNullOrWhiteSpace(databaseName);
-        var extra = new List<SqlLimitAssumption>();
-        if (narrowed)
-        {
-            databaseName = databaseName!.Trim();
-            var files = request.Files.Where(f => string.Equals(f.DatabaseName, databaseName, StringComparison.Ordinal)).ToList();
-            var identity = request.IdentityColumns.Where(c => string.Equals(c.DatabaseName, databaseName, StringComparison.Ordinal)).ToList();
-            if (files.Count == 0 && request.Files.Count > 0)
-            {
-                extra.Add(new("database_not_in_files",
-                    $"The newest database file snapshot holds no file of {databaseName}, so no file or database size is checked for it."));
-            }
-
-            request = request with { Files = files, IdentityColumns = identity };
-        }
-
-        var result = SqlLimitsEngine.Evaluate(request);
-        if (extra.Count > 0)
-        {
-            // The engine's files_not_collected says no snapshot was collected at all, which is not so when only the database is missing.
-            result = result with { Assumptions = result.Assumptions.Where(a => a.Key != "files_not_collected").Concat(extra).ToList() };
-        }
-
-        // A limit the multiplier scales is judged at today's queries too, so one already crossed today never reads as reached with growth.
-        SqlLimitsResult? today = null;
-        if (applied > 1d)
-        {
-            var todayProjection = CpuHeadroomEngine.Project(cpuRequest with { QueriesMultiplier = 1d });
-            today = SqlLimitsEngine.Evaluate(request with { QueriesMultiplier = 1d, CoresNeeded = CoresNeeded(todayProjection) });
-        }
-
-        var growthHolds = passed && check!.P95FitHolds;
-        var highest = passed ? check!.HighestMultiplier : 1d;
-        var summaries = SqlLimitsSummaries.Map(result, applied, highest, growthHolds, today);
+        var summaries = judged.Summaries;
 
         var groups = summaries
             .GroupBy(s => s.Finding.Kind)

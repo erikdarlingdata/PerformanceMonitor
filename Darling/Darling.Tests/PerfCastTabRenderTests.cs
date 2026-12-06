@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using ScottPlot.WPF;
 using Xunit;
@@ -130,6 +131,98 @@ public sealed class PerfCastTabRenderTests
 
             var shown = Named<ItemsControl>(tab, "AssumptionsList").ItemsSource.Cast<PerfCastAssumption>().Select(a => a.Sentence);
             Assert.Equal(Assumptions.Select(a => a.Sentence), shown);
+        });
+    }
+
+    [Fact]
+    public void TheReadsOwnAssumptions_FollowTheEnginesInOrder()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* An Azure SQL Database read in its vCores, with three load collections carrying no interval and no Batch Requests/sec view:
+               all three of the read's own assumptions apply. */
+            var cpuRead = new HeadroomCpuRead(
+                Array.Empty<CpuHourSample>(), Array.Empty<CpuCountSample>(), Array.Empty<LoadHourSample>(), "vcore_count", 5, 3, true);
+            var tab = new PerfCastTab();
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(PerfCastHeadroomState.NotReached), cpuRead.ReadAssumptions()));
+
+            var shown = Named<ItemsControl>(tab, "AssumptionsList").ItemsSource.Cast<PerfCastAssumption>().ToList();
+            Assert.Equal(
+                Assumptions.Select(a => a.Key).Concat(new[] { "cpu_count_source", "load_without_interval", "load_source_missing" }),
+                shown.Select(a => a.Key));
+            Assert.Equal(Assumptions.Select(a => a.Sentence), shown.Take(Assumptions.Length).Select(a => a.Sentence));
+            Assert.Equal("On an Azure SQL Database the CPU count is the vcore_count its service objective gives it, not the schedulers it can see.", shown[2].Sentence);
+            Assert.Equal("3 load collections carry no sample interval and are left out of Batch Requests/sec.", shown[3].Sentence);
+            Assert.Equal("The store has no hourly Batch Requests/sec, so the queries multiplier is not offered.", shown[4].Sentence);
+
+            /* A DTU-model objective names no vCores: the read's cpu_count_source sentence says no count applies. */
+            var dtu = cpuRead with { CpuCountSource = null, LoadCollectionsWithoutInterval = 0, LoadSourceMissing = false };
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(PerfCastHeadroomState.NotReached), dtu.ReadAssumptions()));
+            var last = Named<ItemsControl>(tab, "AssumptionsList").ItemsSource.Cast<PerfCastAssumption>().Last();
+            Assert.Equal("cpu_count_source", last.Key);
+            Assert.Equal("The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies.", last.Sentence);
+        });
+    }
+
+    [Fact]
+    public void EachSqlLimit_IsARowAfterTheCpuRow_WithItsState()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* A worker thread sample at the max with tasks waiting crosses at today's queries, and the engine labels worker threads
+               untested. 16 CPUs on 2 sockets of 8 cores, 12 cores needed, are inside SQL Server 2022 Standard's 24. */
+            var request = new SqlLimitsRequest(
+                new SqlServerEditionInfo(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)"), 16, 1, true, 12, null, null,
+                new[] { new WorkerThreadSample(AsOf.AddHours(-1), 600, 512, WorkQueueCount: 5) },
+                Array.Empty<DatabaseFileSize>(), Array.Empty<IdentityCapacityLink>(), 2, 8);
+            var summaries = SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(request), 1, 2, growthHolds: true);
+            var tab = new PerfCastTab();
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(PerfCastHeadroomState.NotReached), null,
+                new ViewerPerfCastLimits(DarlingSqlLimitsReader.StatusOk, null, summaries)));
+
+            var rows = Assert.IsAssignableFrom<IReadOnlyList<PerfCastLimitRow>>(Named<DataGrid>(tab, "LimitsDataGrid").ItemsSource);
+            Assert.Equal(1 + summaries.Count, rows.Count);
+            Assert.Equal("cpu: srv-a", rows[0].Subject);
+            for (int i = 0; i < summaries.Count; i++)
+            {
+                var s = summaries[i];
+                var row = rows[i + 1];
+                Assert.Equal($"{s.Summary.Limit.Resource}: {s.Summary.Subject.Name}", row.Subject);
+                Assert.Equal(PerfCastTab.StateWords(s.Summary.Headroom.State) + (s.Untested ? ", untested" : ""), row.State);
+                Assert.Equal(s.Summary.Headroom.Sentence, row.Headroom);
+            }
+
+            var workers = rows[1 + summaries.ToList().FindIndex(s => s.Finding.Kind == SqlLimitKind.WorkerThreads)];
+            Assert.Equal("reached today, a current problem, untested", workers.State);
+            Assert.True(workers.IsCurrentProblem);
+            Assert.Equal("600 threads", workers.TodayUse);
+            Assert.Equal("512 threads", workers.Limit);
+            var cores = rows[1 + summaries.ToList().FindIndex(s => s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject)];
+            Assert.Equal("not reached", cores.State);
+            Assert.False(cores.IsCurrentProblem);
+        });
+    }
+
+    [Theory]
+    [InlineData(DarlingSqlLimitsReader.StatusNotCollected, "not collected")]
+    [InlineData(DarlingSqlLimitsReader.StatusUnavailable, "unavailable")]
+    [InlineData(ViewerPerfCastLimits.Failed, "failed")]
+    public void ALimitsReadWithNoFindings_IsOneRowWithTheReadsOwnWords(string status, string stateWords)
+    {
+        StaTestThread.Run(() =>
+        {
+            var message = "The limits read's own sentence for " + status + ".";
+            var tab = new PerfCastTab();
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(PerfCastHeadroomState.NotReached), null,
+                new ViewerPerfCastLimits(status, message, Array.Empty<SqlLimitSummary>())));
+
+            var rows = Assert.IsAssignableFrom<IReadOnlyList<PerfCastLimitRow>>(Named<DataGrid>(tab, "LimitsDataGrid").ItemsSource);
+            Assert.Equal(2, rows.Count);
+            Assert.Equal("cpu: srv-a", rows[0].Subject);
+            Assert.Equal(PerfCastTab.SqlLimitsSubject, rows[1].Subject);
+            Assert.Equal(stateWords, rows[1].State);
+            Assert.Equal(message, rows[1].Headroom);
+            Assert.False(rows[1].IsCurrentProblem);
         });
     }
 

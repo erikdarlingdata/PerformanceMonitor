@@ -16,6 +16,7 @@ using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -27,8 +28,9 @@ public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Li
 /// PerfCast (#10529): one server's CPU headroom projection, read only, over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>, the
 /// reader and engine <c>get_headroom_projection</c> calls. The chart draws the projected hourly 95th percentile, its inner 80% and outer
 /// 95% bands when the band is measured, the limit line and a level step's window, with the X axis held to <see cref="StepAxisSpan"/> when
-/// there is a step, and draws the last result again on a theme change. The assumptions are the engine's own sentences. The
-/// limits table has one row per <see cref="PerfCastSummary"/>. Each picker change cancels the read in flight and starts a new one, and
+/// there is a step, and draws the last result again on a theme change. The assumptions are the engine's own sentences, then the
+/// read's (<see cref="ViewerPerfCastRead.ReadAssumptions"/>), the list <c>get_headroom_projection</c> gives. The limits table has the
+/// CPU row and then one row per SQL Server and edition limit (<see cref="SqlLimitRows"/>). Each picker change cancels the read in flight and starts a new one, and
 /// the store read carries the Viewer's interactive command timeout. Load failures surface on the host status bar via
 /// <see cref="StatusChanged"/>.
 /// </summary>
@@ -234,8 +236,8 @@ public partial class PerfCastTab : UserControl
         StateLine.Text = StateText(projection);
         LowConfidenceLine.Text = "Low confidence: the read marks this projection low confidence. The assumptions say why.";
         LowConfidenceLine.Visibility = summary.LowConfidence ? Visibility.Visible : Visibility.Collapsed;
-        AssumptionsList.ItemsSource = summary.Assumptions;
-        LimitsDataGrid.ItemsSource = LimitRows(new[] { summary });
+        AssumptionsList.ItemsSource = summary.Assumptions.Concat(read.ReadAssumptions ?? Array.Empty<PerfCastAssumption>()).ToList();
+        LimitsDataGrid.ItemsSource = LimitRows(new[] { summary }).Concat(SqlLimitRows(read.Limits)).ToList();
         ShowLevelStep(projection.LevelStep);
 
         string? noChart = headroom.State switch
@@ -273,6 +275,31 @@ public partial class PerfCastTab : UserControl
             StateWords(s.Headroom.State),
             s.Headroom.Sentence,
             s.Headroom.State == PerfCastHeadroomState.ReachedAtToday)).ToList();
+
+    /// <summary>The subject of the one row a limits read with no findings shows (not collected, unavailable or failed).</summary>
+    internal const string SqlLimitsSubject = "SQL Server and edition limits";
+
+    /// <summary>
+    /// The SQL Server and edition limits rows (#10529): one per summary through <see cref="LimitRows"/>, in the read's order, with
+    /// "untested" after the state words of a finding the read labels untested. A read with no findings to give (not collected,
+    /// unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence. None
+    /// with no read.
+    /// </summary>
+    internal static IReadOnlyList<PerfCastLimitRow> SqlLimitRows(ViewerPerfCastLimits? limits)
+    {
+        if (limits is null)
+        {
+            return Array.Empty<PerfCastLimitRow>();
+        }
+
+        if (limits.Status != DarlingSqlLimitsReader.StatusOk)
+        {
+            return new[] { new PerfCastLimitRow(SqlLimitsSubject, "", "", "", limits.Status.Replace('_', ' '), limits.Message ?? "", false) };
+        }
+
+        var rows = LimitRows(limits.Summaries.Select(s => s.Summary));
+        return rows.Select((row, i) => limits.Summaries[i].Untested ? row with { State = row.State + ", untested" } : row).ToList();
+    }
 
     /// <summary>A value in its limit's unit, to one decimal: "52.5 percent of today's CPUs", "500 GB".</summary>
     private static string Amount(double value, string unit) => string.Create(CultureInfo.InvariantCulture, $"{value:0.#} {unit}");

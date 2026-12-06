@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -30,13 +31,33 @@ public sealed record ViewerPerfCastQuery(
 /// What the PerfCast tab reads for one server (#10529): the projection <c>get_headroom_projection</c> gives, from the same reader and
 /// engine. <see cref="Status"/> is <c>data</c> with <see cref="Projection"/> set, or the read's own word when there is nothing to project:
 /// <c>not_collected</c> (this engine has no CPU samples) or <c>unavailable</c> (no counted CPU hour in the window), with
-/// <see cref="Message"/> the sentence.
+/// <see cref="Message"/> the sentence. <see cref="ReadAssumptions"/> are the CPU read's own, the ones <c>get_headroom_projection</c>
+/// lists after the engine's. <see cref="Limits"/> is the SQL Server and edition limits section, null when there is no projection.
 /// </summary>
-public sealed record ViewerPerfCastRead(string Status, string? Message, CpuProjection? Projection)
+public sealed record ViewerPerfCastRead(
+    string Status,
+    string? Message,
+    CpuProjection? Projection,
+    IReadOnlyList<PerfCastAssumption>? ReadAssumptions = null,
+    ViewerPerfCastLimits? Limits = null)
 {
     public const string Data = "data";
     public const string NotCollected = "not_collected";
     public const string Unavailable = "unavailable";
+}
+
+/// <summary>
+/// The SQL Server and edition limits for the PerfCast tab (#10529), judged by <see cref="SqlLimitsJudge"/> from
+/// <see cref="DarlingSqlLimitsReader"/>'s facts, the read and the step <c>get_headroom_projection</c>'s limits section takes.
+/// <see cref="Status"/> is <c>ok</c> with one summary per finding, the read's own word (<c>not_collected</c> or <c>unavailable</c>)
+/// with <see cref="Message"/> its sentence, or <see cref="Failed"/> when the read threw or timed out.
+/// </summary>
+public sealed record ViewerPerfCastLimits(string Status, string? Message, IReadOnlyList<SqlLimitSummary> Summaries)
+{
+    public const string Failed = "failed";
+
+    /// <summary>The sentence of a limits read that threw or timed out. The CPU projection beside it is unaffected.</summary>
+    public const string FailedMessage = "The SQL Server and edition limits are not stated: the store read failed. The CPU projection is unaffected.";
 }
 
 public sealed partial class ViewerDataService
@@ -75,6 +96,28 @@ public sealed partial class ViewerDataService
             read.CpuHours, read.CpuCounts, read.LoadHours, end, query.LookaheadDays, query.QueriesMultiplier, query.LevelShift,
             CpuHeadroomEngine.DefaultLimitPercent, server.DisplayName, query.LookbackDays);
         var projection = await Task.Run(() => CpuHeadroomEngine.Project(request), cancellationToken);
-        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection);
+        var limits = await ReadPerfCastLimitsAsync(server, end, query.LookbackDays, request, projection, cancellationToken);
+        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, read.ReadAssumptions(), limits);
+    }
+
+    /// <summary>
+    /// The SQL Server and edition limits at the projection's as-of over its lookback, read and judged as <c>get_headroom_projection</c>
+    /// reads and judges them, server-wide (the tab has no database picker). A read that throws or times out answers
+    /// <see cref="ViewerPerfCastLimits.Failed"/>, so the CPU projection still shows. Only the caller's own cancellation propagates.
+    /// </summary>
+    private async Task<ViewerPerfCastLimits> ReadPerfCastLimitsAsync(
+        DarlingServer server, DateTime end, int lookbackDays, CpuProjectionRequest request, CpuProjection projection, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(
+                _dataSource, server.ServerId, server.DisplayName, end, lookbackDays * 24, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            var judged = await Task.Run(() => SqlLimitsJudge.Judge(facts, request, projection, null), cancellationToken);
+            return new ViewerPerfCastLimits(judged.Status, judged.Reason, judged.Summaries);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return new ViewerPerfCastLimits(ViewerPerfCastLimits.Failed, ViewerPerfCastLimits.FailedMessage, Array.Empty<SqlLimitSummary>());
+        }
     }
 }
