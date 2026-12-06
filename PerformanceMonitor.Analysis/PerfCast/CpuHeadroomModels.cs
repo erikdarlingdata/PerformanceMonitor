@@ -66,7 +66,8 @@ public sealed record CpuProjectionRequest(
     int LookaheadDays = CpuHeadroomEngine.MaxLookaheadDays,
     double QueriesMultiplier = 1.0,
     LevelShiftChoice LevelShift = LevelShiftChoice.Unresolved,
-    double LimitPercent = CpuHeadroomEngine.DefaultLimitPercent);
+    double LimitPercent = CpuHeadroomEngine.DefaultLimitPercent,
+    string SubjectName = "");
 
 /// <summary>
 /// One projected hour (#10524), in percent of today's CPUs at the queries multiplier applied. The band is around the
@@ -114,8 +115,9 @@ public sealed record QueriesMultiplierCheck(
     string Sentence);
 
 /// <summary>
-/// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty, when the
-/// history holds no hour to project from. <paramref name="Hours"/> is empty on a quiet answer, which carries only
+/// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty apart from
+/// <paramref name="Summary"/> (state NoData), when the history holds no hour to project from. The summary's today's use
+/// is the highest hourly 95th percentile in the lookback's last 24 hours, in percent of today's CPUs. <paramref name="Hours"/> is empty on a quiet answer, which carries only
 /// its sentence. <paramref name="ProjectedWeeklyPeak"/> is the highest projected hourly 95th percentile over the first
 /// week at <paramref name="QueriesMultiplierApplied"/>, the same multiplier as <paramref name="Hours"/>.
 /// </summary>
@@ -130,4 +132,4 @@ public sealed record CpuProjection(
     string? CpuCountSentence,
     CpuLevelStep? LevelStep,
     QueriesMultiplierCheck? Multiplier,
-    PerfCastSummary? Summary);
+    PerfCastSummary Summary);

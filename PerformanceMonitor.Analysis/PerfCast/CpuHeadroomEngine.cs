@@ -85,11 +85,19 @@ public static class CpuHeadroomEngine
             .Select(g => g.First() with { HourUtc = g.Key })
             .OrderBy(h => h.HourUtc)
             .ToList();
+        var subject = new PerfCastSubject("server", request.SubjectName ?? "");
         if (counted.Count == 0)
         {
-            return new CpuProjection(
-                string.Create(CultureInfo.InvariantCulture, $"No hour in the lookback has {MinimumSampledMinutes} or more sampled CPU minutes, so there is nothing to project from."),
-                null, 0, 1.0, 0, Array.Empty<CpuProjectionHour>(), Array.Empty<CpuCountChange>(), null, null, null, null);
+            string reason = string.Create(CultureInfo.InvariantCulture, $"No hour in the lookback has {MinimumSampledMinutes} or more sampled CPU minutes, so there is nothing to project from.");
+            var noData = new PerfCastSummary(
+                subject,
+                null,
+                new PerfCastLimit("cpu", limitPercent, "percent of today's CPUs", string.Create(CultureInfo.InvariantCulture, $"{limitPercent:0.#}% CPU")),
+                new PerfCastHeadroom(PerfCastHeadroomState.NoData, "queries", null, 1.0, null, reason),
+                new[] { new PerfCastAssumption("counted_hours", string.Create(CultureInfo.InvariantCulture, $"An hour counts when at least {MinimumSampledMinutes} of its minutes were sampled.")) },
+                true,
+                null);
+            return new CpuProjection(reason, null, 0, 1.0, 0, Array.Empty<CpuProjectionHour>(), Array.Empty<CpuCountChange>(), null, null, null, noData);
         }
 
         var counts = request.CpuCounts.Where(c => c.CpuCount > 0).OrderBy(c => c.SampleTimeUtc).ToList();
@@ -356,8 +364,13 @@ public static class CpuHeadroomEngine
             todayCount is int tc
                 ? string.Create(CultureInfo.InvariantCulture, $"{limitPercent:0.#}% of today's {tc} CPUs")
                 : string.Create(CultureInfo.InvariantCulture, $"{limitPercent:0.#}% CPU"));
-        var headroom = new PerfCastHeadroom("queries", reachedAt, Math.Round(highestOffered, 2), reachedAtUtc, headroomSentence);
-        var summary = new PerfCastSummary(limit, headroom, assumptions, lowConfidence, quietSentence);
+        PerfCastHeadroomState state = quietSentence is not null ? PerfCastHeadroomState.Quiet
+            : peak >= limitPercent ? PerfCastHeadroomState.ReachedAtToday
+            : reachedAt is not null ? PerfCastHeadroomState.ReachedWithGrowth
+            : PerfCastHeadroomState.NotReached;
+        double todayUse = Round(hours.Where(h => h.HourUtc >= lookbackEnd.AddHours(-24)).Max(h => h.P95));
+        var headroom = new PerfCastHeadroom(state, "queries", reachedAt, Math.Round(highestOffered, 2), reachedAtUtc, headroomSentence);
+        var summary = new PerfCastSummary(subject, todayUse, limit, headroom, assumptions, lowConfidence, quietSentence);
 
         return new CpuProjection(
             null,

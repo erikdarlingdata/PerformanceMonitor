@@ -29,12 +29,14 @@ public sealed record PerfCastLimit(string Resource, double Value, string Unit, s
 /// projected hour at or over the limit at the growth the projection applies (the requested multiplier when it is offered,
 /// else 1), for a resource that has a date, and null when no projected hour reaches the limit.
 /// </summary>
+/// <param name="State">The headroom as a state a reader can branch on without parsing the sentence.</param>
 /// <param name="GrowthUnit">What the multiplier multiplies, for example "queries" or "data".</param>
 /// <param name="ReachedAtMultiplier">The growth at which the limit is reached, or null.</param>
 /// <param name="HighestMultiplierOffered">The highest growth the projection supports. 1 when no growth is offered.</param>
 /// <param name="ReachedAtUtc">The first projected hour at or over the limit at the growth applied, or null.</param>
 /// <param name="Sentence">The headroom in a plain sentence.</param>
 public sealed record PerfCastHeadroom(
+    PerfCastHeadroomState State,
     string GrowthUnit,
     double? ReachedAtMultiplier,
     double HighestMultiplierOffered,
@@ -46,24 +48,53 @@ public sealed record PerfCastHeadroom(
 /// <param name="Sentence">The assumption in words.</param>
 public sealed record PerfCastAssumption(string Key, string Sentence);
 
-/// <summary>
-/// One projected point with its inner (80%) and outer (95%) band (#10523). A resource with no band for a point carries
-/// the projected value in all four band fields.
-/// </summary>
-public sealed record PerfCastBandPoint(
-    DateTime TimeUtc,
-    double Projected,
-    double Lower80,
-    double Upper80,
-    double Lower95,
-    double Upper95);
+/// <summary>The headroom of a PerfCast projection as a state (#10523).</summary>
+public enum PerfCastHeadroomState
+{
+    /// <summary>The history holds nothing to project from.</summary>
+    NoData = 0,
+
+    /// <summary>The limit is reached at today's workload carried forward.</summary>
+    ReachedAtToday = 1,
+
+    /// <summary>The limit is reached only with growth, at <see cref="PerfCastHeadroom.ReachedAtMultiplier"/>.</summary>
+    ReachedWithGrowth = 2,
+
+    /// <summary>The limit is not reached at any growth offered, which is 1 when no growth is offered.</summary>
+    NotReached = 3,
+
+    /// <summary>Far under the limit at the highest growth offered, so the answer is the quiet sentence alone.</summary>
+    Quiet = 4,
+
+    /// <summary>The projection gives no date, for example when two trend lines disagree.</summary>
+    NoDate = 5,
+
+    /// <summary>The resource is not projected yet and is labeled untested.</summary>
+    Untested = 6,
+}
+
+/// <summary>What a PerfCast summary is about (#10523).</summary>
+/// <param name="Kind">"server", "file" or "volume".</param>
+/// <param name="Name">The subject's name as the caller gives it, empty when the caller gives none.</param>
+public sealed record PerfCastSubject(string Kind, string Name);
 
 /// <summary>
-/// The answer every PerfCast resource gives: its limit, its headroom, the assumptions and whether the projection is low
-/// confidence, plus a plain sentence for a quiet answer (#10523). Each resource's own result carries one. A projection
-/// on too little history for a band is low confidence and gives no quiet answer.
+/// The answer every PerfCast resource gives: its subject, today's use, its limit, its headroom, the assumptions and
+/// whether the projection is low confidence, plus a plain sentence for a quiet answer (#10523). Each resource's own
+/// result carries one, including a result with no projection. A projection on too little history for a band is low
+/// confidence and gives no quiet answer.
 /// </summary>
+/// <param name="Subject">What the summary is about.</param>
+/// <param name="TodayUse">Today's use in the unit of <paramref name="Limit"/>, as the resource defines it, or null when
+/// nothing was measured.</param>
+/// <param name="Limit">The limit the projection is judged against.</param>
+/// <param name="Headroom">The headroom before the limit.</param>
+/// <param name="Assumptions">The assumptions the projection rests on.</param>
+/// <param name="LowConfidence">True while the projection is low confidence.</param>
+/// <param name="QuietSentence">The quiet answer, or null.</param>
 public sealed record PerfCastSummary(
+    PerfCastSubject Subject,
+    double? TodayUse,
     PerfCastLimit Limit,
     PerfCastHeadroom Headroom,
     IReadOnlyList<PerfCastAssumption> Assumptions,

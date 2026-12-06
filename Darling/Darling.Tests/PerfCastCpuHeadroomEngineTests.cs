@@ -77,6 +77,11 @@ public sealed class PerfCastCpuHeadroomEngineTests
         var lastWeek = result.Hours[result.Hours.Count - 24];
         Assert.True(lastWeek.Upper95 - lastWeek.Lower95 > firstWeek.Upper95 - firstWeek.Lower95);
         Assert.Contains(result.Summary.Assumptions, a => a.Key == "utc_hours");
+
+        // The weekday peak is 65% at today's queries with no multiplier offered. Today's use is the last 24 hours, a Sunday.
+        Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
+        Assert.Equal("server", result.Summary.Subject.Kind);
+        Assert.InRange(result.Summary.TodayUse!.Value, 14.6, 15.4);
     }
 
     [Fact]
@@ -153,6 +158,10 @@ public sealed class PerfCastCpuHeadroomEngineTests
 
         Assert.NotNull(result.NoProjectionReason);
         Assert.Empty(result.Hours);
+        Assert.Equal(PerfCastHeadroomState.NoData, result.Summary.Headroom.State);
+        Assert.Equal(result.NoProjectionReason, result.Summary.Headroom.Sentence);
+        Assert.True(result.Summary.LowConfidence);
+        Assert.Null(result.Summary.TodayUse);
     }
 
     [Fact]
@@ -269,6 +278,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
 
         // At 1x the 23:00 peak is 5 + 0.4 x 125 + 5 = 60%, so 80% needs 1.4x: more than the 1.2x shown.
         Assert.Null(result.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
         Assert.Contains("at up to 1.2x queries", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
 
         // At 2x, the 23:00 hour asks 250/sec, past the 150/sec shown, and midnight asks 20/sec, inside it.
@@ -290,6 +300,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
         Assert.NotNull(result.Summary!.Headroom.ReachedAtMultiplier);
         Assert.InRange(result.Summary.Headroom.ReachedAtMultiplier!.Value, 1.05, 1.15);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, result.Summary.Headroom.State);
     }
 
     [Fact]
@@ -299,6 +310,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
         var result = Project(Cpu((h, i) => 30.0 + 0.4 * Load(h) + Noise(i)));
 
         Assert.Equal(1.0, result.Summary!.Headroom.ReachedAtMultiplier);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, result.Summary.Headroom.State);
         Assert.Equal(AsOf.AddHours(21), result.Summary.Headroom.ReachedAtUtc);
         Assert.Contains("already reaches the 80% limit at today's queries", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
         Assert.Null(result.Summary.QuietSentence);
@@ -348,6 +360,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
         Assert.Equal("No CPU limit within 4 weeks at up to 1.2x queries.", result.Summary!.QuietSentence);
         Assert.Equal(result.Summary.QuietSentence, result.Summary.Headroom.Sentence);
+        Assert.Equal(PerfCastHeadroomState.Quiet, result.Summary.Headroom.State);
         Assert.Empty(result.Hours);
     }
 
