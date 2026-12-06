@@ -301,7 +301,7 @@ public sealed class CpuHourlyRollupLiveTests
     public async Task TheRung_MovesServerPropertiesRetentionAtTheOld365DayDefaultTo396_AndKeepsAnOperatorsOwnValue()
     {
         /* A store with no schedule row reads the shared default. */
-        Assert.Equal(CpuHourlyRollup.ServerPropertiesRetentionDays, DailySummaryHorizon.ResolveFleetRetentionDays("server_properties", null));
+        Assert.Equal(CpuHourlyRollup.ServerPropertiesRetentionDays, DarlingRetentionHorizons.ResolveFleetRetentionDays("server_properties", null));
         Assert.Equal(396, CpuHourlyRollup.ServerPropertiesRetentionDays);
 
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
