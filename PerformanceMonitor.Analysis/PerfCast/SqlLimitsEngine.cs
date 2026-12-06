@@ -116,7 +116,7 @@ public static class SqlLimitsEngine
         // no task waiting either. At a multiplier above 1 no sample observes the projected load, and every count carries the same idle
         // and system workers, so every sample whose projection reaches the max crosses, labeled untested. A busier sample never reads
         // as having more headroom than a quieter one.
-        bool Reaches(WorkerThreadSample s) => s.CurrentWorkers * applied >= s.MaxWorkers;
+        bool Reaches(WorkerThreadSample s) => Settled(s.CurrentWorkers * applied) >= s.MaxWorkers;
         static bool AtMaxToday(WorkerThreadSample s) => s.CurrentWorkers >= s.MaxWorkers;
         static bool Waited(WorkerThreadSample s) => AtMaxToday(s) && s.WorkQueueCount > 0;
         bool Crosses(WorkerThreadSample s) => Reaches(s) && (applied > 1d || s.WorkQueueCount > 0);
@@ -389,7 +389,7 @@ public static class SqlLimitsEngine
                 : $"The data files of {db} total {Mb(size)}, and {Mb(cap)} is the most this tier, {product}, allows on scale-up.";
         foreach (var db in databases)
         {
-            var size = db.Sum(f => f.SizeMb);
+            var size = Settled(db.Sum(f => f.SizeMb));
             findings.Add(new(
                 SqlLimitKind.DatabaseSize,
                 db.Key,
@@ -713,11 +713,16 @@ public static class SqlLimitsEngine
     }
 
     /// <summary>
-    /// The whole count at or above a computed one. A product of doubles can land a hair over a whole number (800 x 1.1 is
-    /// 880.0000000000001, 0.4 x 24 x 2.5 is 24.000000000000004), and a bare ceiling would show one more and could cross a cap
-    /// the true count only meets, so the count is rounded to 6 decimals first.
+    /// A computed count or size rounded to 6 decimals, before it is compared with a limit or rounded up to a whole count. A product or
+    /// sum of doubles can land a hair over a whole number (800 x 1.1 is 880.0000000000001, 0.4 x 24 x 2.5 is 24.000000000000004) or a
+    /// hair under one (45 x 1.4 is 62.99999999999999, 9.98 + 8,235.22 + 1,994.8 is 10239.999999999998). Unrounded, a count that only
+    /// meets a cap could read one more and cross it, or fall short of a max it meets while its sentence shows the max. The round moves a
+    /// value by at most 5e-7, so no real fractional value crosses a limit it does not meet.
     /// </summary>
-    private static double CeilingOf(double x) => Math.Ceiling(Math.Round(x, 6));
+    private static double Settled(double x) => Math.Round(x, 6);
+
+    /// <summary>The whole count at or above a computed one, rounded by <see cref="Settled"/> first.</summary>
+    private static double CeilingOf(double x) => Math.Ceiling(Settled(x));
 
     private static string Count(int n, string unit) => n.ToString("N0", Inv) + " " + unit + (n == 1 ? string.Empty : "s");
 

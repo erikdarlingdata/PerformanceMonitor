@@ -1197,4 +1197,52 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Equal(192, vcores.Used);
         Assert.Equal("At 2.5x queries, CPU needs 192 vCores, within the 192 that is the most this tier allows on scale-up.", vcores.Sentence);
     }
+
+    [Fact]
+    public void AWorkerProjectionAHairUnderAWholeMaxReachesItAndCrosses()
+    {
+        // 45 workers at 1.4x queries is 63, a max of 63, and the doubles multiply to 62.99999999999999: a bare comparison reads it under the max.
+        var projected = 45 * 1.4;
+        Assert.True(projected < 63d);
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.4,
+            workers: [new WorkerThreadSample(T0, 45, 63, WorkQueueCount: 0)]));
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.Equal("At 1.4x queries, the 45 worker threads of a sample below the max worker threads today project to 63 of the 63 max worker threads (untested).", finding.Sentence);
+
+        // A whole worker fewer at the same multiplier is 61.6, under the max.
+        var fewer = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.4,
+            workers: [new WorkerThreadSample(T0, 44, 63, WorkQueueCount: 0)]));
+        var under = Assert.Single(fewer.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(under.Crossed);
+        Assert.Equal("At 1.4x queries, the peak of 44 worker threads becomes 62 of the 63 max worker threads (untested).", under.Sentence);
+    }
+
+    [Fact]
+    public void ADatabaseSizeSumAHairUnderAWholeCapReachesIt()
+    {
+        // Data files of 9.98, 8,235.22 and 1,994.8 MB total 10,240 MB, the Express cap, and the doubles add to 10239.999999999998.
+        DatabaseFileSize[] files =
+        [
+            new("app", "app_data", IsLog: false, SizeMb: 9.98, MaxSizeMb: null),
+            new("app", "app_data2", IsLog: false, SizeMb: 8_235.22, MaxSizeMb: null),
+            new("app", "app_data3", IsLog: false, SizeMb: 1_994.8, MaxSizeMb: null),
+        ];
+        Assert.True(files.Sum(f => f.SizeMb) < 10 * Gb);
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), files: files));
+        var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(10 * Gb, db.Limit.Value);
+        Assert.True(db.Crossed);
+        Assert.Equal(10 * Gb, db.Used);
+        Assert.Equal("The data files of app total 10,240 MB of the 10,240 MB SQL Server 2022 Express allows.", db.Sentence);
+
+        // A whole MB under the cap does not reach it.
+        DatabaseFileSize[] smaller = [files[0], files[1], files[2] with { SizeMb = 1_993.8 }];
+        var under = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), files: smaller)).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.False(under.Crossed);
+        Assert.Equal(10_239, under.Used);
+    }
 }
