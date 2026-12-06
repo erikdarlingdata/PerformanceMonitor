@@ -596,7 +596,7 @@ LIMIT $3";
         try
         {
             outcome = await CopyLegacyQueryStoreDailyAsync(
-                connection, logger, utcNow, longBudget.Token, maxBatches: 1, passToken: stoppingToken, beforeCommit: beforeCommit, longBatch: true);
+                connection, logger, utcNow, longBudget.Token, passToken: stoppingToken, beforeCommit: beforeCommit, longBatch: true);
         }
         catch (OperationCanceledException) when (longBudget.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
         {
@@ -724,8 +724,8 @@ LIMIT $3";
     /// rows it inserted, and a cancel of <paramref name="cancellationToken"/> there rolls the batch back. <paramref name="batchUnderWay"/>
     /// holds the day count of the batch whose transaction is open, 0 between batches, so a caller that catches the budget's cancel knows
     /// whether a one-day batch outran it. <paramref name="longBatch"/> (#10580) is the long-batch step's pass
-    /// (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>): it copies the marker's long day and nothing else, where every other pass
-    /// leaves that day alone.
+    /// (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>): it copies the marker's long day and ends with that commit, where every other
+    /// pass leaves that day alone.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> CopyLegacyQueryStoreDailyAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
@@ -1290,11 +1290,6 @@ LIMIT 1";
                 break;
             }
 
-            if (longBatch && !isLongDay)
-            {
-                break;
-            }
-
             (int? From, int? To) range = (null, null);
             var lastSlice = true;
             if (sliced && days.Count == 1)
@@ -1473,6 +1468,13 @@ LIMIT 1";
             }
 
             afterBatch?.Invoke(commits);
+
+            /* #10580: the long-batch step's pass ends with the long day's commit. A batch before it (a heal's newer missing day) is an
+               ordinary batch of the same pass. */
+            if (longBatch && isLongDay && lastSlice)
+            {
+                break;
+            }
         }
 
         /* The work after the batches runs on the finish budget (QueryStoreDailyCopyFinishBudget, linked to the pass's): the batches are
