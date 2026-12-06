@@ -670,7 +670,16 @@ LIMIT $3";
             if (marker is { IsDone: true, AnalyzeFrom: null, SliceDay: null, BoundaryRewrite: null } && marker.HealedDay == utcNow.Date
                 && await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } current
                 && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current))
-                && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken))
+                && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken)
+                /* #10581: a frozen store whose marker has no boundary_done key does not take the shortcut. An older build healed every pass,
+                   so a store that upgrades after 00:00Z nearly always has HealedDay == today, and the shortcut would skip the one-time
+                   boundary day rewrite (below) until the next UTC day, by which time the boundary has usually moved. The rewrite would then
+                   land on the new, intact boundary day, write the key, and leave the day an older build's cut damaged below the source for
+                   good. The key is written by that rewrite (or by a first copy completed on this build), so the store takes the shortcut
+                   again afterwards. It is the last condition, so a store that would not take the shortcut anyway reads nothing more, and a
+                   store whose key is present reads nothing more either. */
+                && !(marker.BoundaryRewritten is null
+                    && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false))
             {
                 logger?.LogDebug(
                     "Query Store corrected daily copy (#10227): the heal check of {Day:yyyy-MM-dd} is current (same materialization, same oldest bucket), so this pass checks nothing.",

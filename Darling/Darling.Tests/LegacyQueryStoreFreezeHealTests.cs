@@ -353,6 +353,10 @@ public sealed class LegacyQueryStoreFreezeHealTests
             }
 
             await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+            /* #10581: the first copy ran on this build, so the marker already names a boundary day and the heal's unconditional rewrite
+               of an unnamed boundary day is not what writes day 15 below: the owed-day rewrite is under test. */
+            Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
             Assert.Equal(1L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(15), D0.AddDays(16), ct)).Rows);
             Assert.Equal(
@@ -396,6 +400,45 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var damaged = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
             Assert.Equal(damaged, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10581: a frozen store whose marker has no boundary_done key does not take the done-today shortcut. An older build healed every
+    /// pass, so a store that upgrades after 00:00Z has a heal check stamped for today, and the shortcut would skip the one-time rewrite
+    /// until the next UTC day, when the boundary has usually moved. The store of
+    /// <see cref="ABoundaryDayWithTheRowCountAndSmallerSums_IsRewrittenOnce_WhileTheBoundaryStays"/>, with the pass on the same UTC day as
+    /// the heal check the marker already holds: the first pass writes day 15 from the legacy daily and names it in the marker, and the
+    /// next pass that day (the key is there now) takes the shortcut and reads Done.
+    /// </summary>
+    [Fact]
+    public Task AFrozenStoreWithNoBoundaryKey_RewritesItsBoundaryDay_OnTheDayItsHealCheckWasStamped()
+        => RunLiveAsync("no boundary key, heal stamped today", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            await DamageDay15Async(connection, day15, ct);
+
+            var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
+            var damaged = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(legacy15.Rows, damaged.Rows);
+            Assert.NotEqual(legacy15, damaged);
+            var before = (await MarkerAsync(connection, ct))!;
+            Assert.Null(before.BoundaryRewritten);
+            Assert.Equal(Reached.Date, before.HealedDay);
+            Assert.True(before.IsDone);
+            Assert.Null(before.AnalyzeFrom);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
         });
 
     /// <summary>
@@ -558,6 +601,10 @@ public sealed class LegacyQueryStoreFreezeHealTests
             }
 
             await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+            /* #10581: the first copy ran on this build, so the marker already names a boundary day: the owed-day rewrite is under test,
+               not the unconditional rewrite of an unnamed boundary day. */
+            Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
             var calls = 0;
             using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
@@ -608,6 +655,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
         await DropSourceBelowAsync(connection, day15, ct);
         await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
 
+        /* #10581: the first copy ran on this build, so the marker already names a boundary day and the passes of the tests that use this
+           store are not the unconditional rewrite of an unnamed one. */
+        Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
         await using (var holder = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString))
         {
             await holder.OpenAsync(ct);
