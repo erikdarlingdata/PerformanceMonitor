@@ -1639,37 +1639,54 @@ _TEST_ATTR_WORDS = ("Fact", "Theory")
 _DECL_WORD = re.compile(r"\b(?:const|readonly|enum)\b")
 
 
-def derived_names(names: "set[str]", texts) -> "set[str]":
-    """`names` plus every const, static readonly field and enum whose initializer or body names one of them, to a fixed point
-    (#10543): `MaxSecretLength = MaxSecretBytes / 2` changes with `MaxSecretBytes`, and an enum member that reads a private
-    const changes the enum's value. `texts` is the source of the files that can declare them. Each text is read with its
+def _declarations(text: str) -> "list[tuple[str, set[str]]]":
+    """(name, words of its initializer or body) of every const, static readonly field and enum of `text`, read with its
     comments and string literals blanked (#10554): a `;` inside `"SET NOCOUNT ON; "` does not end a declaration, and the
     words "enum on" in a doc comment do not open an enum body."""
     decls: "list[tuple[str, set[str]]]" = []
-    for text in texts:
-        if not _DECL_WORD.search(text):
-            continue
-        text = cs_code_and_literals(text)[0]
-        for m in _VALUE_DECL.finditer(text):
-            for seg in _split_top_level(m.group(1)):
-                if "=" in seg:
-                    nm, expr = seg.split("=", 1)
-                    if re.fullmatch(r"\w+", nm.strip()):
-                        decls.append((nm.strip(), set(re.findall(r"\w+", expr))))
-        for em in _ENUM_BODY_START.finditer(text):
-            depth, j = 1, em.end()
-            while j < len(text) and depth:
-                depth += (text[j] == "{") - (text[j] == "}")
-                j += 1
-            decls.append((em.group(1), set(re.findall(r"\w+", text[em.end():j]))))
+    text = cs_code_and_literals(text)[0]
+    for m in _VALUE_DECL.finditer(text):
+        for seg in _split_top_level(m.group(1)):
+            if "=" in seg:
+                nm, expr = seg.split("=", 1)
+                if re.fullmatch(r"\w+", nm.strip()):
+                    decls.append((nm.strip(), set(re.findall(r"\w+", expr))))
+    for em in _ENUM_BODY_START.finditer(text):
+        depth, j = 1, em.end()
+        while j < len(text) and depth:
+            depth += (text[j] == "{") - (text[j] == "}")
+            j += 1
+        decls.append((em.group(1), set(re.findall(r"\w+", text[em.end():j]))))
+    return decls
+
+
+def derived_names(names: "set[str]", texts) -> "set[str]":
+    """`names` plus every const, static readonly field and enum whose initializer or body names one of them, to a fixed point
+    (#10543): `MaxSecretLength = MaxSecretBytes / 2` changes with `MaxSecretBytes`, and an enum member that reads a private
+    const changes the enum's value. `texts` is the source of the files that can declare them. A file is read (and its
+    comments and literals blanked, the slow part) only once it holds a word of the names so far, which every declaration
+    it adds must."""
     out = set(names)
-    grew = True
-    while grew:
-        grew = False
-        for nm, words in decls:
-            if nm not in out and words & out:
-                out.add(nm)
-                grew = True
+    pending = [t for t in texts if _DECL_WORD.search(t)]
+    decls: "list[tuple[str, set[str]]]" = []
+    while out and pending:
+        pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(out)) + r")\b")
+        still = []
+        for text in pending:
+            if pattern.search(text):
+                decls.extend(_declarations(text))
+            else:
+                still.append(text)
+        if len(still) == len(pending):
+            break
+        pending = still
+        grew = True
+        while grew:
+            grew = False
+            for nm, words in decls:
+                if nm not in out and words & out:
+                    out.add(nm)
+                    grew = True
     return out
 
 
