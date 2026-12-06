@@ -298,9 +298,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var intact = await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct);
             var log = new CapturingTestLogger();
 
-            /* #10581: the first heal pass of a boundary the marker does not name writes the boundary day (day 15) from the legacy daily, so
-               it reads Healed, and the corrected daily is unchanged because day 15 held what the legacy daily holds. */
-            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, log, Reached.AddDays(1), ct));
+            /* #10581: the first copy ran on this build, so its marker names the boundary day and the first heal pass writes nothing (it
+               reads Done): the corrected daily is unchanged. */
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, log, Reached.AddDays(1), ct));
             Assert.Equal(intact, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct));
             Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
 
