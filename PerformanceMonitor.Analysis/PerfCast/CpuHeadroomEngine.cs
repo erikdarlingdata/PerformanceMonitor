@@ -247,7 +247,7 @@ public static class CpuHeadroomEngine
         {
             assumptions.Add(new("edge_hours", string.Create(
                 CultureInfo.InvariantCulture,
-                $"The partial hours at both edges of the lookback ({used[0].SampledMinutes} and {used[^1].SampledMinutes} sampled minutes) fall in the same hour of the week, so they are one sample in the CPU fits and in the load medians: their mean, 95th percentile and batch requests/sec averaged, weighted by sampled CPU minutes (one hour's batch requests/sec when only one has a load row). The 95th percentile of both together lies between theirs, so that average is approximate.")));
+                $"The partial hours at both edges of the lookback ({used[0].SampledMinutes} and {used[^1].SampledMinutes} sampled minutes) fall in the same hour of the week, so they are one sample in the CPU fits and in the load medians: their mean, 95th percentile and batch requests/sec averaged, weighted by sampled CPU minutes (one hour's batch requests/sec when only one has a load row). The weighted 95th percentile is an approximation of the whole hour's.")));
         }
 
         var p95Model = HourOfWeekModel.Fit(fit, h => h.P95);
@@ -268,14 +268,17 @@ public static class CpuHeadroomEngine
             lowConfidence = true;
         }
 
+        // Each fold splits the hours used, not the fit's one vote, so neither edge half is on both sides of a fold: the
+        // held-out week's hours are predicted as they are, and the other weeks take the two halves as one vote only when
+        // both are among them (a fold that holds out neither edge week).
         var residuals = new List<double>();
         if (!thin)
         {
             foreach (int w in weeks)
             {
-                var others = fit.Where(h => WeekOf(h.HourUtc) != w).ToList();
+                var others = OneVoteForEdgeHalves(used.Where(h => WeekOf(h.HourUtc) != w).ToList(), lookbackEnd, lastWeek);
                 var model = HourOfWeekModel.Fit(others, h => h.P95);
-                residuals.AddRange(fit.Where(h => WeekOf(h.HourUtc) == w).Select(h => h.P95 - model.Predict(h.HourUtc)));
+                residuals.AddRange(used.Where(h => WeekOf(h.HourUtc) == w).Select(h => h.P95 - model.Predict(h.HourUtc)));
             }
         }
 
@@ -595,9 +598,9 @@ public static class CpuHeadroomEngine
     /// oldest is past the window's whole weeks and folds into the oldest week, so that hour of the week would hold one more
     /// input than it has lookback weeks. The two halves become one sample at the newest hour, its mean and 95th percentile
     /// the averages of the two weighted by sampled minutes. The mean is exact, the mean over both halves' minutes. The 95th
-    /// percentile is approximate: the 95th percentile of both halves' minutes lies between the two, and the weighted
-    /// average is a value in that range. <paramref name="hours"/> is in time order, and any other list is returned as it
-    /// is.</summary>
+    /// percentile is the minute-weighted average of the two halves' continuous 95th percentiles (percentile_cont, as the
+    /// store reader and <see cref="CpuHourSample.FromMinutes"/> compute them), an approximation of the whole hour's.
+    /// <paramref name="hours"/> is in time order, and any other list is returned as it is.</summary>
     private static IReadOnlyList<ScaledHour> OneVoteForEdgeHalves(IReadOnlyList<ScaledHour> hours, DateTime lookbackEnd, int lastWeek)
     {
         if (hours.Count < 2)

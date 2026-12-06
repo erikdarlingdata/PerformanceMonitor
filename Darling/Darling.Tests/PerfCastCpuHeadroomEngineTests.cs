@@ -1231,4 +1231,92 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(55.0, result.Hours.Single(h => h.HourUtc == WindowAsOf).ProjectedP95, 2);
         Assert.DoesNotContain(result.Summary.Assumptions, a => a.Key == "edge_hours");
     }
+
+    /// <summary>The CPU limit of the edge fold tests. Their upper 95% edges, 32.64% at the hour, are over half of it, so the
+    /// answer is not quiet and lists its hours.</summary>
+    private const double EdgeFoldLimit = 40.0;
+
+    /// <summary>A 28 day window ending at <paramref name="asOf"/>, every hour's mean 10% and 95th percentile 10%, except 17
+    /// hours of week 1 (from 10 days before <see cref="WindowAsOf"/>, each its own hour of the week) at a 95th percentile of
+    /// 100%, and the hour that holds the as-of time, the busy edge half, at 90%. The oldest edge half is quiet at 10%. Only
+    /// 95th percentiles move, so no level step is found. Edge minutes come from the as-of time.</summary>
+    private static List<CpuHourSample> EdgeFoldHistory(DateTime asOf)
+    {
+        DateTime first = CpuHeadroomEngine.HourOf(asOf.AddDays(-28));
+        DateTime last = CpuHeadroomEngine.HourOf(asOf.AddTicks(-1));
+        DateTime spikeFrom = WindowAsOf.AddDays(-10);
+        var hours = new List<CpuHourSample>();
+        for (DateTime h = first; h <= last; h = h.AddHours(1))
+        {
+            int minutes = 60;
+            if (h == first && asOf.AddDays(-28) > first)
+            {
+                minutes = 60 - asOf.Minute;
+            }
+            else if (h == last && asOf > last && asOf.Minute > 0)
+            {
+                minutes = asOf.Minute;
+            }
+
+            double p95 = h == WindowAsOf ? 90 : h >= spikeFrom && h < spikeFrom.AddHours(17) ? 100 : 10;
+            hours.Add(new CpuHourSample(h, minutes, 10, p95));
+        }
+
+        return hours;
+    }
+
+    [Fact]
+    public void WeekOutBandAtHalfPastTheHourHoldsOutEachEdgeHalfWithItsOwnWeek()
+    {
+        // As-of time 10:30: the quiet oldest half (10%) is in week 3 and the busy newest half (90%) in week 0. Holding out
+        // week 0 predicts the busy half from weeks 1 to 3, where its hour of the week is 10% (the quiet half among them),
+        // a residual of 80. Every other fold has a residual of 0 at that hour, and the 17 spikes give 90 each in week 1, so
+        // the 673 residuals are 655 zeros, one 80 and 17 x 90. Their 97.5th percentile, rank 655.2, is 80 + 0.2 x 10, 82,
+        // and the 2.5th, 10th and 90th are 0. Week 1 ahead of 4 widens by sqrt(1.25), so the 11:00 hour at 10% has an
+        // upper 95% edge of 10 + 82 x 1.118, 101.68. Splitting the one vote instead gives 672 residuals with that hour's
+        // 50% vote held out at 40 (and the quiet half in the fit of its own week): 40 + 0.225 x 50, 51.25, and 67.30.
+        DateTime asOf = WindowAsOf.AddMinutes(30);
+        var cpu = EdgeFoldHistory(asOf);
+        Assert.Equal(28 * 24 + 1, cpu.Count);
+        Assert.Equal(30, cpu[0].SampledMinutes);
+        Assert.Equal(30, cpu[^1].SampledMinutes);
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), asOf, LimitPercent: EdgeFoldLimit, LookbackDays: 28));
+
+        Assert.Null(result.LevelStep);
+        Assert.True(result.BandMeasured);
+        Assert.Equal(4, result.LookbackWeeksUsed);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "edge_hours" && a.Sentence.Contains("30 and 30 sampled minutes", StringComparison.Ordinal));
+        var next = result.Hours.Single(h => h.HourUtc == WindowAsOf.AddHours(1));
+        Assert.Equal(10.0, next.ProjectedP95, 2);
+        Assert.Equal(10.0, next.Lower95, 2);
+        Assert.Equal(10.0, next.Lower80, 2);
+        Assert.Equal(10.0, next.Upper80, 2);
+        Assert.Equal(101.68, next.Upper95, 2);
+        // The edges' hour of the week projects the median of 10, 10, 10 and the one vote of 50, 10%.
+        Assert.Equal(10.0, result.Hours.Single(h => h.HourUtc == WindowAsOf).ProjectedP95, 2);
+    }
+
+    [Fact]
+    public void WeekOutBandAtTheHourIsTheSameWithNoEdgeHalves()
+    {
+        // As-of time 10:00: every hour is whole and the 10:00 Monday hours are 10% in each week, so the 672 residuals are
+        // 655 zeros and 17 x 90. Their 97.5th percentile, rank 654.225, is 0 + 0.225 x 90, 20.25, and the 11:00 hour's upper
+        // 95% edge is 10 + 20.25 x 1.118, 32.64, with no edge_hours assumption.
+        var cpu = EdgeFoldHistory(WindowAsOf);
+        Assert.Equal(28 * 24, cpu.Count);
+        Assert.All(cpu, h => Assert.Equal(60, h.SampledMinutes));
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), WindowAsOf, LimitPercent: EdgeFoldLimit, LookbackDays: 28));
+
+        Assert.Null(result.LevelStep);
+        Assert.True(result.BandMeasured);
+        Assert.Equal(4, result.LookbackWeeksUsed);
+        Assert.DoesNotContain(result.Summary.Assumptions, a => a.Key == "edge_hours");
+        var next = result.Hours.Single(h => h.HourUtc == WindowAsOf.AddHours(1));
+        Assert.Equal(10.0, next.ProjectedP95, 2);
+        Assert.Equal(10.0, next.Lower95, 2);
+        Assert.Equal(10.0, next.Upper80, 2);
+        Assert.Equal(32.64, next.Upper95, 2);
+    }
 }
