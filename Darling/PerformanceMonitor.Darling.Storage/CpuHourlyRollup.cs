@@ -32,8 +32,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// histogram is one array column and is kept because #10524's hourly p95 projection reads it. The SQL Server rollup also keeps the
 /// other-process CPU's count of non-NULL values, sum and max, so its mean and max can be read beside the SQL Server CPU.</para>
 ///
-/// <para><b>No CPU count inside.</b> The hour's CPU count is joined at read time from <c>collect.cpu_scheduler_stats</c>
-/// (<see cref="CpuHourlyRollupReader"/>), never stored here.</para>
+/// <para><b>No CPU count inside.</b> The reader takes each hour's CPU count from <c>collect.server_properties</c>
+/// (<see cref="CpuHourlyRollupReader"/>), never stored here. The rung also moves <c>server_properties</c>' retention to the rollups'
+/// 396 days where it still holds the old 365 day default (<see cref="ServerPropertiesRetentionSql"/>).</para>
 ///
 /// <para><b>A minute stored twice is counted twice.</b> The raw tables carry no key on the sample minute (<c>PgSchemaGenerator</c>). The
 /// SQL Server collector skips a re-read ring buffer record by a 20 s watermark tolerance, so a step of the monitored server's clock past
@@ -188,8 +189,25 @@ GROUP BY server_id, date_trunc('hour', collection_time), date_trunc('hour', samp
 DO $$
 DECLARE
     v_hypertable boolean := false;
-BEGIN{body}END $$;";
+BEGIN{body}END $$;
+{ServerPropertiesRetentionSql}";
     }
+
+    /// <summary>The retention <c>server_properties</c> keeps by default, the rollups' horizon in days, so the hours a CPU lookback reads
+    /// still hold the snapshot that gives their CPU count.</summary>
+    public const int ServerPropertiesRetentionDays = 396;
+
+    /// <summary>The old <c>server_properties</c> default the rung moves. A store whose <c>config_collector_schedules</c> row holds any
+    /// other value set it on purpose and keeps it.</summary>
+    public const int OldServerPropertiesRetentionDays = 365;
+
+    /// <summary>The rung's retention step: every <c>server_properties</c> schedule row still at the old default moves to
+    /// <see cref="ServerPropertiesRetentionDays"/>. A store with no row reads the shared default, which is 396 already. Idempotent.</summary>
+    public static string ServerPropertiesRetentionSql => $@"
+UPDATE config.config_collector_schedules
+SET    retention_days = {ServerPropertiesRetentionDays}
+WHERE  lower(collector_name) = 'server_properties'
+AND    retention_days = {OldServerPropertiesRetentionDays};";
 
     /// <summary>The viewer probe's mark for V337: both rollups exist, as an aggregate or a plain view. Neither is ever dropped for good.</summary>
     public const string ProbeSentinelSql =

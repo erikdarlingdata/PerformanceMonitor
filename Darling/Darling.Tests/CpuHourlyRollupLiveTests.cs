@@ -180,7 +180,7 @@ public sealed class CpuHourlyRollupLiveTests
                    1200::bigint AS cpu_sum, 30 AS cpu_max, NULL::integer[] AS cpu_histogram,
                    0::bigint AS other_sample_count, NULL::bigint AS other_cpu_sum, NULL::integer AS other_cpu_max;
             """, ct);
-        await SeedSchedulerAsync(connection, H1.AddMinutes(-30), 4, ct);
+        await SeedPropertiesAsync(connection, H1.AddMinutes(-30), OnPremisesEdition, 4, null, ct);
 
         var hour = Assert.Single(await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H2, ct));
         Assert.Null(hour.P95Cpu);
@@ -191,7 +191,7 @@ public sealed class CpuHourlyRollupLiveTests
     }
 
     [Fact]
-    public async Task TheCpuCount_IsJoinedPerSampleHour_SoCoresUsedFollowAChangeMidLookback()
+    public async Task TheCpuCount_ComesFromTheNewestSnapshotBeforeTheHourEnds_SoCoresUsedFollowAChangeMidLookback()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
@@ -208,10 +208,9 @@ public sealed class CpuHourlyRollupLiveTests
 
         await SeedSqlServerAsync(connection, rows, ct);
 
-        /* Four CPUs through H1, eight from ten minutes into H2. */
-        await SeedSchedulerAsync(connection, H1.AddMinutes(-30), 4, ct);
-        await SeedSchedulerAsync(connection, H1.AddMinutes(30), 4, ct);
-        await SeedSchedulerAsync(connection, H2.AddMinutes(10), 8, ct);
+        /* Four CPUs through H1, eight from ten minutes into H2, where an instance restart wrote a new snapshot. */
+        await SeedPropertiesAsync(connection, H1.AddMinutes(-30), OnPremisesEdition, 4, null, ct);
+        await SeedPropertiesAsync(connection, H2.AddMinutes(10), OnPremisesEdition, 8, null, ct);
         await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
 
         var hours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H2.AddHours(1), ct);
@@ -224,12 +223,121 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.Equal(4.0, hours[1].P95CoresUsed!.Value, 9);
         Assert.Null(hours[0].MeanOtherCpu);
 
-        /* An hour before any stored CPU count has none, and no cores used. */
+        /* An hour before the server's first snapshot has no count, and no cores used. */
         await SeedSqlServerAsync(connection, new[] { (H1.AddHours(-5).AddSeconds(5), H1.AddHours(-5), 10, (int?)null) }, ct);
         await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
         var early = Assert.Single(await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1.AddHours(-5), H1.AddHours(-4), ct));
         Assert.Null(early.CpuCount);
         Assert.Null(early.MeanCoresUsed);
+    }
+
+    [Fact]
+    public async Task AnHourWithNoSnapshotOfItsOwn_TakesTheNewestEarlierSnapshot_EvenOneBeforeTheWindowStarts()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        /* Three hours of CPU and one snapshot, written at a service load three days before the window: no hour has a snapshot of its own. */
+        var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
+        for (var minute = 0; minute < 180; minute++)
+        {
+            rows.Add((H1.AddMinutes(minute).AddSeconds(5), H1.AddMinutes(minute), 25, null));
+        }
+
+        await SeedSqlServerAsync(connection, rows, ct);
+        await SeedPropertiesAsync(connection, H1.AddDays(-3), OnPremisesEdition, 16, null, ct);
+        await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
+
+        var hours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H1.AddHours(3), ct);
+        Assert.Equal(3, hours.Count);
+        Assert.All(hours, hour =>
+        {
+            Assert.Equal(16, hour.CpuCount);
+            Assert.Equal(4.0, hour.MeanCoresUsed!.Value, 9);
+        });
+    }
+
+    [Fact]
+    public async Task TheCountResolvesThroughOwnCpuCount_AzureReadsItsVcores_ADtuOrPoolDatabaseReadsNone_OnPremisesReadsItsCpus()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
+        for (var minute = 0; minute < 180; minute++)
+        {
+            rows.Add((H1.AddMinutes(minute).AddSeconds(5), H1.AddMinutes(minute), 50, null));
+        }
+
+        await SeedSqlServerAsync(connection, rows, ct);
+
+        /* H1: an Azure SQL Database on 2 vCores, whose cpu_count (8) is the host's and not its own. H1 + 1: a DTU objective or an
+           elastic pool database, edition 5 with no vCores, so it has no CPU count of its own. H1 + 2: an on-premises instance with 16. */
+        await SeedPropertiesAsync(connection, H1.AddMinutes(-20), AzureSqlDatabaseEdition, 8, 2, ct);
+        await SeedPropertiesAsync(connection, H1.AddHours(1).AddMinutes(5), AzureSqlDatabaseEdition, 8, null, ct);
+        await SeedPropertiesAsync(connection, H1.AddHours(2).AddMinutes(5), OnPremisesEdition, 16, null, ct);
+        await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
+
+        var hours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H1.AddHours(3), ct);
+        Assert.Equal(3, hours.Count);
+        Assert.Equal(2, hours[0].CpuCount);
+        Assert.Equal(1.0, hours[0].MeanCoresUsed!.Value, 9);
+        Assert.Null(hours[1].CpuCount);
+        Assert.Null(hours[1].MeanCoresUsed);
+        Assert.Null(hours[1].P95CoresUsed);
+        Assert.Equal(16, hours[2].CpuCount);
+        Assert.Equal(8.0, hours[2].MeanCoresUsed!.Value, 9);
+    }
+
+    [Fact]
+    public async Task TheRung_MovesServerPropertiesRetentionAtTheOld365DayDefaultTo396_AndKeepsAnOperatorsOwnValue()
+    {
+        /* A store with no schedule row reads the shared default. */
+        Assert.Equal(CpuHourlyRollup.ServerPropertiesRetentionDays, DailySummaryHorizon.ResolveFleetRetentionDays("server_properties", null));
+        Assert.Equal(396, CpuHourlyRollup.ServerPropertiesRetentionDays);
+
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        /* A store one rung behind: the fleet row still holds the old default, one server's row an operator's 730, a second server's row
+           the old default, and job_history's fleet row 365, which is not server_properties. Then V337 runs. */
+        await ExecuteAsync(connection, """
+            DELETE FROM config.config_collector_schedules;
+            INSERT INTO config.config_collector_schedules (server_id, collector_name, retention_days) VALUES
+                (NULL, 'server_properties', 365),
+                (7, 'server_properties', 730),
+                (8, 'server_properties', 365),
+                (NULL, 'job_history', 365);
+            """, ct);
+        await ExecuteAsync(connection, $"DELETE FROM darling_schema_version WHERE version >= {CpuHourlyRollup.Version}", ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        Assert.Equal(396, await ScalarAsync<int>(connection, "SELECT retention_days FROM config.config_collector_schedules WHERE server_id IS NULL AND collector_name = 'server_properties'", ct));
+        Assert.Equal(730, await ScalarAsync<int>(connection, "SELECT retention_days FROM config.config_collector_schedules WHERE server_id = 7", ct));
+        Assert.Equal(396, await ScalarAsync<int>(connection, "SELECT retention_days FROM config.config_collector_schedules WHERE server_id = 8", ct));
+        Assert.Equal(365, await ScalarAsync<int>(connection, "SELECT retention_days FROM config.config_collector_schedules WHERE collector_name = 'job_history'", ct));
+
+        /* An operator's fleet value other than 365 stays as they set it. */
+        await ExecuteAsync(connection, """
+            UPDATE config.config_collector_schedules SET retention_days = 90 WHERE server_id IS NULL AND collector_name = 'server_properties';
+            """, ct);
+        await ExecuteAsync(connection, $"DELETE FROM darling_schema_version WHERE version >= {CpuHourlyRollup.Version}", ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.Equal(90, await ScalarAsync<int>(connection, "SELECT retention_days FROM config.config_collector_schedules WHERE server_id IS NULL AND collector_name = 'server_properties'", ct));
     }
 
     [Fact]
@@ -486,21 +594,24 @@ public sealed class CpuHourlyRollupLiveTests
         }
     }
 
-    private static async Task SeedSchedulerAsync(NpgsqlConnection connection, DateTime collected, int cpuCount, CancellationToken ct)
+    private const int OnPremisesEdition = 3;
+    private const int AzureSqlDatabaseEdition = 5;
+
+    private static async Task SeedPropertiesAsync(
+        NpgsqlConnection connection, DateTime collected, int engineEdition, int? cpuCount, int? vcoreCount, CancellationToken ct)
     {
-        var id = await ScalarAsync<long>(connection, "SELECT (COALESCE(max(collection_id), 0) + 1)::bigint FROM collect.cpu_scheduler_stats", ct);
+        var id = await ScalarAsync<long>(connection, "SELECT (COALESCE(max(collection_id), 0) + 1)::bigint FROM collect.server_properties", ct);
         await using var command = new NpgsqlCommand(
             """
-            INSERT INTO collect.cpu_scheduler_stats
-                (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
-                 total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count,
-                 runnable_percent)
-            VALUES ($1, $2, $3, 'cpu-hourly-server', 960, $4, $4, 0, 0, 20, 0, 0)
+            INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, engine_edition, cpu_count, vcore_count)
+            VALUES ($1, $2, $3, 'cpu-hourly-server', $4, $5, $6)
             """, connection);
         command.Parameters.AddWithValue(id);
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(collected, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(SqlServerId);
-        command.Parameters.AddWithValue(cpuCount);
+        command.Parameters.AddWithValue(engineEdition);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)cpuCount ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)vcoreCount ?? DBNull.Value });
         await command.ExecuteNonQueryAsync(ct);
     }
 

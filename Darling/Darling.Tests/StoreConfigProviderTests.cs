@@ -212,7 +212,7 @@ public sealed class StoreConfigProviderTests
     /// on-load recapture interval - exactly what the worker's connect loop, reload recompute and due-collector
     /// sweep now do for a frequency-0 collector - never lets the gap between two captures exceed
     /// <see cref="CollectorScheduleDefaults.OnLoadRecaptureMinutes"/> (a day), which is far inside every
-    /// on-load collector's 30-day (or server_properties's 365-day) retention. A server connected for 45 days
+    /// on-load collector's 30-day (or server_properties's 396-day) retention. A server connected for 45 days
     /// straight (one connect, then 44 simulated daily due cycles with no reconnect) therefore never goes more
     /// than a day without a fresh database_config/trace_flags/etc. capture, so its newest snapshot always
     /// stays inside retention - the #3930 field defect (30+ days connected loses the on-load config entirely)
