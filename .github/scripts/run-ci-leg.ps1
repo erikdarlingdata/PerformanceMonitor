@@ -164,6 +164,43 @@ function Get-ListedClasses([string] $exe, [string[]] $extra) {
     return @($json[0] | ConvertFrom-Json)
 }
 
+# #10400 the CI quarantine's helpers (Get-QuarantineArgs), here so the dry run below can use them too.
+. (Join-Path $scripts 'quarantine-leg.ps1')
+
+# #10541: $true when the CI quarantine leaves every test of a part's classes out (a pull request's -method- arguments), so the
+# part is right to report none. The runner's class listing under the same -method- arguments names each class that still has a
+# test. With no quarantine argument, a listing that fails, or one class of the part still named, it is $false and the zero-test
+# check stands.
+function Test-QuarantineEmptiedPart($spec) {
+    try {
+        $quarantineArgs = @(Get-QuarantineArgs $spec.QuarantineFile $spec.Suite)
+        if ($quarantineArgs.Count -eq 0) { return $false }
+        $left = @(Get-ListedClasses $spec.Exe $quarantineArgs)
+        return @($spec.Classes | Where-Object { $left -contains $_ }).Count -eq 0
+    }
+    catch {
+        Write-Host "the quarantine listing for $($spec.Suite) $($spec.Tag) failed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+# With -DryRun and -QuarantineJson: what the zero-test check would say of each part (#10541), from the same listing.
+function Write-QuarantineVerdicts([string] $suite, $split) {
+    if (-not $QuarantineJson) { return }
+    $file = Join-Path $tmp 'quarantine.json'
+    Set-Content -LiteralPath $file -Value $QuarantineJson -Encoding utf8
+    $exe = if ($suite -eq 'darling') { $darlingExe } else { $liteExe }
+    # The Lite main and P classes run in one process, so they are one part, as in the real leg.
+    $parts = if ($suite -eq 'darling') { [ordered]@{ main = $split.Main; P = $split.P; M = $split.M } } else { [ordered]@{ main = @($split.Main) + @($split.P); M = $split.M } }
+    foreach ($part in $parts.Keys) {
+        $classes = @($parts[$part])
+        if ($classes.Count -eq 0) { continue }
+        $spec = @{ Suite = $suite; Tag = $part; Classes = $classes; Exe = $exe; QuarantineFile = $file }
+        $verdict = if (Test-QuarantineEmptiedPart $spec) { 'the quarantine leaves its classes no test, so a zero-test report passes' } else { 'a zero-test report fails the leg' }
+        Write-Host "  $suite $part part ($($classes.Count) classes): $verdict"
+    }
+}
+
 function Get-DarlingClasses {
     if ($Areas -eq 'classes') {
         if (Test-Path -LiteralPath $darlingDll) { return @(Select-ByKey @(Get-ListedClasses $darlingExe @()) $OnlyDarlingClasses) }
@@ -278,6 +315,14 @@ $serialSort = @{
     }
 }
 
+# #10541: classes placed by name, above what their collection gives, for a class whose own tests need the quiet final phase.
+$classSort = @{
+    darling = @{
+        'HypotheticalIndexLoginLiveTests' = 'M'  # a wrong password over TLS: a busy client reads the FATAL reply after the Windows backend exited and reset it
+    }
+    lite    = @{}
+}
+
 $collectionScan = @{}
 # #10541: splits a slice by the collection each class sits in (darling-shard-pack.py collections reads the test sources).
 # Returns Main (no sorted collection), P and M. A class whose collection could not be resolved runs as M.
@@ -314,6 +359,8 @@ function Split-Slice([string[]] $classes, [string] $suite) {
                 if ($rank[$k] -gt $rank[$kind]) { $kind = $k }
             }
         }
+        $byName = $classSort[$suite][$key]
+        if ($byName -and $rank[$byName] -gt $rank[$kind]) { $kind = $byName }
         $parts[$kind].Add($c)
     }
     return [pscustomobject]@{ Main = $parts.main.ToArray(); P = $parts.P.ToArray(); M = $parts.M.ToArray() }
@@ -338,13 +385,21 @@ if ($DryRun) {
             $s = Get-Slice $darlingClasses $darlingWeights ($i - 1) "darling-$i"
             Write-Slice "Darling.Tests slice, leg $i" $s $darlingClasses.Count
             foreach ($c in $s.Classes) { $seen["D:$c"] = 1 + [int]$seen["D:$c"] }
-            if ($s.Classes.Count -gt 0) { Write-Parts "Darling.Tests parts, leg $i" (Split-Slice $s.Classes 'darling') }
+            if ($s.Classes.Count -gt 0) {
+                $split = Split-Slice $s.Classes 'darling'
+                Write-Parts "Darling.Tests parts, leg $i" $split
+                Write-QuarantineVerdicts 'darling' $split
+            }
         }
         if ($runLite) {
             $s = Get-Slice $liteClasses $liteWeights ($i - 1) "lite-$i"
             Write-Slice "Lite.Tests slice, leg $i" $s $liteClasses.Count
             foreach ($c in $s.Classes) { $seen["L:$c"] = 1 + [int]$seen["L:$c"] }
-            if ($s.Classes.Count -gt 0) { Write-Parts "Lite.Tests parts, leg $i (main and P share one process)" (Split-Slice $s.Classes 'lite') }
+            if ($s.Classes.Count -gt 0) {
+                $split = Split-Slice $s.Classes 'lite'
+                Write-Parts "Lite.Tests parts, leg $i (main and P share one process)" $split
+                Write-QuarantineVerdicts 'lite' $split
+            }
         }
         if ($i -eq 1 -and $runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) { Write-Host 'leg 1 would also run the whole-tree guards (no DARLING_TEST_PG*)' }
         if ($i -eq 1 -and -not $isSelfTestLeg -and $scriptTestsFile) {
@@ -575,6 +630,7 @@ function Invoke-Parts([string] $phase, [object[]] $specs) {
         $tests = Get-ReportedTestCount $run.Spec
         if ($null -eq $run.Exit) { $failed.Add("$name (ended with no exit status, job $($run.Job.State))") }
         elseif ($run.Exit -ne 0) { $failed.Add("$name (exit $($run.Exit))") }
+        elseif ($tests -eq 0 -and (Test-QuarantineEmptiedPart $run.Spec)) { Write-Host "== $($run.Spec.Suite) $($run.Spec.Tag): no test, because the CI quarantine leaves out every test of its classes" }
         elseif ($tests -eq 0) { $failed.Add("$name (was given classes and reported no test)") }
         Write-Host "== $($run.Spec.Suite) $($run.Spec.Tag): $tests tests, $([math]::Round($run.Seconds)) s, exit $($run.Exit)"
     }
