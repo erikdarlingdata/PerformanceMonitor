@@ -1080,4 +1080,74 @@ public sealed class PerfCastCpuHeadroomEngineTests
         double ratio = (weekFour.Upper95 - weekFour.ProjectedP95) / (weekOne.Upper95 - weekOne.ProjectedP95);
         Assert.InRange(ratio, Math.Sqrt(2 / 1.25) - 0.01, Math.Sqrt(2 / 1.25) + 0.01);
     }
+
+    /// <summary>A 28 day window of whole hours at 10% whose hour of the week at <see cref="WindowAsOf"/> holds 90% four
+    /// weeks back, then 20%, 70% and 20%, ending at <paramref name="asOf"/>. At half past the hour the two edge hours hold
+    /// 30 minutes each and are both 90%, with the newest the hour that holds the as-of time.</summary>
+    private static List<CpuHourSample> EdgeHalvesHistory(DateTime asOf)
+    {
+        DateTime first = CpuHeadroomEngine.HourOf(asOf.AddDays(-28));
+        DateTime last = CpuHeadroomEngine.HourOf(asOf.AddTicks(-1));
+        double[] slot = { 90, 20, 70, 20, 90 };
+        var hours = new List<CpuHourSample>();
+        for (DateTime h = first; h <= last; h = h.AddHours(1))
+        {
+            int minutes = 60;
+            if (h == first && asOf.AddDays(-28) > first)
+            {
+                minutes = 60 - asOf.Minute;
+            }
+            else if (h == last && asOf > last && asOf.Minute > 0)
+            {
+                minutes = asOf.Minute;
+            }
+
+            double p95 = CpuHeadroomEngine.HourOfWeek(h) == CpuHeadroomEngine.HourOfWeek(WindowAsOf)
+                ? slot[(int)((h - WindowAsOf.AddDays(-28)).TotalDays / 7)]
+                : 10;
+            hours.Add(new CpuHourSample(h, minutes, p95, p95));
+        }
+
+        return hours;
+    }
+
+    [Fact]
+    public void EdgeHalvesAtHalfPastTheHourShareOneVoteInTheirHourOfTheWeek()
+    {
+        // As-of time 10:30: the oldest edge (10:30 to 11:00 four weeks back) and the newest (10:00 to 10:30 today) fall in
+        // the same hour of the week, at 90% each, with the three whole weeks between at 20%, 70% and 20%. As one vote of
+        // 90% (30 and 30 minutes, weighted) the hour is the median of 20, 20, 70 and 90, 45%. Two votes would give 70%.
+        DateTime asOf = WindowAsOf.AddMinutes(30);
+        var cpu = EdgeHalvesHistory(asOf);
+        Assert.Equal(28 * 24 + 1, cpu.Count);
+        Assert.Equal(30, cpu[0].SampledMinutes);
+        Assert.Equal(30, cpu[^1].SampledMinutes);
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), asOf, LookbackDays: 28));
+
+        Assert.Equal(4, result.LookbackWeeksUsed);
+        Assert.Equal(45.0, result.Hours.Single(h => h.HourUtc == WindowAsOf).ProjectedP95, 2);
+        Assert.Equal(45.0, result.Hours.Single(h => h.HourUtc == WindowAsOf.AddDays(7)).ProjectedP95, 2);
+        Assert.Equal(10.0, result.Hours.Single(h => h.HourUtc == WindowAsOf.AddHours(1)).ProjectedP95, 2);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "edge_hours" && a.Sentence.Contains("30 and 30 sampled minutes", StringComparison.Ordinal));
+        // Today's use is the newest hour's own 95th percentile, not the one vote.
+        Assert.Equal(90.0, result.Summary.TodayUse!.Value, 2);
+    }
+
+    [Fact]
+    public void WholeHourEdgesAtTheHourKeepAVoteEach()
+    {
+        // As-of time 10:00: every hour of the window is whole, so its hour of the week at 10:00 holds 90%, 20%, 70% and 20%,
+        // one vote per week, and the median is 45% with no edge_hours assumption.
+        var cpu = EdgeHalvesHistory(WindowAsOf);
+        Assert.Equal(28 * 24, cpu.Count);
+        Assert.All(cpu, h => Assert.Equal(60, h.SampledMinutes));
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), WindowAsOf, LookbackDays: 28));
+
+        Assert.Equal(4, result.LookbackWeeksUsed);
+        Assert.Equal(45.0, result.Hours.Single(h => h.HourUtc == WindowAsOf).ProjectedP95, 2);
+        Assert.Equal(10.0, result.Hours.Single(h => h.HourUtc == WindowAsOf.AddHours(1)).ProjectedP95, 2);
+        Assert.DoesNotContain(result.Summary.Assumptions, a => a.Key == "edge_hours");
+    }
 }

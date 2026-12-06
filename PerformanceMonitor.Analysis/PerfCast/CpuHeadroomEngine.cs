@@ -86,6 +86,8 @@ public static class CpuHeadroomEngine
 
     private const int HoursPerWeek = 168;
 
+    private const int MinutesPerHour = 60;
+
     /// <summary>Projects CPU headroom from the history in <paramref name="request"/>.</summary>
     public static CpuProjection Project(CpuProjectionRequest request)
     {
@@ -146,7 +148,7 @@ public static class CpuHeadroomEngine
         var hours = counted.Select(h =>
         {
             double scale = todayCount is int today && CountAt(counts, h.HourUtc) is int then ? (double)then / today : 1.0;
-            return new ScaledHour(h.HourUtc, h.MeanPercent * scale, h.P95Percent * scale);
+            return new ScaledHour(h.HourUtc, h.MeanPercent * scale, h.P95Percent * scale, h.SampledMinutes);
         }).ToList();
 
         var changes = CountChanges(counts, counted[0].HourUtc, asOf > lookbackEnd ? asOf : lookbackEnd);
@@ -233,15 +235,24 @@ public static class CpuHeadroomEngine
         }
 
         // Model and band.
-        var p95Model = HourOfWeekModel.Fit(used, h => h.P95);
-        var meanModel = HourOfWeekModel.Fit(used, h => h.Mean);
         // Weeks count back from the last counted hour, and the window read holds ceil(lookback_days / 7) of them. An as-of
         // time at half past the hour counts both partial edge hours (30 minutes each), so the counted span is one hour
         // longer than the window's whole weeks: the oldest week's index is the last one the window holds, and that hour
         // folds into it instead of standing as a week of its own.
         int lastWeek = (Math.Clamp(request.LookbackDays, 1, MaxLookbackDays) + 6) / 7 - 1;
         int WeekOf(DateTime hour) => WeekIndex(hour, lookbackEnd, lastWeek);
-        var weeks = used.Select(h => WeekOf(h.HourUtc)).Distinct().OrderBy(w => w).ToList();
+        // The two edge halves share one hour of the week, so the fits take them as one vote (OneVoteForEdgeHalves).
+        var fit = OneVoteForEdgeHalves(used, lookbackEnd, lastWeek);
+        if (fit.Count < used.Count)
+        {
+            assumptions.Add(new("edge_hours", string.Create(
+                CultureInfo.InvariantCulture,
+                $"The partial hours at both edges of the lookback ({used[0].SampledMinutes} and {used[^1].SampledMinutes} sampled minutes) fall in the same hour of the week, so they are one sample in the fit: their mean and 95th percentile averaged, weighted by sampled minutes. The 95th percentile of both together lies between theirs, so that average is approximate.")));
+        }
+
+        var p95Model = HourOfWeekModel.Fit(fit, h => h.P95);
+        var meanModel = HourOfWeekModel.Fit(fit, h => h.Mean);
+        var weeks = fit.Select(h => WeekOf(h.HourUtc)).Distinct().OrderBy(w => w).ToList();
         int n = weeks.Count;
 
         // Thin history: fewer than 2 week blocks, or the hours used covering fewer than ThinCoveredDays days with at least
@@ -262,9 +273,9 @@ public static class CpuHeadroomEngine
         {
             foreach (int w in weeks)
             {
-                var others = used.Where(h => WeekOf(h.HourUtc) != w).ToList();
+                var others = fit.Where(h => WeekOf(h.HourUtc) != w).ToList();
                 var model = HourOfWeekModel.Fit(others, h => h.P95);
-                residuals.AddRange(used.Where(h => WeekOf(h.HourUtc) == w).Select(h => h.P95 - model.Predict(h.HourUtc)));
+                residuals.AddRange(fit.Where(h => WeekOf(h.HourUtc) == w).Select(h => h.P95 - model.Predict(h.HourUtc)));
             }
         }
 
@@ -274,8 +285,8 @@ public static class CpuHeadroomEngine
         double r10 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.10);
         double r90 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.90);
         double r975 = sortedResiduals.Length == 0 ? 0 : PercentileSorted(sortedResiduals, 0.975);
-        HourOfWeekModel? insideModel = !thin && keepBothInside is { Count: > 0 } ? HourOfWeekModel.Fit(keepBothInside, h => h.P95) : null;
-        HourOfWeekModel? outsideModel = !thin && keepBothOutside is { Count: > 0 } ? HourOfWeekModel.Fit(keepBothOutside, h => h.P95) : null;
+        HourOfWeekModel? insideModel = !thin && keepBothInside is { Count: > 0 } ? HourOfWeekModel.Fit(OneVoteForEdgeHalves(keepBothInside, lookbackEnd, lastWeek), h => h.P95) : null;
+        HourOfWeekModel? outsideModel = !thin && keepBothOutside is { Count: > 0 } ? HourOfWeekModel.Fit(OneVoteForEdgeHalves(keepBothOutside, lookbackEnd, lastWeek), h => h.P95) : null;
 
         assumptions.Add(new("model", string.Create(CultureInfo.InvariantCulture, $"Each hour of the week is projected as the median of that hour over the {n} lookback weeks used, for the hourly 95th percentile and the hourly mean.")));
         assumptions.Add(!thin
@@ -579,6 +590,44 @@ public static class CpuHeadroomEngine
     private static int WeekIndex(DateTime hour, DateTime lookbackEnd, int lastWeek) =>
         Math.Min((int)Math.Floor((lookbackEnd - hour).TotalHours - 1e-9) / HoursPerWeek, lastWeek);
 
+    /// <summary>The hours a fit takes, with the two partial edge hours of the lookback as one sample when they share an
+    /// hour of the week (#10524). At an as-of time at half past the hour both edges count (30 minutes each), and the
+    /// oldest is past the window's whole weeks and folds into the oldest week, so that hour of the week would hold one more
+    /// input than it has lookback weeks. The two halves become one sample at the newest hour, its mean and 95th percentile
+    /// the averages of the two weighted by sampled minutes. The mean is exact, the mean over both halves' minutes. The 95th
+    /// percentile is approximate: the 95th percentile of both halves' minutes lies between the two, and the weighted
+    /// average is a value in that range. <paramref name="hours"/> is in time order, and any other list is returned as it
+    /// is.</summary>
+    private static IReadOnlyList<ScaledHour> OneVoteForEdgeHalves(IReadOnlyList<ScaledHour> hours, DateTime lookbackEnd, int lastWeek)
+    {
+        if (hours.Count < 2)
+        {
+            return hours;
+        }
+
+        ScaledHour oldest = hours[0], newest = hours[^1];
+        bool edgeHalves = newest.HourUtc == lookbackEnd.AddHours(-1)
+            && oldest.SampledMinutes < MinutesPerHour
+            && newest.SampledMinutes < MinutesPerHour
+            && HourOfWeek(oldest.HourUtc) == HourOfWeek(newest.HourUtc)
+            && WeekIndex(oldest.HourUtc, lookbackEnd, int.MaxValue) > lastWeek;
+        if (!edgeHalves)
+        {
+            return hours;
+        }
+
+        double minutes = oldest.SampledMinutes + newest.SampledMinutes;
+        double Weighted(double older, double newer) => (older * oldest.SampledMinutes + newer * newest.SampledMinutes) / minutes;
+        var oneVote = new List<ScaledHour>(hours.Count - 1);
+        for (int i = 1; i < hours.Count - 1; i++)
+        {
+            oneVote.Add(hours[i]);
+        }
+
+        oneVote.Add(new ScaledHour(newest.HourUtc, Weighted(oldest.Mean, newest.Mean), Weighted(oldest.P95, newest.P95), (int)minutes));
+        return oneVote;
+    }
+
     private static int? CountAt(List<CpuCountSample> counts, DateTime hour) => CountBefore(counts, hour.AddHours(1));
 
     /// <summary>The newest CPU count sampled before <paramref name="end"/>, else the oldest sampled.</summary>
@@ -805,7 +854,7 @@ public static class CpuHeadroomEngine
         return PercentileSorted(sorted, 0.5);
     }
 
-    private readonly record struct ScaledHour(DateTime HourUtc, double Mean, double P95);
+    private readonly record struct ScaledHour(DateTime HourUtc, double Mean, double P95, int SampledMinutes);
 
     /// <summary>The median of each hour of the week, falling back to the hour of the day and then to every hour.</summary>
     private sealed class HourOfWeekModel
