@@ -282,6 +282,27 @@ public sealed class UiWalkRulesTests
     }
 
     [Fact]
+    public void A_child_running_past_a_panel_flush_with_the_window_edge_is_a_finding()
+    {
+        // #10505 review, round 2: the panel's right edge is the window's (1920), so the window cuts nothing of the panel. A child
+        // 180px past it is cut by the panel, and the child is not clipped to the window before it is measured.
+        var panel = new Rectangle(1000, 200, 920, 300);
+        var child = new Rectangle(1100, 220, 1000, 40);
+
+        Assert.Equal(new[] { "180px past the right" }, CutOffGeometry.Parts(child, panel, new[] { s_window }));
+    }
+
+    [Fact]
+    public void A_child_past_the_window_is_reported_by_its_real_overflow_of_an_inset_panel()
+    {
+        // The panel is inset 8px from the window's right edge. A grid 300px past the window is 308px past the panel, not the 8px gap.
+        var panel = new Rectangle(1000, 200, 912, 300);
+        var child = new Rectangle(1000, 220, 912 + 308, 40);
+
+        Assert.Equal(new[] { "308px past the right" }, CutOffGeometry.Parts(child, panel, new[] { s_window }));
+    }
+
+    [Fact]
     public void A_cell_cut_by_the_window_edge_is_judged_on_what_shows()
     {
         // The cell starts inside the window and runs 100px past its right edge, and its text runs 157px past the cell. Clipped to
@@ -432,6 +453,19 @@ public sealed class UiWalkRulesTests
 
         Assert.False(PickerRows.ScrollUntil(() => picker.Visible().Contains("Server 99"), picker.Scroll));
         Assert.Equal(33, picker.Top);
+    }
+
+    [Fact]
+    public void A_row_that_is_never_realized_gives_up_after_exactly_the_step_cap_and_checks_the_last_page()
+    {
+        var scrolls = 0;
+        Assert.False(PickerRows.ScrollUntil(() => false, () => { scrolls++; return true; }, maxSteps: 5));
+        Assert.Equal(5, scrolls);
+
+        // A row that the fifth scroll realizes is found, not given up on.
+        scrolls = 0;
+        Assert.True(PickerRows.ScrollUntil(() => scrolls == 5, () => { scrolls++; return true; }, maxSteps: 5));
+        Assert.Equal(5, scrolls);
     }
 
     [Theory]

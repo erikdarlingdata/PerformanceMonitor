@@ -394,7 +394,17 @@ internal sealed class Walker : IDisposable
     /// report measures what one read of the picker missed (#10507). Lite has no such label.</summary>
     private int? RecordPickerCount(int firstPass, int afterFullRead)
     {
-        var labelText = _main.FindFirstDescendant(cf => cf.ByAutomationId(ServerCountLabelId))?.Properties.Name.ValueOrDefault;
+        string? labelText = null;
+        try
+        {
+            labelText = _main.FindFirstDescendant(cf => cf.ByAutomationId(ServerCountLabelId))?.Properties.Name.ValueOrDefault;
+        }
+        catch (Exception ex)
+        {
+            // ChooseServers' caller does not catch, so a label read that threw here ended the whole walk, every remaining size with it.
+            _log.Notes.Add("size " + _size.Label + ": the sidebar's server count label could not be read (" + ex.Message.ReplaceLineEndings(" ") + ")");
+        }
+
         var shown = PickerRows.ShownCount(labelText);
         _log.PickerCounts.Add(new PickerCount(_size.Label, firstPass, afterFullRead, shown, labelText ?? ""));
         return shown;

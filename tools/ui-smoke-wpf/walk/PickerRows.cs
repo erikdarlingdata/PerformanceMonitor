@@ -55,16 +55,17 @@ internal static class PickerRows
     }
 
     /// <summary>Scrolls until <paramref name="isRealized"/> says the row wanted is realized. True when it is, checked before the first
-    /// step, so a row on screen costs no scroll. False when the position stops moving or <paramref name="maxSteps"/> steps pass.</summary>
+    /// step, so a row on screen costs no scroll. False when the position stops moving or <paramref name="maxSteps"/> scroll steps have been taken and the row is still not realized.</summary>
     public static bool ScrollUntil(Func<bool> isRealized, Func<bool> scrollOneStep, int maxSteps = MaxSteps)
     {
-        for (var step = 0; step <= maxSteps; step++)
+        for (var step = 0; step < maxSteps; step++)
         {
             if (isRealized()) return true;
             if (!scrollOneStep()) return isRealized();
         }
 
-        return false;
+        // Exactly maxSteps scrolls were taken, and the page the last one reached is checked too.
+        return isRealized();
     }
 
     private static readonly Regex s_serverCount = new(@"^\s*Servers:\s*(\d+)(?:\s+of\s+(\d+))?\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);

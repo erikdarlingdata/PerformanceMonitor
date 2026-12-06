@@ -18,28 +18,54 @@ internal static class CutOffGeometry
     public static List<string> Parts(Rectangle child, Rectangle parent)
     {
         var parts = new List<string>();
-        if (!child.IntersectsWith(parent)) return parts;
-        if (child.Right - parent.Right > TolerancePx) parts.Add((child.Right - parent.Right) + "px past the right");
-        if (parent.Left - child.Left > TolerancePx) parts.Add((parent.Left - child.Left) + "px past the left");
-        if (child.Bottom - parent.Bottom > TolerancePx) parts.Add((child.Bottom - parent.Bottom) + "px past the bottom");
-        if (parent.Top - child.Top > TolerancePx) parts.Add((parent.Top - child.Top) + "px past the top");
+        foreach (var (_, text) in Overshoots(child, parent)) parts.Add(text);
         return parts;
     }
 
-    /// <summary>The same rule as <see cref="Parts(Rectangle, Rectangle)"/> on the part of both rectangles the user can see: each is
-    /// clipped to every rectangle in <paramref name="visibleAreas"/> (the window and each viewport ancestor, see <see cref="VisibleAreas"/>, #10505).
-    /// A parent with nothing left visible gives no finding, so a cell below a grid's last visible row, or past the window's edge,
-    /// is not reported for text a DataGridCell clips by design. A cell that is on screen and cuts its text is still listed.</summary>
+    private enum Side { Right, Left, Bottom, Top }
+
+    private static List<(Side Side, string Text)> Overshoots(Rectangle child, Rectangle parent)
+    {
+        var parts = new List<(Side, string)>();
+        if (!child.IntersectsWith(parent)) return parts;
+        if (child.Right - parent.Right > TolerancePx) parts.Add((Side.Right, (child.Right - parent.Right) + "px past the right"));
+        if (parent.Left - child.Left > TolerancePx) parts.Add((Side.Left, (parent.Left - child.Left) + "px past the left"));
+        if (child.Bottom - parent.Bottom > TolerancePx) parts.Add((Side.Bottom, (child.Bottom - parent.Bottom) + "px past the bottom"));
+        if (parent.Top - child.Top > TolerancePx) parts.Add((Side.Top, (parent.Top - child.Top) + "px past the top"));
+        return parts;
+    }
+
+    /// <summary>The same rule as <see cref="Parts(Rectangle, Rectangle)"/>, kept only on the sides of <paramref name="parent"/> that show.
+    /// <paramref name="parent"/> is clipped to every rectangle in <paramref name="visibleAreas"/> (the window and each viewport ancestor,
+    /// see <see cref="VisibleAreas"/>, #10505). A parent with nothing left visible gives no finding, so a cell below a grid's last
+    /// visible row, or past the window's edge, is not reported for text a DataGridCell clips by design. For a parent that shows, the
+    /// child is measured against the whole parent, so the amount is the real overflow, and a side is kept only when the parent's own
+    /// edge on that side is on screen. A child that runs past a parent flush with the window's edge is a finding, and a parent whose
+    /// edge the window cuts judges nothing on that side. The child is not clipped: clipping it to the areas hid a child running past a
+    /// parent flush with the window and cut every amount down to the gap between the parent and the window (review of #10508).</summary>
     public static List<string> Parts(Rectangle child, Rectangle parent, IEnumerable<Rectangle> visibleAreas)
     {
+        var shown = parent;
         foreach (var area in visibleAreas)
         {
-            parent = Rectangle.Intersect(parent, area);
-            if (parent.Width <= 0 || parent.Height <= 0) return new List<string>();
-            child = Rectangle.Intersect(child, area);
+            shown = Rectangle.Intersect(shown, area);
+            if (shown.Width <= 0 || shown.Height <= 0) return new List<string>();
         }
 
-        return Parts(child, parent);
+        var parts = new List<string>();
+        foreach (var (side, text) in Overshoots(child, parent))
+        {
+            var onScreen = side switch
+            {
+                Side.Right => parent.Right <= shown.Right,
+                Side.Left => parent.Left >= shown.Left,
+                Side.Bottom => parent.Bottom <= shown.Bottom,
+                _ => parent.Top >= shown.Top,
+            };
+            if (onScreen) parts.Add(text);
+        }
+
+        return parts;
     }
 
     /// <summary>One element of a frame as the viewport rule needs it: its rectangle, its type and class, and the index of its parent in
