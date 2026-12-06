@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -20,12 +21,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// </summary>
 internal static class DarlingMcpPerfCastGuardrail
 {
-    /// <summary>The guardrail for the server, with the tolerance the checks are made with.</summary>
+    /// <summary>The guardrail for the server as it stood at <paramref name="asOfUtc"/> (the answer's as_of), with the tolerance the checks are
+    /// made with.</summary>
     internal static async Task<PerfCastGuardrailResult> ReadAsync(
-        NpgsqlDataSource postgres, int serverId, PerfCastGuardrailSetting? setting, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, PerfCastGuardrailSetting? setting, CancellationToken cancellationToken)
     {
         var tolerance = setting?.ToleranceCpuPoints ?? PerfCastProjectionCheckRules.DefaultToleranceCpuPoints;
-        var lastMissed = await PerfCastProjectionCheckStore.ReadLastCpuChecksAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        var lastMissed = await PerfCastProjectionCheckStore.ReadLastCpuChecksAsync(postgres, serverId, asOfUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
         return PerfCastGuardrail.Evaluate(lastMissed, tolerance);
     }
 

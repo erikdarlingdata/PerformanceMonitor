@@ -23,8 +23,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>One check of one projected period: the actual (CPU percent in the saved box, or a data file's used MB) and whether it missed.</summary>
 public sealed record PerfCastProjectionCheck(string Metric, DateTime PeriodStart, double Actual, bool Missed, DateTime CheckedAt);
 
-/// <summary>A listed projection's check counts and outcome. <see cref="InnerCoverage"/> is the share of its checked cpu_p95 hours inside the
-/// 80% band with no tolerance, null with none checked.</summary>
+/// <summary>A listed projection's check counts and outcome. <see cref="InnerCoverage"/> is the share of its checked cpu_p95 hours that have a
+/// band (<see cref="PerfCastProjectionCheckRules.HasBand"/>) inside the 80% band with no tolerance, null with none checked.</summary>
 public sealed record PerfCastProjectionCheckFacts(
     long ProjectionId, int ChecksTotal, int ChecksMissed, double? InnerCoverage, bool? OutcomeCalledRight, DateTime? OutcomeAt);
 
@@ -81,8 +81,9 @@ ALTER TABLE config.perfcast_saved_projections ADD COLUMN IF NOT EXISTS outcome_a
     private const string StillCheckableAt3 =
         "(h.hour_start + CASE WHEN starts_with(h.metric, 'storage_used_mb:') THEN interval '1 day' ELSE interval '1 hour' END + interval '3 days' > $3)";
 
-    /// <summary>A saved projection that has a decision: a decision object and no <c>what_if</c> true. Every other projection is a what-if.
-    /// Both tests are true or false, never NULL, so <c>NOT</c> of this counts a projection with no decision key as a what-if.</summary>
+    /// <summary>The store's first cut at a saved projection that has a decision: a decision object and no <c>what_if</c> true. It keeps every
+    /// decision object, so the pass and <see cref="ReadSuccessAsync"/> then read the decision with <see cref="PerfCastDecision.FromDetail"/>,
+    /// and one it cannot read (a field missing) is a what-if.</summary>
     internal const string HasDecision =
         "(jsonb_typeof(p.detail -> 'decision') IS NOT DISTINCT FROM 'object' AND (p.detail -> 'what_if') IS DISTINCT FROM 'true'::jsonb)";
 
@@ -143,7 +144,8 @@ ORDER BY h.metric, h.hour_start
     internal const string InsertCheckSql =
         "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING";
 
-    /// <summary>The decision window of one projection's metric $2: each projected hour overlapping [$3, $4) with its check's actual, if any.</summary>
+    /// <summary>The decision window of one projection's metric $2: each projected hour overlapping [$3, $4) with its check's actual, if any. $3
+    /// is saved_at and $4 the window's end by <see cref="PerfCastProjectionCheckRules.WindowEnd"/>.</summary>
     internal const string WindowSql = """
 SELECT h.hour_start, c.actual
 FROM config.perfcast_projection_hours AS h
@@ -162,7 +164,13 @@ ORDER BY h.hour_start
     internal const string OutcomeSql =
         "UPDATE config.perfcast_saved_projections SET outcome_called_right = $2, outcome_at = $3 WHERE projection_id = $1 AND outcome_at IS NULL";
 
-    /// <summary>The check counts, inner coverage and outcome of the projections in $1.</summary>
+    /// <summary><see cref="PerfCastProjectionCheckRules.HasBand"/> on the projected hour <c>h</c>: some band column differs from its point.
+    /// The columns are NOT NULL, so it is true or false.</summary>
+    internal const string HourHasBand =
+        "(h.inner_low <> h.point OR h.inner_high <> h.point OR h.outer_low <> h.point OR h.outer_high <> h.point)";
+
+    /// <summary>The check counts, inner coverage and outcome of the projections in $1. inner_share is over the checked cpu_p95 hours that have a
+    /// band (<see cref="HourHasBand"/>), null with none, so a projection saved without a band has no inner coverage rather than one near 0.</summary>
     internal const string FactsSql = """
 SELECT
     p.projection_id,
@@ -177,8 +185,12 @@ LEFT JOIN LATERAL
     SELECT
         count(*)::integer AS total,
         (count(*) FILTER (WHERE c.missed))::integer AS missed,
-        (count(*) FILTER (WHERE c.metric = 'cpu_p95' AND c.actual >= h.inner_low AND c.actual <= h.inner_high))::double precision
-            / nullif(count(*) FILTER (WHERE c.metric = 'cpu_p95'), 0) AS inner_share
+        (count(*) FILTER (WHERE c.metric = 'cpu_p95' AND
+""" + HourHasBand + """
+ AND c.actual >= h.inner_low AND c.actual <= h.inner_high))::double precision
+            / nullif(count(*) FILTER (WHERE c.metric = 'cpu_p95' AND
+""" + HourHasBand + """
+), 0) AS inner_share
     FROM config.perfcast_projection_checks AS c
     JOIN config.perfcast_projection_hours AS h
         ON  h.projection_id = c.projection_id
@@ -189,35 +201,39 @@ LEFT JOIN LATERAL
 WHERE p.projection_id = ANY($1)
 """;
 
-    /// <summary>The success counts over every saved projection of server $1.</summary>
+    /// <summary>One row per saved projection of server $1, for the success counts: its outcome, whether it has one, and, with none yet, its
+    /// <c>what_if</c> and <c>decision</c> keys, which <see cref="ReadSuccessAsync"/> reads with <see cref="PerfCastDecision.FromDetail"/>, the
+    /// rule the list and the check pass decide a what-if by. A projection with an outcome had a decision the pass could read, so it is never a
+    /// what-if.</summary>
     internal const string SuccessSql = """
 SELECT
-    count(*)::integer,
-    (count(*) FILTER (WHERE p.outcome_called_right IS NOT NULL))::integer,
-    (count(*) FILTER (WHERE p.outcome_called_right))::integer,
-    (count(*) FILTER (WHERE p.outcome_at IS NOT NULL AND p.outcome_called_right IS NULL))::integer,
-    (count(*) FILTER (WHERE NOT
-""" + HasDecision + """
-))::integer
+    p.outcome_called_right,
+    p.outcome_at IS NOT NULL,
+    CASE WHEN p.outcome_at IS NULL THEN jsonb_build_object('what_if', p.detail -> 'what_if', 'decision', p.detail -> 'decision')::text END
 FROM config.perfcast_saved_projections AS p
 WHERE p.server_id = $1
 """;
 
-    /// <summary>The newest checked cpu_p95 hours of server $1, across its saved projections that have a decision and a measured band, newest
-    /// first, at most $2. A projection saved with <c>band_measured</c> false has an 80% band equal to its point, so its hours have no band
-    /// to miss and are left out. A detail with no <c>band_measured</c> key counts as measured.</summary>
+    /// <summary>The newest checked cpu_p95 hours of server $1 as known at $3, across its saved projections that have a decision and a measured
+    /// band, newest first, at most $2. Each hour is one verdict: missed when any of those projections' checks of it missed, so projections
+    /// that overlap count an hour once. Only a check written at or before $3 of an hour that ended by $3 counts, so an as_of answer is never
+    /// shaped by a later check. A projection saved with <c>band_measured</c> false has an 80% band equal to its point, so its hours have no
+    /// band to miss and are left out. A detail with no <c>band_measured</c> key counts as measured.</summary>
     internal const string LastCpuChecksSql = """
-SELECT c.missed
+SELECT bool_or(c.missed)
 FROM config.perfcast_projection_checks AS c
 JOIN config.perfcast_saved_projections AS p
     ON p.projection_id = c.projection_id
 WHERE p.server_id = $1
 AND   c.metric = 'cpu_p95'
+AND   c.checked_at <= $3
+AND   c.period_start + interval '1 hour' <= $3
 AND   (p.detail -> 'band_measured') IS DISTINCT FROM 'false'::jsonb
 AND
 """ + HasDecision + """
 
-ORDER BY c.period_start DESC, c.projection_id DESC
+GROUP BY c.period_start
+ORDER BY c.period_start DESC
 LIMIT $2
 """;
 
@@ -252,7 +268,9 @@ LIMIT $2
         return facts;
     }
 
-    /// <summary>The success counts over every saved projection of the server.</summary>
+    /// <summary>The success counts over every saved projection of the server. A what-if is a projection with no outcome whose decision
+    /// <see cref="PerfCastDecision.FromDetail"/> cannot read, the same rule the list's <c>what_if</c> uses, so an unreadable decision is
+    /// counted as a what-if and never as not decided yet.</summary>
     public static async Task<PerfCastSuccessCounts> ReadSuccessAsync(
         NpgsqlDataSource postgres, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
@@ -260,21 +278,43 @@ LIMIT $2
         await using var command = postgres.CreateCommand(SuccessSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
+        int total = 0, scored = 0, calledRight = 0, notScored = 0, whatIfs = 0;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        await reader.ReadAsync(cancellationToken);
-        return new PerfCastSuccessCounts(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetInt32(4));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            total++;
+            if (reader.GetBoolean(1))
+            {
+                if (reader.IsDBNull(0))
+                {
+                    notScored++;
+                }
+                else
+                {
+                    scored++;
+                    calledRight += reader.GetBoolean(0) ? 1 : 0;
+                }
+            }
+            else if (PerfCastDecision.FromDetail(reader.IsDBNull(2) ? null : reader.GetString(2)) is null)
+            {
+                whatIfs++;
+            }
+        }
+
+        return new PerfCastSuccessCounts(total, scored, calledRight, notScored, whatIfs);
     }
 
     /// <summary>The guardrail's read: whether each of the server's newest <see cref="PerfCastGuardrail.Window"/> checked cpu_p95 hours missed,
-    /// newest first, across its saved projections that have a decision.</summary>
+    /// newest first, across its saved projections that have a decision, as known at <paramref name="asOfUtc"/> (see <see cref="LastCpuChecksSql"/>).</summary>
     public static async Task<IReadOnlyList<bool>> ReadLastCpuChecksAsync(
-        NpgsqlDataSource postgres, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         await using var command = postgres.CreateCommand(LastCpuChecksSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(PerfCastGuardrail.Window);
+        command.Parameters.Add(Stamp(asOfUtc));
         var missed = new List<bool>(PerfCastGuardrail.Window);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -466,8 +506,10 @@ LIMIT $2
         return rows;
     }
 
-    /// <summary>The server's counted CPU hours (by hour start) and its CPU counts over the span of the hours to check, from one
-    /// <see cref="DarlingHeadroomReader"/> read.</summary>
+    /// <summary>The server's counted CPU hours (by hour start) and its CPU counts from the first hour to check up to <paramref name="now"/>, from
+    /// one <see cref="DarlingHeadroomReader"/> read. The read ends at now, not at the last hour's end: it keeps only rows collected before its
+    /// end, and the minutes of an hour collected after the hour ended (the ones <see cref="PerfCastProjectionCheckRules.CpuSettleLag"/> waits
+    /// for) belong to its actual.</summary>
     private static async Task<(Dictionary<DateTime, CpuHourSample> Hours, IReadOnlyList<CpuCountSample> Counts)?> ReadCpuAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<HourRow> cpuHours, DateTime now, CancellationToken token)
     {
@@ -478,8 +520,7 @@ LIMIT $2
         }
 
         var start = list.Min(h => h.HourStart);
-        var end = list.Max(h => h.HourStart).AddHours(1);
-        var read = await DarlingHeadroomReader.ReadAsync(postgres, serverId, start, end, McpReadSeconds, token);
+        var read = await DarlingHeadroomReader.ReadAsync(postgres, serverId, start, now, McpReadSeconds, token);
         var counted = read.CpuHours
             .Where(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes)
             .ToDictionary(h => AsUtc(h.HourUtc));
@@ -581,11 +622,13 @@ LIMIT $2
         return written;
     }
 
-    /// <summary>Writes the outcome once it is due: by_utc has passed and every hour of the decision's metric overlapping [saved_at, by_utc) is
+    /// <summary>Writes the outcome once it is due: the decision's window (<see cref="PerfCastProjectionCheckRules.WindowEnd"/>, through the hour
+    /// a "crosses" decision names, or to the lookahead's end) has passed and every hour of the decision's metric overlapping it from saved_at is
     /// checked or ended <see cref="PerfCastProjectionCheckRules.GiveUpAfter"/> ago. True when this call wrote it.</summary>
     private static async Task<bool> WriteOutcomeIfDueAsync(NpgsqlDataSource postgres, Pending p, DateTime now, CancellationToken token)
     {
-        if (p.Decision.ByUtc > now)
+        var windowEnd = PerfCastProjectionCheckRules.WindowEnd(p.Decision);
+        if (windowEnd > now)
         {
             return false;
         }
@@ -598,7 +641,7 @@ LIMIT $2
             command.Parameters.AddWithValue(p.ProjectionId);
             command.Parameters.AddWithValue(p.Decision.Metric);
             command.Parameters.Add(Stamp(p.SavedAt));
-            command.Parameters.Add(Stamp(p.Decision.ByUtc));
+            command.Parameters.Add(Stamp(windowEnd));
             await using var reader = await command.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token))
             {

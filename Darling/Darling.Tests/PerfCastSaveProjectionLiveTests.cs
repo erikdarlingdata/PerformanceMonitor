@@ -239,7 +239,7 @@ CROSS JOIN (VALUES (1, 'db_odd', 0), (2, 'db_odd', 50), (3, 'db_even', 500)) AS 
             Assert.Equal(2 * 28 * 24, rows.GetProperty("perfcast_projection_hours").GetInt32());
             Assert.Equal(168 * 16, rows.GetProperty("perfcast_projection_consumers").GetInt32());
             Assert.Equal(1, rows.GetProperty("perfcast_projection_headroom").GetInt32());
-            Assert.Equal("does not cross 80% CPU by 12-28", saved.GetProperty("decision").GetString());
+            Assert.Equal("does not cross 80% CPU by 12-28 UTC", saved.GetProperty("decision").GetString());
             Assert.False(saved.GetProperty("what_if").GetBoolean());
             Assert.Equal(JsonValueKind.Null, saved.GetProperty("consumers_note").ValueKind);
             var cpu = saved.GetProperty("cpu");
@@ -269,7 +269,7 @@ CROSS JOIN (VALUES (1, 'db_odd', 0), (2, 'db_odd', 50), (3, 'db_even', 500)) AS 
             Assert.False(decision.GetProperty("crosses").GetBoolean());
             Assert.Equal(Utc(Now.AddDays(28)), decision.GetProperty("by_utc").GetString());
             Assert.Equal(JsonValueKind.Null, decision.GetProperty("weekday").ValueKind);
-            Assert.Equal("does not cross 80% CPU by 12-28", decision.GetProperty("sentence").GetString());
+            Assert.Equal("does not cross 80% CPU by 12-28 UTC", decision.GetProperty("sentence").GetString());
             Assert.False(detail.GetProperty("what_if").GetBoolean());
             Assert.True(detail.GetProperty("metrics").TryGetProperty("cpu_p95", out JsonElement _));
             Assert.True(detail.GetProperty("metrics").TryGetProperty("cpu_mean", out JsonElement _));
@@ -477,7 +477,7 @@ ORDER BY hour_start, kind, rank");
                 DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
             Assert.InRange(reachedAt, Now, Now.AddDays(28));
             var weekday = reachedAt.DayOfWeek.ToString();
-            var sentence = $"crosses 80% CPU on {weekday}s by {reachedAt.ToString("MM-dd", CultureInfo.InvariantCulture)}";
+            var sentence = $"crosses 80% CPU on {weekday}s by {reachedAt.ToString("MM-dd", CultureInfo.InvariantCulture)} UTC";
             Assert.Equal(sentence, saved.GetProperty("decision").GetString());
 
             var read = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, saved.GetProperty("projection_id").GetInt64(), Now, ct));

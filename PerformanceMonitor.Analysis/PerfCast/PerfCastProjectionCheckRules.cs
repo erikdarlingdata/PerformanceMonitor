@@ -115,9 +115,18 @@ public static class PerfCastProjectionCheckRules
     /// <summary>True when <paramref name="actual"/> is inside the 80% band with no tolerance, ends included.</summary>
     public static bool InInnerBand(double actual, double innerLow, double innerHigh) => actual >= innerLow && actual <= innerHigh;
 
+    /// <summary>The exclusive end of <paramref name="decision"/>'s window. A "crosses" decision's by_utc is the start of the first projected hour
+    /// at or over the limit, so its window runs through the end of that hour. A "does not cross" decision's by_utc is the lookahead's end, so
+    /// its window ends there.</summary>
+    public static DateTime WindowEnd(PerfCastDecision decision)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        return decision.Crosses ? decision.ByUtc.AddHours(1) : decision.ByUtc;
+    }
+
     /// <summary>
     /// The outcome of <paramref name="decision"/>. <paramref name="windowHours"/> is how many projected hours of the decision's metric overlap
-    /// [saved_at, by_utc), and <paramref name="measuredActuals"/> the checked actuals (in the saved box) of those hours. Under
+    /// [saved_at, <see cref="WindowEnd"/>), and <paramref name="measuredActuals"/> the checked actuals (in the saved box) of those hours. Under
     /// <see cref="ScoredShare"/> of the window measured, or a window of no hours, it is not scored. Else a "crosses" decision is right when some
     /// actual is at or over the limit, and a "does not cross" decision is right when none is.
     /// </summary>

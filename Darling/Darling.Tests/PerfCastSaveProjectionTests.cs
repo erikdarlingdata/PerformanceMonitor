@@ -90,7 +90,7 @@ public sealed class PerfCastSaveProjectionTests
         Assert.True(decision.Crosses);
         Assert.Equal(Reached, decision.ByUtc);
         Assert.Equal("Tuesday", decision.Weekday);
-        Assert.Equal("crosses 80% CPU on Tuesdays by 12-15", decision.Sentence);
+        Assert.Equal("crosses 80% CPU on Tuesdays by 12-15 UTC", decision.Sentence);
     }
 
     [Theory]
@@ -105,7 +105,7 @@ public sealed class PerfCastSaveProjectionTests
         Assert.False(decision.Crosses);
         Assert.Equal(LookaheadEnd, decision.ByUtc);
         Assert.Null(decision.Weekday);
-        Assert.Equal("does not cross 80% CPU by 01-03", decision.Sentence);
+        Assert.Equal("does not cross 80% CPU by 01-03 UTC", decision.Sentence);
     }
 
     [Fact]

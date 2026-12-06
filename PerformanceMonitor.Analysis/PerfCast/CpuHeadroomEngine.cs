@@ -511,10 +511,10 @@ public static class CpuHeadroomEngine
         // Quiet: the outer band at the highest multiplier offered stays far under the limit, on a confident answer (a
         // measured band and no unresolved level step). A low-confidence answer keeps its hours. With a weak 95th
         // percentile fit, quiet is judged at today's queries only, and not at all while the applied multiplier is over 1x,
-        // so its hours past today's queries are shown.
+        // so its hours past today's queries are shown. A request with AllowQuiet false is never quiet and keeps every hour.
         string? quietSentence = null;
         double quietAt = growthHolds ? highestOffered : 1.0;
-        bool quietAllowed = growthHolds || multiplier <= 1.0;
+        bool quietAllowed = request.AllowQuiet && (growthHolds || multiplier <= 1.0);
         var atHighest = projected.Select(h => ProjectHour(h.HourUtc, quietAt)).ToList();
         if (quietAllowed && !lowConfidence && reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
         {

@@ -310,6 +310,101 @@ VALUES ($1, $2, $3, $4, $5, $6, $5 || '_' || $6::text, 'ROWS', $7, $7 + 100, -1,
             var facts = await PerfCastProjectionCheckStore.ReadFactsAsync(postgres, [banded, unbanded], 30, ct);
             Assert.Equal((12, 6), (facts[banded].ChecksTotal, facts[banded].ChecksMissed));
             Assert.Equal((6, 0), (facts[unbanded].ChecksTotal, facts[unbanded].ChecksMissed));
+            Assert.Equal(0.0, facts[banded].InnerCoverage);
+            Assert.Null(facts[unbanded].InnerCoverage);
+        });
+    }
+
+    /* inner_coverage counts only the cpu_p95 hours saved with a band (#10531). At 50%, a projection with 3 banded hours (45 to 55, inside) and
+       3 hours saved with no band at 60 covers 1.0, not the 0.5 the unbanded hours would make it. */
+    [Fact]
+    public async Task InnerCoverage_CountsOnlyTheHoursSavedWithABand()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, S, S.AddHours(6), 50);
+            await CountsAsync(c, ct, S.AddHours(-2), S.AddHours(6), 8);
+        }, async (postgres, ct) =>
+        {
+            var unbandedAt60 = Enumerable.Range(3, 3).Select(i => new PerfCastProjectionHour("cpu_p95", S.AddHours(i), 60, 60, 60, 60, 60));
+            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(3).Concat(unbandedAt60));
+            var pass = await PassAsync(postgres, S.AddHours(8), ct);
+            Assert.Equal(6, pass.Checked);
+            var facts = await PerfCastProjectionCheckStore.ReadFactsAsync(postgres, [id], 30, ct);
+            Assert.Equal((6, 0), (facts[id].ChecksTotal, facts[id].ChecksMissed));
+            Assert.Equal(1.0, facts[id].InnerCoverage);
+        });
+    }
+
+    /* The minutes of an hour land in one ring-buffer collection 75 minutes after the hour starts, after it ended. The pass reads up to its own
+       now, so the hour is checked with its full value, not skipped for the rows collected after its end (#10531). */
+    [Fact]
+    public async Task AnHourWhoseMinutesAreCollectedAfterItEnds_IsCheckedWithItsFullValue()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, $5::timestamp, $1, $2, t, t, 50, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                ServerId, Server, DarlingMcpTestData.Naive(S), DarlingMcpTestData.Naive(S.AddHours(1)), DarlingMcpTestData.Naive(S.AddMinutes(75)));
+            await CountsAsync(c, ct, S.AddHours(-2), S.AddHours(2), 8);
+        }, async (postgres, ct) =>
+        {
+            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(1));
+            var pass = await PassAsync(postgres, S.AddHours(3), ct);
+            Assert.Equal(1, pass.Checked);
+            var check = Assert.Single(await ChecksAsync(postgres, id, ct));
+            Assert.Equal(50.0, check.Actual, 6);
+        });
+    }
+
+    /* The outcome window runs through the hour a "crosses" decision names (#10531): by_utc there is the first projected hour at or over the
+       limit, so a crossing in exactly that hour is called right and one an hour later is not. A "does not cross" decision's by_utc is the
+       lookahead's end, and its window ends there: a crossing in a saved hour at by_utc is past the window and the call stays right. */
+    [Theory]
+    [InlineData(true, 3, 3, 6, true)]
+    [InlineData(true, 3, 4, 6, false)]
+    [InlineData(false, 6, 6, 7, true)]
+    public async Task TheOutcomeWindow_HoldsTheHourACrossingNames_AndEndsAtTheLookaheadsEndOtherwise(
+        bool crosses, int byHour, int hotHour, int savedHours, bool calledRight)
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            for (var i = 0; i <= savedHours; i++)
+            {
+                await MinutesAsync(c, ct, S.AddHours(i), S.AddHours(i + 1), i == hotHour ? 85 : 50);
+            }
+
+            await CountsAsync(c, ct, S.AddHours(-2), S.AddHours(savedHours + 1), 8);
+        }, async (postgres, ct) =>
+        {
+            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses, S.AddHours(byHour)), CpuHours(savedHours, 40, 90));
+            var pass = await PassAsync(postgres, S.AddHours(savedHours + 3), ct);
+            Assert.Equal(savedHours, pass.Checked);
+            Assert.Equal(1, pass.Outcomes);
+            Assert.Equal(((bool?)calledRight, (DateTime?)S.AddHours(savedHours + 3)), await OutcomeAsync(postgres, id, ct));
+        });
+    }
+
+    /* A decision object the rules cannot read (a field missing) is a what-if in the list and in the success count alike, never counted as not
+       decided yet (#10531). */
+    [Fact]
+    public async Task AnUnreadableDecision_IsAWhatIfInTheListAndInTheSuccessCount()
+    {
+        await WithStoreAsync(static (_, _) => Task.CompletedTask, async (postgres, ct) =>
+        {
+            var unreadable = await SaveAsync(postgres, ct, "{\"cpu_count_changes\": [], \"decision\": {\"metric\": \"cpu_p95\"}}", CpuHours(1));
+            var pending = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(40)), CpuHours(1));
+            Assert.Equal(new PerfCastSuccessCounts(2, 0, 0, 0, 1), await PerfCastProjectionCheckStore.ReadSuccessAsync(postgres, ServerId, 30, ct));
+
+            var page = JsonDocument.Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, S.AddDays(1), ct)).RootElement;
+            var success = page.GetProperty("success");
+            Assert.Equal(1, success.GetProperty("what_ifs").GetInt32());
+            Assert.Equal(1, success.GetProperty("not_decided_yet").GetInt32());
+            var byId = page.GetProperty("projections").EnumerateArray().ToDictionary(p => p.GetProperty("projection_id").GetInt64());
+            Assert.True(byId[unreadable].GetProperty("what_if").GetBoolean());
+            Assert.False(byId[pending].GetProperty("what_if").GetBoolean());
         });
     }
 
@@ -658,6 +753,141 @@ VALUES ($1, $2, $3, $4, $5, $6, $5 || '_' || $6::text, 'ROWS', $7, $7 + 100, -1,
             Assert.True(cpu.GetProperty("band_measured").GetBoolean(), root.ToString());
             Assert.False(cpu.GetProperty("guardrail").GetProperty("tripped").GetBoolean(), root.ToString());
             Assert.Equal(JsonValueKind.Number, cpu.GetProperty("days")[0].GetProperty("peak").GetProperty("lower_80").ValueKind);
+        });
+    }
+
+    /// <summary>Check rows for <paramref name="projectionId"/>: cpu_p95 at S + each hour in <paramref name="hours"/>, written at <paramref name="checkedAt"/>.</summary>
+    private static async Task InsertChecksAsync(NpgsqlDataSource postgres, CancellationToken ct, long projectionId, int[] hours, bool missed, DateTime checkedAt)
+    {
+        await using var insert = postgres.CreateCommand(
+            "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) SELECT $1, 'cpu_p95', $2::timestamptz + g * interval '1 hour', 50, $4, $5 FROM unnest($3::integer[]) AS g");
+        insert.Parameters.AddWithValue(projectionId);
+        insert.Parameters.AddWithValue(S);
+        insert.Parameters.AddWithValue(hours);
+        insert.Parameters.AddWithValue(missed);
+        insert.Parameters.AddWithValue(checkedAt);
+        await insert.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<JsonElement> HeadroomAsync(NpgsqlDataSource postgres, DateTime asOf, CancellationToken ct) =>
+        JsonDocument.Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(
+            postgres, Server, lookback_days: 14, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct)).RootElement.GetProperty("cpu");
+
+    /* The guardrail is read as known at as_of (#10531). Five hours checked in band before as_of, then five later hours missed and written a
+       day after as_of: the as_of answer reads the first five and is not tripped, as it was before the later checks were written. */
+    [Fact]
+    public async Task TheGuardrail_AsOf_IsNotMovedByACheckWrittenAfterIt()
+    {
+        var asOf = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, asOf.AddDays(-14), asOf, 50);
+            await CountsAsync(c, ct, asOf.AddDays(-14), asOf, 8);
+        }, async (postgres, ct) =>
+        {
+            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(10));
+            await InsertChecksAsync(postgres, ct, id, [0, 1, 2, 3, 4], missed: false, S.AddHours(8));
+            var before = (await HeadroomAsync(postgres, asOf, ct)).GetProperty("guardrail");
+            await InsertChecksAsync(postgres, ct, id, [5, 6, 7, 8, 9], missed: true, asOf.AddDays(1));
+            var guardrail = (await HeadroomAsync(postgres, asOf, ct)).GetProperty("guardrail");
+            Assert.Equal(before.ToString(), guardrail.ToString());
+            Assert.False(guardrail.GetProperty("tripped").GetBoolean(), guardrail.ToString());
+            Assert.Equal(0, guardrail.GetProperty("missed_of_last_5").GetInt32());
+            Assert.Equal(5, guardrail.GetProperty("checks").GetInt32());
+        });
+    }
+
+    /* Three projections overlap one hour that missed in each of them, after four hours in band. The guardrail counts the hour once, so 1 of the
+       last 5 hours missed and it is not tripped (#10531). */
+    [Fact]
+    public async Task TheGuardrail_CountsAnHourCheckedByThreeProjectionsOnce()
+    {
+        var asOf = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, asOf.AddDays(-14), asOf, 50);
+            await CountsAsync(c, ct, asOf.AddDays(-14), asOf, 8);
+        }, async (postgres, ct) =>
+        {
+            var first = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5));
+            await InsertChecksAsync(postgres, ct, first, [0, 1, 2, 3], missed: false, S.AddHours(8));
+            await InsertChecksAsync(postgres, ct, first, [4], missed: true, S.AddHours(8));
+            for (var i = 0; i < 2; i++)
+            {
+                var overlap = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5));
+                await InsertChecksAsync(postgres, ct, overlap, [4], missed: true, S.AddHours(8));
+            }
+
+            var guardrail = (await HeadroomAsync(postgres, asOf, ct)).GetProperty("guardrail");
+            Assert.False(guardrail.GetProperty("tripped").GetBoolean(), guardrail.ToString());
+            Assert.Equal(1, guardrail.GetProperty("missed_of_last_5").GetInt32());
+            Assert.Equal(5, guardrail.GetProperty("checks").GetInt32());
+        });
+    }
+
+    /* A quiet server (14 days at 10% of 8 CPUs) answers quiet with no hours while the guardrail holds. Tripped, the answer is never quiet: it
+       carries its hours with the 95% band only (#10531). */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQuietServer_IsQuietUntilTheGuardrailTrips_ThenCarriesItsHoursWithThe95Band(bool tripped)
+    {
+        var asOf = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, asOf.AddDays(-14), asOf, 10);
+            await CountsAsync(c, ct, asOf.AddDays(-14), asOf, 8);
+        }, async (postgres, ct) =>
+        {
+            if (tripped)
+            {
+                var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5));
+                await InsertChecksAsync(postgres, ct, id, [0, 1, 2, 3, 4], missed: true, S.AddHours(8));
+            }
+
+            var cpu = await HeadroomAsync(postgres, asOf, ct);
+            Assert.Equal(tripped, cpu.GetProperty("guardrail").GetProperty("tripped").GetBoolean());
+            if (!tripped)
+            {
+                Assert.Equal("quiet", cpu.GetProperty("state").GetString());
+                Assert.Equal(JsonValueKind.String, cpu.GetProperty("quiet_sentence").ValueKind);
+                Assert.Equal(0, cpu.GetProperty("days").GetArrayLength());
+                return;
+            }
+
+            Assert.NotEqual("quiet", cpu.GetProperty("state").GetString());
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("quiet_sentence").ValueKind);
+            Assert.True(cpu.GetProperty("low_confidence").GetBoolean());
+            var peak = cpu.GetProperty("days")[0].GetProperty("peak");
+            Assert.Equal(JsonValueKind.Null, peak.GetProperty("lower_80").ValueKind);
+            Assert.Equal(JsonValueKind.Number, peak.GetProperty("lower_95").ValueKind);
+        });
+    }
+
+    /* save_perfcast_projection on a quiet server saves every projected hour and a not-crosses decision, so the projection is checked and
+       scored like any other (#10531). */
+    [Fact]
+    public async Task AQuietServersSave_HasItsHoursAndANotCrossesDecision()
+    {
+        var asOf = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, asOf.AddDays(-14), asOf, 10);
+            await CountsAsync(c, ct, asOf.AddDays(-14), asOf, 8);
+        }, async (postgres, ct) =>
+        {
+            Assert.Equal("quiet", (await HeadroomAsync(postgres, asOf, ct)).GetProperty("state").GetString());
+            var saved = JsonDocument.Parse(await DarlingMcpPerfCastSaveTools.SavePerfCastProjectionAsync(
+                postgres, Server, null, 14, 7, 1.0, null, asOf, null, ct)).RootElement;
+            Assert.Equal("saved", saved.GetProperty("status").GetString());
+            Assert.False(saved.GetProperty("what_if").GetBoolean());
+            Assert.Equal(7 * 24 * 2, saved.GetProperty("rows").GetProperty("perfcast_projection_hours").GetInt32());
+            var projection = await PerfCastSavedProjectionStore.GetAsync(postgres, ServerId, saved.GetProperty("projection_id").GetInt64(), 30, ct);
+            Assert.Equal(7 * 24 * 2, projection!.Hours.Count);
+            var decision = PerfCastDecision.FromDetail(projection.Header.Inputs.Detail);
+            Assert.NotNull(decision);
+            Assert.False(decision.Crosses);
+            Assert.Equal(asOf.AddDays(7), decision.ByUtc);
         });
     }
 }

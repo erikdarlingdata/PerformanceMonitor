@@ -60,8 +60,8 @@ public sealed class DarlingMcpPerfCastSaveTools
         "Saves one server's CPU projection as of now, as get_headroom_projection computes it with the same arguments, so a later check can say whether it came true. Who saved it comes from the token the call was made with. Changes shared configuration. Returns the saved projection's id." +
         "<<GUIDE>>" +
         "It saves the inputs (model hour_of_week_median, lookback_days, lookahead_days, level_shift, the queries multiplier applied, the requested and applied multipliers, today's CPU count, memory_mb from the newest server_properties row, database), every projected hour of the metrics cpu_p95 (with its 80% band as inner_low and inner_high and its 95% band as outer_low and outer_high) and cpu_mean (whose band columns equal its point: the engine bands only the 95th percentile), and one headroom row per limit (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
-        "Its consumers are, for the first occurrence of each hour of the week in the lookahead (at most 168 hours), the top 5 of each kind measured in that hour of the week over the lookback: query (by CPU, named by query hash, never query text), procedure (schema.name, by CPU), database_cpu, database_io, database_size (the latest size), wait (by wait ms), and sqlserver_cpu and other_cpu (one row each: value the mean CPU percent, share that over 100). Values are CPU ms, MB read and written, MB or wait ms.A kind whose read fails or runs past its share of the time is saved with no rows and consumers_note names it. " +
-        "detail holds the other facts: band_measured, low_confidence, the CPU count changes, the level step, the assumptions, the multiplier check, and decision. A projection at 1x (the queries multiplier applied is 1) gets decision {metric:\"cpu_p95\", limit, crosses, by_utc, weekday, sentence}: crosses is true when the state is reached_at_today, with by_utc that first hour and weekday its UTC day, else by_utc is the end of the lookahead and weekday is null. Any other save is a what-if: decision is null and what_if is true, and it is never scored. " +
+        "Its consumers are, for the first occurrence of each hour of the week in the lookahead (at most 168 hours), the top 5 of each kind measured in that hour of the week over the lookback: query (by CPU, named by query hash, never query text), procedure (schema.name, by CPU), database_cpu, database_io, database_size (the latest size), wait (by wait ms), and sqlserver_cpu and other_cpu (one row each: value the mean CPU percent, share that over 100). Values are CPU ms, MB read and written, MB or wait ms. A kind whose read fails or runs past its share of the time is saved with no rows and consumers_note names it. " +
+        "detail holds the other facts: band_measured, low_confidence, the CPU count changes, the level step, the assumptions, the multiplier check, and decision. A projection at 1x (the queries multiplier applied is 1) gets decision {metric:\"cpu_p95\", limit, crosses, by_utc, weekday, sentence}: crosses is true when the state is reached_at_today, with by_utc that first hour and weekday its UTC day, else by_utc is the end of the lookahead and weekday is null, and sentence names its UTC date with UTC. The projection is never quiet, so a quiet server is saved with every hour. Any other save is a what-if: decision is null and what_if is true, and it is never scored. " +
         "A name that fits more than one server is refused. Writes only the four config.perfcast_* projection tables, in one transaction. get_saved_perfcast_projections reads it back. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
     public static Task<string> SavePerfCastProjection(
         NpgsqlDataSource postgres,
@@ -205,8 +205,9 @@ public sealed class DarlingMcpPerfCastSaveTools
     internal sealed record PerfCastDecision(string Metric, double Limit, bool Crosses, DateTime ByUtc, string? Weekday, string Sentence);
 
     /// <summary>The decision of a projection at 1x: it crosses exactly when the CPU headroom state is reached_at_today, by its first hour over
-    /// the limit, on that hour's UTC weekday, as "crosses 80% CPU on Tuesdays by 12-20". Otherwise it does not cross by
-    /// <paramref name="lookaheadEnd"/>, as "does not cross 80% CPU by 01-03". A what-if (the queries multiplier applied is not 1, so the
+    /// the limit, on that hour's UTC weekday, as "crosses 80% CPU on Tuesdays by 12-20 UTC". Otherwise it does not cross by
+    /// <paramref name="lookaheadEnd"/>, as "does not cross 80% CPU by 01-03 UTC". The sentence says UTC because the weekday and date are UTC's,
+    /// which can differ from the server's own clock. A what-if (the queries multiplier applied is not 1, so the
     /// projection is not of today's workload) gets none: null, and it is never scored against what happened.</summary>
     internal static PerfCastDecision? DecisionOf(PerfCastSummary summary, double queriesMultiplierApplied, DateTime lookaheadEnd)
     {
@@ -223,12 +224,12 @@ public sealed class DarlingMcpPerfCastSaveTools
             var by = PerfCastSavedProjectionStore.Utc(reached);
             var weekday = by.DayOfWeek.ToString();
             return new PerfCastDecision(CpuP95Metric, limit, true, by, weekday,
-                $"crosses {limitText}% CPU on {weekday}s by {by.ToString("MM-dd", CultureInfo.InvariantCulture)}");
+                $"crosses {limitText}% CPU on {weekday}s by {by.ToString("MM-dd", CultureInfo.InvariantCulture)} UTC");
         }
 
         var end = PerfCastSavedProjectionStore.Utc(lookaheadEnd);
         return new PerfCastDecision(CpuP95Metric, limit, false, end, null,
-            $"does not cross {limitText}% CPU by {end.ToString("MM-dd", CultureInfo.InvariantCulture)}");
+            $"does not cross {limitText}% CPU by {end.ToString("MM-dd", CultureInfo.InvariantCulture)} UTC");
     }
 
     /// <summary>The detail JSON: the facts the projection states beyond the header's columns, the consumers note and the decision.</summary>

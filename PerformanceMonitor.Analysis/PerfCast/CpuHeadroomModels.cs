@@ -64,7 +64,9 @@ public enum LevelShiftChoice
 
 /// <summary>What the CPU projection is asked for (#10524). The clock is passed in as <paramref name="AsOfUtc"/>.
 /// <paramref name="LookbackDays"/> is the length of the window the history was read over, ending at the as-of time: the
-/// lookback weeks are its whole weeks, so a partial hour at either edge of the window falls in the adjacent week.</summary>
+/// lookback weeks are its whole weeks, so a partial hour at either edge of the window falls in the adjacent week.
+/// <paramref name="AllowQuiet"/> false turns the quiet answer off (#10531): the projection is never quiet and keeps every hour, as a saved
+/// projection needs its hours to be checked and a tripped guardrail needs its hours to show the 95% band.</summary>
 public sealed record CpuProjectionRequest(
     IReadOnlyList<CpuHourSample> CpuHours,
     IReadOnlyList<CpuCountSample> CpuCounts,
@@ -75,7 +77,8 @@ public sealed record CpuProjectionRequest(
     LevelShiftChoice LevelShift = LevelShiftChoice.Unresolved,
     double LimitPercent = CpuHeadroomEngine.DefaultLimitPercent,
     string SubjectName = "",
-    int LookbackDays = CpuHeadroomEngine.MaxLookbackDays);
+    int LookbackDays = CpuHeadroomEngine.MaxLookbackDays,
+    bool AllowQuiet = true);
 
 /// <summary>
 /// One projected hour (#10524), in percent of today's CPUs at the queries multiplier applied. The band is around the
