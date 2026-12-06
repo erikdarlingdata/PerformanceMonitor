@@ -1765,7 +1765,7 @@ def derived_names(names: "set[str]", texts, book: "_Homes | None" = None) -> "se
         return memo[key]
 
     while out and pending:
-        pattern = re.compile(r"(?:" + "|".join(re.escape(n) for n in sorted(out)) + r")")
+        pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(out)) + r")\b")
         still = []
         for text in pending:
             if pattern.search(text):
