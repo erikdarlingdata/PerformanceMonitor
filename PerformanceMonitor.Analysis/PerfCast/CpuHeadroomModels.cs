@@ -62,7 +62,9 @@ public enum LevelShiftChoice
     KeepBoth = 3,
 }
 
-/// <summary>What the CPU projection is asked for (#10524). The clock is passed in as <paramref name="AsOfUtc"/>.</summary>
+/// <summary>What the CPU projection is asked for (#10524). The clock is passed in as <paramref name="AsOfUtc"/>.
+/// <paramref name="LookbackDays"/> is the length of the window the history was read over, ending at the as-of time: the
+/// lookback weeks are its whole weeks, so a partial hour at either edge of the window falls in the adjacent week.</summary>
 public sealed record CpuProjectionRequest(
     IReadOnlyList<CpuHourSample> CpuHours,
     IReadOnlyList<CpuCountSample> CpuCounts,
@@ -72,7 +74,8 @@ public sealed record CpuProjectionRequest(
     double QueriesMultiplier = 1.0,
     LevelShiftChoice LevelShift = LevelShiftChoice.Unresolved,
     double LimitPercent = CpuHeadroomEngine.DefaultLimitPercent,
-    string SubjectName = "");
+    string SubjectName = "",
+    int LookbackDays = CpuHeadroomEngine.MaxLookbackDays);
 
 /// <summary>
 /// One projected hour (#10524), in percent of today's CPUs at the queries multiplier applied. The band is around the

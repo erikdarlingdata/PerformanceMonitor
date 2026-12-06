@@ -126,7 +126,7 @@ public sealed class DarlingMcpHeadroomTools
 
             var projection = CpuHeadroomEngine.Project(new CpuProjectionRequest(
                 read.CpuHours, read.CpuCounts, read.LoadHours, windowEnd, lookahead_days, queries_multiplier, choice,
-                CpuHeadroomEngine.DefaultLimitPercent, resolved.DisplayName));
+                CpuHeadroomEngine.DefaultLimitPercent, resolved.DisplayName, lookback_days));
 
             var assumptions = projection.Summary.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
             if (read.CpuCountSource == "vcore_count")

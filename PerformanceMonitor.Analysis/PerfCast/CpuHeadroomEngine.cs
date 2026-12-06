@@ -17,8 +17,9 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// The PerfCast CPU headroom projection (#10524, part of #10523). Pure: hourly CPU, CPU counts and hourly load in, the
 /// projection out, with no store access. Only Darling feeds it, from its store reader: PerfCast is a Darling feature.
 /// <list type="bullet">
-/// <item>CPU is cores used: each hour's CPU percent times that hour's CPU count, shown as a percent of the CPU count in
-/// the lookback's last hour. A CPU count change is applied and stated, never read as a workload change.</item>
+/// <item>CPU is cores used: each hour's CPU percent times that hour's CPU count, shown as a percent of today's CPU count,
+/// the last count sampled before the as-of time. A CPU count change is applied and stated, never read as a workload
+/// change.</item>
 /// <item>Each hour of the week is projected as the median of that hour over the lookback weeks, for the hourly 95th
 /// percentile and the hourly mean.</item>
 /// <item>The band comes from predicting each lookback week from the others with the same model: the residuals' 10th and
@@ -234,7 +235,13 @@ public static class CpuHeadroomEngine
         // Model and band.
         var p95Model = HourOfWeekModel.Fit(used, h => h.P95);
         var meanModel = HourOfWeekModel.Fit(used, h => h.Mean);
-        var weeks = used.Select(h => WeekIndex(h.HourUtc, lookbackEnd)).Distinct().OrderBy(w => w).ToList();
+        // Weeks count back from the last counted hour, and the window read holds ceil(lookback_days / 7) of them. An as-of
+        // time at half past the hour counts both partial edge hours (30 minutes each), so the counted span is one hour
+        // longer than the window's whole weeks: the oldest week's index is the last one the window holds, and that hour
+        // folds into it instead of standing as a week of its own.
+        int lastWeek = (Math.Clamp(request.LookbackDays, 1, MaxLookbackDays) + 6) / 7 - 1;
+        int WeekOf(DateTime hour) => WeekIndex(hour, lookbackEnd, lastWeek);
+        var weeks = used.Select(h => WeekOf(h.HourUtc)).Distinct().OrderBy(w => w).ToList();
         int n = weeks.Count;
 
         // Thin history: fewer than 2 week blocks, or the hours used covering fewer than ThinCoveredDays days with at least
@@ -255,9 +262,9 @@ public static class CpuHeadroomEngine
         {
             foreach (int w in weeks)
             {
-                var others = used.Where(h => WeekIndex(h.HourUtc, lookbackEnd) != w).ToList();
+                var others = used.Where(h => WeekOf(h.HourUtc) != w).ToList();
                 var model = HourOfWeekModel.Fit(others, h => h.P95);
-                residuals.AddRange(used.Where(h => WeekIndex(h.HourUtc, lookbackEnd) == w).Select(h => h.P95 - model.Predict(h.HourUtc)));
+                residuals.AddRange(used.Where(h => WeekOf(h.HourUtc) == w).Select(h => h.P95 - model.Predict(h.HourUtc)));
             }
         }
 
@@ -333,6 +340,7 @@ public static class CpuHeadroomEngine
         {
             double p95 = p95Model.Predict(hour);
             double mean = meanModel.Predict(hour);
+            // Week k ahead counts from the last counted hour, the same end the lookback weeks count back from.
             int k = Math.Max(1, (int)Math.Floor((hour - lookbackEnd).TotalDays / 7.0) + 1);
             double widen = n >= 1 ? Math.Sqrt(1.0 + (double)k / n) : 1.0;
             double lo95 = p95 + r025 * widen, lo80 = p95 + r10 * widen, hi80 = p95 + r90 * widen, hi95 = p95 + r975 * widen;
@@ -568,8 +576,8 @@ public static class CpuHeadroomEngine
 
     private static double Round(double value) => Math.Round(value, 2);
 
-    private static int WeekIndex(DateTime hour, DateTime lookbackEnd) =>
-        (int)Math.Floor((lookbackEnd - hour).TotalHours - 1e-9) / HoursPerWeek;
+    private static int WeekIndex(DateTime hour, DateTime lookbackEnd, int lastWeek) =>
+        Math.Min((int)Math.Floor((lookbackEnd - hour).TotalHours - 1e-9) / HoursPerWeek, lastWeek);
 
     private static int? CountAt(List<CpuCountSample> counts, DateTime hour) => CountBefore(counts, hour.AddHours(1));
 

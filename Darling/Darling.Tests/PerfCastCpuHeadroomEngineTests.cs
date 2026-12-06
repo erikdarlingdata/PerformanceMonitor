@@ -1025,4 +1025,59 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Contains(result.Summary.Assumptions, a => a.Key == "non_finite_load_hours" && a.Sentence.StartsWith("4 load hours have no finite batch requests/sec", StringComparison.Ordinal));
         Assert.DoesNotContain(without.Summary.Assumptions, a => a.Key == "non_finite_load_hours");
     }
+
+    /// <summary>The as-of hour of the window tests, a Monday at 10:00 UTC.</summary>
+    private static readonly DateTime WindowAsOf = new(2026, 11, 30, 10, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>One sample in every minute of [asOf - days, asOf), as the store reader reads the window, at a level that
+    /// cycles 50%, 58% and 66% by UTC day, so the lookback weeks differ and the band has a measured spread.</summary>
+    private static IReadOnlyList<CpuHourSample> EveryMinuteOfTheWindow(DateTime asOf, int days)
+    {
+        DateTime from = asOf.AddDays(-days);
+        return CpuHourSample.FromMinutes(Enumerable.Range(0, days * 24 * 60)
+            .Select(m => from.AddMinutes(m))
+            .Select(t => (t, 50.0 + 8.0 * ((t - DateTime.UnixEpoch).Days % 3))));
+    }
+
+    [Theory]
+    [InlineData(0, 28, 4)]
+    [InlineData(30, 28, 4)]
+    [InlineData(59, 28, 4)]
+    [InlineData(0, 14, 2)]
+    [InlineData(30, 14, 2)]
+    [InlineData(59, 14, 2)]
+    public void PartialEdgeHoursOfTheWindowFoldIntoItsWholeWeeks(int minute, int days, int weeks)
+    {
+        // At half past the hour both partial edge hours hold 30 minutes and count, so the counted hours span one hour more
+        // than the window's whole weeks. That hour is part of the oldest week, not a week of its own.
+        DateTime asOf = WindowAsOf.AddMinutes(minute);
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(
+            EveryMinuteOfTheWindow(asOf, days), FourCpus, Array.Empty<LoadHourSample>(), asOf, LookbackDays: days));
+
+        Assert.Equal(weeks, result.LookbackWeeksUsed);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "model" && a.Sentence.Contains($"over the {weeks} lookback weeks used", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void BandAtHalfPastTheHourWidensOverFourLookbackWeeks()
+    {
+        DateTime asOf = WindowAsOf.AddMinutes(30);
+        var cpu = EveryMinuteOfTheWindow(asOf, 28);
+        Assert.Equal(28 * 24 + 1, cpu.Count);
+        Assert.Equal(30, cpu[0].SampledMinutes);
+        Assert.Equal(30, cpu[^1].SampledMinutes);
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), asOf, LookbackDays: 28));
+
+        // Week k ahead of n lookback weeks widens by sqrt(1 + k/n). The same hour of the week 1 and 4 weeks ahead has one
+        // projection, and its band widths are in the ratio sqrt(2 / 1.25), 1.265, over 4 weeks (1.225 over 5).
+        Assert.True(result.BandMeasured);
+        DateTime start = CpuHeadroomEngine.HourOf(asOf);
+        var weekOne = result.Hours.Single(h => h.HourUtc == start.AddDays(1));
+        var weekFour = result.Hours.Single(h => h.HourUtc == start.AddDays(22));
+        Assert.Equal(weekOne.ProjectedP95, weekFour.ProjectedP95);
+        double ratio = (weekFour.Upper95 - weekFour.ProjectedP95) / (weekOne.Upper95 - weekOne.ProjectedP95);
+        Assert.InRange(ratio, Math.Sqrt(2 / 1.25) - 0.01, Math.Sqrt(2 / 1.25) + 0.01);
+    }
 }
