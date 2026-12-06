@@ -4128,7 +4128,28 @@ function Get-CimInstance {
     {
         var lines = InstallScript.Replace("\r\n", "\n").Split('\n');
         var change = Array.FindIndex(lines, l => l.StartsWith("$defaultOwnerChange = Set-DarlingInstallDefaultOwner", StringComparison.Ordinal));
-        Assert.True(change >= 0 && lines[change + 1] == "try {", "install-darling.ps1 no longer makes the default-owner change ahead of its try (#10562)");
+        /* The try is the first line after the change that runs: blank lines, # comments and <# #> blocks between them run nothing. */
+        var tryLine = change + 1;
+        var inBlock = false;
+        for (; change >= 0 && tryLine < lines.Length; tryLine++)
+        {
+            var text = lines[tryLine].Trim();
+            if (inBlock)
+            {
+                inBlock = !text.Contains("#>", StringComparison.Ordinal);
+                continue;
+            }
+            if (text.StartsWith("<#", StringComparison.Ordinal))
+            {
+                inBlock = !text.Substring(2).Contains("#>", StringComparison.Ordinal);
+                continue;
+            }
+            if (text.Length > 0 && !text.StartsWith('#'))
+            {
+                break;
+            }
+        }
+        Assert.True(change >= 0 && tryLine < lines.Length && lines[tryLine] == "try {", "install-darling.ps1 no longer makes the default-owner change ahead of its try (#10562)");
         var restore = Array.FindLastIndex(lines, l => l.StartsWith("finally { Restore-DarlingInstallDefaultOwner", StringComparison.Ordinal));
         Assert.True(restore > change, "install-darling.ps1 no longer puts the default owner back in a finally (#10562)");
 
@@ -4138,7 +4159,7 @@ function Get-CimInstance {
         child.AppendLine(ExtractFunction(InstallScript, "Set-DarlingInstallDefaultOwner"));
         child.AppendLine(ExtractFunction(InstallScript, "Restore-DarlingInstallDefaultOwner"));
         child.AppendLine(lines[change]);
-        child.AppendLine(lines[change + 1]);
+        child.AppendLine(lines[tryLine]);
         child.AppendLine("'inside=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value");
         child.AppendLine("Fail 'stopped'");
         child.AppendLine("'afterFail'");
