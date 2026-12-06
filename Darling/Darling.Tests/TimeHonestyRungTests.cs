@@ -445,6 +445,11 @@ public sealed class TimeHonestyRungLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* The climb runs V337 again over the shared store, and V337 writes the #10320 refill marker when it creates a CPU rollup over a raw
+           table that holds rows, which other classes' rows can be. A marker standing before the climb may be another class's, so cleanup
+           deletes only the markers the climb adds. */
+        var markersBefore = await ReadCpuRollupMarkersAsync(connection, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -669,9 +674,15 @@ SELECT deskewed FROM (
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
                 await DeleteRowsAsync(cleanup, cleanupCt);
-                using var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup);
-                servers.Parameters.AddWithValue(ServerId);
-                await servers.ExecuteNonQueryAsync(cleanupCt);
+                using (var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup))
+                {
+                    servers.Parameters.AddWithValue(ServerId);
+                    await servers.ExecuteNonQueryAsync(cleanupCt);
+                }
+
+                await DeleteMarkersTheClimbAddedAsync(cleanup, markersBefore, cleanupCt);
+                var left = (await ReadCpuRollupMarkersAsync(cleanup, cleanupCt)).Except(markersBefore).ToArray();
+                Assert.True(left.Length == 0, "refill marker rows the climb added outlive the class: " + string.Join(", ", left));
             });
         }
     }
@@ -759,5 +770,40 @@ VALUES ($1, $2, $3, $4, $5, $6, 0)",
             cleanup.Parameters.AddWithValue(ServerId);
             await cleanup.ExecuteNonQueryAsync(ct);
         }
+    }
+
+    private static readonly string[] CpuRollupViews = { CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView };
+
+    /// <summary>The CPU rollups that hold a #10320 refill marker row (server 0, the refill owner, the view as the key).</summary>
+    private static async Task<HashSet<string>> ReadCpuRollupMarkersAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
+    {
+        using var read = new NpgsqlCommand(
+            "SELECT state_key FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = ANY($2)", connection);
+        read.Parameters.AddWithValue(TimescaleSupport.RebuiltRollupRefillOwner);
+        read.Parameters.AddWithValue(CpuRollupViews);
+        using var reader = await read.ExecuteReaderAsync(ct);
+        var views = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct))
+        {
+            views.Add(reader.GetString(0));
+        }
+
+        return views;
+    }
+
+    /// <summary>Deletes the CPU rollup refill markers that were not there before the climb, and leaves a marker that was.</summary>
+    private static async Task DeleteMarkersTheClimbAddedAsync(NpgsqlConnection connection, IReadOnlySet<string> before, System.Threading.CancellationToken ct)
+    {
+        var added = CpuRollupViews.Where(view => !before.Contains(view)).ToArray();
+        if (added.Length == 0)
+        {
+            return;
+        }
+
+        using var delete = new NpgsqlCommand(
+            "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = ANY($2)", connection);
+        delete.Parameters.AddWithValue(TimescaleSupport.RebuiltRollupRefillOwner);
+        delete.Parameters.AddWithValue(added);
+        await delete.ExecuteNonQueryAsync(ct);
     }
 }
