@@ -15808,8 +15808,9 @@ END $$;";
     }
 
     /// <summary>
-    /// Holds an off-grid aggregate's materialization at #3620's width, one raw chunk
-    /// (<see cref="MaterializationChunkInterval"/>), issuing <c>set_chunk_time_interval</c> ONLY when the catalog
+    /// Holds an off-grid aggregate's materialization at the width <see cref="OffGridMaterializationChunkIntervalSpanFor"/>
+    /// gives it: #3620's one raw chunk (<see cref="MaterializationChunkInterval"/>), or 30 days for the CPU rollups
+    /// (#10585). It issues <c>set_chunk_time_interval</c> ONLY when the catalog
     /// reads another width, so a settled start calls nothing. Run by <see cref="EnsureContinuousAggregatesAsync"/>
     /// between the aggregate's CREATE and its policy (#3893).
     ///
