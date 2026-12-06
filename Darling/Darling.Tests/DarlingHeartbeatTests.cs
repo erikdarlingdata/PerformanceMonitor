@@ -406,8 +406,8 @@ public sealed class DarlingHeartbeatTests
                     var stream = client.GetStream();
                     var buffer = new byte[4096];
                     var read = await stream.ReadAsync(buffer, _stop.Token);
-                    var head = Encoding.ASCII.GetString(buffer, 0, read);
-                    var path = head.Split(' ')[1];
+                    var head = new StringBuilder(Encoding.ASCII.GetString(buffer, 0, read));
+                    var path = head.ToString().Split(' ')[1];
                     Interlocked.Increment(ref _requests);
                     var response = _respond(path);
                     if (response is null)
@@ -417,6 +417,8 @@ public sealed class DarlingHeartbeatTests
                     }
 
                     await stream.WriteAsync(Encoding.ASCII.GetBytes(response), _stop.Token);
+
+                }
                 }
                 catch (Exception)
                 {
@@ -442,10 +444,55 @@ public sealed class DarlingHeartbeatTests
         string? seen = null;
         using var stub = new Stub(path => { seen = path; return Reply(200); });
         var (ok, reason) = await DarlingHeartbeat.PingAsync(DarlingHeartbeat.SharedClient, new Uri(stub.Url("/ping/" + Token)), TimeSpan.FromSeconds(5), Ct);
-        Assert.True(ok);
+        Assert.True(ok, "reason=" + (reason ?? "(none)"));
         Assert.Null(reason);
         Assert.Equal("/ping/" + Token, seen);
         Assert.Equal(1, stub.Requests);
+    }
+
+    /// <summary>
+    /// #10596: the stub answers only once it has the whole request head. A request that arrives in two pieces gets no reply
+    /// after the first, and gets the reply, readable to the end, after the second. A stub that replied after one read would
+    /// close with request bytes unread, and the client would lose the reply to a reset.
+    /// </summary>
+    [Fact]
+    public async Task Stub_AnswersOnlyAfterTheWholeRequestHead_AndTheReplyIsReadable()
+    {
+        using var stub = new Stub(_ => Reply(204));
+        using var raw = new TcpClient();
+        await raw.ConnectAsync(IPAddress.Loopback, stub.Port, Ct);
+        var stream = raw.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("GET /x HTTP/1.1
+Host: 127.0.0.1
+"), Ct);
+
+        var buffer = new byte[1024];
+        using (var quiet = CancellationTokenSource.CreateLinkedTokenSource(Ct))
+        {
+            quiet.CancelAfter(300);
+            var early = -1;
+            try
+            {
+                early = await stream.ReadAsync(buffer, quiet.Token);
+            }
+            catch (OperationCanceledException) when (!Ct.IsCancellationRequested)
+            {
+                /* Nothing came back, which is the answer. */
+            }
+
+            Assert.True(early < 0, "the stub replied before the request head was complete (" + early + " bytes)");
+        }
+
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("
+"), Ct);
+        var reply = new StringBuilder();
+        int n;
+        while ((n = await stream.ReadAsync(buffer, Ct)) > 0)
+        {
+            reply.Append(Encoding.ASCII.GetString(buffer, 0, n));
+        }
+
+        Assert.StartsWith("HTTP/1.1 204 X", reply.ToString(), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -459,7 +506,7 @@ public sealed class DarlingHeartbeatTests
     {
         using var stub = new Stub(_ => Reply(code));
         var (ok, reason) = await DarlingHeartbeat.PingAsync(DarlingHeartbeat.SharedClient, new Uri(stub.Url("/x")), TimeSpan.FromSeconds(5), Ct);
-        Assert.Equal(expected, ok);
+        Assert.True(ok == expected, $"HTTP {code} expected ok={expected}, got ok={ok}, reason={reason ?? "(none)"}");
         Assert.Equal(expected, reason is null);
         if (!expected)
         {
