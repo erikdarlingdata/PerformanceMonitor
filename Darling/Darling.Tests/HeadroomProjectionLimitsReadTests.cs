@@ -315,9 +315,10 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
 
     /* The whole reply with every section at its listing cap and every name at its maximum length: 28 days of CPU, 30 data files of
        30 databases that each reach their volume's limit inside the lookahead (storage lists 25), so limits counts 30 files and 30
-       databases against SQL Server 2022 Express's 10 GB and lists 10 and 5, and 8 identity columns, 5 listed. Database, file, schema,
-       table and column names are 128 characters and the volume mount point 256 (sys.dm_os_volume_stats's nvarchar(256)). Every page
-       stays inside the MCP reply budget, and the CPU days still all read once across the pages. */
+       databases against SQL Server 2022 Express's 10 GB and lists up to 10 and 5, and 8 identity columns, up to 5. Database, file,
+       schema, table and column names are 128 characters and the volume mount point 256 (sys.dm_os_volume_stats's nvarchar(256)). The
+       two sections together stay inside SectionsBytes, so every page stays inside the MCP reply budget, and the CPU days still all
+       read once across the pages. */
     [Fact]
     public async Task AllThreeSectionsAtTheirListingCapsWithTheLongestNamesFitTheReplyBudget()
     {
@@ -376,15 +377,26 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::n
                 TestContext.Current.TestOutputHelper?.WriteLine(size);
                 Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
 
+                /* At these lengths the two sections at their caps take about 54 KB, so both list fewer, nearest first, and say so. */
+                Assert.True(Size(storage) + Size(limits) <= DarlingMcpHeadroomTools.SectionsBytes, size);
+                Assert.Equal(databaseCount, storage.GetProperty("files_total").GetInt32());
                 Assert.Equal(databaseCount, storage.GetProperty("files_reaching_limit").GetInt32());
-                Assert.Equal(DarlingMcpHeadroomTools.StorageFilesShownMost, storage.GetProperty("files").GetArrayLength());
-                Assert.All(storage.GetProperty("files").EnumerateArray(), f => Assert.Equal(128, f.GetProperty("database").GetString()!.Length));
+                var files = storage.GetProperty("files").EnumerateArray().ToList();
+                Assert.InRange(files.Count, 1, DarlingMcpHeadroomTools.StorageFilesShownMost - 1);
+                Assert.Equal(files.Count, storage.GetProperty("files_shown").GetInt32());
+                Assert.All(files, f => Assert.Equal(128, f.GetProperty("database").GetString()!.Length));
+                Assert.All(files, f => Assert.Equal("full_by", f.GetProperty("status").GetString()));
+                Assert.Contains("and fewer here, because the storage and limits sections together would pass", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
 
                 Assert.Equal("ok", root.GetProperty("limits_status").GetString());
                 var findings = Findings(limits);
-                Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, findings.Count(f => f.GetProperty("kind").GetString() == "file_size"));
-                Assert.Equal(DarlingMcpHeadroomLimits.DatabasesListed, findings.Count(f => f.GetProperty("kind").GetString() == "database_size"));
-                Assert.Equal(DarlingMcpHeadroomLimits.IdentityColumnsListed, findings.Count(f => f.GetProperty("kind").GetString() == "identity_column"));
+                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "file_size"), 1, DarlingMcpHeadroomLimits.FilesListed);
+                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "database_size"), 1, DarlingMcpHeadroomLimits.DatabasesListed);
+                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "identity_column"), 1, DarlingMcpHeadroomLimits.IdentityColumnsListed);
+                Assert.True(findings.Count < limits.GetProperty("findings_total").GetInt32());
+                Assert.True(limits.GetProperty("findings_total").GetInt32() >= 2 * databaseCount + identityCount);
+                Assert.Contains("and fewer here, because the storage and limits sections together would pass", limits.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+                Assert.Single(findings, f => f.GetProperty("kind").GetString() == "worker_threads");
 
                 var cpu = root.GetProperty("cpu");
                 Assert.Equal(28, cpu.GetProperty("days_total").GetInt32());

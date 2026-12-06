@@ -65,6 +65,7 @@ public sealed class DarlingMcpHeadroomTools
         "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
         "storage projects each data file (ROWS, tempdb left out) from the database_size_stats rows of the 60 days ending at as_of, one sample per UTC day (the last with a used size), over lookahead_days: a least-squares line over the last 14 days and one over the last 60. The projection starts at the latest used size and follows the 14-day slope. Its 80% and 95% bands are the 14-day line's prediction interval, the Student t quantile at n - 2 degrees of freedom times the residual standard error, widened with days ahead, centered on the fitted line's value (fitted_used_mb), not on projected_used_mb. A file's limits are its allocated size when it cannot grow (max size 0 or autogrow off), its max size, the 16 TB data file cap and its allocated size plus its volume's free space, and the first reached is its limit. A date (reached_at_utc on reached_at_today) needs at least 7 samples in the 14-day line and the 60-day fitted line inside the 14-day fitted line's 95% band, or within 1% of the room left, at the day the projection reaches the limit or the lookahead's end. Otherwise the state is no_date, and a slope under 0.000001 MB a day is not growing. A file's state is judged at today's data. Its reached_at_multiplier is the data multiplier at which the projection, which scales used size and its growth together, reaches the file's limit by the lookahead's end, rounded up to the hundredth: at or below 1 on reached_at_today, 1.01 to 1000 on reached_with_growth (reached_at_utc null, since today's data does not reach the limit), and null on not_reached (over 1000) and no_date. A file that is not growing reaches its limit at its limit over today's used size, so it is reached_with_growth up to 1000 and not_reached above. headroom_multiplier is the file's limit over today's used size, with no growth. Each file is judged as if it were the only file growing on its volume, so headrooms on one volume must not be summed. storage.files lists every file reaching its limit inside the lookahead by date, up to 25, else 10: those first, then files that grow or cannot be dated by headroom, then files that are not growing by headroom. storage.low_confidence is the nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. storage.left_out gives one entry per reason with a count and the first 5 files: log files, tempdb, FILESTREAM, full-text and unknown types, files with no used size, files with no sample in the 3 days before as_of (a dropped database), and files missing from their own database's latest size collection, read in the same statement as the samples. storage is null with storage_note when there are no file size rows or the storage read fails, and the CPU answer still returns. The storage section needs at least one counted CPU hour in the window: with none, the whole answer is unavailable and storage is not read. " +
         "limits holds the SQL Server and edition limits, read from the newest server_properties row at or before as_of, cpu_scheduler_stats worker threads and memory_stats over the lookback ending at as_of, the newest database_size_stats snapshot in the 7 days before it and the identity columns get_identity_capacity reads over the 7 days before it, and is the same in every page: worker threads against max_workers_count, each file's size against its max size or the engine's file cap, each database's data size, the cores, sockets and buffer pool memory the edition or tier can use, databases per instance, and identity columns. The edition, tier and engine caps come from a hand-written reference table, with its source_url and checked_on on each finding, and limits.edition is the edition or tier row matched (null when none is). A file's own max size, max_workers_count and the identity projection carry no source_url. The cores needed are the CPU slice's projected weekly 95th percentile peak at the multiplier applied, as a share of today's CPU count. Worker threads and the cores needed move with the queries multiplier applied, the others are today's. Each finding's state is reached_at_today (crossed at today's queries, or crossed with no multiplier to move it), reached_with_growth (crossed only at the multiplier applied, reached_at_multiplier) or not_reached, and untested rides beside the state: worker threads are untested, and a crossing at growth is untested until the CPU check passes with p95_fit_holds true. Files, databases and identity columns are listed crossed first and then nearest their limit, at most 10, 5 and 5, and findings_total, findings_crossed and findings_note count every finding, listed or not. database_name narrows the file, database size and identity column findings, and the server limits (worker threads, cores, sockets, memory, databases per instance) stay whole. limits_status is ok, not_collected (a PostgreSQL target, or an engine edition the reference does not cover), unavailable (no server_properties row with an engine edition at or before as_of) or failed (the read threw or timed out), and limits is null with limits_note saying why on all but ok, while the CPU section still returns. " +
+        "storage and limits are the same in every page and together take at most 20,480 bytes, leaving the CPU days the rest of the reply budget: while they would pass it, the larger of the two lists one fewer file, database or identity column (the farthest from its limit), down to one of each, and storage.files_note and limits.findings_note say so and count the rest. " +
         "Status words: unavailable (no counted CPU hour in the window), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
         NpgsqlDataSource postgres,
@@ -171,7 +172,9 @@ public sealed class DarlingMcpHeadroomTools
             var hourNodes = include_hours ? projection.Hours.Select(HourNode).ToList() : null;
 
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
-            var (storageNode, storageNote) = await StorageSectionAsync(postgres, resolved.ServerId, database_name, windowEnd, lookahead_days, logger, cancellationToken);
+            var storage = await StorageSectionAsync(postgres, resolved.ServerId, database_name, windowEnd, lookahead_days, logger, cancellationToken);
+            /* Both sections are the same in every page, so together they are cut to leave the CPU days room in the reply budget. */
+            var (storageNode, limitsNode) = FitSections(storage, limits);
 
             /* days[], then hours[] when include_hours is true, are one sequence cut to the response budget from offset. */
             int daysTotal = days.Count;
@@ -257,9 +260,9 @@ public sealed class DarlingMcpHeadroomTools
                         hours = hourNodes?.Skip(hourFrom).Take(hourTo - hourFrom).ToList(),
                     },
                     storage = storageNode,
-                    storage_note = storageNote,
+                    storage_note = storage.Note,
                     limits_status = limits.Status,
-                    limits = limits.Limits,
+                    limits = limitsNode,
                     limits_note = limits.Note,
                     offset = first,
                     truncated = cut,
@@ -288,6 +291,60 @@ public sealed class DarlingMcpHeadroomTools
     /// <summary>The most files the storage section lists, nearest their limit first.</summary>
     internal const int StorageFilesShownMost = 25;
 
+    /// <summary>
+    /// The most the storage and limits sections take together, in bytes. Both are the same in every page, so the CPU days and hours
+    /// beside them keep the rest of the reply budget: 12 KB, about 28 days with the reply's other fields.
+    /// </summary>
+    internal const int SectionsBytes = McpResponseBudget.DefaultBytes - (12 * 1024);
+
+    private static int Bytes(object? node) => node is null ? 0 : JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length;
+
+    /// <summary>
+    /// The storage and limits sections cut to <see cref="SectionsBytes"/> together: while they pass it, the larger lists one fewer of its
+    /// files, databases or identity columns (the last listed, the farthest from its limit), down to one of each, and each section's note
+    /// counts what it leaves out. A section that is null, or already at one of each, is left as it is.
+    /// </summary>
+    internal static (object? Storage, object? Limits) FitSections(StorageSection storage, HeadroomLimitsSection limits)
+    {
+        var storageNode = storage.Node;
+        var limitsNode = limits.Limits;
+        int shown = storage.Shown;
+        var listing = limits.Listed;
+        int storageBytes = Bytes(storageNode);
+        int limitsBytes = Bytes(limitsNode);
+        while (storageBytes + limitsBytes > SectionsBytes)
+        {
+            bool storageCan = storage.Relist is not null && shown > 1;
+            bool limitsCan = limits.Relist is not null && (listing.Files > 1 || listing.Databases > 1 || listing.IdentityColumns > 1);
+            if (storageCan && (storageBytes >= limitsBytes || !limitsCan))
+            {
+                shown--;
+                storageNode = storage.Relist!(shown);
+                storageBytes = Bytes(storageNode);
+            }
+            else if (limitsCan)
+            {
+                // The group listing the most gives one up first: files, then databases, then identity columns on a tie.
+                var (f, d, i) = (listing.Files, listing.Databases, listing.IdentityColumns);
+                int most = Math.Max(f > 1 ? f : 0, Math.Max(d > 1 ? d : 0, i > 1 ? i : 0));
+                listing = f == most ? listing with { Files = f - 1 }
+                    : d == most ? listing with { Databases = d - 1 }
+                    : listing with { IdentityColumns = i - 1 };
+                limitsNode = limits.Relist!(listing);
+                limitsBytes = Bytes(limitsNode);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return (storageNode, limitsNode);
+    }
+
+    /// <summary>The storage section: the node or null, the note when it is null, the files listed, and the node listing fewer.</summary>
+    internal sealed record StorageSection(object? Node, string? Note, int Shown, Func<int, object>? Relist);
+
     private static double? Round(double? value, int digits) => value is { } v && double.IsFinite(v) ? Math.Round(v, digits) : null;
 
     private static bool ReachesLimit(StorageFileProjection f) =>
@@ -295,7 +352,7 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary>#10525: the storage section of <c>get_headroom_projection</c>, or null with a note saying why. A read that
     /// throws or times out gives null and a note naming that, never the whole call's error.</summary>
-    private static async Task<(object? Node, string? Note)> StorageSectionAsync(
+    private static async Task<StorageSection> StorageSectionAsync(
         NpgsqlDataSource postgres, int serverId, string? databaseName, DateTime windowEnd, int lookaheadDays, ILogger? logger,
         CancellationToken cancellationToken)
     {
@@ -307,9 +364,9 @@ public sealed class DarlingMcpHeadroomTools
             var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (series.Count == 0)
             {
-                return (null, database is null
+                return new StorageSection(null, database is null
                     ? $"No database file size rows in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected. The database_size_stats collector has not run in them."
-                    : $"No file size rows for database {database} in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected.");
+                    : $"No file size rows for database {database} in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected.", 0, null);
             }
             result = StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m);
         }
@@ -317,9 +374,9 @@ public sealed class DarlingMcpHeadroomTools
         {
             logger?.LogWarning(ex, "[get_headroom_projection] The storage read failed for server {ServerId}: {Message}", serverId, ex.Message);
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
-            return (null, timedOut
+            return new StorageSection(null, timedOut
                 ? string.Create(CultureInfo.InvariantCulture, $"The storage read timed out after {McpCommandDeadlines.ReadSeconds} s, so storage is not shown. The CPU answer is complete.")
-                : $"The storage read failed ({ex.GetType().Name}), so storage is not shown. The CPU answer is complete.");
+                : $"The storage read failed ({ex.GetType().Name}), so storage is not shown. The CPU answer is complete.", 0, null);
         }
 
         /* Files reaching a limit first, by date. Then every file that grows or cannot be dated, by headroom, and files
@@ -332,62 +389,71 @@ public sealed class DarlingMcpHeadroomTools
             .ThenBy(f => f.FileId)
             .ToList();
         int reaching = ordered.Count(ReachesLimit);
-        var shown = ordered.Take(Math.Min(Math.Max(StorageFilesShown, reaching), StorageFilesShownMost)).ToList();
-        var nearest = shown.FirstOrDefault();
-
-        var node = new
+        int listed = Math.Min(Math.Min(Math.Max(StorageFilesShown, reaching), StorageFilesShownMost), ordered.Count);
+        object Node(int count)
         {
-            state = Snake((nearest?.Headroom.State ?? PerfCastHeadroomState.NoData).ToString()),
-            sentence = nearest is null
-                ? "No data file is projected: every file is left out, as left_out says."
-                : $"Nearest: {nearest.DatabaseName} file {nearest.FileName}. {nearest.Summary}",
-            /* The nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. */
-            low_confidence = nearest is null || nearest.LowConfidence || (reaching == 0 && shown.Any(f => f.LowConfidence)),
-            files_total = result.Files.Count,
-            files_reaching_limit = reaching,
-            files_shown = shown.Count,
-            files_note = shown.Count < result.Files.Count
-                ? string.Create(CultureInfo.InvariantCulture, $"The {shown.Count} files nearest their limit are listed: every file that reaches its limit inside the lookahead, up to {StorageFilesShownMost}, else {StorageFilesShown}, growing or undated files by headroom before files that are not growing. database_name narrows the list to one database.")
-                : null,
-            files = shown.Select(f => new
+            var shown = ordered.Take(count).ToList();
+            return Render(shown, count < listed);
+        }
+
+        object Render(List<StorageFileProjection> shown, bool budgetCut)
+        {
+            var nearest = shown.FirstOrDefault();
+            return new
             {
-                database = f.DatabaseName,
-                file_id = f.FileId,
-                file_name = f.FileName,
-                volume = f.VolumeMountPoint,
-                status = Snake(f.Status.ToString()),
-                state = Snake(f.Headroom.State.ToString()),
-                low_confidence = f.LowConfidence,
-                used_mb = Math.Round(f.CurrentUsedMb, 1),
-                limit = new
+                state = Snake((nearest?.Headroom.State ?? PerfCastHeadroomState.NoData).ToString()),
+                sentence = nearest is null
+                    ? "No data file is projected: every file is left out, as left_out says."
+                    : $"Nearest: {nearest.DatabaseName} file {nearest.FileName}. {nearest.Summary}",
+                /* The nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. */
+                low_confidence = nearest is null || nearest.LowConfidence || (reaching == 0 && shown.Any(f => f.LowConfidence)),
+                files_total = result.Files.Count,
+                files_reaching_limit = reaching,
+                files_shown = shown.Count,
+                files_note = shown.Count < result.Files.Count
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {shown.Count} files nearest their limit are listed: every file that reaches its limit inside the lookahead, up to {StorageFilesShownMost}, else {StorageFilesShown}, growing or undated files by headroom before files that are not growing{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {SectionsBytes:N0} bytes of the reply" : "")}. database_name narrows the list to one database.")
+                    : null,
+                files = shown.Select(f => new
                 {
-                    kind = Snake(f.FirstLimit.Kind.ToString()),
-                    resource = f.Limit.Resource,
-                    value = Math.Round(f.Limit.Value, 1),
-                    unit = f.Limit.Unit,
-                    basis = f.Limit.Basis,
-                },
-                headroom_mb = Math.Round(f.HeadroomMb, 1),
-                headroom_multiplier = f.HeadroomMultiplier,
-                reached_at_multiplier = f.Headroom.ReachedAtMultiplier,
-                reached_at_utc = Format(f.Headroom.ReachedAtUtc),
-                slope_14d_mb_per_day = Round(f.Slope14dMbPerDay, 2),
-                slope_60d_mb_per_day = Round(f.Slope60dMbPerDay, 2),
-                projected_used_mb = Round(f.ProjectedUsedMbAtLookahead, 1),
-                fitted_used_mb = Round(f.FittedUsedMbAtLookahead, 1),
-                band_80_mb = Round(f.Band80MbAtLookahead, 1),
-                band_95_mb = Round(f.Band95MbAtLookahead, 1),
-                sentence = f.Summary,
-            }).ToList(),
-            left_out = result.LeftOut.Select(l => new
-            {
-                kind = Snake(l.Kind.ToString()),
-                reason = l.Reason,
-                count = l.Count,
-                first_files = l.FirstFiles.Select(f => new { database = f.DatabaseName, file_id = f.FileId, file_name = f.FileName }).ToList(),
-            }).ToList(),
-            assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
-        };
-        return (node, null);
+                    database = f.DatabaseName,
+                    file_id = f.FileId,
+                    file_name = f.FileName,
+                    volume = f.VolumeMountPoint,
+                    status = Snake(f.Status.ToString()),
+                    state = Snake(f.Headroom.State.ToString()),
+                    low_confidence = f.LowConfidence,
+                    used_mb = Math.Round(f.CurrentUsedMb, 1),
+                    limit = new
+                    {
+                        kind = Snake(f.FirstLimit.Kind.ToString()),
+                        resource = f.Limit.Resource,
+                        value = Math.Round(f.Limit.Value, 1),
+                        unit = f.Limit.Unit,
+                        basis = f.Limit.Basis,
+                    },
+                    headroom_mb = Math.Round(f.HeadroomMb, 1),
+                    headroom_multiplier = f.HeadroomMultiplier,
+                    reached_at_multiplier = f.Headroom.ReachedAtMultiplier,
+                    reached_at_utc = Format(f.Headroom.ReachedAtUtc),
+                    slope_14d_mb_per_day = Round(f.Slope14dMbPerDay, 2),
+                    slope_60d_mb_per_day = Round(f.Slope60dMbPerDay, 2),
+                    projected_used_mb = Round(f.ProjectedUsedMbAtLookahead, 1),
+                    fitted_used_mb = Round(f.FittedUsedMbAtLookahead, 1),
+                    band_80_mb = Round(f.Band80MbAtLookahead, 1),
+                    band_95_mb = Round(f.Band95MbAtLookahead, 1),
+                    sentence = f.Summary,
+                }).ToList(),
+                left_out = result.LeftOut.Select(l => new
+                {
+                    kind = Snake(l.Kind.ToString()),
+                    reason = l.Reason,
+                    count = l.Count,
+                    first_files = l.FirstFiles.Select(f => new { database = f.DatabaseName, file_id = f.FileId, file_name = f.FileName }).ToList(),
+                }).ToList(),
+                assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
+            };
+        }
+
+        return new StorageSection(Node(listed), null, listed, Node);
     }
 }

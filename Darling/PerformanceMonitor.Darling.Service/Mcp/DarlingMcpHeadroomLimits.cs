@@ -21,13 +21,26 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>The limits section of <c>get_headroom_projection</c>: its status word, the section or null, and the note when it is null.</summary>
-internal sealed record HeadroomLimitsSection(string Status, object? Limits, string? Note);
+internal sealed record HeadroomLimitsSection(string Status, object? Limits, string? Note)
+{
+    /// <summary>
+    /// The files, databases and identity columns <see cref="Limits"/> lists, each at most its cap. Zero on a section that is null.
+    /// </summary>
+    internal HeadroomLimitsListing Listed { get; init; }
+
+    /// <summary>The section listing at most the counts given, for a reply whose sections would not fit beside the CPU days.</summary>
+    internal Func<HeadroomLimitsListing, object>? Relist { get; init; }
+}
+
+/// <summary>How many file, database size and identity column findings a limits section lists.</summary>
+internal readonly record struct HeadroomLimitsListing(int Files, int Databases, int IdentityColumns);
 
 /// <summary>
 /// #10526: the SQL Server and edition limits section of <c>get_headroom_projection</c>. The facts are read through
 /// <see cref="DarlingSqlLimitsReader"/> at the tool's as_of over its lookback, judged by the pure <see cref="SqlLimitsEngine"/> with the
 /// CPU slice's cores needed and queries check, and mapped through <see cref="SqlLimitsSummaries"/>. The section is built once and is the
-/// same in every page, so its size is bounded here: files, databases and identity columns each list a fixed number, crossed first.
+/// same in every page, so its size is bounded here: files, databases and identity columns each list a fixed number, crossed first, and
+/// fewer when the reply's storage and limits sections together would pass <see cref="DarlingMcpHeadroomTools.SectionsBytes"/>.
 /// </summary>
 internal static class DarlingMcpHeadroomLimits
 {
@@ -138,41 +151,57 @@ internal static class DarlingMcpHeadroomLimits
         var highest = passed ? check!.HighestMultiplier : 1d;
         var summaries = SqlLimitsSummaries.Map(result, applied, highest, growthHolds, today);
 
-        var listed = new List<SqlLimitSummary>();
-        var cuts = new List<string>();
-        foreach (var group in summaries.GroupBy(s => s.Finding.Kind))
-        {
-            var cap = group.Key switch
-            {
-                SqlLimitKind.FileSize => FilesListed,
-                SqlLimitKind.DatabaseSize => DatabasesListed,
-                SqlLimitKind.IdentityColumn => IdentityColumnsListed,
-                _ => int.MaxValue,
-            };
-            var ordered = group
+        var groups = summaries
+            .GroupBy(s => s.Finding.Kind)
+            .Select(group => (Kind: group.Key, Ordered: group
                 .Select((s, i) => (s, i))
                 .OrderByDescending(x => x.s.Finding.Crossed)
                 .ThenByDescending(x => x.s.Finding.Limit.Value > 0 ? x.s.Finding.Used / x.s.Finding.Limit.Value : 0d)
                 .ThenBy(x => x.i)
                 .Select(x => x.s)
-                .ToList();
-            listed.AddRange(ordered.Take(cap));
-            var rest = ordered.Skip(cap).ToList();
-            if (rest.Count > 0)
+                .ToList()))
+            .ToList();
+        int Available(SqlLimitKind kind) => groups.Where(g => g.Kind == kind).Sum(g => g.Ordered.Count);
+        var full = new HeadroomLimitsListing(
+            Math.Min(FilesListed, Available(SqlLimitKind.FileSize)),
+            Math.Min(DatabasesListed, Available(SqlLimitKind.DatabaseSize)),
+            Math.Min(IdentityColumnsListed, Available(SqlLimitKind.IdentityColumn)));
+        var total = summaries.Count;
+        var row = result.EditionRow;
+
+        object Section(HeadroomLimitsListing listing)
+        {
+            var listed = new List<SqlLimitSummary>();
+            var cuts = new List<string>();
+            foreach (var (kind, ordered) in groups)
             {
-                var crossedRest = rest.Count(s => s.Finding.Crossed);
-                cuts.Add(string.Create(Inv, $"{rest.Count:N0} more {Noun(group.Key, rest.Count)} ({crossedRest:N0} crossed)"));
+                var cap = kind switch
+                {
+                    SqlLimitKind.FileSize => listing.Files,
+                    SqlLimitKind.DatabaseSize => listing.Databases,
+                    SqlLimitKind.IdentityColumn => listing.IdentityColumns,
+                    _ => int.MaxValue,
+                };
+                listed.AddRange(ordered.Take(cap));
+                var rest = ordered.Skip(cap).ToList();
+                if (rest.Count > 0)
+                {
+                    var crossedRest = rest.Count(s => s.Finding.Crossed);
+                    cuts.Add(string.Create(Inv, $"{rest.Count:N0} more {Noun(kind, rest.Count)} ({crossedRest:N0} crossed)"));
+                }
             }
+
+            // Fewer than the caps are listed only when the reply's storage and limits sections would not fit beside the CPU days.
+            var budgetCut = listing != full;
+            string? findingsNote = cuts.Count == 0
+                ? null
+                : string.Create(Inv,
+                    $"{listed.Count:N0} of {total:N0} findings are listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes of the reply" : "")}. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
+
+            return Render(listed, findingsNote);
         }
 
-        var total = summaries.Count;
-        string? findingsNote = cuts.Count == 0
-            ? null
-            : string.Create(Inv,
-                $"{listed.Count:N0} of {total:N0} findings are listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
-
-        var row = result.EditionRow;
-        var section = new
+        object Render(List<SqlLimitSummary> listed, string? findingsNote) => new
         {
             edition = row is null ? null : new
             {
@@ -201,7 +230,8 @@ internal static class DarlingMcpHeadroomLimits
             }).ToList(),
             assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
         };
-        return new HeadroomLimitsSection(DarlingSqlLimitsReader.StatusOk, section, null);
+
+        return new HeadroomLimitsSection(DarlingSqlLimitsReader.StatusOk, Section(full), null) { Listed = full, Relist = Section };
     }
 
     private static string Noun(SqlLimitKind kind, int count) => (kind, count == 1) switch
