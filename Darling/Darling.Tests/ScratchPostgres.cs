@@ -454,7 +454,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// builder may not act for is left as it was. <c>DROP OWNED BY</c> also drops what the role owns in this database
     /// (the builder owns all of it) and revokes its grants on shared objects such as databases.
     /// </summary>
-    private static async Task RevokeRoleGrantsAsync(NpgsqlConnection template)
+    internal static async Task RevokeRoleGrantsAsync(NpgsqlConnection template)
     {
         var roles = new List<string>();
         await using (var find = new NpgsqlCommand(
