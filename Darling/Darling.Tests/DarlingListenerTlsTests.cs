@@ -888,7 +888,19 @@ public sealed class DarlingListenerTlsTests
                 builder.Logging.ClearProviders();
                 builder.WebHost.ConfigureKestrel(options =>
                     options.Listen(IPAddress.Loopback, 0, listen =>
-                        listen.UseHttps(https => DarlingListenerTls.ConfigureHttps(https, loaded))));
+                        listen.UseHttps(https =>
+                        {
+                            DarlingListenerTls.ConfigureHttps(https, loaded);
+
+                            /* #10551: Kestrel closes a connection whose handshake has not finished within
+                               HandshakeTimeout (10 s by default), and the client reads that close as an unexpected
+                               EOF. That window spans the client's own chain build and every thread pool hop on
+                               both ends, so a box busy with a large test run can stretch it past 10 s. The test
+                               measures what the server presents, not how fast, so it gives the handshake a bound
+                               that only a hung handshake reaches, and still ends a hang inside the class step's
+                               timeout. The product keeps Kestrel's default. */
+                            https.HandshakeTimeout = HandshakeBound;
+                        })));
                 await using var app = builder.Build();
                 await app.StartAsync();
                 try
@@ -932,6 +944,9 @@ public sealed class DarlingListenerTlsTests
     }
 
     /* ---- helpers ---- */
+
+    /// <summary>The server's handshake bound in the real-handshake test: far above a slow box, far below a step timeout.</summary>
+    private static readonly TimeSpan HandshakeBound = TimeSpan.FromMinutes(2);
 
     private static X509Certificate2 Make(
         string cn, DateTimeOffset notBefore, DateTimeOffset notAfter, string[]? dns = null, string[]? ips = null)
