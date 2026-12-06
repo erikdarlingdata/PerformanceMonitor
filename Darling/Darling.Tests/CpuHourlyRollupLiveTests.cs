@@ -544,6 +544,136 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, ct));
     }
 
+    /// <summary>
+    /// #10585: both rollups keep 396 days, so the ensure sweep holds their materialization at 30 days, where one day left about 396 chunks
+    /// for a 13 month read to open. Every other off-grid aggregate keeps one day (#3893). The width is set before a refresh can create the
+    /// first chunk, so that chunk is already 30 days wide, and a second sweep changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task BothRollups_MaterializeAtThirtyDays_WhileAnotherOffGridAggregateKeepsOneDay_AndASecondSweepChangesNothing()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            var thirtyDays = (long)TimeSpan.FromDays(30).TotalSeconds;
+            var oneDay = (long)TimeSpan.FromDays(1).TotalSeconds;
+            string[] views = [CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView, TimescaleSupport.WaitStatsHourlyView];
+
+            var afterSetup = await WidthsAsync(connection, views, ct);
+            Assert.Equal(thirtyDays, afterSetup[CpuHourlyRollup.SqlServerView]);
+            Assert.Equal(thirtyDays, afterSetup[CpuHourlyRollup.PostgresView]);
+            Assert.Equal(oneDay, afterSetup[TimescaleSupport.WaitStatsHourlyView]);
+
+            /* The first materialized chunk of each rollup is as wide as the setting, not the store's ten raw chunks. */
+            await SeedSqlServerAsync(connection, new[] { (H1.AddSeconds(5), H1, 20, (int?)null) }, ct);
+            await SeedPostgresAsync(connection, new[] { (H1.AddSeconds(5), H1, 20.5) }, ct);
+            await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
+            await RefreshAsync(connection, CpuHourlyRollup.PostgresView, ct);
+            Assert.Equal(thirtyDays, await ScalarAsync<long>(connection, ChunkSpanSql(CpuHourlyRollup.SqlServerView), ct));
+            Assert.Equal(thirtyDays, await ScalarAsync<long>(connection, ChunkSpanSql(CpuHourlyRollup.PostgresView), ct));
+
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(afterSetup, await WidthsAsync(connection, views, ct));
+
+            /* Unchanged widths do not show the gate skipped the call: a gate that compared against one day would re-issue
+               set_chunk_time_interval on every start and land on the same width. The gate's own statement returns a row only
+               when it calls, so on this settled store it returns none. */
+            foreach (var view in new[] { CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView })
+            {
+                await using var gate = new NpgsqlCommand(TimescaleSupport.SetOffGridMaterializationChunkIntervalSql(view), connection);
+                await using var reader = await gate.ExecuteReaderAsync(ct);
+                Assert.False(await reader.ReadAsync(ct), $"{view} is settled at 30 days, so the gate must skip set_chunk_time_interval");
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #10585 review: the catalog holds the bare view name, so a <c>collect.</c>-qualified argument must reach the same row. Left
+    /// qualified, the statement matched nothing and the width stayed where it was.
+    /// </summary>
+    [Fact]
+    public async Task ACollectQualifiedViewName_SetsTheCpuRollupBackToThirtyDays()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            var thirtyDays = (long)TimeSpan.FromDays(30).TotalSeconds;
+            var oneDay = (long)TimeSpan.FromDays(1).TotalSeconds;
+            string[] views = [CpuHourlyRollup.SqlServerView];
+
+            var materialization = await ScalarAsync<string>(connection, $@"
+SELECT format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)
+FROM timescaledb_information.continuous_aggregates AS ca
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerView}'", ct);
+            await ExecuteAsync(connection, $"SELECT set_chunk_time_interval('{materialization}'::regclass, INTERVAL '1 day')", ct);
+            Assert.Equal(oneDay, (await WidthsAsync(connection, views, ct))[CpuHourlyRollup.SqlServerView]);
+
+            await using (var set = new NpgsqlCommand(TimescaleSupport.SetOffGridMaterializationChunkIntervalSql("collect." + CpuHourlyRollup.SqlServerView), connection))
+            await using (var reader = await set.ExecuteReaderAsync(ct))
+            {
+                Assert.True(await reader.ReadAsync(ct), "the qualified name must match the catalog row and call set_chunk_time_interval");
+            }
+
+            Assert.Equal(thirtyDays, (await WidthsAsync(connection, views, ct))[CpuHourlyRollup.SqlServerView]);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static string ChunkSpanSql(string view) => $@"
+SELECT max(EXTRACT(EPOCH FROM c.range_end - c.range_start))::bigint
+FROM timescaledb_information.continuous_aggregates AS ca
+JOIN timescaledb_information.chunks AS c
+  ON  c.hypertable_schema = ca.materialization_hypertable_schema
+  AND c.hypertable_name = ca.materialization_hypertable_name
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'";
+
+    private static async Task<Dictionary<string, long>> WidthsAsync(NpgsqlConnection connection, string[] views, CancellationToken ct)
+    {
+        var widths = new Dictionary<string, long>();
+        await using var command = new NpgsqlCommand(@"
+SELECT ca.view_name, EXTRACT(EPOCH FROM d.time_interval)::bigint
+FROM timescaledb_information.continuous_aggregates AS ca
+JOIN timescaledb_information.dimensions AS d
+  ON  d.hypertable_schema = ca.materialization_hypertable_schema
+  AND d.hypertable_name = ca.materialization_hypertable_name
+  AND d.dimension_type = 'Time'
+WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
+        command.Parameters.AddWithValue("views", views);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            widths.Add(reader.GetString(0), reader.GetInt64(1));
+        }
+
+        Assert.Equal(views.Length, widths.Count);
+        return widths;
+    }
+
     [Fact]
     public async Task TheBackfillProbe_AimsAtTheOldestRowTheRollupAdmits_SoAStoreWithPreV134RowsConverges()
     {
