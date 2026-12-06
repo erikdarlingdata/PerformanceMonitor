@@ -305,13 +305,19 @@ public sealed class TimeRangeModelTests
             var result = TimeRangeParser.Parse("week to date", new DateTime(2026, 10, 8, 11, 1, 0), NewYork);
             // #10559: the echo is the form the web module shares, whatever the machine's culture.
             Assert.Equal("3d  Oct 5, 12:00 am - Oct 8, 7:01 am (UTC-04:00)", result.Echo);
-            Assert.Equal("3d  05.10.2026 00:00 - 08.10.2026 07:01 (UTC-04:00)", result.Range!.DisplayLabel(CultureInfo.CurrentCulture));
-            Assert.Equal("05/10/2026 00:00 - 08/10/2026 07:01 (UTC-04:00)", result.Range.DisplayRange(CultureInfo.GetCultureInfo("en-GB")));
+            Assert.Equal("3d  05.10 00:00 - 08.10 07:01 (UTC-04:00)", result.Range!.DisplayLabel(CultureInfo.CurrentCulture));
+            Assert.Equal("05/10 00:00 - 08/10 07:01 (UTC-04:00)", result.Range.DisplayRange(CultureInfo.GetCultureInfo("en-GB")));
 
             // A fixed range shows its seconds in the culture's long time.
             var spec = TimeRangeSpec.FixedRange(new DateTime(2026, 10, 1, 17, 0, 30), new DateTime(2026, 10, 1, 19, 0, 0));
             Assert.True(spec.TryResolve(new DateTime(2026, 10, 8, 11, 1, 0), NewYork, out var fixedRange, out _));
-            Assert.Equal("01.10.2026 13:00:30 - 01.10.2026 15:00 (UTC-04:00)", fixedRange!.DisplayRange(CultureInfo.CurrentCulture));
+            Assert.Equal("01.10 13:00:30 - 01.10 15:00 (UTC-04:00)", fixedRange!.DisplayRange(CultureInfo.CurrentCulture));
+
+            // The year shows when the range touches a year other than now's, in the culture's whole short date.
+            var spanning = TimeRangeSpec.FixedRange(new DateTime(2025, 12, 30, 5, 0, 0), new DateTime(2026, 1, 2, 5, 0, 0));
+            Assert.True(spanning.TryResolve(new DateTime(2026, 10, 8, 11, 1, 0), NewYork, out var newYear, out _));
+            Assert.Equal("30.12.2025 00:00 - 02.01.2026 00:00 (UTC-05:00)", newYear!.DisplayRange(CultureInfo.CurrentCulture));
+            Assert.Equal("30/12/2025 00:00 - 02/01/2026 00:00 (UTC-05:00)", newYear.DisplayRange(CultureInfo.GetCultureInfo("en-GB")));
         }
         finally
         {
@@ -324,8 +330,8 @@ public sealed class TimeRangeModelTests
     {
         Assert.True(TimeRangeSpec.Relative(TimeSpan.FromDays(7)).TryResolve(Now, NewYork, out var week, out _));
         // Data begins Oct 3 2:00 pm EDT = 18:00Z; the week starts Oct 1 7:01 am EDT. The note is written in the culture it is given (#10559).
-        Assert.Equal("Data starts 03/10/2026 14:00", TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 3, 18, 0, 0), CultureInfo.GetCultureInfo("en-GB")));
-        Assert.Equal("Data starts 03.10.2026 14:00", TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 3, 18, 0, 0), CultureInfo.GetCultureInfo("de-DE")));
+        Assert.Equal("Data starts 03/10 14:00", TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 3, 18, 0, 0), CultureInfo.GetCultureInfo("en-GB")));
+        Assert.Equal("Data starts 03.10 14:00", TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 3, 18, 0, 0), CultureInfo.GetCultureInfo("de-DE")));
         // Starting inside the 90 minute slack of the data's start says nothing.
         Assert.Null(TimeRangeNotes.DataStartNote(week!, new DateTime(2026, 10, 1, 12, 0, 0)));
         Assert.Null(TimeRangeNotes.DataStartNote(week!, null));

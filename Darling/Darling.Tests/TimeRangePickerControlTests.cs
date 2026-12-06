@@ -53,7 +53,7 @@ public sealed class TimeRangePickerControlTests
             Assert.Equal(8, picker.PeriodPanel.Children.Count);
             Assert.Equal("4h", picker.Value.Id);
             Assert.Equal("Past 4 hours", picker.ButtonText.Text);
-            Assert.Equal("08/10/2026 03:01 - 08/10/2026 07:01 (UTC-04:00)", picker.ResolvedText.Text);
+            Assert.Equal("08/10 03:01 - 08/10 07:01 (UTC-04:00)", picker.ResolvedText.Text);
             Assert.False(picker.IsPopupOpen);
         });
     }
@@ -71,7 +71,7 @@ public sealed class TimeRangePickerControlTests
             picker.Value = TimeRangeSpec.ForPeriod(CalendarPeriod.WeekToDate);
             Assert.Equal(0, raised);
             Assert.Equal("Week to Date", picker.ButtonText.Text);
-            Assert.Equal("05/10/2026 00:00 - 08/10/2026 07:01 (UTC-04:00)", picker.ResolvedText.Text);
+            Assert.Equal("05/10 00:00 - 08/10 07:01 (UTC-04:00)", picker.ResolvedText.Text);
 
             Assert.True(picker.Select(TimeRangePresets.Find("1w")!));
             Assert.Equal(1, raised);
@@ -114,7 +114,7 @@ public sealed class TimeRangePickerControlTests
             picker.Refresh();
             var utc = picker.Resolve()!;
             Assert.NotEqual(eastern.StartUtc, utc.StartUtc);
-            Assert.Equal("07/10/2026 00:00 - 08/10/2026 00:00 (UTC+00:00)", picker.ResolvedText.Text);
+            Assert.Equal("07/10 00:00 - 08/10 00:00 (UTC+00:00)", picker.ResolvedText.Text);
         });
     }
 
@@ -129,7 +129,7 @@ public sealed class TimeRangePickerControlTests
 
             picker.DataStartUtc = new DateTime(2026, 10, 3, 18, 0, 0);
             Assert.Equal(Visibility.Visible, picker.NoteText.Visibility);
-            Assert.Equal("Data starts 03/10/2026 14:00", picker.NoteText.Text);
+            Assert.Equal("Data starts 03/10 14:00", picker.NoteText.Text);
 
             picker.Value = TimeRangePresets.Find("5m")!;
             picker.DataStartUtc = null;
@@ -163,7 +163,7 @@ public sealed class TimeRangePickerControlTests
             var picker = Build();
             picker.InputBox.Text = "last month";
             Assert.True(picker.ApplyButton.IsEnabled);
-            Assert.Equal("30d  01/09/2026 00:00 - 01/10/2026 00:00 (UTC-04:00)", picker.EchoText.Text);
+            Assert.Equal("30d  01/09 00:00 - 01/10 00:00 (UTC-04:00)", picker.EchoText.Text);
 
             picker.InputBox.Text = "3m";
             Assert.False(picker.ApplyButton.IsEnabled);
@@ -180,19 +180,19 @@ public sealed class TimeRangePickerControlTests
         {
             var picker = Build();
             picker.Value = TimeRangeSpec.ForPeriod(CalendarPeriod.WeekToDate);
-            Assert.Equal("05.10.2026 00:00 - 08.10.2026 07:01 (UTC-04:00)", picker.ResolvedText.Text);
-            Assert.Equal("3d  05.10.2026 00:00 - 08.10.2026 07:01 (UTC-04:00)", (string)picker.PickerButton.ToolTip);
+            Assert.Equal("05.10 00:00 - 08.10 07:01 (UTC-04:00)", picker.ResolvedText.Text);
+            Assert.Equal("3d  05.10 00:00 - 08.10 07:01 (UTC-04:00)", (string)picker.PickerButton.ToolTip);
 
             Assert.True(picker.Select(TimeRangeSpec.SinceInstant(new DateTime(2026, 10, 1, 16, 30, 0))));
-            Assert.Equal("Since 01.10.2026 12:30", picker.ButtonText.Text);
+            Assert.Equal("Since 01.10 12:30", picker.ButtonText.Text);
 
             picker.Value = TimeRangePresets.Find("1w")!;
             picker.DataStartUtc = new DateTime(2026, 10, 3, 18, 0, 0);
-            Assert.Equal("Data starts 03.10.2026 14:00", picker.NoteText.Text);
+            Assert.Equal("Data starts 03.10 14:00", picker.NoteText.Text);
 
             picker.DataStartUtc = null;
             picker.InputBox.Text = "last month";
-            Assert.Equal("30d  01.09.2026 00:00 - 01.10.2026 00:00 (UTC-04:00)", picker.EchoText.Text);
+            Assert.Equal("30d  01.09 00:00 - 01.10 00:00 (UTC-04:00)", picker.EchoText.Text);
         });
     }
 
@@ -224,7 +224,7 @@ public sealed class TimeRangePickerControlTests
                 picker.PickCalendar.SelectedDates.AddRange(new DateTime(2026, 10, 1), new DateTime(2026, 10, 3));
                 Assert.Equal("Oct 1 - Oct 3", picker.InputBox.Text);
                 Assert.True(picker.ApplyButton.IsEnabled);
-                Assert.Equal("3d  01.10.2026 00:00 - 04.10.2026 00:00 (UTC-04:00)", picker.EchoText.Text);
+                Assert.Equal("3d  01.10 00:00 - 04.10 00:00 (UTC-04:00)", picker.EchoText.Text);
 
                 TimeRangeChangedEventArgs? picked = null;
                 picker.RangeChanged += (_, e) => picked = e;

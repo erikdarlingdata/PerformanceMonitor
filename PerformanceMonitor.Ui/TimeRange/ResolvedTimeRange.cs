@@ -8,6 +8,7 @@
 
 using System;
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace PerformanceMonitor.Ui;
 
@@ -80,12 +81,12 @@ public sealed class ResolvedTimeRange
 
     /// <summary>
     /// The start and end as the desktop picker shows them (#10559): in <paramref name="culture"/>'s short date and short
-    /// time ("05.10.2026 00:00 - 08.10.2026 07:01 (UTC-04:00)" in de-DE), the seconds too on a fixed range that has them.
+    /// time ("05.10 00:00 - 08.10 07:01 (UTC-04:00)" in de-DE), the seconds too on a fixed range that has them.
     /// </summary>
     public string DisplayRange(CultureInfo culture)
         => DisplayStart(culture) + " - " + DisplayBound(EndUtc, Spec.Kind == TimeRangeKind.Fixed, culture) + " (" + ZoneText + ")";
 
-    /// <summary>The length and <see cref="DisplayRange"/>: "3d  05.10.2026 00:00 - 08.10.2026 07:01 (UTC-04:00)" in de-DE.</summary>
+    /// <summary>The length and <see cref="DisplayRange"/>: "3d  05.10 00:00 - 08.10 07:01 (UTC-04:00)" in de-DE.</summary>
     public string DisplayLabel(CultureInfo culture) => Length + "  " + DisplayRange(culture);
 
     /// <summary>The start alone in <paramref name="culture"/>, like <see cref="DisplayRange"/>.</summary>
@@ -107,13 +108,15 @@ public sealed class ResolvedTimeRange
 
     /// <summary>
     /// A moment as a person reads it (#10559): the display zone's wall time in <paramref name="culture"/>'s short date and
-    /// short time (long time when <paramref name="includeSeconds"/> and the seconds are not zero), and the UTC offset after
-    /// a wall time that happens twice.
+    /// short time (long time when <paramref name="includeSeconds"/> and the seconds are not zero), the year only when this
+    /// range touches a year other than now's, and the UTC offset after a wall time that happens twice.
     /// </summary>
     internal string DisplayBound(DateTime utc, bool includeSeconds, CultureInfo culture)
     {
         ArgumentNullException.ThrowIfNull(culture);
-        var text = TimeRangeFormat.Display(DisplayZone.ToDisplay(utc, Zone), includeSeconds, culture);
+        var wallNow = DisplayZone.ToDisplay(NowUtc, Zone);
+        var showYear = DisplayZone.ToDisplay(StartUtc, Zone).Year != wallNow.Year || DisplayZone.ToDisplay(EndUtc, Zone).Year != wallNow.Year;
+        var text = TimeRangeFormat.Display(DisplayZone.ToDisplay(utc, Zone), showYear, includeSeconds, culture);
         var suffix = DisplayZone.AmbiguousOffsetSuffix(utc, Zone);
         return suffix is null ? text : text + " " + suffix;
     }
@@ -136,7 +139,31 @@ internal static class TimeRangeFormat
         return day + ", " + clock + (wall.Hour < 12 ? " am" : " pm");
     }
 
-    /// <summary>A wall time in the culture's short date and short time ("g"), or its long time ("G") when asked and the seconds are not zero.</summary>
-    internal static string Display(DateTime wall, bool includeSeconds, CultureInfo culture)
-        => wall.ToString(includeSeconds && wall.Second != 0 ? "G" : "g", culture);
+    /// <summary>
+    /// A wall time in the culture's short date and short time, or its long time when asked and the seconds are not zero. The
+    /// year is left out (<see cref="MonthDayPattern"/>) unless <paramref name="showYear"/>, so the text stays as short as the
+    /// toolbars at the 900 px minimum need.
+    /// </summary>
+    internal static string Display(DateTime wall, bool showYear, bool includeSeconds, CultureInfo culture)
+    {
+        var format = culture.DateTimeFormat;
+        var date = showYear ? format.ShortDatePattern : MonthDayPattern(format.ShortDatePattern);
+        var time = includeSeconds && wall.Second != 0 ? format.LongTimePattern : format.ShortTimePattern;
+        return wall.ToString(date, culture) + " " + wall.ToString(time, culture);
+    }
+
+    /// <summary>
+    /// A short date pattern without its year and the separator beside it: "M/d" from "M/d/yyyy", "dd.MM" from "dd.MM.yyyy",
+    /// "MM-dd" from "yyyy-MM-dd". The pattern as given when taking the year out would leave no day or no month.
+    /// </summary>
+    internal static string MonthDayPattern(string shortDatePattern)
+    {
+        var trimmed = shortDatePattern.TrimStart().StartsWith('y')
+            ? YearFirst.Replace(shortDatePattern, string.Empty)
+            : YearLast.Replace(shortDatePattern, string.Empty);
+        return trimmed.Contains('d') && trimmed.Contains('M') ? trimmed : shortDatePattern;
+    }
+
+    private static readonly Regex YearFirst = new(@"^\s*y+[^dM]*", RegexOptions.CultureInvariant);
+    private static readonly Regex YearLast = new(@"[^dM]*y+.*$", RegexOptions.CultureInvariant);
 }

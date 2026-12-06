@@ -116,7 +116,7 @@ public static class TimeRangeNotes
     public const int MinSamples = 3;
 
     /// <summary>
-    /// "Data starts 03.10.2026 14:00" (de-DE) when the range starts more than <see cref="DataStartSlack"/> before
+    /// "Data starts 03.10 14:00" (de-DE) when the range starts more than <see cref="DataStartSlack"/> before
     /// <paramref name="dataStartUtc"/>, else <c>null</c>. The time is in the range's display zone, written in
     /// <paramref name="culture"/>'s short date and time (#10559); null is <see cref="CultureInfo.CurrentCulture"/>.
     /// </summary>
