@@ -15847,7 +15847,7 @@ JOIN timescaledb_information.dimensions AS d
   AND d.hypertable_name = ca.materialization_hypertable_name
   AND d.dimension_type = 'Time'
 WHERE ca.view_schema = 'collect' AND ca.view_name = '{bareView}'
-AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)MaterializationChunkIntervalSpan.TotalSeconds}";
+AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}";
     }
 
     /// <summary>
