@@ -105,14 +105,15 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
 
     /// <summary>One Query Store snapshot of one interval, collected ten minutes after it starts. A null <paramref name="intervalStart"/> is a legacy row:
     /// no interval start, collected at <paramref name="collectedAt"/>. Whole-number averages, so every weighted sum is exact in double precision. A null
-    /// average is a row that stored none.</summary>
-    private static Task Snapshot(
+    /// average is a row that stored none. Each call takes a new interval id (it fills query_id, plan_id and runtime_stats_interval_id) unless
+    /// <paramref name="intervalId"/> names one: a second snapshot of the same interval, which the tail's <c>rn = 1</c> dedup must collapse (#10415). Returns the id used.</summary>
+    private static async Task<long> Snapshot(
         NpgsqlConnection c, CancellationToken ct, int serverIndex, string? db, DateTime? intervalStart, long executions, long? avgCpuUs, long? avgDurationUs,
-        string hash = Hash, DateTime? collectedAt = null)
+        string hash = Hash, DateTime? collectedAt = null, long? intervalId = null)
     {
-        var interval = Interlocked.Increment(ref _intervalId);
+        var interval = intervalId ?? Interlocked.Increment(ref _intervalId);
         var collected = collectedAt ?? intervalStart!.Value.AddMinutes(10);
-        return DarlingMcpTestData.ExecAsync(c, ct,
+        await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_store_stats
                   (collection_id, collection_time, server_id, server_name, database_name, module_name, query_hash,
                    query_id, plan_id, execution_type_desc, replica_role,
@@ -121,9 +122,11 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
               VALUES ($1, $2, $3, $4, $5, 'dbo.Proc', $6, $7, $7, 'Regular', 'PRIMARY', $7, $8::timestamp, $9, $10, $11, $12, 900, 400, $8::timestamp + interval '1 hour')",
             CollectionIdGenerator.Next(), collected, Servers[serverIndex].Id, Servers[serverIndex].Name, (object?)db ?? DBNull.Value, hash, interval,
             (object?)intervalStart ?? DBNull.Value, intervalStart ?? collected, executions, (object?)avgDurationUs ?? DBNull.Value, (object?)avgCpuUs ?? DBNull.Value);
+        return interval;
     }
 
-    /// <summary>One pair (one, Alpha) every hour of the window, the raw tail's hours included, with a second interval in each tail hour. Pairs seen only in the mid days on every server, one with a NULL database name, so the probes decide their first and last hour.
+    /// <summary>One pair (one, Alpha) every hour of the window, the raw tail's hours included, with a second snapshot of the same interval in each tail hour,
+    /// collected later and with other counts: the tail keeps only that newer row (#10415). Pairs seen only in the mid days on every server, one with a NULL database name, so the probes decide their first and last hour.
     /// A pair only in the raw tail, and a legacy row with no interval start inside the tail's hours. Rows of another hash beside them.</summary>
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct, Timeline t)
     {
@@ -131,11 +134,13 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
         for (var at = from; at < t.End; at = at.AddHours(1))
         {
             var h = (long)(at - from).TotalHours;
-            await Snapshot(c, ct, 0, "Alpha", at, 1 + h % 5, 100 + h % 7, 200 + h % 11);
+            var interval = await Snapshot(c, ct, 0, "Alpha", at, 1 + h % 5, 100 + h % 7, 200 + h % 11);
             await Snapshot(c, ct, 0, "Alpha", at, 9, 50, 60, Other);
             if (at >= t.RollupCeiling)
             {
-                await Snapshot(c, ct, 0, "Alpha", at, 3 + h % 5, 100 + h % 7, 200 + h % 11, collectedAt: at.AddMinutes(40));
+                /* #10415: the same interval id and start, collected later: the dedup keeps this row (3 + h % 5) and drops the 10-minute one. A new interval id
+                   here would make every row its own partition, and a tail with the dedup removed would pass. */
+                await Snapshot(c, ct, 0, "Alpha", at, 3 + h % 5, 100 + h % 7, 200 + h % 11, collectedAt: at.AddMinutes(40), intervalId: interval);
             }
         }
 
@@ -178,11 +183,29 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
     private static async Task<int> TailRowCountAsync(NpgsqlDataSource pg, bool byServerIndex, Timeline t, DateTime rawFrom, CancellationToken ct, string where = "")
     {
         await using var command = pg.CreateCommand($"SELECT count(*) FROM ({DarlingMcpQueryFleetSummaryTools.BuildQueryStoreTailSql(byServerIndex)}) AS t{where}");
-        command.Parameters.AddWithValue(NpgsqlDbType.Text, Hash);
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(t.Start, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(t.End, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(rawFrom, DateTimeKind.Unspecified));
+        DarlingMcpQueryFleetSummaryTools.BindQueryStoreTailParameters(command, Hash, t.Start, t.End, rawFrom, null);
         return (int)(long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private sealed record TailRow(int ServerId, string? Database, double Executions, double? CpuUs, double? ElapsedUs, DateTime? FirstHour, DateTime? LastHour);
+
+    /// <summary>The tail statement's rows, in the order of server and database, for the window and boundary given and the web allowlist given (null for none).</summary>
+    private static async Task<List<TailRow>> ReadTailAsync(
+        NpgsqlDataSource pg, bool byServerIndex, Timeline t, DateTime rawFrom, IReadOnlyList<int>? allowedServerIds, CancellationToken ct)
+    {
+        await using var command = pg.CreateCommand(DarlingMcpQueryFleetSummaryTools.BuildQueryStoreTailSql(byServerIndex));
+        DarlingMcpQueryFleetSummaryTools.BindQueryStoreTailParameters(command, Hash, t.Start, t.End, rawFrom, allowedServerIds);
+        var rows = new List<TailRow>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(new TailRow(
+                reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetDouble(2),
+                reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4),
+                reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.IsDBNull(6) ? null : reader.GetDateTime(6)));
+        }
+
+        return rows.OrderBy(r => r.ServerId).ThenBy(r => r.Database, StringComparer.Ordinal).ToList();
     }
 
     /// <summary>The split read against the one statement it stands for, on one store and one parameter set: the same rows in the same order, every column
@@ -249,6 +272,104 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
     }
+
+    /// <summary>#10415: an interval collected twice in the tail counts once, as its newer snapshot. The seed collects each tail hour's (one, Alpha) interval
+    /// twice, under one interval id, with different counts: the tail's executions for the pair are the newer snapshots' counts, not both snapshots' sum.
+    /// Red when the tail drops its <c>rn = 1</c> dedup.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheTail_CountsAnIntervalCollectedTwiceOnce_AsItsNewerSnapshot(bool byServerIndex)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var c = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            var t = NewTimeline();
+            await SeedAsync(c, ct, t);
+            await RefreshAllAsync(c, ct, t);
+            await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (_, rawFrom) = await PlanAsync(pg, t, ct);
+
+            var tail = await ReadTailAsync(pg, byServerIndex, t, rawFrom, null, ct);
+            var alpha = tail.Single(r => r.ServerId == Servers[0].Id && r.Database == "Alpha");
+            var (executions, cpuUs, elapsedUs) = AlphaSums(t, rawFrom);
+            Assert.Equal((executions, cpuUs, elapsedUs), ((long)alpha.Executions, (long)alpha.CpuUs!, (long)alpha.ElapsedUs!));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#10415: the raw tail takes the web server allowlist. With an allowlist the tail statement returns only the allowed servers' rows (the rows it
+    /// returns with no allowlist, narrowed to those servers), so a scoped web user does not read every server's tail. Under the same allowlist the split
+    /// read returns the one statement's rows, daily-mid and one-relation. Red when the tail ignores the allowlist.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheTail_TakesTheWebAllowlist_AndTheSplitReadReturnsTheOneStatementsRowsUnderIt(bool byServerIndex)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var c = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            var t = NewTimeline();
+            await SeedAsync(c, ct, t);
+            await RefreshAllAsync(c, ct, t);
+            await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (plan, rawFrom) = await PlanAsync(pg, t, ct);
+
+            var everyServer = await ReadTailAsync(pg, byServerIndex, t, rawFrom, null, ct);
+            Assert.Equal(Servers.Length, everyServer.Select(r => r.ServerId).Distinct().Count());
+            foreach (var allowed in new[] { new[] { Servers[2].Id }, new[] { Servers[0].Id, Servers[1].Id } })
+            {
+                var scoped = await ReadTailAsync(pg, byServerIndex, t, rawFrom, allowed, ct);
+                Assert.NotEmpty(scoped);
+                Assert.True(scoped.Count < everyServer.Count);
+                Assert.Equal(everyServer.Where(r => allowed.Contains(r.ServerId)).ToList(), scoped);
+
+                foreach (var mid in new[] { true, false })
+                {
+                    await DarlingServerResolver.ReadWebScopeAsync(allowed, [], async () =>
+                    {
+                        await AssertSplitEqualsOneStatementAsync(pg, byServerIndex, mid, t, rawFrom, plan, 200, ct);
+                        return 0;
+                    });
+                }
+            }
+
+            Assert.Empty(await ReadTailAsync(pg, byServerIndex, t, rawFrom, [], ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#10415: the rest statement gets what is left of one read deadline, rounded up and never below one second, so the split read does not run for
+    /// twice the one statement's deadline. A live test would have to wait out a real deadline (too slow), so the arithmetic is tested alone.</summary>
+    [Theory]
+    [InlineData(0.0, 100, 100)]
+    [InlineData(30.2, 100, 70)]
+    [InlineData(30.0, 100, 70)]
+    [InlineData(99.5, 100, 1)]
+    [InlineData(100.0, 100, 1)]
+    [InlineData(250.0, 100, 1)]
+    public void TheRestStatementGetsWhatIsLeftOfOneReadDeadline(double elapsedSeconds, int readSeconds, int expected) =>
+        Assert.Equal(expected, DarlingMcpQueryFleetSummaryTools.RestCommandTimeoutSeconds(TimeSpan.FromSeconds(elapsedSeconds), readSeconds));
+
+    [Fact]
+    public void TheRestStatementOfAReadThatJustStartedGetsTheWholeReadDeadline() =>
+        Assert.Equal(McpCommandDeadlines.ReadSeconds, DarlingMcpQueryFleetSummaryTools.RestCommandTimeoutSeconds(TimeSpan.Zero));
 
     /// <summary>The tool's Query Store read runs the tail with enable_indexscan and enable_indexonlyscan off, and the rest, on the same connection and
     /// transaction, with both back at the session's values. Red when the tail's settings reach the rest statement, and red when the tail runs with the
@@ -349,8 +470,8 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
         IEnumerable<(string Server, string Database, long Executions, double CpuMs, double ElapsedMs, string First, string Last)> rows) =>
         rows.OrderBy(r => r.Server, StringComparer.Ordinal).ThenBy(r => r.Database, StringComparer.Ordinal).ToList();
 
-    /// <summary>The (one, Alpha) pair's sums from the seed itself, over the hours from <paramref name="from"/> to the window end: one interval every hour
-    /// and a second one in each tail hour.</summary>
+    /// <summary>The (one, Alpha) pair's sums from the seed itself, over the hours from <paramref name="from"/> to the window end: one interval every hour,
+    /// and in each tail hour the interval's newer snapshot only (#10415: its older snapshot is the dedup's to drop).</summary>
     private static (long Executions, long CpuUs, long ElapsedUs) AlphaSums(Timeline t, DateTime from)
     {
         long executions = 0, cpuUs = 0, elapsedUs = 0;
@@ -363,12 +484,10 @@ public sealed class QueryFleetSummaryQueryStoreTailBitmapLiveTests
             }
 
             var h = (long)(at - seedFrom).TotalHours;
-            foreach (var n in at >= t.RollupCeiling ? new[] { 1 + h % 5, 3 + h % 5 } : new[] { 1 + h % 5 })
-            {
-                executions += n;
-                cpuUs += n * (100 + h % 7);
-                elapsedUs += n * (200 + h % 11);
-            }
+            var n = at >= t.RollupCeiling ? 3 + h % 5 : 1 + h % 5;
+            executions += n;
+            cpuUs += n * (100 + h % 7);
+            elapsedUs += n * (200 + h % 11);
         }
 
         return (executions, cpuUs, elapsedUs);
