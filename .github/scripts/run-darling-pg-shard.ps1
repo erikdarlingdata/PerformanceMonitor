@@ -213,7 +213,10 @@ foreach ($chunk in $chunks) {
     Write-Host "shard ${Shard} chunk $chunkNumber of $($chunks.Count): $($chunk.Count) classes, $chunkLength characters"
     # -xml: per-test durations for the darling-tests-timing artifact (#5459 change 4: the test map's
     # selection estimates need a per-class Darling time, and none was recorded before).
-    & $TestRunner @chunkArgs @quarantineArgs -trx TestResults/$ResultPrefix-${Shard}-$chunkNumber.trx -xml TestResults/darling-timing-${Shard}-$chunkNumber-a${RunAttempt}.xml -longRunning 300 | Tee-Object -FilePath TestResults/darling-runner-${Shard}.log -Append
+    # CI speed trial only (exp/ci-speed-trial): CI_TRIAL_MAXTHREADS sets xunit's collection thread count for the -main part.
+    $trialArgs = @()
+    if ($env:CI_TRIAL_MAXTHREADS -and $Shard -like '*-main') { $trialArgs = @('-maxThreads', $env:CI_TRIAL_MAXTHREADS); Write-Host "trial: -maxThreads $($env:CI_TRIAL_MAXTHREADS)" }
+    & $TestRunner @chunkArgs @quarantineArgs @trialArgs -trx TestResults/$ResultPrefix-${Shard}-$chunkNumber.trx -xml TestResults/darling-timing-${Shard}-$chunkNumber-a${RunAttempt}.xml -longRunning 300 | Tee-Object -FilePath TestResults/darling-runner-${Shard}.log -Append
     if ($LASTEXITCODE -ne 0) {
         $failedChunks++
         $failedNumbers.Add("${chunkNumber}:$LASTEXITCODE")

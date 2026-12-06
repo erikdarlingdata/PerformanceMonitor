@@ -1,0 +1,404 @@
+name: CI speed trial
+
+# EXPERIMENT ONLY. Runs on pushes to exp/ci-speed-trial and nowhere else; never merges. It measures which changes cut PR CI
+# time on the free windows-latest runners: build variants B0..B6 (job `build`, plus `build-b0` which makes the artifact the
+# legs share) and leg variants L4, L6, L8, L4D (job `legs`), each twice. Steps copy pr.yml's build-darling and test jobs.
+# Third-party actions are pinned by full sha. Step seconds are read afterwards from the jobs API.
+
+on:
+  push:
+    branches: [exp/ci-speed-trial]
+
+permissions:
+  contents: read
+
+jobs:
+  # B0 rep 1: the baseline build exactly as pr.yml's build-darling, and the one artifact every leg variant uses.
+  build-b0:
+    name: build B0 r1 (artifact)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check the runner can start a process
+        timeout-minutes: 2
+        shell: bash
+        run: dotnet --version
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+          reuse-image-sdk: true
+
+      - name: Restore Darling.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
+
+      - name: Build Darling.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -p:RunAnalyzers=false
+
+      - name: Record where the darling build was made
+        shell: pwsh
+        env:
+          PRODUCER_WORKSPACE: ${{ github.workspace }}
+          PRODUCER_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Content -Path guard-build-origin-darling.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
+
+      - name: Leave other platforms' native libraries out of the artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keep = @('win', 'win-x64', 'unix')
+          $roots = @('Darling/Darling.Tests/bin/Release', 'Darling/PerformanceMonitor.Darling.Service/bin/Release')
+          $removed = 0
+          foreach ($root in $roots) {
+            foreach ($runtimes in @(Get-ChildItem -Path $root -Directory -Recurse -Filter runtimes)) {
+              foreach ($rid in @(Get-ChildItem -Path $runtimes.FullName -Directory)) {
+                if ($keep -notcontains $rid.Name) {
+                  Remove-Item -Recurse -Force $rid.FullName
+                  $removed++
+                }
+              }
+            }
+          }
+          Write-Host "Removed $removed runtime folder(s) for other platforms."
+
+      - name: Upload the built test projects
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ci-test-build-darling
+          path: |
+            guard-build-origin-darling.txt
+            Darling/Darling.Tests/bin/Release
+            Darling/PerformanceMonitor.Darling.Service/bin/Release
+            Darling/Darling.Tests/obj/project.assets.json
+            Darling/Darling.Tests/obj/project.nuget.cache
+            Darling/Darling.Tests/obj/*.nuget.g.props
+            Darling/Darling.Tests/obj/*.nuget.g.targets
+            Darling/Darling.Tests/obj/*.nuget.dgspec.json
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+          if-no-files-found: error
+
+  # Every other build variant, twice (B0 once more, since build-b0 is its first run). Same steps as build-b0 plus the variant.
+  #   extra     msbuild arguments added to the build
+  #   perf      B1: print the project and task performance summaries
+  #   devdrive  B3, B6: checkout, restore and build on a ReFS Dev Drive mounted at the workspace folder
+  #   nosetup   B4: skip Setup .NET, build on the runner image's own SDK
+  # B6 is chosen before the run: hard links, -graph and the Dev Drive together.
+  build:
+    name: build ${{ matrix.v }} r${{ matrix.rep }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { v: B0, rep: 2, extra: '', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B1, rep: 1, extra: '-clp:PerformanceSummary "-flp:logfile=msbuild-perf.log;verbosity=normal;PerformanceSummary"', perf: 'true', devdrive: 'false', nosetup: 'false' }
+          - { v: B1, rep: 2, extra: '-clp:PerformanceSummary "-flp:logfile=msbuild-perf.log;verbosity=normal;PerformanceSummary"', perf: 'true', devdrive: 'false', nosetup: 'false' }
+          - { v: B2, rep: 1, extra: '-p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B2, rep: 2, extra: '-p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B3, rep: 1, extra: '', perf: 'false', devdrive: 'true', nosetup: 'false' }
+          - { v: B3, rep: 2, extra: '', perf: 'false', devdrive: 'true', nosetup: 'false' }
+          - { v: B4, rep: 1, extra: '', perf: 'false', devdrive: 'false', nosetup: 'true' }
+          - { v: B4, rep: 2, extra: '', perf: 'false', devdrive: 'false', nosetup: 'true' }
+          - { v: B5, rep: 1, extra: '-graph', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B5, rep: 2, extra: '-graph', perf: 'false', devdrive: 'false', nosetup: 'false' }
+          - { v: B6, rep: 1, extra: '-graph -p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'true', nosetup: 'false' }
+          - { v: B6, rep: 2, extra: '-graph -p:CreateHardLinksForCopyLocalIfPossible=true -p:CreateHardLinksForCopyFilesToOutputDirectoryIfPossible=true -p:CreateHardLinksForAdditionalFilesIfPossible=true -p:CreateHardLinksForPublishFilesIfPossible=true', perf: 'false', devdrive: 'true', nosetup: 'false' }
+    steps:
+      - name: Check the runner can start a process
+        timeout-minutes: 2
+        shell: bash
+        run: dotnet --version
+
+      # A ReFS Dev Drive on a VHDX, mounted at the (still empty) workspace folder, so the workspace path, and with it the
+      # [CallerFilePath] root the tests read, is the same as on a plain build. working-directory is the temp folder so no step
+      # holds the workspace folder open while it is mounted over.
+      - name: Create a Dev Drive at the workspace
+        if: matrix.devdrive == 'true'
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          MOUNT_AT: ${{ github.workspace }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vhd = Join-Path $env:RUNNER_TEMP 'devdrive.vhdx'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $hyperV = [bool](Get-Command New-VHD -ErrorAction SilentlyContinue)
+          Write-Host "Hyper-V New-VHD available: $hyperV"
+          if ($hyperV) {
+            New-VHD -Path $vhd -SizeBytes 50GB -Dynamic | Out-Null
+            Mount-VHD -Path $vhd | Out-Null
+          } else {
+            $script = Join-Path $env:RUNNER_TEMP 'dp.txt'
+            Set-Content -Path $script -Value @("create vdisk file=`"$vhd`" maximum=51200 type=expandable", "select vdisk file=`"$vhd`"", 'attach vdisk')
+            diskpart /s $script
+            if ($LASTEXITCODE -ne 0) { throw "diskpart failed $LASTEXITCODE" }
+          }
+          $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
+          Initialize-Disk -Number $disk.Number -PartitionStyle GPT
+          $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
+          $letter = $part.DriveLetter
+          Write-Host "VHDX disk $($disk.Number) partition $($part.PartitionNumber) letter $letter"
+          $formatted = $false
+          try { Format-Volume -DriveLetter $letter -DevDrive -Confirm:$false -Force | Out-Null; $formatted = $true; Write-Host 'Format-Volume -DevDrive ok' }
+          catch { Write-Host "Format-Volume -DevDrive failed: $($_.Exception.Message)" }
+          if (-not $formatted) {
+            Write-Host 'Trying format.com /DevDrive'
+            & format.com "${letter}:" /DevDrive /FS:ReFS /Q /Y /V:DevDrive
+            if ($LASTEXITCODE -ne 0) { throw "format /DevDrive failed $LASTEXITCODE" }
+          }
+          if (-not (Test-Path $env:MOUNT_AT)) { New-Item -ItemType Directory -Path $env:MOUNT_AT | Out-Null }
+          Write-Host "Workspace entries before mount: $(@(Get-ChildItem -Force $env:MOUNT_AT).Count)"
+          Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AccessPath $env:MOUNT_AT
+          Get-Volume -DriveLetter $letter | Format-List DriveLetter, FileSystem, FileSystemLabel, Size, SizeRemaining
+          fsutil devdrv query $env:MOUNT_AT
+          fsutil volume diskfree $env:MOUNT_AT
+          Write-Host "Dev Drive ready in $([math]::Round($sw.Elapsed.TotalSeconds)) s, mounted at $env:MOUNT_AT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+
+      # NuGet's package folder on the Dev Drive too, inside the workspace mount. setup-dotnet's cache follows NUGET_PACKAGES.
+      - name: Put the NuGet package folder on the Dev Drive
+        if: matrix.devdrive == 'true'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:GITHUB_WORKSPACE '.nuget-devdrive'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          "NUGET_PACKAGES=$dir" >> $env:GITHUB_ENV
+
+      - name: Setup .NET 10.0
+        if: matrix.nosetup != 'true'
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+          reuse-image-sdk: true
+
+      # B4: no Setup .NET. Report what the image carries and what `dotnet --version` says from the repo root, then go on with
+      # the image's dotnet. The NuGet cache that setup-dotnet restores is restored here by actions/cache so restore is fair.
+      - name: B4 probe the image SDK
+        if: matrix.nosetup == 'true'
+        shell: pwsh
+        run: |
+          Write-Host "global.json: $((Get-Content -Raw global.json) -replace '\s+', ' ')"
+          Write-Host '--list-sdks:'
+          dotnet --list-sdks
+          Write-Host "dotnet --version from the repo root: $(dotnet --version)"
+          $pin = (Get-Content -Raw global.json | ConvertFrom-Json).sdk.version
+          $has = @(dotnet --list-sdks) -match ('^' + [regex]::Escape($pin) + ' ')
+          Write-Host "image has pinned SDK ${pin}: $([bool]$has); dotnet --version equals the pin: $((dotnet --version) -eq $pin)"
+          $pkgs = (dotnet nuget locals global-packages -l) -replace '^global-packages:\s*', ''
+          "B4_PKGS=$pkgs" >> $env:GITHUB_ENV
+
+      - name: B4 restore the NuGet cache
+        if: matrix.nosetup == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.B4_PKGS }}
+          key: b4-nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
+
+      - name: Restore Darling.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
+
+      - name: Build Darling.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -p:RunAnalyzers=false ${{ matrix.extra }} 2>&1 | tee build-console.log
+
+      # B1: the top 10 tasks and top 5 projects by time, from the console summary (or the file log when the console had none).
+      - name: B1 performance summary
+        if: matrix.perf == 'true' && always()
+        shell: pwsh
+        run: |
+          foreach ($file in @('build-console.log', 'msbuild-perf.log')) {
+            if (-not (Test-Path $file)) { Write-Host "no $file"; continue }
+            $lines = @(Get-Content $file)
+            foreach ($spec in @(@{ Header = 'Project Performance Summary:'; Top = 5 }, @{ Header = 'Target Performance Summary:'; Top = 8 }, @{ Header = 'Task Performance Summary:'; Top = 10 })) {
+              $idx = -1
+              for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim() -eq $spec.Header) { $idx = $i } }
+              if ($idx -lt 0) { Write-Host "[$file] no '$($spec.Header)'"; continue }
+              $rows = @()
+              for ($j = $idx + 1; $j -lt $lines.Count; $j++) {
+                if ($lines[$j] -match '^\s*(\d+) ms\s+(.+?)\s+(\d+) calls') { $rows += [pscustomobject]@{ Ms = [int]$Matches[1]; Name = $Matches[2]; Calls = [int]$Matches[3] } }
+                elseif ($lines[$j].Trim() -eq '') { if ($rows.Count -gt 0) { break } }
+                else { break }
+              }
+              Write-Host "== [$file] $($spec.Header) top $($spec.Top) of $($rows.Count)"
+              $rows | Sort-Object Ms -Descending | Select-Object -First $spec.Top | ForEach-Object { Write-Host ("B1TOP {0,8} ms {1,4} calls  {2}" -f $_.Ms, $_.Calls, $_.Name) }
+            }
+          }
+
+  # The leg variants, twice each, all on build-b0's artifact and the same fixed slice: dev's planned leg 1 of 5 for a full run
+  # (run 47650806058 at this same sha), 517 Darling classes from that run's ci-class-lists artifact. The legs ran Lite's 1 class
+  # beside it; this leaves Lite out (the Lite build is not part of this trial), which frees about one core for 32 s.
+  #   threads    xunit -maxThreads for the Darling main part (4 is the runner's own default: 4 cores)
+  #   devdrive   artifact extracted and the PostgreSQL data directories on a Dev Drive mounted at the workspace
+  legs:
+    name: leg ${{ matrix.v }} r${{ matrix.rep }}
+    needs: build-b0
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { v: L4, rep: 1, threads: '', devdrive: 'false' }
+          - { v: L4, rep: 2, threads: '', devdrive: 'false' }
+          - { v: L6, rep: 1, threads: '6', devdrive: 'false' }
+          - { v: L6, rep: 2, threads: '6', devdrive: 'false' }
+          - { v: L8, rep: 1, threads: '8', devdrive: 'false' }
+          - { v: L8, rep: 2, threads: '8', devdrive: 'false' }
+          - { v: L4D, rep: 1, threads: '', devdrive: 'true' }
+          - { v: L4D, rep: 2, threads: '', devdrive: 'true' }
+    steps:
+      - name: Check the runner can start a process
+        timeout-minutes: 2
+        shell: bash
+        run: dotnet --version
+
+      - name: Create a Dev Drive at the workspace
+        if: matrix.devdrive == 'true'
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          MOUNT_AT: ${{ github.workspace }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vhd = Join-Path $env:RUNNER_TEMP 'devdrive.vhdx'
+          $hyperV = [bool](Get-Command New-VHD -ErrorAction SilentlyContinue)
+          Write-Host "Hyper-V New-VHD available: $hyperV"
+          if ($hyperV) {
+            New-VHD -Path $vhd -SizeBytes 50GB -Dynamic | Out-Null
+            Mount-VHD -Path $vhd | Out-Null
+          } else {
+            $script = Join-Path $env:RUNNER_TEMP 'dp.txt'
+            Set-Content -Path $script -Value @("create vdisk file=`"$vhd`" maximum=51200 type=expandable", "select vdisk file=`"$vhd`"", 'attach vdisk')
+            diskpart /s $script
+            if ($LASTEXITCODE -ne 0) { throw "diskpart failed $LASTEXITCODE" }
+          }
+          $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
+          Initialize-Disk -Number $disk.Number -PartitionStyle GPT
+          $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
+          $letter = $part.DriveLetter
+          $formatted = $false
+          try { Format-Volume -DriveLetter $letter -DevDrive -Confirm:$false -Force | Out-Null; $formatted = $true; Write-Host 'Format-Volume -DevDrive ok' }
+          catch { Write-Host "Format-Volume -DevDrive failed: $($_.Exception.Message)" }
+          if (-not $formatted) {
+            & format.com "${letter}:" /DevDrive /FS:ReFS /Q /Y /V:DevDrive
+            if ($LASTEXITCODE -ne 0) { throw "format /DevDrive failed $LASTEXITCODE" }
+          }
+          if (-not (Test-Path $env:MOUNT_AT)) { New-Item -ItemType Directory -Path $env:MOUNT_AT | Out-Null }
+          Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AccessPath $env:MOUNT_AT
+          Get-Volume -DriveLetter $letter | Format-List DriveLetter, FileSystem, Size, SizeRemaining
+          fsutil devdrv query $env:MOUNT_AT
+          Write-Host "Dev Drive mounted at $env:MOUNT_AT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Fetch the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ci-test-build-darling
+          path: .
+
+      - name: Check the fetched build is for this workspace and commit
+        shell: pwsh
+        env:
+          THIS_WORKSPACE: ${{ github.workspace }}
+          THIS_SHA: ${{ github.sha }}
+          REQUIRED_FILES: Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.dll;Darling/Darling.Tests/obj/project.assets.json;Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $origin = @{}
+          foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this leg is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+            exit 1
+          }
+          foreach ($file in ($env:REQUIRED_FILES -split ';')) {
+            if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
+          }
+          fsutil devdrv query $env:GITHUB_WORKSPACE
+
+      - name: Cache Darling pg-runtime.zip
+        id: cache-pg-runtime
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: Darling/artifacts/pg-runtime.zip
+          key: pg-runtime-${{ runner.os }}-${{ hashFiles('Darling/tools/fetch-pg-runtime.ps1') }}
+
+      - name: Build Darling pg-runtime.zip (cache miss only)
+        if: steps.cache-pg-runtime.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./Darling/tools/fetch-pg-runtime.ps1
+
+      - name: Extract pg-runtime
+        shell: pwsh
+        run: |
+          $zip  = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime.zip"
+          $dest = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime"
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
+          if (-not (Test-Path "$dest\pgsql\bin\pg_ctl.exe")) { throw "pg-runtime missing pgsql\bin\pg_ctl.exe" }
+
+      # L4D keeps the PostgreSQL data directories on the Dev Drive (inside the workspace mount); the others use the runner temp folder.
+      - name: Start PostgreSQL
+        shell: pwsh
+        env:
+          PG_ON_DEVDRIVE: ${{ matrix.devdrive }}
+        run: |
+          if ($env:PG_ON_DEVDRIVE -eq 'true') {
+            $tmp = Join-Path $env:GITHUB_WORKSPACE 'pgtmp'
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            ./.github/scripts/start-test-pg.ps1 -Mode Start -TempDir $tmp
+          } else {
+            ./.github/scripts/start-test-pg.ps1 -Mode Start
+          }
+
+      - name: Run test leg 1 of 5 (${{ matrix.v }})
+        timeout-minutes: 32
+        shell: pwsh
+        env:
+          CI_TRIAL_MAXTHREADS: ${{ matrix.threads }}
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          ./.github/scripts/run-ci-leg.ps1 -Leg 1 -LegCount 5 -Areas classes -OnlyDarlingClassesFile .github/ci-speed-trial/class-lists/darling-classes.txt -NoTreeGuards
+          $code = $LASTEXITCODE
+          Write-Host "TRIAL ${{ matrix.v }} r${{ matrix.rep }} leg step seconds: $([math]::Round($sw.Elapsed.TotalSeconds)) exit $code"
+          Get-ChildItem TestResults -Filter 'darling-runner-*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "TRIAL $($_.Name): $((Select-String -Path $_.FullName -Pattern 'Total:|\[FAIL\]|Parallel|thread' | Select-Object -First 12 | ForEach-Object { $_.Line.Trim() }) -join ' | ')"
+          }
+          exit $code
+
+      - name: Stop PostgreSQL
+        if: always()
+        shell: pwsh
+        env:
+          PG_ON_DEVDRIVE: ${{ matrix.devdrive }}
+        run: |
+          if ($env:PG_ON_DEVDRIVE -eq 'true') { ./.github/scripts/start-test-pg.ps1 -Mode Stop -TempDir (Join-Path $env:GITHUB_WORKSPACE 'pgtmp') }
+          else { ./.github/scripts/start-test-pg.ps1 -Mode Stop }
