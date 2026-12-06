@@ -301,54 +301,64 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
             id = (long)(await header.ExecuteScalarAsync(cancellationToken))!;
         }
 
-        foreach (var hour in hours)
+        /* One round trip per table: each table's rows go as one NpgsqlBatch. */
+        await using (var batch = new NpgsqlBatch(connection, transaction) { Timeout = commandTimeoutSeconds })
         {
-            await using var command = new NpgsqlCommand(
-                "INSERT INTO config.perfcast_projection_hours (projection_id, metric, hour_start, point, inner_low, inner_high, outer_low, outer_high) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-                connection, transaction);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(id);
-            command.Parameters.AddWithValue(hour.Metric);
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(hour.HourStart) });
-            command.Parameters.AddWithValue(hour.Point);
-            command.Parameters.AddWithValue(hour.InnerLow);
-            command.Parameters.AddWithValue(hour.InnerHigh);
-            command.Parameters.AddWithValue(hour.OuterLow);
-            command.Parameters.AddWithValue(hour.OuterHigh);
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            foreach (var hour in hours)
+            {
+                var command = new NpgsqlBatchCommand(
+                    "INSERT INTO config.perfcast_projection_hours (projection_id, metric, hour_start, point, inner_low, inner_high, outer_low, outer_high) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)");
+                command.Parameters.AddWithValue(id);
+                command.Parameters.AddWithValue(hour.Metric);
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(hour.HourStart) });
+                command.Parameters.AddWithValue(hour.Point);
+                command.Parameters.AddWithValue(hour.InnerLow);
+                command.Parameters.AddWithValue(hour.InnerHigh);
+                command.Parameters.AddWithValue(hour.OuterLow);
+                command.Parameters.AddWithValue(hour.OuterHigh);
+                batch.BatchCommands.Add(command);
+            }
+
+            await ExecuteIfAnyAsync(batch, cancellationToken);
         }
 
-        foreach (var consumer in consumers)
+        await using (var batch = new NpgsqlBatch(connection, transaction) { Timeout = commandTimeoutSeconds })
         {
-            await using var command = new NpgsqlCommand(
-                "INSERT INTO config.perfcast_projection_consumers (projection_id, hour_start, kind, rank, name, value, share) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                connection, transaction);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(id);
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(consumer.HourStart) });
-            command.Parameters.AddWithValue(consumer.Kind);
-            command.Parameters.AddWithValue((short)consumer.Rank);
-            command.Parameters.AddWithValue(consumer.Name);
-            command.Parameters.AddWithValue(consumer.Value);
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)consumer.Share ?? DBNull.Value });
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            foreach (var consumer in consumers)
+            {
+                var command = new NpgsqlBatchCommand(
+                    "INSERT INTO config.perfcast_projection_consumers (projection_id, hour_start, kind, rank, name, value, share) VALUES ($1, $2, $3, $4, $5, $6, $7)");
+                command.Parameters.AddWithValue(id);
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(consumer.HourStart) });
+                command.Parameters.AddWithValue(consumer.Kind);
+                command.Parameters.AddWithValue((short)consumer.Rank);
+                command.Parameters.AddWithValue(consumer.Name);
+                command.Parameters.AddWithValue(consumer.Value);
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)consumer.Share ?? DBNull.Value });
+                batch.BatchCommands.Add(command);
+            }
+
+            await ExecuteIfAnyAsync(batch, cancellationToken);
         }
 
-        foreach (var limit in headroom)
+        await using (var batch = new NpgsqlBatch(connection, transaction) { Timeout = commandTimeoutSeconds })
         {
-            await using var command = new NpgsqlCommand(
-                "INSERT INTO config.perfcast_projection_headroom (projection_id, limit_name, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-                connection, transaction);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(id);
-            command.Parameters.AddWithValue(limit.LimitName);
-            command.Parameters.AddWithValue(limit.Unit);
-            command.Parameters.AddWithValue(limit.TodayUse);
-            command.Parameters.AddWithValue(limit.LimitValue);
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)limit.ReachedAtMultiplier ?? DBNull.Value });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)limit.NotReachedUpTo ?? DBNull.Value });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = limit.ReachedOn is { } on ? Utc(on) : DBNull.Value });
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            foreach (var limit in headroom)
+            {
+                var command = new NpgsqlBatchCommand(
+                    "INSERT INTO config.perfcast_projection_headroom (projection_id, limit_name, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)");
+                command.Parameters.AddWithValue(id);
+                command.Parameters.AddWithValue(limit.LimitName);
+                command.Parameters.AddWithValue(limit.Unit);
+                command.Parameters.AddWithValue(limit.TodayUse);
+                command.Parameters.AddWithValue(limit.LimitValue);
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)limit.ReachedAtMultiplier ?? DBNull.Value });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)limit.NotReachedUpTo ?? DBNull.Value });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = limit.ReachedOn is { } on ? Utc(on) : DBNull.Value });
+                batch.BatchCommands.Add(command);
+            }
+
+            await ExecuteIfAnyAsync(batch, cancellationToken);
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -548,7 +558,24 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         return rows;
     }
 
-    private static DateTime Utc(DateTime value) => value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+    private static async Task ExecuteIfAnyAsync(NpgsqlBatch batch, CancellationToken cancellationToken)
+    {
+        if (batch.BatchCommands.Count > 0)
+        {
+            await batch.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>The UTC instant a time stands for: a UTC time as it is, a Local time converted (through <paramref name="localZone"/> when one
+    /// is given, else <see cref="DateTime.ToUniversalTime"/>), and an Unspecified time read as UTC, the way the callers pass the clock.</summary>
+    internal static DateTime Utc(DateTime value, TimeZoneInfo? localZone = null) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => localZone is null
+            ? value.ToUniversalTime()
+            : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(value, DateTimeKind.Unspecified), localZone),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
 
     private static DateTime AsUtc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 }

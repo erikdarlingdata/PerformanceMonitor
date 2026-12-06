@@ -978,7 +978,9 @@ public static class DarlingRetention
             /* config.perfcast_saved_projections and config.perfcast_problem_marks (V337, #10531): a saved projection goes
                PerfCastSavedRetentionDays after it was saved, its hours, consumers and headroom with it (ON DELETE CASCADE), and a mark goes
                that long after its last activity. One statement each: a server holds a few saved projections and marks. Failure-isolated
-               like every sibling. */
+               like every sibling. Their columns are timestamptz, so the cutoff binds with a UTC kind (timestamptz), the way the slim
+               sightings slice binds the bound it moved through: a naive cutoff binds as timestamp, which PostgreSQL reads in the session TimeZone. */
+            var perfCastCutoff = DateTime.SpecifyKind(utcNow.AddDays(-PerfCastSavedRetentionDays), DateTimeKind.Utc);
             foreach (var (table, sql) in new[]
             {
                 (PerfCastSavedProjectionStore.Table, PerfCastSavedProjectionStore.PurgeProjectionsSql),
@@ -986,7 +988,7 @@ public static class DarlingRetention
             })
             {
                 var perfCastDeleted = await PurgeOneAsync(
-                    postgres, table, sql, utcNow.AddDays(-PerfCastSavedRetentionDays), logger, cancellationToken,
+                    postgres, table, sql, perfCastCutoff, logger, cancellationToken,
                     batchSize: SingleShotStatement, pacer: walPacer);
                 if (perfCastDeleted is not null)
                 {

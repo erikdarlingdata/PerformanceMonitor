@@ -8,6 +8,7 @@
 
 using System;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -44,39 +45,36 @@ public sealed class DarlingMcpPerfCastSavedTools
         "Lists one server's saved PerfCast projections, newest first, with the server's marks of resolved, or with projection_id one saved projection in full: its inputs, its hourly band, per hour the top consumers and per limit the headroom it reported. " +
         "<<GUIDE>>" +
         "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database, multipliers, detail). " +
-        "With projection_id the answer adds hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
+        "With projection_id the answer is that projection: hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
+        "Its hours, then its consumers, are one sequence cut to the response budget: hours_total and consumers_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. The marks are in the list, without projection_id. " +
         "Each mark: problem_key, marked_at, marked_by, reason, last_seen_at, last_checked_at, and state, which is hidden while the problem has not been in the data 7 days after the mark, came_back once it has (with the sentence marked resolved on MM-DD, still in the data since MM-DD), or dismissed_again after a second dismissal with a reason. " +
         "marks lists at most 500 marks, newest activity (mark, sighting or second dismissal) first. marks_total is the server's count of marks and marks_truncated is true when there are more than the list holds. " +
-        "confirmed_by_data is true only when the rule that raised the problem checked the data at or after 7 days from the mark and has not seen the problem since that point. marks_summary counts the listed marks the data confirms apart from the ones it has not confirmed yet. " +
-        "No rule records checks yet, so until one does every mark reads as not confirmed yet, however old it is. " +
+        "confirmed_by_data is null on every mark, and confirmation says why: no rule checks marks yet, so the data has not confirmed any resolution, however old the mark is. marks_summary counts every listed mark as not confirmed yet. " +
         "A mark changes only what is highlighted. A saved projection keeps every problem's effect. Reads only the store's configuration.")]
     public static Task<string> GetSavedPerfCastProjections(
         NpgsqlDataSource postgres,
         [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
         [Description("Optional: one saved projection's id, for it in full. Omit to list the server's saved projections.")] long? projection_id = null,
+        [Description("Optional, with projection_id: where the page starts. A cut answer gives next_offset.")] int offset = 0,
         CancellationToken cancellationToken = default) =>
-        GetSavedPerfCastProjectionsAsync(postgres, server_name, projection_id, DateTime.UtcNow, cancellationToken);
+        GetSavedPerfCastProjectionsAsync(postgres, server_name, projection_id, DateTime.UtcNow, cancellationToken, offset);
 
     internal static async Task<string> GetSavedPerfCastProjectionsAsync(
-        NpgsqlDataSource postgres, string server_name, long? projection_id, DateTime now, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string server_name, long? projection_id, DateTime now, CancellationToken cancellationToken,
+        int offset = 0, int responseByteBudget = McpResponseBudget.DefaultBytes)
     {
         try
         {
+            if (offset < 0)
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", "offset is 0 or more: where the page of a projection's hours, then consumers, starts.");
+            }
+
             var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
             if (error is not null)
             {
                 return error;
             }
-
-            var read = await PerfCastSavedProjectionStore.ReadMarksAsync(
-                postgres, resolved.ServerId, PerfCastSavedProjectionStore.MaxMarksRead, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            var marks = read.Marks;
-            var marksNode = marks.Select(m => MarkNode(m, now)).ToList();
-            var marksSummary = new
-            {
-                confirmed_by_data = marks.Count(m => m.ConfirmedByDataAt(now)),
-                not_confirmed_yet = marks.Count(m => !m.ConfirmedByDataAt(now)),
-            };
 
             if (projection_id is { } id)
             {
@@ -86,45 +84,21 @@ public sealed class DarlingMcpPerfCastSavedTools
                     return DarlingMcpAlertTools.Outcome("empty", $"Server '{resolved.DisplayName}' has no saved projection {id}.");
                 }
 
-                return JsonSerializer.Serialize(new
-                {
-                    server = resolved.DisplayName,
-                    projection = HeaderNode(detail.Header),
-                    hours = detail.Hours.Select(h => new
-                    {
-                        metric = h.Metric,
-                        hour_start = h.HourStart,
-                        point = h.Point,
-                        inner_low = h.InnerLow,
-                        inner_high = h.InnerHigh,
-                        outer_low = h.OuterLow,
-                        outer_high = h.OuterHigh,
-                    }),
-                    consumers = detail.Consumers.Select(c => new
-                    {
-                        hour_start = c.HourStart,
-                        kind = c.Kind,
-                        rank = c.Rank,
-                        name = c.Name,
-                        value = c.Value,
-                        share = c.Share,
-                    }),
-                    headroom = detail.Headroom.Select(l => new
-                    {
-                        limit = l.LimitName,
-                        unit = l.Unit,
-                        today_use = l.TodayUse,
-                        limit_value = l.LimitValue,
-                        reached_at_multiplier = l.ReachedAtMultiplier,
-                        not_reached_up_to = l.NotReachedUpTo,
-                        reached_on = l.ReachedOn,
-                    }),
-                    marks = marksNode,
-                    marks_total = read.Total,
-                    marks_truncated = read.Truncated,
-                    marks_summary = marksSummary,
-                }, McpHelpers.JsonOptions);
+                return DetailReply(resolved.DisplayName, detail, offset, responseByteBudget);
             }
+
+            var read = await PerfCastSavedProjectionStore.ReadMarksAsync(
+                postgres, resolved.ServerId, PerfCastSavedProjectionStore.MaxMarksRead, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var marks = read.Marks;
+            var marksNode = marks.Select(m => MarkNode(m, now)).ToList();
+
+            /* No rule records sightings or checks yet (the PerfCast rules that will are #10524's), so the data has confirmed no mark and
+               confirmed_by_data answers null on every one. */
+            var marksSummary = new
+            {
+                confirmed_by_data = (int?)null,
+                not_confirmed_yet = marks.Count,
+            };
 
             var projections = await PerfCastSavedProjectionStore.ListAsync(postgres, resolved.ServerId, MaxListed, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (projections.Count == 0 && read.Total == 0)
@@ -141,12 +115,86 @@ public sealed class DarlingMcpPerfCastSavedTools
                 marks_total = read.Total,
                 marks_truncated = read.Truncated,
                 marks_summary = marksSummary,
+                confirmation = NotCheckedSentence,
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("get_saved_perfcast_projections", ex);
         }
+    }
+
+    /// <summary>The sentence every marks answer carries while no rule checks marks.</summary>
+    internal const string NotCheckedSentence =
+        "No rule checks marks yet, so confirmed_by_data is null on every mark: the data has not confirmed any resolution, however old the mark is.";
+
+    /// <summary>One saved projection, its hours then its consumers as one sequence from <paramref name="offset"/>, as many as fit
+    /// <paramref name="budgetBytes"/> (at least one when any is left), with the call that reads the rest when the page is cut.</summary>
+    private static string DetailReply(string server, PerfCastSavedProjectionDetail detail, int offset, int budgetBytes)
+    {
+        var hoursTotal = detail.Hours.Count;
+        var consumersTotal = detail.Consumers.Count;
+        var all = hoursTotal + consumersTotal;
+        var start = Math.Min(offset, all);
+        var left = all - start;
+        var projection = HeaderNode(detail.Header);
+        var headroom = detail.Headroom.Select(l => new
+        {
+            limit = l.LimitName,
+            unit = l.Unit,
+            today_use = l.TodayUse,
+            limit_value = l.LimitValue,
+            reached_at_multiplier = l.ReachedAtMultiplier,
+            not_reached_up_to = l.NotReachedUpTo,
+            reached_on = l.ReachedOn,
+        }).ToList();
+
+        string Reply(int n)
+        {
+            var end = start + n;
+            var hourFrom = Math.Min(start, hoursTotal);
+            var hourTo = Math.Min(end, hoursTotal);
+            var consumerFrom = Math.Max(start - hoursTotal, 0);
+            var consumerTo = Math.Max(end - hoursTotal, 0);
+            var cut = n < left;
+            return JsonSerializer.Serialize(new
+            {
+                server,
+                projection,
+                hours_total = hoursTotal,
+                consumers_total = consumersTotal,
+                offset = start,
+                hours = detail.Hours.Skip(hourFrom).Take(hourTo - hourFrom).Select(h => new
+                {
+                    metric = h.Metric,
+                    hour_start = h.HourStart,
+                    point = h.Point,
+                    inner_low = h.InnerLow,
+                    inner_high = h.InnerHigh,
+                    outer_low = h.OuterLow,
+                    outer_high = h.OuterHigh,
+                }),
+                consumers = detail.Consumers.Skip(consumerFrom).Take(consumerTo - consumerFrom).Select(c => new
+                {
+                    hour_start = c.HourStart,
+                    kind = c.Kind,
+                    rank = c.Rank,
+                    name = c.Name,
+                    value = c.Value,
+                    share = c.Share,
+                }),
+                headroom,
+                truncated = cut,
+                next_offset = cut ? end : (int?)null,
+                budget_note = cut
+                    ? McpResponseBudget.PageCutNote(left, n, "hours by metric and hour, then consumers by hour, kind and rank", "hours and consumers",
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"Call get_saved_perfcast_projections with projection_id {detail.Header.ProjectionId} and offset {end} to read the rest."))
+                    : null,
+            }, McpHelpers.JsonOptions);
+        }
+
+        return McpResponseBudget.FitPrefix(left, Reply, budgetBytes).Json;
     }
 
     [DarlingToolAccess(ToolAccess.Write)]
@@ -309,9 +357,15 @@ public sealed class DarlingMcpPerfCastSavedTools
         cpu_count = p.Inputs.CpuCount,
         memory_mb = p.Inputs.MemoryMb,
         database = p.Inputs.DatabaseName,
-        multipliers = JsonDocument.Parse(p.Inputs.Multipliers).RootElement.Clone(),
-        detail = JsonDocument.Parse(p.Inputs.Detail).RootElement.Clone(),
+        multipliers = JsonOf(p.Inputs.Multipliers),
+        detail = JsonOf(p.Inputs.Detail),
     };
+
+    private static JsonElement JsonOf(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
 
     internal static string StateWord(PerfCastMarkState state) => state switch
     {
@@ -334,6 +388,6 @@ public sealed class DarlingMcpPerfCastSavedTools
         dismissed_again_at = m.DismissedAgainAt,
         dismissed_again_by = m.DismissedAgainBy,
         dismissed_again_reason = m.DismissedAgainReason,
-        confirmed_by_data = m.ConfirmedByDataAt(now),
+        confirmed_by_data = (bool?)null,
     };
 }

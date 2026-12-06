@@ -95,6 +95,26 @@ public sealed class PerfCastProblemMarkTests
         Assert.Null(mark.CameBackText(MarkedAt.AddDays(40)));
     }
 
+    [Fact]
+    public void ALocalTime_IsConvertedToUtc_AndAnUnspecifiedOneIsReadAsUtc()
+    {
+        var plusFive = TimeZoneInfo.CreateCustomTimeZone("lane-utc-plus-5", TimeSpan.FromHours(5), "UTC+5", "UTC+5");
+        var local = new DateTime(2026, 12, 3, 14, 0, 0, DateTimeKind.Local);
+        var fromLocal = PerfCastSavedProjectionStore.Utc(local, plusFive);
+        Assert.Equal(DateTimeKind.Utc, fromLocal.Kind);
+        Assert.Equal(MarkedAt, fromLocal);
+
+        var machineLocal = MarkedAt.ToLocalTime();
+        var fromMachineLocal = PerfCastSavedProjectionStore.Utc(machineLocal);
+        Assert.Equal(DateTimeKind.Utc, fromMachineLocal.Kind);
+        Assert.Equal(MarkedAt, fromMachineLocal);
+
+        var fromNaive = PerfCastSavedProjectionStore.Utc(DateTime.SpecifyKind(MarkedAt, DateTimeKind.Unspecified));
+        Assert.Equal(DateTimeKind.Utc, fromNaive.Kind);
+        Assert.Equal(MarkedAt, fromNaive);
+        Assert.Equal(MarkedAt, PerfCastSavedProjectionStore.Utc(MarkedAt));
+    }
+
     [Theory]
     [InlineData("mark_perfcast_problem_resolved")]
     [InlineData("dismiss_perfcast_problem")]
@@ -132,7 +152,7 @@ public sealed class PerfCastSavedProjectionLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static async Task WithStoreAsync(Func<NpgsqlDataSource, CancellationToken, Task> body)
+    private static async Task WithStoreAsync(Func<NpgsqlDataSource, CancellationToken, Task> body, string? sessionTimeZone = null)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast saved projection live tests (they mint their own scratch database).");
@@ -153,7 +173,9 @@ public sealed class PerfCastSavedProjectionLiveTests
         var bodySucceeded = false;
         try
         {
-            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            /* A session TimeZone is appended, as DarlingStoreConnection.PinSessionTimeZoneUtc appends UTC: the last Timezone wins. */
+            await using var postgres = NpgsqlDataSource.Create(
+                sessionTimeZone is null ? scratch.ConnectionString : scratch.ConnectionString + ";Timezone=" + sessionTimeZone);
             await body(postgres, ct);
             bodySucceeded = true;
         }
@@ -210,9 +232,12 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal(before.GetProperty("hours").GetRawText(), after.GetProperty("hours").GetRawText());
             Assert.Equal(before.GetProperty("consumers").GetRawText(), after.GetProperty("consumers").GetRawText());
             Assert.Equal(before.GetProperty("headroom").GetRawText(), after.GetProperty("headroom").GetRawText());
-            Assert.Equal("hidden", after.GetProperty("marks")[0].GetProperty("state").GetString());
+            Assert.False(after.GetProperty("truncated").GetBoolean());
+            Assert.Equal(2, after.GetProperty("hours_total").GetInt32());
+            Assert.Equal(2, after.GetProperty("consumers_total").GetInt32());
 
             var list = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0, ct));
+            Assert.Equal("hidden", list.GetProperty("marks")[0].GetProperty("state").GetString());
             Assert.Equal(1, list.GetProperty("count").GetInt32());
             Assert.Equal(id, list.GetProperty("projections")[0].GetProperty("projection_id").GetInt64());
         });
@@ -281,15 +306,18 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal("dismissed_again", MarkAt(later).GetProperty("state").GetString());
             Assert.Equal("known batch job", MarkAt(later).GetProperty("dismissed_again_reason").GetString());
 
-            /* The success count keeps the data's confirmations apart from marks the data has not confirmed. A mark no rule has checked is not
-               confirmed however old it is, a check before day 7 does not confirm it, and a check at or after day 7 with no sighting does. */
+            /* The stored marks keep the data's confirmations apart from marks the data has not confirmed. A mark no rule has checked is not
+               confirmed however old it is, a check before day 7 does not confirm it, and a check at or after day 7 with no sighting does.
+               No rule checks marks yet, so the read answers every mark as not confirmed yet. */
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "storage:data", "fixed", T0, NullLogger.Instance, ct);
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "storage:log", "fixed", T0, NullLogger.Instance, ct);
-            async Task<JsonElement> SummaryAsync() =>
-                Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct)).GetProperty("marks_summary");
-            var noChecks = await SummaryAsync();
-            Assert.Equal(0, noChecks.GetProperty("confirmed_by_data").GetInt32());
-            Assert.Equal(3, noChecks.GetProperty("not_confirmed_yet").GetInt32());
+            async Task<(int Confirmed, int NotYet)> StoredAsync()
+            {
+                var stored = (await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, ServerId, PerfCastSavedProjectionStore.MaxMarksRead, 30, ct)).Marks;
+                return (stored.Count(m => m.ConfirmedByDataAt(T0.AddDays(30))), stored.Count(m => !m.ConfirmedByDataAt(T0.AddDays(30))));
+            }
+
+            Assert.Equal((0, 3), await StoredAsync());
 
             /* A check before the mark changes nothing. */
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "storage:data", T0.AddDays(-1), 30, ct);
@@ -299,9 +327,103 @@ public sealed class PerfCastSavedProjectionLiveTests
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "storage:data", T0.AddDays(8), 30, ct);
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "storage:data", T0.AddDays(5), 30, ct);
             Assert.Equal<DateTime?>(T0.AddDays(8), (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "storage:data", 30, ct))!.LastCheckedAt);
-            var summary = await SummaryAsync();
-            Assert.Equal(1, summary.GetProperty("confirmed_by_data").GetInt32());
-            Assert.Equal(2, summary.GetProperty("not_confirmed_yet").GetInt32());
+            Assert.Equal((1, 2), await StoredAsync());
+            var summary = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct)).GetProperty("marks_summary");
+            Assert.Equal(JsonValueKind.Null, summary.GetProperty("confirmed_by_data").ValueKind);
+            Assert.Equal(3, summary.GetProperty("not_confirmed_yet").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task AMarkOfAnyAge_AnswersConfirmedByDataNull_WithTheSentenceThatNoRuleChecksMarksYet()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:never-checked", "fixed", T0, NullLogger.Instance, ct);
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:checked", "fixed", T0, NullLogger.Instance, ct);
+
+            /* A check past day 7 with no sighting is what the stored rule confirms, so the null below is the answer's, not the rule's. */
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:checked", T0.AddDays(8), 30, ct);
+            Assert.True((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "cpu:checked", 30, ct))!.ConfirmedByDataAt(T0.AddDays(30)));
+
+            foreach (var days in new[] { 0, 1, 8, 30, 360, 400 })
+            {
+                var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(days), ct));
+                Assert.Equal(DarlingMcpPerfCastSavedTools.NotCheckedSentence, root.GetProperty("confirmation").GetString());
+                Assert.Equal(2, root.GetProperty("marks").GetArrayLength());
+                foreach (var mark in root.GetProperty("marks").EnumerateArray())
+                {
+                    Assert.Equal(JsonValueKind.Null, mark.GetProperty("confirmed_by_data").ValueKind);
+                }
+
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").ValueKind);
+                Assert.Equal(2, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ATwentyEightDayProjection_IsCutToTheResponseBudget_AndTheNextOffsetReadsTheRestWithNothingLostOrRepeated()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const int Hours = 28 * 24;
+            var hours = new[] { "cpu_p95", "cpu_mean" }
+                .SelectMany(metric => Enumerable.Range(0, Hours).Select(h => new PerfCastProjectionHour(metric, T0.AddHours(h), 50 + (h % 7), 45, 60, 40, 70)))
+                .ToList();
+            var consumers = Enumerable.Range(0, Hours)
+                .SelectMany(h => new[]
+                {
+                    new PerfCastProjectionConsumer(T0.AddHours(h), "query", 1, "0x1A2B", 120000 + h, 0.42),
+                    new PerfCastProjectionConsumer(T0.AddHours(h), "wait", 1, "CXPACKET", 9000 + h, null),
+                })
+                .ToList();
+            var id = await PerfCastSavedProjectionStore.SaveAsync(
+                postgres, ServerId, T0, "mcp:test", new PerfCastProjectionInputs("hour_of_week_median", 28, 28, "keep_both", 1, 8, 65536),
+                hours, consumers, [new PerfCastProjectionHeadroom("cpu", "percent", 62.5, 80, 1.3, null, T0.AddDays(17))], 30, ct);
+            Assert.Equal(Hours * 2, (await PerfCastSavedProjectionStore.GetAsync(postgres, ServerId, id, 30, ct))!.Hours.Count);
+
+            var seenHours = new System.Collections.Generic.List<string>();
+            var seenConsumers = new System.Collections.Generic.List<string>();
+            var offset = 0;
+            var pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, id, T0, ct, offset);
+                Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, $"page at offset {offset} is over the response budget");
+                var page = Parse(json);
+                pages++;
+                Assert.Equal(offset, page.GetProperty("offset").GetInt32());
+                Assert.Equal(Hours * 2, page.GetProperty("hours_total").GetInt32());
+                Assert.Equal(Hours * 2, page.GetProperty("consumers_total").GetInt32());
+                Assert.Equal(1, page.GetProperty("headroom").GetArrayLength());
+                var pageHours = page.GetProperty("hours").EnumerateArray()
+                    .Select(h => h.GetProperty("metric").GetString() + "@" + h.GetProperty("hour_start").GetString()).ToList();
+                var pageConsumers = page.GetProperty("consumers").EnumerateArray()
+                    .Select(c => c.GetProperty("kind").GetString() + "@" + c.GetProperty("hour_start").GetString()).ToList();
+                Assert.True(pageHours.Count + pageConsumers.Count > 0, $"page at offset {offset} holds nothing");
+                seenHours.AddRange(pageHours);
+                seenConsumers.AddRange(pageConsumers);
+                if (!page.GetProperty("truncated").GetBoolean())
+                {
+                    Assert.Equal(JsonValueKind.Null, page.GetProperty("next_offset").ValueKind);
+                    break;
+                }
+
+                var next = page.GetProperty("next_offset").GetInt32();
+                Assert.Equal(offset + pageHours.Count + pageConsumers.Count, next);
+                Assert.Contains($"projection_id {id} and offset {next}", page.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+                offset = next;
+                Assert.True(pages < 200, "the pages never ended");
+            }
+
+            Assert.True(pages > 1, "a 28-day projection fit one page, so the budget was not tested");
+            Assert.Equal(Hours * 2, seenHours.Count);
+            Assert.Equal(Hours * 2, seenHours.Distinct(StringComparer.Ordinal).Count());
+            Assert.Equal(Hours * 2, seenConsumers.Count);
+            Assert.Equal(Hours * 2, seenConsumers.Distinct(StringComparer.Ordinal).Count());
+
+            Assert.Equal("invalid", Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, id, T0, ct, -1)).GetProperty("status").GetString());
         });
     }
 
@@ -506,5 +628,35 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal(new[] { "cpu:dismissed-seen", "cpu:seen" }, marks.Select(m => m.ProblemKey).Order(StringComparer.Ordinal).ToArray());
             Assert.Equal(PerfCastMarkState.DismissedAgain, marks.Single(m => m.ProblemKey == "cpu:dismissed-seen").StateAt(sweepNow));
         });
+    }
+
+    /// <summary>The purge's cutoff is one UTC instant whatever the session TimeZone: 5 hours inside the year stays and 5 hours past it goes,
+    /// in a zone 12 hours east of UTC (a naive cutoff would keep the expired rows) and 10 hours west (it would delete the kept ones).</summary>
+    [Theory]
+    [InlineData("Etc/GMT-12")]
+    [InlineData("Etc/GMT+10")]
+    public async Task TheRetentionPurge_CutsAtTheSameInstant_WhateverTheSessionTimeZone(string zone)
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await using (var show = postgres.CreateCommand("SELECT current_setting('TimeZone')"))
+            {
+                Assert.Equal(zone, (string?)await show.ExecuteScalarAsync(ct));
+            }
+
+            var sweepNow = T0.AddDays(400);
+            var cutoff = sweepNow.AddDays(-DarlingRetention.PerfCastSavedRetentionDays);
+            var expired = await SaveAsync(postgres, cutoff.AddHours(-5), ct);
+            var kept = await SaveAsync(postgres, cutoff.AddHours(5), ct);
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:expired", cutoff.AddHours(-5), "mcp:test", null, 30, ct);
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:kept", cutoff.AddHours(5), "mcp:test", null, 30, ct);
+
+            await DarlingRetention.PurgeWithPacerAsync(postgres, timescaleAvailable: false, NullLogger.Instance, ct, nowUtc: sweepNow);
+
+            Assert.Null(await PerfCastSavedProjectionStore.GetAsync(postgres, ServerId, expired, 30, ct));
+            Assert.NotNull(await PerfCastSavedProjectionStore.GetAsync(postgres, ServerId, kept, 30, ct));
+            var marks = (await PerfCastSavedProjectionStore.ReadMarksAsync(postgres, ServerId, PerfCastSavedProjectionStore.MaxMarksRead, 30, ct)).Marks;
+            Assert.Equal(new[] { "cpu:kept" }, marks.Select(m => m.ProblemKey).ToArray());
+        }, zone);
     }
 }
