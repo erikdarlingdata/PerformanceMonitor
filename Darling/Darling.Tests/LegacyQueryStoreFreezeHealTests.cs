@@ -684,6 +684,47 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct));
         });
 
+    /// <summary>
+    /// #10581: the commit of a boundary day's last slice clears the heal stamp too, as <see cref="ACommitThatNamesTheKey_ClearsTheHealStamp_SoTheNextPassTheSameDayFillsWhatTheStoppedPassLeft"/>
+    /// shows for a whole-day batch. The same store with a second server on day 15 and a marker that cuts a day in 2 slices: the
+    /// first pass (one batch) commits day 15 in two slices, names it in the key and stops. The second pass the same day must still fill day 14.
+    /// </summary>
+    [Fact]
+    public Task ALastSliceThatNamesTheKey_ClearsTheHealStamp_SoTheNextPassTheSameDayFillsWhatTheStoppedPassLeft()
+        => RunLiveAsync("naming last slice clears the stamp", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day14 = D0.AddDays(14);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await InsertServerRowAsync(connection, day15.AddHours(6).AddMinutes(30), 30_101, ServerId - 1, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            await DamageDay15Async(connection, day15, ct);
+            await DropCorrectedDayAsync(connection, day14, ct);
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 2 }, ct);
+            var legacy14 = await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct);
+            Assert.Equal(1L, legacy14.Rows);
+            Assert.Equal(2L, (await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct)).Rows);
+            var before = (await MarkerAsync(connection, ct))!;
+            Assert.Null(before.BoundaryRewritten);
+            Assert.Equal(Reached.Date, before.HealedDay);
+
+            var commits = 0;
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, maxBatches: 1, beforeCommit: _ => commits++));
+            Assert.Equal(2, commits);
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct)).Rows);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct));
+        });
+
     /// <summary>Deletes every day from the legacy daily's materialization: the legacy daily after its hourly was rebuilt with CASCADE.</summary>
     private static async Task EmptyLegacyDailyAsync(NpgsqlConnection connection, CancellationToken ct)
     {
