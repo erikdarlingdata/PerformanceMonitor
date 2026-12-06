@@ -16,27 +16,41 @@ internal static class PickerRows
     /// <summary>Every name the picker holds, in list order, each once. <paramref name="readVisible"/> returns the names of the rows realized
     /// now. <paramref name="scrollOneStep"/> moves the list one page down and returns whether the position moved. The loop reads, then
     /// scrolls, and ends when the position does not move (the end of the range), when a stop adds no name the loop has not seen, or
-    /// after <paramref name="maxSteps"/> steps. The caller folds its time limit into <paramref name="scrollOneStep"/> by returning false.</summary>
-    public static List<string> Collect(Func<IReadOnlyList<string>> readVisible, Func<bool> scrollOneStep, int maxSteps = MaxSteps)
+    /// after <paramref name="maxSteps"/> steps. The caller folds its time limit into <paramref name="scrollOneStep"/> by returning false.
+    /// A read or a scroll that throws ends the loop with the names read before it, not with none of them: a picker read that fails
+    /// on page 9 of 12 still names pages 1 to 8. <paramref name="stopped"/> is told why when the loop ended before the end of the list,
+    /// for a throw and for the step cap.</summary>
+    public static List<string> Collect(Func<IReadOnlyList<string>> readVisible, Func<bool> scrollOneStep, int maxSteps = MaxSteps,
+        Action<string>? stopped = null)
     {
         var all = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var step = 0; step <= maxSteps; step++)
+        var ended = false;
+        try
         {
-            var added = false;
-            foreach (var name in readVisible())
+            for (var step = 0; step <= maxSteps; step++)
             {
-                if (name.Length > 0 && seen.Add(name))
+                var added = false;
+                foreach (var name in readVisible())
                 {
-                    all.Add(name);
-                    added = true;
+                    if (name.Length > 0 && seen.Add(name))
+                    {
+                        all.Add(name);
+                        added = true;
+                    }
                 }
-            }
 
-            if (!added && step > 0) break;
-            if (!scrollOneStep()) break;
+                if (!added && step > 0) { ended = true; break; }
+                if (!scrollOneStep()) { ended = true; break; }
+            }
+        }
+        catch (Exception ex)
+        {
+            stopped?.Invoke("a read of the list failed after " + all.Count + " rows (" + ex.Message.ReplaceLineEndings(" ") + ")");
+            return all;
         }
 
+        if (!ended) stopped?.Invoke("the " + maxSteps + " step limit was reached before the list ended");
         return all;
     }
 

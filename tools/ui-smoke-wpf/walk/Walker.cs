@@ -268,6 +268,9 @@ internal sealed class Walker : IDisposable
             // list, then the picker is scrolled a page at a time and read at each stop, and finally put back at the top.
             var headers = new Dictionary<string, bool>(StringComparer.Ordinal);
             var firstPass = -1;
+            // Why the read ended before the end of the list. A list that does not scroll is a reason only when the sidebar's count says
+            // there are more rows than were read, since a short list that fits needs no scroll.
+            var stops = new List<(string Reason, bool OnlyIfShort)>();
             try
             {
                 ScrollPickerToTop(picker);
@@ -276,7 +279,8 @@ internal sealed class Walker : IDisposable
                     var visible = ReadPickerRows(picker, headers);
                     if (firstPass < 0) firstPass = visible.Where(n => !headers[n]).Distinct().Count();
                     return visible;
-                }, () => PickerPageDown(picker));
+                }, () => PickerPageDown(picker, (reason, onlyIfShort) => stops.Add((reason, onlyIfShort))),
+                stopped: reason => stops.Add((reason, false)));
                 rows.AddRange(names.Select(n => (n, headers[n])));
             }
             catch (Exception ex)
@@ -285,7 +289,14 @@ internal sealed class Walker : IDisposable
             }
 
             ScrollPickerToTop(picker);
-            RecordPickerCount(Math.Max(firstPass, 0), rows.Count(r => !r.Header));
+            var read = rows.Count(r => !r.Header);
+            var shown = RecordPickerCount(Math.Max(firstPass, 0), read);
+            foreach (var (reason, onlyIfShort) in stops)
+            {
+                if (onlyIfShort && !(shown is { } n && read < n)) continue;
+                _log.Notes.Add("size " + _size.Label + ": the server list read is partial, " + reason + ", " + read + " rows read"
+                    + (shown is { } total ? " of " + total + " the sidebar states" : ""));
+            }
         }
 
         foreach (var r in rows.Where(r => !r.Header)) _pickerNames.Add(r.Name);
@@ -343,11 +354,21 @@ internal sealed class Walker : IDisposable
 
     /// <summary>Moves the picker one page down and says whether its position moved. False when it does not scroll, when it is at the
     /// end, and when the walk's time has run out, which ends the loops that call it.</summary>
-    private bool PickerPageDown(AutomationElement picker)
+    private bool PickerPageDown(AutomationElement picker, Action<string, bool>? why = null)
     {
-        if (Expired) return false;
+        if (Expired)
+        {
+            why?.Invoke("the walk's time ran out", false);
+            return false;
+        }
+
         var sp = picker.Patterns.Scroll.PatternOrDefault;
-        if (sp is null || !sp.VerticallyScrollable.ValueOrDefault) return false;
+        if (sp is null || !sp.VerticallyScrollable.ValueOrDefault)
+        {
+            why?.Invoke("the list does not scroll", true);
+            return false;
+        }
+
         var before = sp.VerticalScrollPercent.ValueOrDefault;
         sp.Scroll(ScrollAmount.NoAmount, ScrollAmount.LargeIncrement);
         Thread.Sleep(_o.SettleMs);
@@ -371,11 +392,12 @@ internal sealed class Walker : IDisposable
 
     /// <summary>Keeps the rows read on the first pass and after the full read, and the count the viewer's sidebar label states, so the
     /// report measures what one read of the picker missed (#10507). Lite has no such label.</summary>
-    private void RecordPickerCount(int firstPass, int afterFullRead)
+    private int? RecordPickerCount(int firstPass, int afterFullRead)
     {
         var labelText = _main.FindFirstDescendant(cf => cf.ByAutomationId(ServerCountLabelId))?.Properties.Name.ValueOrDefault;
         var shown = PickerRows.ShownCount(labelText);
         _log.PickerCounts.Add(new PickerCount(_size.Label, firstPass, afterFullRead, shown, labelText ?? ""));
+        return shown;
     }
 
     /// <summary>Selects the server's row, then presses Enter with the list focused, as the harness does. Enter goes out only when the
@@ -658,11 +680,16 @@ internal sealed class Walker : IDisposable
     private List<Node> WaitWhileLoading(List<Node> nodes, out bool stillLoading)
     {
         var sw = Stopwatch.StartNew();
+        var waited = false;
         while (ReadsLoading(nodes) && sw.Elapsed < LoadingRule.MaxWait && !Expired)
         {
+            waited = true;
             Thread.Sleep(_o.SettleMs);
             nodes = SettleAndDump(2, pause: false);
         }
+
+        // The wait's reads settle on two reads. The frame that is saved settles as long as the first read of a page does.
+        if (waited) nodes = SettleAndDump(6);
 
         stillLoading = ReadsLoading(nodes);
         return nodes;

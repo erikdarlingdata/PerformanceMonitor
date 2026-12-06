@@ -57,13 +57,14 @@ internal static class Analysis
     private static void CutOff(List<Node> nodes, List<string> findings, Func<Node, Node, bool>? stillCutOff)
     {
         var count = 0;
+        var frame = nodes.Select(x => new CutOffGeometry.Ancestor(x.Rect, x.ControlType, x.ClassName, x.Parent)).ToList();
         foreach (var n in nodes)
         {
             if (n.Parent < 0 || n.Rect.Width < 8 || n.Rect.Height < 8) continue;
             var p = nodes[n.Parent];
             if (s_scrollHostTypes.Contains(p.ControlType) || s_scrollHostClasses.Contains(p.ClassName) || IsFloating(p)) continue;
 
-            var parts = CutOffGeometry.Parts(n.Rect, p.Rect, VisibleAreas(nodes, p));
+            var parts = CutOffGeometry.Parts(n.Rect, p.Rect, CutOffGeometry.VisibleAreas(frame, n.Parent));
             if (parts.Count == 0) continue;
             if (stillCutOff is not null && !stillCutOff(n, p)) continue;
 
@@ -73,21 +74,6 @@ internal static class Analysis
         }
 
         if (count > MaxFindingsPerRule) findings.Add("cut off: " + (count - MaxFindingsPerRule) + " more elements, not listed");
-    }
-
-    /// <summary>The rectangles of the parent's ancestors that scroll or frame their content, and of the window, nearest first (#10505).
-    /// Every one is used, not only the nearest: a realized row just below a grid's last visible row sits inside its own row host,
-    /// and only the grid's rectangle shows that none of it is on screen. The parent itself is not a host here, or it was skipped.</summary>
-    private static List<Rectangle> VisibleAreas(List<Node> nodes, Node parent)
-    {
-        var areas = new List<Rectangle>();
-        for (var a = parent.Parent; a >= 0; a = nodes[a].Parent)
-        {
-            var host = nodes[a];
-            if (a == 0 || s_scrollHostTypes.Contains(host.ControlType) || s_scrollHostClasses.Contains(host.ClassName)) areas.Add(host.Rect);
-        }
-
-        return areas;
     }
 
     private static bool IsChart(Node n) => n.Rect.Width >= 80 && n.Rect.Height >= 40 && s_chartClass.IsMatch(n.ClassName)

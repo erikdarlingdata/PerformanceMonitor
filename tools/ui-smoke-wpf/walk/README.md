@@ -92,6 +92,7 @@ The report opens with a table of tab views and frames for every server at every 
 * A walk that stopped at `--max-minutes`, including one that ran out of time inside its last server.
 * A size where no server row was found. The walk then covers the window as it stands, under the server name `no-server`.
 * A `--servers` name that matched no row in the server list.
+* A server list read that ended before its last row: the step limit, the walk's time, a read that failed, or a list that does not scroll while the sidebar states more rows than were read.
 
 The Server tab column says how the tab came up:
 
@@ -114,7 +115,7 @@ The checks are plain geometry on the rectangles that UI Automation reports. A fl
 
 A tooltip or popup is skipped because it is sized to its text and floats over the window. A parent counts as one when its control type is ToolTip or its class name contains `ToolTip` or `Popup`.
 
-The cut-off check compares an element with what the user can see of its parent: both rectangles are clipped to the window and to every ancestor that scrolls or frames its content, so a cell below a grid's last visible row, or past the window's edge, is not flagged, and a visible cell that cuts its own text still is.
+The cut-off check compares an element with what the user can see of its parent: both rectangles are clipped to the window and to the window and to every ancestor that is a real viewport (a ScrollViewer, DataGrid, ListBox, ListView or TreeView, or the DataGrid rows presenter), never to a tab item, a data grid row or any header, whose rectangles are sized to themselves or to a tab header and not to what shows. So a cell below a grid's last visible row, or past the window's edge, is not flagged, and a visible cell that cuts its own text still is.
 
 Before UiWalk saves a tab's top frame it waits, for up to 30 seconds, while any visible Text on the page starts with "Loading" (ignoring case). A page that has loaded adds no time. When the wait runs out the frame is saved anyway, its row in the Frames table and the Notes say it was saved while the page still read Loading, and the summary counts those frames. `--max-minutes` still ends the wait.
 
