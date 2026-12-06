@@ -153,12 +153,21 @@ class Shape:
         return sorted(n for n in self.serial if n.lower() not in self.sort)
 
 
+_SHAPES = {}
+
+
 def load_shape(suite):
-    pack = _load("darling_shard_pack", "darling-shard-pack.py")
-    uses, _ = pack.class_collections(TESTS_DIR[suite])
-    serial, unresolved = pack._lite_pack().serial_collection_names(TESTS_DIR[suite])
-    sort, by_name = read_sort_tables()
-    return Shape(uses, set(serial) | {"?" + u for u in unresolved}, sort[suite], by_name[suite])
+    """A suite's Shape, read once per process (#10578). The scan reads every test source (class_collections alone is about 11
+    s on the Darling tree), and ci-plan.py asks for a shape on each plan() it counts legs for; a test file plans hundreds of
+    times, so the rescan on each call made the script tests 5 times slower. The shape reads only the checked-out tree and
+    run-ci-leg.ps1, neither of which changes while a process runs, and a Shape is never written to after it is built."""
+    if suite not in _SHAPES:
+        pack = _load("darling_shard_pack", "darling-shard-pack.py")
+        uses, _ = pack.class_collections(TESTS_DIR[suite])
+        serial, unresolved = pack._lite_pack().serial_collection_names(TESTS_DIR[suite])
+        sort, by_name = read_sort_tables()
+        _SHAPES[suite] = Shape(uses, set(serial) | {"?" + u for u in unresolved}, sort[suite], by_name[suite])
+    return _SHAPES[suite]
 
 
 def load_weights(suite, path=None, declared=None, err=None):
