@@ -147,8 +147,12 @@ FROM generate_series(1, 60000) AS g", connection))
             await quiet.ExecuteNonQueryAsync(ct);
         }
 
+        /* #10415: the scan probes the materialization only for buckets whose source window holds an admitted row, so the
+           three hours get raw rows. Without them no materialization probe runs and there is no plan to pin. */
+        await PlantAsync(connection, h0, new[] { 0, 1, 2 }, ServerA, ct);
+
         var scan = TimescaleSupport.MaterializationHoleScanSql(target, materialization);
-        var equality = scan.Replace("m.bucket >= b.bucket AND m.bucket <= b.bucket", "m.bucket = b.bucket", StringComparison.Ordinal);
+        var equality = scan.Replace("m.bucket >= c.bucket AND m.bucket <= c.bucket", "m.bucket = c.bucket", StringComparison.Ordinal);
         Assert.NotEqual(scan, equality);
 
         /* The control: the equality probe seq-scans the chunk for the missing hours. If a planner version stops
@@ -257,7 +261,9 @@ FROM unnest($3::int[]) AS h, (VALUES (0), (20), (40)) AS c(m), (VALUES (1), (2))
         return buckets.ToArray();
     }
 
-    /// <summary>The node types that RAN (Actual Loops above 0) against a materialization chunk, from the plan.</summary>
+    /// <summary>The node types that RAN (Actual Loops above 0) against a materialization chunk, from the plan. The
+    /// materialization probe's alias is <c>m</c> (its chunks scan as <c>m_1</c> and on), which keeps out the source
+    /// probe's scans of the raw chunks (alias <c>s</c>) the scan runs first (#10415).</summary>
     private static async Task<List<string>> ExecutedChunkScansAsync(
         NpgsqlConnection connection, string sql, DateTime from, DateTime to, TimeSpan width, CancellationToken ct)
     {
@@ -270,6 +276,7 @@ FROM unnest($3::int[]) AS h, (VALUES (0), (20), (40)) AS c(m), (VALUES (1), (2))
 
         return Walk(plan.RootElement[0].GetProperty("Plan"))
             .Where(n => n.TryGetProperty("Relation Name", out var rel) && rel.GetString()!.StartsWith("_hyper_", StringComparison.Ordinal)
+                && n.TryGetProperty("Alias", out var alias) && alias.GetString()!.StartsWith('m')
                 && n.TryGetProperty("Actual Loops", out var loops) && loops.GetInt32() > 0)
             .Select(n => n.GetProperty("Node Type").GetString()!)
             .ToList();
