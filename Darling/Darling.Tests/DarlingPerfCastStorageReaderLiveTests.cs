@@ -91,8 +91,9 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
         var atSix = await DarlingPerfCastStorageReader.GetFileSeriesAsync(dataSource, ServerId, "SalesDb", AsOf.Date.AddHours(6), 30, ct);
         Assert.Equal(AsOf.Date.AddHours(6), atSix[0].Samples[^1].CollectionTimeUtc);
 
-        /* The server's latest size collection is day 0's 08:00 (the as-of instant is noon), the probe that failed. */
-        Assert.Equal(AsOf.Date.AddHours(8), await DarlingPerfCastStorageReader.GetLatestCollectionAsync(dataSource, ServerId, AsOf, 30, ct));
+        /* SalesDb's latest size collection is day 0's 08:00 (the as-of instant is noon), the probe that failed, and every
+           SalesDb data file carries it. */
+        Assert.All(series.Where(s => s.FileTypeDesc == "ROWS"), s => Assert.Equal(AsOf.Date.AddHours(8), s.DatabaseLatestUtc));
 
         /* File 1 is in that collection, so it is projected from its 06:00 reading. */
         var result = await DarlingPerfCastStorageReader.ProjectAsync(dataSource, ServerId, null, AsOf, 90, 1m, 30, ct);
@@ -105,6 +106,47 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
         Assert.Equal(
             new[] { (StorageLeftOutKind.Log, 2), (StorageLeftOutKind.NoRecentSample, 4), (StorageLeftOutKind.NotInLatestCollection, 5) },
             result.LeftOut.Select(l => (l.Kind, Assert.Single(l.FirstFiles).FileId)).ToArray());
+    }
+
+    [Fact]
+    public async Task EachFile_IsJudgedAgainstItsOwnDatabasesLatestCollection()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast storage read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            /* An Azure SQL Database size run part way through its databases: SalesDb's latest collection is day 0's 10:00
+               and OtherDb's still the 09:00 before it. OtherDb's file 3 was last seen a day earlier, so it is missing from
+               its own database's latest collection. */
+            var asOfDay = DateTime.SpecifyKind(AsOf.Date, DateTimeKind.Unspecified);
+            for (var d = -59; d <= 0; d++)
+            {
+                var used = 1000m + 10m * d;
+                await SeedFile(connection, ct, ServerId, ServerName, asOfDay.AddDays(d).AddHours(10), 1, "SalesDb_data", "ROWS", used, used, -1m, 500m, 64m, null);
+                await SeedFile(connection, ct, ServerId, ServerName, asOfDay.AddDays(d).AddHours(9), 1, "OtherDb_data", "ROWS", used, used, -1m, 500m, 64m, null, database: "OtherDb");
+                if (d < 0)
+                {
+                    await SeedFile(connection, ct, ServerId, ServerName, asOfDay.AddDays(d).AddHours(9), 3, "OtherDb_gone", "ROWS", used, used, -1m, 500m, 64m, null, database: "OtherDb");
+                }
+            }
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var result = await DarlingPerfCastStorageReader.ProjectAsync(dataSource, ServerId, null, AsOf, 90, 1m, 30, ct);
+
+        /* Both databases' data files are projected, each in its own database's latest collection. */
+        Assert.Equal(new[] { ("OtherDb", 1), ("SalesDb", 1) }, result.Files.Select(f => (f.DatabaseName, f.FileId)).ToArray());
+        var left = Assert.Single(result.LeftOut);
+        Assert.Equal(StorageLeftOutKind.NotInLatestCollection, left.Kind);
+        var gone = Assert.Single(left.FirstFiles);
+        Assert.Equal(("OtherDb", 3), (gone.DatabaseName, gone.FileId));
     }
 
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
@@ -152,9 +194,9 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
 
     private static Task SeedFile(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, DateTime at, int fileId,
         string fileName, string type, decimal used, decimal total, decimal max, decimal volumeFree, decimal? autoGrowthMb,
-        int? growthPct, string mount = "D:\\") =>
+        int? growthPct, string mount = "D:\\", string database = "SalesDb") =>
         DarlingMcpTestData.ExecAsync(c, ct,
             "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb, growth_pct) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::numeric, $15::integer)",
-            CollectionIdGenerator.Next(), at, serverId, serverName, "SalesDb", fileId, fileName, type, used, total, max, mount, volumeFree,
+            CollectionIdGenerator.Next(), at, serverId, serverName, database, fileId, fileName, type, used, total, max, mount, volumeFree,
             (object?)autoGrowthMb ?? DBNull.Value, (object?)growthPct ?? DBNull.Value);
 }
