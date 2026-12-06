@@ -57,6 +57,8 @@ public sealed class RetentionTailReserveTests
     [InlineData(45)]
     [InlineData(90)]
     [InlineData(120)]
+    [InlineData(150)]
+    [InlineData(200)]
     public void WhateverTheCopySpent_TheStepsNeverEatIntoTheTailReserve(int copySeconds)
     {
         var elapsed = TimeSpan.FromSeconds(copySeconds);

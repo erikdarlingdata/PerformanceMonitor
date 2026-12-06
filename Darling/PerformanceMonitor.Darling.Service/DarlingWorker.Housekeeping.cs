@@ -902,10 +902,20 @@ public sealed partial class DarlingWorker
                        cut it off mid-statement) must not stop the coverage sweep, the purge trigger or the
                        epoch relaunch below, the exact isolation this whole catch exists to preserve. An
                        unreadable count logs as "unknown" rather than ending the pass here. */
+                    /* #10609: the capped seam repair can end at exactly the pass budget less the tail reserve, so this re-read runs inside the
+                       reserve. Its own short budget, linked to the pass token, bounds it: a cut by that budget logs "unknown" like a failed
+                       read, while the pass's own cancel and shutdown still pass through. Without it the pass token could fire in the re-read,
+                       escape the filter below and skip the coverage sweep and the purge. */
                     string hoursDeferred;
+                    using var reread = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                    reread.CancelAfter(s_seamRereadBudget);
                     try
                     {
-                        hoursDeferred = (await TimescaleSupport.CountOpenSeamHoursAsync(connection, DateTime.UtcNow, budget.Token)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        hoursDeferred = (await TimescaleSupport.CountOpenSeamHoursAsync(connection, DateTime.UtcNow, reread.Token)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                    catch (OperationCanceledException) when (reread.IsCancellationRequested && !budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                        hoursDeferred = "unknown";
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {

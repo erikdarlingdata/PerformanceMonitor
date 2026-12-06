@@ -216,6 +216,10 @@ public sealed partial class DarlingWorker : BackgroundService
        like one with nothing left, so a sub-second cap does not start a step that pauses at once and logs a WARNING. */
     private static readonly TimeSpan s_retentionStepMinimumBudget = TimeSpan.FromSeconds(10);
 
+    /* #10609: the budget of the count of still-deferred seam hours the seam repair's pause log reads. It runs in the tail reserve, so it
+       gets a short budget of its own instead of the pass's. */
+    private static readonly TimeSpan s_seamRereadBudget = TimeSpan.FromSeconds(10);
+
     /* #10609: the pass's budgets for the test that checks the capped child budgets against the real values. */
     internal static TimeSpan RetentionPassBudget => s_retentionReevaluationBudget;
     internal static TimeSpan RetentionSeamRepairBudget => s_seamRepairBudget;
