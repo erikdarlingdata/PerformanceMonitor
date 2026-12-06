@@ -43,6 +43,7 @@ namespace Darling.Tests;
 public class DarlingInstallLocationTests
 {
     private static string InstallScript => ReadRepoFile(Path.Combine("Darling", "tools", "install-darling.ps1"));
+    private static string UpgradeScript => ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
 
     /// <summary>
     /// The guard must run before anything that changes machine state. A check that fires after the Event
@@ -3890,6 +3891,617 @@ function Get-CimInstance {
                 Assert.True(at < step, $"{scriptName} must check the tree BEFORE {what} (#4043)");
             }
         }
+    }
+
+    /// <summary>
+    /// The probe half of #10562: <see cref="ProbeAdministratorsDefaultOwner"/> defines the token call, and
+    /// <c>Set-ProbeDefaultOwner</c> states any SID with it, so a probe can stand in for an SSH or Git Bash session (the user
+    /// as default owner) whatever launched it, and for an elevated PowerShell console (Administrators).
+    /// </summary>
+    private const string ProbeDefaultOwnerSetter = """
+        function Set-ProbeDefaultOwner([System.Security.Principal.SecurityIdentifier]$sid) {
+            $bytes = New-Object byte[] $sid.BinaryLength
+            $sid.GetBinaryForm($bytes, 0)
+            return [Pm9898.DefaultOwner]::SetOwner($bytes)
+        }
+        """;
+
+    /// <summary>The install functions a #10562 probe runs: the default-owner step, the lock, the 1b2 wrapper and the pre-lock walk.</summary>
+    private static void AppendInstallDefaultOwnerProbe(StringBuilder probe)
+    {
+        probe.AppendLine(ExtractFunction(InstallScript, "Get-UntrustedWriteGrantees"));
+        AppendPathHelpers(probe, InstallScript);
+        AppendServiceWrittenList(probe, InstallScript);
+        foreach (var name in new[] { "Resolve-DarlingServiceAccountSid", "Get-LocalAdministratorsDirectMemberSids", "Get-DarlingPreLockTrustedSids", "Get-DarlingServiceSids", "Get-DarlingExtraServiceWriteDirectories", "Lock-DarlingInstallTree", "Set-DarlingInstallDefaultOwner", "Invoke-InstallTreeLock" })
+        {
+            probe.AppendLine(ExtractFunction(InstallScript, name));
+        }
+        probe.AppendLine("$ErrorActionPreference = 'Stop'");
+        probe.AppendLine(ProbeAdministratorsDefaultOwner);
+        probe.AppendLine(ProbeDefaultOwnerSetter);
+    }
+
+    /// <summary>
+    /// #10562, executed as shipped. A folder made directly under the system drive root gets a Full Control grant to its
+    /// maker's default owner from the drive root's CREATOR OWNER entry, and so does every folder made under the locked
+    /// root, which keeps that entry. From an SSH logon or Git Bash the default owner is the user, whom the lock does not
+    /// trust: it resets the root to inherit the drive root again, BUILTIN\Users's create rights come back, and step 1b2
+    /// stops. Set-DarlingInstallDefaultOwner runs before the install makes anything, so the same install from a token
+    /// whose default owner is the user locks with no open path and the same pre-lock counts as one from an elevated
+    /// PowerShell console, and an Administrators token is left as it is. The control case runs the same install from the
+    /// user's token without the step and must still be reported open, so the probe is known to reproduce the session.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void TheInstallDefaultOwner_LocksAFolderUnderTheDriveRoot_FromAUserOwnedToken_AsFromAnElevatedConsole()
+    {
+        var probe = new StringBuilder();
+        AppendInstallDefaultOwnerProbe(probe);
+        probe.AppendLine("""
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+            $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'elevated=' + $elevated
+            if (-not $elevated) { return }
+            'me=' + $me.Value
+            # The field order: the zip is extracted (here by an Administrators token, an elevated console's) before the script runs,
+            # then the install runs in the session named by $sessionOwner.
+            function Invoke-ProbeInstall([string]$case, [System.Security.Principal.SecurityIdentifier]$sessionOwner, [bool]$runStep) {
+                $root = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ("pm10562-$case-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+                "$case.root=" + (Split-Path -Leaf $root)
+                try {
+                    "$case.treeOwnerSet=" + (Set-ProbeDefaultOwner $admins)
+                    New-Item -ItemType Directory -Path "$root\pg-runtime\pgsql\bin" -Force | Out-Null
+                    Set-Content -LiteralPath "$root\pg-runtime\pgsql\bin\postgres.exe" -Value 'x'
+                    Set-Content -LiteralPath "$root\svc.exe" -Value 'x'
+                    "$case.probeOwnerSet=" + (Set-ProbeDefaultOwner $sessionOwner)
+                    "$case.ownerBefore=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                    if ($runStep) {
+                        $change = Set-DarlingInstallDefaultOwner
+                        "$case.problem=" + $change.Problem
+                        "$case.previous=" + $(if ($change.Previous) { $change.Previous.Value } else { '' })
+                    }
+                    "$case.ownerAfter=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                    # 1b2 on a fresh install (no account yet), then 4b2 once the service exists.
+                    @(Lock-DarlingInstallTree $root '') | ForEach-Object { "$case.open1b2:" + $_.Substring($root.Length) }
+                    @(Lock-DarlingInstallTree $root 'NT AUTHORITY\LOCAL SERVICE') | ForEach-Object { "$case.open4b2:" + $_.Substring($root.Length) }
+                    $trusted = Get-DarlingPreLockTrustedSids
+                    "$case.withoutAccountCount=" + @(Get-UntrustedWriteGrantees $root $trusted -Recurse).Count
+                    "$case.rootOnlyWithoutAccountCount=" + @(Get-UntrustedWriteGrantees $root $trusted).Count
+                    "$case.withAccountCount=" + @(Get-UntrustedWriteGrantees $root $trusted -Recurse -ServiceSids @(Get-DarlingServiceSids 'NT AUTHORITY\LOCAL SERVICE' $null)).Count
+                    if (Test-Path -LiteralPath "$root\pg-runtime-prev") {
+                        "$case.prevOwner=" + (Get-Acl -LiteralPath "$root\pg-runtime-prev").GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                    }
+                }
+                finally {
+                    if (Test-Path -LiteralPath $root) {
+                        & icacls.exe $root /reset /T /C /Q 2>&1 | Out-Null
+                        Remove-Item -LiteralPath $root -Recurse -Force
+                    }
+                    "$case.left=" + (Test-Path -LiteralPath $root)
+                }
+            }
+            # An elevated PowerShell console: Administrators is already the default owner.
+            Invoke-ProbeInstall 'admins' $admins $true
+            # An SSH logon or Git Bash: the user is the default owner.
+            Invoke-ProbeInstall 'user' $me $true
+            Invoke-ProbeInstall 'control' $me $false
+            """);
+
+        var answers = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join(" | ", answers);
+        if (!answers.Contains("elevated=True"))
+        {
+            Assert.Skip("only an elevated token can take Administrators as its default owner, which the install requires: " + all);
+            return;
+        }
+
+        var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        Assert.Contains("defaultOwnerSet=0", answers);
+        foreach (var setup in new[] { "admins.treeOwnerSet=0", "admins.probeOwnerSet=0", "user.treeOwnerSet=0", "user.probeOwnerSet=0", "control.treeOwnerSet=0", "control.probeOwnerSet=0" })
+        {
+            Assert.True(answers.Contains(setup), $"the probe could not state its own default owner ({setup}): {all}");
+        }
+
+        /* An elevated console's token is left as it is, so there is nothing to put back. */
+        Assert.Contains("admins.ownerBefore=S-1-5-32-544", answers);
+        Assert.Contains("admins.problem=", answers);
+        Assert.Contains("admins.previous=", answers);
+        Assert.Contains("admins.ownerAfter=S-1-5-32-544", answers);
+
+        /* The user's token takes Administrators, the step says whom it replaced, and what the lock then makes is owned by
+           Administrators. */
+        Assert.Contains("user.ownerBefore=" + me, answers);
+        Assert.Contains("user.problem=", answers);
+        Assert.Contains("user.previous=" + me, answers);
+        Assert.Contains("user.ownerAfter=S-1-5-32-544", answers);
+        Assert.Contains("user.prevOwner=S-1-5-32-544", answers);
+
+        /* Both lock with nothing open, and the pre-lock walk counts the same as an elevated console's. */
+        Assert.True(!answers.Exists(a => a.StartsWith("admins.open", StringComparison.Ordinal)), "an install from an elevated console must lock with nothing open: " + all);
+        Assert.True(!answers.Exists(a => a.StartsWith("user.open", StringComparison.Ordinal)), "an install from a token whose default owner is the user must lock with nothing open once the install sets Administrators: " + all);
+        foreach (var count in new[] { "withoutAccountCount=", "rootOnlyWithoutAccountCount=", "withAccountCount=" })
+        {
+            var admins = answers.Find(a => a.StartsWith("admins." + count, StringComparison.Ordinal));
+            var user = answers.Find(a => a.StartsWith("user." + count, StringComparison.Ordinal));
+            Assert.True(admins is not null && user is not null && admins.Substring("admins.".Length) == user.Substring("user.".Length), $"{count} differs between the two sessions: {all}");
+        }
+        Assert.Contains("admins.rootOnlyWithoutAccountCount=0", answers);
+        Assert.Contains("admins.withAccountCount=0", answers);
+
+        /* The control: the same tree, installed from the user's token without the step, gets pg-runtime-prev made by the
+           user at 4b2, and the lock reports it open. */
+        Assert.Contains("control.ownerAfter=" + me, answers);
+        Assert.True(answers.Exists(a => a.StartsWith(@"control.open4b2:\pg-runtime-prev", StringComparison.Ordinal)), "the probe no longer reproduces a user-owned session, so the cases above prove nothing: " + all);
+
+        foreach (var left in new[] { "admins.left=False", "user.left=False", "control.left=False" })
+        {
+            Assert.True(answers.Contains(left), $"a probe root was left behind ({left}): {all}");
+        }
+    }
+
+    /// <summary>
+    /// #10562: a token that cannot take Administrators as its default owner keeps its own, and step 1b2's stop names
+    /// that owner and says what to do. An elevated token can always take Administrators, so the refusal is made through
+    /// Set-DarlingInstallDefaultOwner's owner parameter, which the install never passes: BUILTIN\Users is a group every
+    /// token holds but may not assign as an owner, so Windows refuses it the way it refuses Administrators on a token that
+    /// is not elevated. The root is then made by the user's token, as from an SSH logon, under a parent the probe builds with
+    /// the stock Windows Server drive-root ACL: CREATOR OWNER Full, inherit-only, which hands the root's maker a Full Control
+    /// grant, and BUILTIN\Users' create rights, which come back when the lock resets the root. The parent is built rather than
+    /// taken from the drive root because a drive root without that CREATOR OWNER entry (a CI runner's) gives the root no
+    /// grant to its maker, and the lock then rightly finds nothing open and does not stop.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void TheInstallTreeLockStop_NamesTheDefaultOwner_WhenTheTokenCannotTakeAdministrators()
+    {
+        var probe = new StringBuilder();
+        AppendInstallDefaultOwnerProbe(probe);
+        probe.AppendLine("""
+            function Fail([string]$message) { $script:stopMessage = $message }
+            $serviceName = 'PerformanceMonitor Darling'
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'elevated=' + $elevated
+            if (-not $elevated) { return }
+            'me=' + $me.Value
+            $drive = [IO.Path]::GetPathRoot([Environment]::SystemDirectory)
+            'driveRootAcl=' + (Get-Acl -LiteralPath $drive).Sddl
+            # The parent, made while the default owner is Administrators: the stock Windows Server drive-root ACL, protected.
+            $parent = Join-Path $drive ('pm10562-parent-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            $root = Join-Path $parent ('pm10562-stop-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            'root=' + (Split-Path -Leaf $root)
+            try {
+                New-Item -ItemType Directory -Path $parent | Out-Null
+                $null = & icacls.exe $parent /grant '*S-1-5-18:(OI)(CI)F' /grant '*S-1-5-32-544:(OI)(CI)F' /grant '*S-1-5-32-545:(OI)(CI)RX' /grant '*S-1-5-32-545:(CI)(AD)' /grant '*S-1-5-32-545:(CI)(IO)(WD)' /grant '*S-1-3-0:(OI)(CI)(IO)F'
+                'parentGrant=' + $LASTEXITCODE
+                $null = & icacls.exe $parent /inheritance:r
+                'parentProtect=' + $LASTEXITCODE
+                'parentAcl=' + (Get-Acl -LiteralPath $parent).Sddl
+                'probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
+                $change = Set-DarlingInstallDefaultOwner (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545'))
+                $problem = $change.Problem
+                'problem=' + $problem
+                'previous=' + $(if ($change.Previous) { $change.Previous.Value } else { '' })
+                'ownerAfter=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                New-Item -ItemType Directory -Path "$root\pg-runtime\pgsql\bin" -Force | Out-Null
+                $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+                $makerGrants = @((Get-Acl -LiteralPath $root).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -eq $me -and (($_.FileSystemRights -band $full) -eq $full) })
+                'rootMakerGrant=' + ($makerGrants.Count -gt 0)
+                Set-Content -LiteralPath "$root\svc.exe" -Value 'x'
+                $configPath = Join-Path $root 'darling.json'
+                $script:stopMessage = $null
+                Invoke-InstallTreeLock '' -StopOnOpen -ownerProblem $problem
+                'stop=' + $script:stopMessage
+            }
+            finally {
+                if (Test-Path -LiteralPath $root) {
+                    & icacls.exe $root /reset /T /C /Q 2>&1 | Out-Null
+                    Remove-Item -LiteralPath $root -Recurse -Force
+                }
+                'left=' + (Test-Path -LiteralPath $root)
+                if (Test-Path -LiteralPath $parent) { Remove-Item -LiteralPath $parent -Recurse -Force }
+                'parentLeft=' + (Test-Path -LiteralPath $parent)
+            }
+            """);
+
+        var answers = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join(" | ", answers);
+        if (!answers.Contains("elevated=True"))
+        {
+            Assert.Skip("the probe states the user as its default owner, which needs the same elevated token the install requires: " + all);
+            return;
+        }
+
+        var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        /* The parent carries the shape the stop needs, so the root the user's token makes holds a Full Control grant to it. */
+        Assert.True(answers.Contains("parentGrant=0") && answers.Contains("parentProtect=0"), "the probe could not build its parent folder's ACL: " + all);
+        Assert.True(answers.Contains("rootMakerGrant=True"), "the root the user's token made carries no Full Control grant to it, so the lock has nothing to find: " + all);
+        Assert.Contains("probeOwnerSet=0", answers);
+        /* A refused change replaces nothing, so there is nothing to put back. */
+        Assert.Contains("previous=", answers);
+        Assert.Contains("ownerAfter=" + me, answers);
+
+        var problem = answers.Find(a => a.StartsWith("problem=", StringComparison.Ordinal));
+        Assert.True(problem is not null && problem.Contains($"({me})", StringComparison.Ordinal) && problem.Contains("Windows refused the change, error ", StringComparison.Ordinal), "the refusal must name the default owner found and why it was kept: " + all);
+
+        var stop = answers.Find(a => a.StartsWith("stop=", StringComparison.Ordinal));
+        Assert.True(stop is not null && stop.StartsWith("stop=Stopped before running anything from a folder ordinary users can still change.", StringComparison.Ordinal), "step 1b2 must stop on the open root: " + all);
+        Assert.Contains("This session's default owner is ", stop!);
+        Assert.Contains($"({me})", stop!);
+        Assert.Contains("Run this script from an elevated PowerShell console (Run as administrator)", stop!);
+        Assert.Contains("extract the zip again from an elevated PowerShell console, then run this script there", stop!);
+        Assert.Contains("left=False", answers);
+        Assert.Contains("parentLeft=False", answers);
+    }
+
+    /// <summary>
+    /// #10562: the default owner the install replaced is put back when the script ends, so the PowerShell session that ran
+    /// it keeps its own. Run as <c>.\install-darling.ps1</c> in an SSH or Git Bash PowerShell, the script shares that
+    /// session's process, and without this every folder the user made there afterwards would be owned by Administrators.
+    /// The probe states the user as its own default owner, then runs a script made of the shipped functions, the shipped
+    /// line that makes the change and opens the try, a stop through the shipped <c>Fail</c> (its <c>exit</c>), and the
+    /// shipped finally. After that script returns, the probe's own token must have the user as default owner again.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void TheInstallDefaultOwner_IsPutBack_WhenTheScriptStops()
+    {
+        var (changeLine, tryLine, restoreLine) = DefaultOwnerLines(InstallScript, "install-darling.ps1", "#10562");
+
+        var child = new StringBuilder();
+        child.AppendLine("$ErrorActionPreference = 'Stop'");
+        child.AppendLine(ExtractFunction(InstallScript, "Fail"));
+        child.AppendLine(ExtractFunction(InstallScript, "Set-DarlingInstallDefaultOwner"));
+        child.AppendLine(ExtractFunction(InstallScript, "Restore-DarlingInstallDefaultOwner"));
+        child.AppendLine(changeLine);
+        child.AppendLine(tryLine);
+        child.AppendLine("'inside=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value");
+        child.AppendLine("Fail 'stopped'");
+        child.AppendLine("'afterFail'");
+        child.AppendLine("}");
+        child.AppendLine(restoreLine);
+
+        var probe = new StringBuilder();
+        probe.AppendLine("$ErrorActionPreference = 'Stop'");
+        probe.AppendLine(ProbeAdministratorsDefaultOwner);
+        probe.AppendLine(ProbeDefaultOwnerSetter);
+        /* Base64, since the shipped functions carry their own here-strings. */
+        probe.AppendLine("$childText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + Convert.ToBase64String(Encoding.UTF8.GetBytes(child.ToString())) + "'))");
+        probe.AppendLine("""
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'elevated=' + $elevated
+            if (-not $elevated) { return }
+            'me=' + $me.Value
+            'probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
+            'ownerBefore=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+            $childPath = Join-Path ([IO.Path]::GetTempPath()) ('pm10562-restore-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
+            try {
+                Set-Content -LiteralPath $childPath -Value $childText -Encoding UTF8
+                & $childPath
+                'childExit=' + $LASTEXITCODE
+                'ownerAfter=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+            }
+            finally {
+                Remove-Item -LiteralPath $childPath -Force -ErrorAction SilentlyContinue
+                'left=' + (Test-Path -LiteralPath $childPath)
+            }
+            """);
+
+        var answers = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join(" | ", answers);
+        if (!answers.Contains("elevated=True"))
+        {
+            Assert.Skip("the probe states the user as its default owner, which needs the same elevated token the install requires: " + all);
+            return;
+        }
+
+        var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        Assert.Contains("probeOwnerSet=0", answers);
+        Assert.Contains("ownerBefore=" + me, answers);
+        /* Inside the script the install's owner holds, the stop ends it, and the finally puts the session's own back. */
+        Assert.Contains("inside=S-1-5-32-544", answers);
+        Assert.DoesNotContain("afterFail", answers);
+        Assert.Contains("childExit=1", answers);
+        Assert.True(answers.Contains("ownerAfter=" + me), "the session that ran the install must have its own default owner back after the script stops: " + all);
+        Assert.Contains("left=False", answers);
+    }
+
+    /// <summary>
+    /// The shipped lines a default-owner restore probe runs (#10562, #10589): the line that makes the change, the try it opens
+    /// (the first line after it that runs: blank lines, # comments and &lt;# #&gt; blocks between them run nothing) and the
+    /// finally that puts the owner back.
+    /// </summary>
+    private static (string Change, string Try, string Restore) DefaultOwnerLines(string script, string scriptName, string issue)
+    {
+        var lines = script.Replace("\r\n", "\n").Split('\n');
+        var change = Array.FindIndex(lines, l => l.StartsWith("$defaultOwnerChange = Set-DarlingInstallDefaultOwner", StringComparison.Ordinal));
+        var tryLine = change + 1;
+        var inBlock = false;
+        for (; change >= 0 && tryLine < lines.Length; tryLine++)
+        {
+            var text = lines[tryLine].Trim();
+            if (inBlock)
+            {
+                inBlock = !text.Contains("#>", StringComparison.Ordinal);
+                continue;
+            }
+            if (text.StartsWith("<#", StringComparison.Ordinal))
+            {
+                inBlock = !text.Substring(2).Contains("#>", StringComparison.Ordinal);
+                continue;
+            }
+            if (text.Length > 0 && !text.StartsWith('#'))
+            {
+                break;
+            }
+        }
+        Assert.True(change >= 0 && tryLine < lines.Length && lines[tryLine] == "try {", $"{scriptName} no longer makes the default-owner change ahead of its try ({issue})");
+        var restore = Array.FindLastIndex(lines, l => l.StartsWith("finally { Restore-DarlingInstallDefaultOwner", StringComparison.Ordinal));
+        Assert.True(restore > change, $"{scriptName} no longer puts the default owner back in a finally ({issue})");
+        return (lines[change], lines[tryLine], lines[restore]);
+    }
+
+    /// <summary>
+    /// #10589, executed as shipped from upgrade-darling.ps1. The upgrade runs on an installed tree that an Administrators token
+    /// made and locked, from before pg-runtime-prev existed, under a parent the probe builds with the stock Windows Server
+    /// drive-root ACL, whose CREATOR OWNER entry the locked root keeps. Then the upgrade's own steps run in the script's order:
+    /// the pre-flight's throwaway folder, the lock before the backup (which makes pg-runtime-prev), the rollback backup folder and
+    /// its restriction, a folder -Source laid over the root (a replaced file, a new file and a new folder) and the lock after the
+    /// copy, both locks through the script's own Invoke-UpgradeTreeLock. From an SSH logon or Git Bash the default owner is the
+    /// user, so what the upgrade makes is owned by the user and granted to it through CREATOR OWNER, and the lock reports it open.
+    /// 'user' runs Set-DarlingInstallDefaultOwner first: both locks find nothing open and what the upgrade made is owned by
+    /// Administrators. 'control' runs the same upgrade without the step and must be reported open before and after the copy, so
+    /// the probe is known to reproduce the session. 'refused' asks the step for BUILTIN\Users through its owner parameter, which
+    /// the upgrade never passes: every token holds that group but may not assign it as owner, so Windows refuses it as it refuses
+    /// Administrators on a token that is not elevated. The token keeps the user, and the lock's open warning must name that owner
+    /// and say what to do.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void TheUpgradeDefaultOwner_LocksWhatTheUpgradeMakes_FromAUserOwnedToken()
+    {
+        var upgrade = UpgradeScript;
+        var probe = new StringBuilder();
+        probe.AppendLine(ExtractFunction(upgrade, "Get-UntrustedWriteGrantees"));
+        AppendPathHelpers(probe, upgrade);
+        AppendServiceWrittenList(probe, upgrade);
+        foreach (var name in new[] { "Resolve-DarlingServiceAccountSid", "Get-LocalAdministratorsDirectMemberSids", "Get-DarlingPreLockTrustedSids", "Get-DarlingServiceSids", "Get-DarlingExtraServiceWriteDirectories", "Lock-DarlingInstallTree", "Set-DarlingInstallDefaultOwner", "Protect-DarlingRollbackBackupFolder", "Test-DarlingUpgradePreflight", "New-DarlingRollbackBackupName", "Get-DarlingRollbackBackupFiles", "Invoke-UpgradeTreeLock" })
+        {
+            probe.AppendLine(ExtractFunction(upgrade, name));
+        }
+        probe.AppendLine("$ErrorActionPreference = 'Stop'");
+        probe.AppendLine(ProbeAdministratorsDefaultOwner);
+        probe.AppendLine(ProbeDefaultOwnerSetter);
+        probe.AppendLine("""
+            function Warn([string]$message) { $script:warned += @($message) }
+            function Good([string]$message) { $script:good += @($message) }
+            $serviceName = 'PerformanceMonitor Darling'
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+            $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'elevated=' + $elevated
+            if (-not $elevated) { return }
+            'me=' + $me.Value
+            function Get-ProbeOwner([string]$path) { if (Test-Path -LiteralPath $path) { (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value } else { 'missing' } }
+            function Invoke-ProbeUpgrade([string]$case) {
+                $parent = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ("pm10589-$case-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+                $root = Join-Path $parent 'install'
+                "$case.parent=" + (Split-Path -Leaf $parent)
+                try {
+                    # The parent, the install and the new build's folder, all made while the default owner is Administrators.
+                    "$case.treeOwnerSet=" + (Set-ProbeDefaultOwner $admins)
+                    New-Item -ItemType Directory -Path $parent | Out-Null
+                    $null = & icacls.exe $parent /grant '*S-1-5-18:(OI)(CI)F' /grant '*S-1-5-32-544:(OI)(CI)F' /grant '*S-1-5-32-545:(OI)(CI)RX' /grant '*S-1-5-32-545:(CI)(AD)' /grant '*S-1-5-32-545:(CI)(IO)(WD)' /grant '*S-1-3-0:(OI)(CI)(IO)F'
+                    "$case.parentGrant=" + $LASTEXITCODE
+                    $null = & icacls.exe $parent /inheritance:r
+                    "$case.parentProtect=" + $LASTEXITCODE
+                    New-Item -ItemType Directory -Path "$root\pg-runtime\pgsql\bin" -Force | Out-Null
+                    Set-Content -LiteralPath "$root\pg-runtime\pgsql\bin\postgres.exe" -Value 'x'
+                    Set-Content -LiteralPath "$root\PerformanceMonitor.Darling.Service.exe" -Value 'old'
+                    Set-Content -LiteralPath "$root\darling.json" -Value '{}'
+                    "$case.installOpen=" + @(Lock-DarlingInstallTree $root 'NT AUTHORITY\LOCAL SERVICE').Count
+                    Remove-Item -LiteralPath "$root\pg-runtime-prev" -Recurse -Force
+                    $source = Join-Path $parent 'source'
+                    New-Item -ItemType Directory -Path "$source\runtimes\win-x64\native" -Force | Out-Null
+                    Set-Content -LiteralPath "$source\PerformanceMonitor.Darling.Service.exe" -Value 'new'
+                    Set-Content -LiteralPath "$source\New.Dependency.dll" -Value 'new'
+                    Set-Content -LiteralPath "$source\runtimes\win-x64\native\new.dll" -Value 'new'
+
+                    # The upgrade's session, then its steps in the script's order.
+                    "$case.probeOwnerSet=" + (Set-ProbeDefaultOwner $me)
+                    $script:defaultOwnerChange = $null
+                    if ($case -eq 'user') { $script:defaultOwnerChange = Set-DarlingInstallDefaultOwner }
+                    if ($case -eq 'refused') { $script:defaultOwnerChange = Set-DarlingInstallDefaultOwner (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')) }
+                    "$case.problem=" + $(if ($script:defaultOwnerChange) { $script:defaultOwnerChange.Problem } else { '' })
+                    "$case.previous=" + $(if ($script:defaultOwnerChange -and $script:defaultOwnerChange.Previous) { $script:defaultOwnerChange.Previous.Value } else { '' })
+                    "$case.ownerAfter=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                    "$case.preflight=" + (Test-DarlingUpgradePreflight $root)
+                    "$case.preflightLeft=" + @(Get-ChildItem -LiteralPath $root -Force -Directory | Where-Object { $_.Name -like '.upgrade-preflight-*' }).Count
+                    $script:InstallRoot = $root
+                    $script:logonAccount = 'NT AUTHORITY\LOCAL SERVICE'
+                    $script:configPath = Join-Path $root 'darling.json'
+                    $script:installTreeLockProblem = $null
+                    $script:warned = @()
+                    $script:good = @()
+                    Invoke-UpgradeTreeLock 'before the backup and the copy'
+                    $script:warned | ForEach-Object { "$case.warnBefore=" + $_ }
+                    "$case.goodBefore=" + $script:good.Count
+                    $backupPath = Join-Path $root (New-DarlingRollbackBackupName ([datetime]::UtcNow))
+                    New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
+                    "$case.backupProblem=" + (Protect-DarlingRollbackBackupFolder $backupPath)
+                    Get-DarlingRollbackBackupFiles $root | Copy-Item -Destination $backupPath -Force
+                    "$case.backupOwner=" + (Get-ProbeOwner $backupPath)
+                    Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $root -Recurse -Force
+                    "$case.runtimesOwner=" + (Get-ProbeOwner "$root\runtimes")
+                    "$case.newFileOwner=" + (Get-ProbeOwner "$root\New.Dependency.dll")
+                    $script:warned = @()
+                    $script:good = @()
+                    Invoke-UpgradeTreeLock 'after the copy'
+                    $script:warned | ForEach-Object { "$case.warnAfter=" + $_ }
+                    "$case.goodAfter=" + $script:good.Count
+                    "$case.prevOwner=" + (Get-ProbeOwner "$root\pg-runtime-prev")
+                }
+                finally {
+                    if (Test-Path -LiteralPath $parent) {
+                        & icacls.exe $parent /reset /T /C /Q 2>&1 | Out-Null
+                        Remove-Item -LiteralPath $parent -Recurse -Force
+                    }
+                    "$case.left=" + (Test-Path -LiteralPath $parent)
+                }
+            }
+            Invoke-ProbeUpgrade 'user'
+            Invoke-ProbeUpgrade 'control'
+            Invoke-ProbeUpgrade 'refused'
+            """);
+
+        var answers = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join(" | ", answers);
+        if (!answers.Contains("elevated=True"))
+        {
+            Assert.Skip("only an elevated token can take Administrators as its default owner, which the upgrade requires: " + all);
+            return;
+        }
+
+        var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        Assert.Contains("defaultOwnerSet=0", answers);
+        foreach (var c in new[] { "user", "control", "refused" })
+        {
+            foreach (var setup in new[] { ".treeOwnerSet=0", ".parentGrant=0", ".parentProtect=0", ".installOpen=0", ".probeOwnerSet=0", ".preflight=", ".preflightLeft=0", ".backupProblem=" })
+            {
+                Assert.True(answers.Contains(c + setup), $"the probe could not set up or run the {c} upgrade ({c + setup}): {all}");
+            }
+        }
+
+        /* The user's token takes Administrators, so the pre-flight, both locks, the backup and the copy make nothing it owns,
+           and neither lock finds anything open. */
+        Assert.Contains("user.problem=", answers);
+        Assert.Contains("user.previous=" + me, answers);
+        Assert.Contains("user.ownerAfter=S-1-5-32-544", answers);
+        Assert.True(!answers.Exists(a => a.StartsWith("user.warn", StringComparison.Ordinal)), "an upgrade from a token whose default owner is the user must lock with nothing open once the upgrade sets Administrators: " + all);
+        Assert.Contains("user.goodBefore=1", answers);
+        Assert.Contains("user.goodAfter=1", answers);
+        foreach (var owned in new[] { "user.backupOwner=", "user.runtimesOwner=", "user.newFileOwner=", "user.prevOwner=" })
+        {
+            Assert.True(answers.Contains(owned + "S-1-5-32-544"), $"what the upgrade made must be owned by Administrators ({owned}): {all}");
+        }
+
+        /* The control: the same upgrade from the user's token without the step. The lock reports pg-runtime-prev, which it made,
+           before the backup, and the new build's folder and file after the copy. */
+        Assert.Contains("control.ownerAfter=" + me, answers);
+        Assert.Contains("control.backupOwner=" + me, answers);
+        Assert.True(answers.Exists(a => a.StartsWith("control.warnBefore=", StringComparison.Ordinal) && a.Contains(@"\pg-runtime-prev", StringComparison.Ordinal)), "the probe no longer reproduces an upgrade from a user-owned session before the copy, so the cases above prove nothing: " + all);
+        Assert.True(answers.Exists(a => a.StartsWith("control.warnAfter=", StringComparison.Ordinal) && a.Contains(@"\runtimes", StringComparison.Ordinal)), "the probe no longer reproduces an upgrade from a user-owned session after the copy, so the cases above prove nothing: " + all);
+
+        /* The refused change keeps the user, replaces nothing, and the open warning names the owner and what to do. */
+        Assert.Contains("refused.previous=", answers);
+        Assert.Contains("refused.ownerAfter=" + me, answers);
+        var problem = answers.Find(a => a.StartsWith("refused.problem=", StringComparison.Ordinal));
+        Assert.True(problem is not null && problem.Contains($"({me})", StringComparison.Ordinal) && problem.Contains("Windows refused the change, error ", StringComparison.Ordinal), "the refusal must name the default owner found and why it was kept: " + all);
+        var ownerWarning = answers.Find(a => a.StartsWith("refused.warnBefore=This session's default owner is ", StringComparison.Ordinal));
+        Assert.True(ownerWarning is not null, "the lock's open warning must carry the default owner the token kept: " + all);
+        Assert.Contains($"({me})", ownerWarning!);
+        Assert.Contains("Run this script from an elevated PowerShell console (Run as administrator)", ownerWarning!);
+        Assert.True(answers.Exists(a => a.StartsWith("refused.warnBefore=Ordinary users can still change ", StringComparison.Ordinal)), "the refused case must still report the open paths: " + all);
+
+        foreach (var left in new[] { "user.left=False", "control.left=False", "refused.left=False" })
+        {
+            Assert.True(answers.Contains(left), $"a probe folder was left behind ({left}): {all}");
+        }
+    }
+
+    /// <summary>
+    /// #10589: upgrade-darling.ps1 puts back the default owner it replaced when it ends, so the PowerShell session that ran it
+    /// keeps its own. Run as <c>.\upgrade-darling.ps1</c> in an SSH or Git Bash PowerShell, the script shares that session's
+    /// process, and without this every folder the user made there afterwards would be owned by Administrators. The probe states
+    /// the user as its own default owner, then runs two scripts made of the shipped functions, the shipped line that makes the
+    /// change and opens the try, then either a stop through the shipped <c>Fail</c> (its <c>exit</c>) or a run to the end, and
+    /// the shipped finally. After each returns, the probe's own token must have the user as default owner again.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void TheUpgradeDefaultOwner_IsPutBack_WhenTheUpgradeStopsOrEnds()
+    {
+        var upgrade = UpgradeScript;
+        var (changeLine, tryLine, restoreLine) = DefaultOwnerLines(upgrade, "upgrade-darling.ps1", "#10589");
+
+        string Child(string label, string body)
+        {
+            var child = new StringBuilder();
+            child.AppendLine("$ErrorActionPreference = 'Stop'");
+            child.AppendLine(ExtractFunction(upgrade, "Fail"));
+            child.AppendLine(ExtractFunction(upgrade, "Set-DarlingInstallDefaultOwner"));
+            child.AppendLine(ExtractFunction(upgrade, "Restore-DarlingInstallDefaultOwner"));
+            child.AppendLine(changeLine);
+            child.AppendLine(tryLine);
+            child.AppendLine("'" + label + ".inside=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value");
+            child.AppendLine(body);
+            child.AppendLine("}");
+            child.AppendLine(restoreLine);
+            /* Base64, since the shipped functions carry their own here-strings. */
+            return Convert.ToBase64String(Encoding.UTF8.GetBytes(child.ToString()));
+        }
+
+        var probe = new StringBuilder();
+        probe.AppendLine("$ErrorActionPreference = 'Stop'");
+        probe.AppendLine(ProbeAdministratorsDefaultOwner);
+        probe.AppendLine(ProbeDefaultOwnerSetter);
+        probe.AppendLine("$endText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + Child("end", "'end.reachedEnd'") + "'))");
+        probe.AppendLine("$stopText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + Child("stop", "Fail 'stopped'\n'stop.afterFail'") + "'))");
+        probe.AppendLine("""
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'elevated=' + $elevated
+            if (-not $elevated) { return }
+            'me=' + $me.Value
+            function Invoke-ProbeChild([string]$case, [string]$text) {
+                "$case.probeOwnerSet=" + (Set-ProbeDefaultOwner $me)
+                "$case.ownerBefore=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                $childPath = Join-Path ([IO.Path]::GetTempPath()) ("pm10589-restore-$case-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
+                try {
+                    Set-Content -LiteralPath $childPath -Value $text -Encoding UTF8
+                    $global:LASTEXITCODE = 0
+                    & $childPath
+                    "$case.childExit=" + $LASTEXITCODE
+                    "$case.ownerAfter=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                }
+                finally {
+                    Remove-Item -LiteralPath $childPath -Force -ErrorAction SilentlyContinue
+                    "$case.left=" + (Test-Path -LiteralPath $childPath)
+                }
+            }
+            Invoke-ProbeChild 'end' $endText
+            Invoke-ProbeChild 'stop' $stopText
+            """);
+
+        var answers = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join(" | ", answers);
+        if (!answers.Contains("elevated=True"))
+        {
+            Assert.Skip("the probe states the user as its default owner, which needs the same elevated token the upgrade requires: " + all);
+            return;
+        }
+
+        var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        foreach (var c in new[] { "end", "stop" })
+        {
+            Assert.Contains(c + ".probeOwnerSet=0", answers);
+            Assert.Contains(c + ".ownerBefore=" + me, answers);
+            /* Inside the script the upgrade's owner holds, and the finally puts the session's own back. */
+            Assert.True(answers.Contains(c + ".inside=S-1-5-32-544"), $"the upgrade must run with Administrators as default owner ({c}): {all}");
+            Assert.True(answers.Contains(c + ".ownerAfter=" + me), $"the session that ran the upgrade must have its own default owner back after the script {(c == "end" ? "ends" : "stops")}: {all}");
+            Assert.Contains(c + ".left=False", answers);
+        }
+        Assert.Contains("end.reachedEnd", answers);
+        Assert.Contains("end.childExit=0", answers);
+        Assert.DoesNotContain("stop.afterFail", answers);
+        Assert.Contains("stop.childExit=1", answers);
     }
 
     /// <summary>

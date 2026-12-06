@@ -2845,6 +2845,88 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     return $open
 }
 
+# Who owns what this upgrade makes under the install folder (#10589, the install's step from #10562). A folder or file a process
+# makes is owned by its token's default owner, and one made under a parent that carries CREATOR OWNER (a drive root,
+# C:\Program Files, and the install folder, whose lock keeps that entry) also gets a Full Control grant to that owner. An elevated
+# PowerShell console's default owner is Administrators. An SSH logon's or Git Bash's is the user, elevated or not, and
+# Lock-DarlingInstallTree trusts no user: a service folder its lock makes and a file or folder the new build adds are reported open
+# when that token made them. So before this script
+# makes anything under the install folder, this makes Administrators the default owner of this process's own token
+# (SetTokenInformation, TokenOwner). Nothing outside this process changes, and the programs this script starts inherit it. The lock
+# trusts no new account: what this process makes is owned by Administrators, whom the lock already trusts. A token whose default
+# owner is already SYSTEM or Administrators is left as it is. Windows takes the change only for a SID the token may assign as an
+# owner, which for Administrators means an elevated token. Returns Problem, $null when what this process makes from here on is owned
+# by SYSTEM or Administrators, otherwise the sentence the lock's open warning adds (the default owner found, why it was not changed,
+# and what to do), and Previous, the owner it replaced ($null when it replaced none), which Restore-DarlingInstallDefaultOwner puts
+# back when the script ends. $owner is the SID to set. The upgrade never passes it.
+function Set-DarlingInstallDefaultOwner([System.Security.Principal.SecurityIdentifier]$owner = (New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null))) {
+    $wk = [System.Security.Principal.WellKnownSidType]
+    $kept = @(
+        (New-Object System.Security.Principal.SecurityIdentifier($wk::LocalSystemSid, $null)),
+        (New-Object System.Security.Principal.SecurityIdentifier($wk::BuiltinAdministratorsSid, $null)))
+    $found = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
+    if ($kept -contains $found) { return [pscustomobject]@{ Problem = $null; Previous = $null } }
+    $why = $null
+    $previous = $null
+    try {
+        if (-not ('DarlingNativeDefaultOwner' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DarlingNativeDefaultOwner {
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // TOKEN_QUERY | TOKEN_ADJUST_DEFAULT on this process's own token. TokenOwner (4) takes a TOKEN_OWNER, one pointer to the SID,
+    // here placed right after it in the same block. Returns 0, or the Win32 error.
+    public static int SetOwner(byte[] sid) {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x88, out token)) { return Marshal.GetLastWin32Error(); }
+        IntPtr block = Marshal.AllocHGlobal(IntPtr.Size + sid.Length);
+        try {
+            Marshal.Copy(sid, 0, block + IntPtr.Size, sid.Length);
+            Marshal.WriteIntPtr(block, block + IntPtr.Size);
+            return SetTokenInformation(token, 4, block, IntPtr.Size) ? 0 : Marshal.GetLastWin32Error();
+        }
+        finally { Marshal.FreeHGlobal(block); CloseHandle(token); }
+    }
+}
+'@
+        }
+        $bytes = New-Object byte[] $owner.BinaryLength
+        $owner.GetBinaryForm($bytes, 0)
+        $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
+        if ($result -ne 0) { $why = "Windows refused the change, error $result" }
+        else { $previous = $found }
+    }
+    catch { $why = $_.Exception.Message }
+    $now = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
+    if ($null -eq $why -and $kept -contains $now) { return [pscustomobject]@{ Problem = $null; Previous = $previous } }
+    if ($null -eq $why) { $why = "the default owner is $($now.Value) after the change" }
+    $name = try { $found.Translate([System.Security.Principal.NTAccount]).Value } catch { $found.Value }
+    $ownerName = try { $owner.Translate([System.Security.Principal.NTAccount]).Value } catch { $owner.Value }
+    return [pscustomobject]@{ Previous = $previous; Problem = "This session's default owner is $name ($($found.Value)), so every folder and file this upgrade makes is owned by that account, and the upgrade could not make $ownerName the default owner instead ($why). The lock trusts no user account, so what that account owns or was granted reads as open. Run this script from an elevated PowerShell console (Run as administrator), whose default owner is Administrators. A folder this session extracted already carries its owner's grant, so extract the zip again from an elevated PowerShell console, then run this script there." }
+}
+
+# Puts back the default owner Set-DarlingInstallDefaultOwner replaced, so the PowerShell session that ran this script keeps its own
+# afterwards: a folder the user makes there later is the user's again, not one only an elevated session can change. $previous is
+# $null when nothing was replaced. It never throws: a failure is a warning, so it cannot hide the upgrade's own result or its stop.
+function Restore-DarlingInstallDefaultOwner($previous) {
+    if ($null -eq $previous) { return }
+    $why = $null
+    try {
+        $bytes = New-Object byte[] $previous.BinaryLength
+        $previous.GetBinaryForm($bytes, 0)
+        $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
+        if ($result -ne 0) { $why = "error $result" }
+    }
+    catch { $why = $_.Exception.Message }
+    if ($null -ne $why) {
+        try { Write-Warning "Could not put this session's default owner back to $($previous.Value) ($why). Close this PowerShell window: a new one starts with its own." } catch { }
+    }
+}
+
 # ============================ the rollback-backup convention ============================
 #
 # The C# twin is DarlingRollbackBackups and the two must stay identical. That is not a style preference:
@@ -4301,6 +4383,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $InstallRoot $serviceExeName))) {
 
 Note "Install directory: $InstallRoot"
 
+# Administrators becomes this process's default owner before the first thing this script makes under the install folder
+# (upgrade-run.json for -MarkVerified, the pre-flight's throwaway folder, the service folders the lock makes, the rollback backup
+# and the new build's files), and the finally at the end of the script puts the session's own back on every exit, Fail's
+# included (#10589). See Set-DarlingInstallDefaultOwner.
+$defaultOwnerChange = Set-DarlingInstallDefaultOwner
+try {
+
 # ============================ -MarkVerified (#9432) ============================
 #
 # The operator's checks passed: the newest upgrade run becomes verified. No upgrade, no stop, no copy.
@@ -4882,6 +4971,7 @@ function Invoke-UpgradeTreeLock([string]$when) {
     }
     if (-not $script:installTreeLockProblem) { $script:installTreeLockProblem = "ordinary users can still change $($open.Count) path(s) in the install folder" }
     Warn ("Ordinary users can still change {0} path(s) in the install folder, and the service runs from there as {1}, so anyone who can replace a binary can run code as that account. First: {2}. Fix from an elevated prompt with: icacls `"{3}`" /inheritance:d, then icacls `"{3}`" /remove:g *S-1-5-11 *S-1-5-32-545 *S-1-1-0 *S-1-5-4, then icacls `"{3}`" /grant `"*S-1-5-32-545:(OI)(CI)RX`" /grant:r `"{1}:(OI)(CI)RX`", then run this script again (it makes Administrators the owner of each path itself, and lists a file with more than one name). A path marked as a hard link (a file with more than one name): delete this name if it is not part of the install, or extract the file again if it is, and do not run icacls on it. Any other path listed as owned by an account, or below the folder, needs its own fix; these two commands are only for paths not marked as a hard link: icacls `"<path>`" /setowner *S-1-5-32-544 /L, then icacls `"<path>`" /reset /C. Remove any junction or link it names." -f $open.Count, $logonAccount, (($open | Select-Object -First 5) -join ', '), $InstallRoot)
+    if ($defaultOwnerChange.Problem) { Warn $defaultOwnerChange.Problem }
 }
 
 Invoke-UpgradeTreeLock 'before the backup and the copy'
@@ -5283,3 +5373,5 @@ finally {
         Remove-Item -LiteralPath $zipStagingFolder -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+}
+finally { Restore-DarlingInstallDefaultOwner $defaultOwnerChange.Previous }

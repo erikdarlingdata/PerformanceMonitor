@@ -758,6 +758,81 @@ _hs_direct = {(s_, c_) for s_, _f, cls_, _g, w_ in _real_idx if "HealthSeverity"
 _all_classes = {(s_, c_) for s_, _f, cls_, _g, _w in _real_idx for c_ in cls_}
 check("compiled: a HealthSeverity change selects the classes that name it, a small part of the suite (#10554)",
       (bool(_hs_direct), _hs_direct <= _hs_named, len(_hs_named) < len(_all_classes) // 4), (True, True, True))
+# #10590: a pull request that edits a single-line const and the continuation line of a multiline const (its `const T Name =` header
+# is an unchanged context line) names both consts, so the readers of the multiline one run. A second multiline const sits in another
+# shared file whose diff holds no const header line. A test-project file that holds only an enum whose member reads a changed const
+# is not in test_file_index() (it declares no class), and the classes that read that enum run too.
+with tempfile.TemporaryDirectory() as groot:
+    def run_git(*args):
+        return subprocess.run(["git", "-C", groot, *args], capture_output=True, text=True, check=True).stdout
+    def put(rel, text):
+        os.makedirs(os.path.dirname(os.path.join(groot, rel)), exist_ok=True)
+        with open(os.path.join(groot, rel), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    _BAR = "PerformanceMonitor.Common/Bar.cs"
+    def _foo(small, tail):
+        return ("class Foo {\n    public const int Small = %d;\n    public const int Mode = Small + 1;\n    public const string Sql =\n"
+                '        "SELECT " +\n        "%s";\n}\n' % (small, tail))
+    def _bar(tail):
+        return 'class Bar {\n    public const string Other =\n        "%s";\n}\n' % tail
+    put(COLL, _foo(1, "a"))
+    put(_BAR, _bar("x"))
+    put("Lite.Tests/SqlTests.cs", "class SqlTests { [Fact] public void T() { var s = Foo.Sql; } }\n")
+    put("Lite.Tests/OtherTests.cs", "class OtherTests { [Fact] public void T() { var s = Bar.Other; } }\n")
+    put("Lite.Tests/SmallTests.cs", "class SmallTests { [Fact] public void T() { var s = Foo.Small; } }\n")
+    put("Lite.Tests/UnrelatedTests.cs", "class UnrelatedTests { [Fact] public void T() { var s = Foo.Nothing; } }\n")
+    put("Lite.Tests/ModeFlag.cs", "public enum ModeFlag\n{\n    X = Foo.Mode,\n}\n")
+    put("Lite.Tests/FlagTests.cs", "class FlagTests { [Fact] public void T() { var f = ModeFlag.X; } }\n")
+    run_git("init", "-q")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+    put(COLL, _foo(2, "b"))
+    put(_BAR, _bar("y"))
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "two")
+    _diff = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    _got_names = cs.compiled_names([COLL, _BAR], _diff)
+    check("compiled: the continuation line of a multiline const names the const, beside a single-line const edit (#10590)",
+          ("Small" in _got_names, "Sql" in _got_names), (True, True))
+    check("compiled: the continuation line of a multiline const in another shared file names it too (#10590)", "Other" in _got_names, True)
+    check("compiled: a const whose lines the diff does not touch is not named (#10590)", "Mode" in _got_names, False)
+    _idx = cs.test_file_index(groot)
+    check("compiled: the classes that read the multiline consts and the single-line one run (#10590)",
+          cs.compiled_readers(groot, _got_names, _idx)["named"]["lite"] - {"FlagTests"}, {"SqlTests", "OtherTests", "SmallTests"})
+    check("compiled: a class that reads an enum of a test file with no class, whose member reads the changed const, runs (#10590)",
+          cs.compiled_readers(groot, {"Small"}, _idx)["named"], {"lite": {"SmallTests", "FlagTests"}})
+    # #10590 (outside comment): a pull request that edits ONLY a continuation line of a multiline shared const (no `const` header
+    # line in the diff, no other const edit) still selects the const's readers: shared_change_reason() reads the hunk against the
+    # file's const spans. A private multiline const keeps the private_const_reason answer: no reason, so the map's edges select.
+    _PRIV = "PerformanceMonitor.Common/Priv.cs"
+    _commit = lambda msg: (run_git("add", "-A"), run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", msg))
+    put(_PRIV, 'class Priv {\n    private const string P =\n        "a";\n}\n')
+    _commit("three")
+    put(_BAR, _bar("z"))
+    _commit("four")
+    _bar_only = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    put(_PRIV, 'class Priv {\n    private const string P =\n        "b";\n}\n')
+    _commit("five")
+    _priv_only = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    _only_map = {"schema": 1, "sha": "abc", "built_at": "2026-11-05T06:00:00Z", "tool": "ci-plan-test",
+                 "files": [_BAR, _PRIV, "Lite.Tests/OtherTests.cs"],
+                 "classes": {"lite": {"OtherTests": {"own": 2, "files": [], "seconds": 1.0}}}, "text_patterns": {}}
+    _only_found = {"lite": {"OtherTests": set()}}
+    _bar_readers = cs.compiled_readers(groot, cs.compiled_names([_BAR], _bar_only), _idx)
+    check("compiled: a continuation-only edit of a multiline shared const names the const (#10590)", cs.compiled_names([_BAR], _bar_only), {"Other"})
+    check("compiled: a continuation-only edit of a multiline shared const is a compiled change (#10590)",
+          cs.shared_change_reason([_BAR], _bar_only) is not None, True)
+    _bar_sel = cs.map_select(_only_map, [_BAR], [], _only_found, max_age_days=None, shared_diff=_bar_only, compiled=_bar_readers)
+    check("map: a continuation-only edit of a multiline shared const runs the classes that read it (#10590)",
+          (_bar_sel["full"], _bar_sel["why"]["lite"].get("OtherTests")), (False, "names a changed shared const or enum"))
+    check("map: a continuation-only edit of a multiline shared const with no readers given is FULL (#10590)",
+          cs.map_select(_only_map, [_BAR], [], _only_found, max_age_days=None, shared_diff=_bar_only, compiled=None)["full"], True)
+    check("compiled: a continuation-only edit of a private multiline const is not a compiled change (#10590)",
+          cs.shared_change_reason([_PRIV], _priv_only), None)
+    _priv_sel = cs.map_select(_only_map, [_PRIV], [], _only_found, max_age_days=None, shared_diff=_priv_only,
+                              compiled=cs.compiled_readers(groot, cs.compiled_names([_PRIV], _priv_only), _idx))
+    check("map: a continuation-only edit of a private multiline const selects by the map's edges (#10590)",
+          (_priv_sel["full"], _priv_sel["compiled"], _priv_sel["why"]["lite"]), (False, "", {}))
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
@@ -1290,6 +1365,45 @@ with tempfile.TemporaryDirectory() as _qd:
         check(f"quarantine plan: {_cls} is selected for '{_reason}'", _shared_sel["why"]["darling"].get(_cls), _reason)
         check(f"quarantine plan: a pull request that reaches {_cls} only through '{_reason}' runs it",
               cp.quarantine_for_run("pull_request", False, _qt, {"sel": _shared_sel}, _now)[0], "")
+    # #10590: a Stage=Guard class and a Gate=Env class that a changed shared const reaches (the compiled readers name them) stays
+    # reached for the quarantine whatever the display `why` says: the guard stage and the environment gate used to take the reason
+    # first, and with the guard stage run on its own the display reads "run in the guard stage".
+    _gate_cls = {**cc_cat["classes"], "darling": {**cc_cat["classes"]["darling"], "D4": {"Gate=Env"}}}
+    _gate_readers = {"named": {"darling": {"D1", "D4"}}, "files": []}
+    for _sep in (True, False):
+        _gate_sel = cs.map_select(make_map(), [SHARED], [], _gate_cls, max_age_days=None, shared_diff=shared_const,
+                                  compiled=_gate_readers, guard_stage_separate=_sep)
+        for _cls in ("D1", "D4"):
+            _qt = f"Darling.Tests.{_cls}.Runs | 1 | 2026-12-04T10:00:00Z | #6002\n"
+            check(f"quarantine plan: a pull request that reaches {_cls} through a changed shared const runs it (guard stage separate {_sep}, #10590)",
+                  cp.quarantine_for_run("pull_request", False, _qt, {"sel": _gate_sel}, _now)[0], "")
+    # The same two classes with no change that reaches them are still left out of the run, as before.
+    _gate_far = cs.map_select(make_map(), [LITE_SRC], [], _gate_cls, max_age_days=None, guard_stage_separate=True)
+    for _cls in ("D1", "D4"):
+        _qt = f"Darling.Tests.{_cls}.Runs | 1 | 2026-12-04T10:00:00Z | #6002\n"
+        check(f"quarantine plan: a pull request that does not reach {_cls} still leaves it out (#10590)",
+              [h["name"] for h in json.loads(cp.quarantine_for_run("pull_request", False, _qt, {"sel": _gate_far}, _now)[0])["honored"]],
+              [f"Darling.Tests.{_cls}.Runs"])
+    # #10590 (outside comment): a class the map's text rule reads as "reads the tree" is selected for that reason first, and the
+    # changed shared const that also reaches it used to be dropped from `reach`, so its quarantined test was still left out.
+    _tree_map = make_map()
+    _tree_map["text_patterns"] = {"D3": "tree", "D4": "tree"}
+    _tree_sel = cs.map_select(_tree_map, [SHARED], [], cc_cat["classes"], max_age_days=None, shared_diff=shared_const, compiled=readers_10543)
+    check("quarantine plan: a tree-reading class keeps 'reads the tree' as its display reason (#10590)",
+          (_tree_sel["why"]["darling"].get("D3"), _tree_sel["why"]["darling"].get("D4")), ("reads the tree", "reads the tree"))
+    for _cls, _reason in (("D4", "names a changed shared const or enum"), ("D3", "covers a file a changed shared const or enum is compiled into")):
+        _qt = f"Darling.Tests.{_cls}.Runs | 1 | 2026-12-04T10:00:00Z | #6003\n"
+        check(f"quarantine plan: {_cls} reads the tree and '{_reason}' reaches it, so reach says so (#10590)",
+              _tree_sel["reach"]["darling"].get(_cls), _reason)
+        check(f"quarantine plan: a pull request that reaches the tree-reading {_cls} runs its quarantined test (#10590)",
+              cp.quarantine_for_run("pull_request", False, _qt, {"sel": _tree_sel}, _now)[0], "")
+    # A reached class of one suite does not refuse a same-named quarantined test of the other suite.
+    _scoped = {"sel": {"full": False, "why": {"lite": {"OwnTests": "run in the guard stage"}}, "reach": {"lite": {"OwnTests": "own file changed"}}}}
+    check("quarantine plan: a reached Lite class does not refuse a same-named Darling test (#10590)",
+          [h["name"] for h in json.loads(_dec)["honored"]] if (_dec := cp.quarantine_for_run("pull_request", False, "Darling.Tests.OwnTests.Runs | 1 | 2026-12-04T10:00:00Z | #6004\n", _scoped, _now)[0]) else [],
+          ["Darling.Tests.OwnTests.Runs"])
+    check("quarantine plan: a reached Lite class still runs its own quarantined test (#10590)",
+          cp.quarantine_for_run("pull_request", False, "Lite.Tests.OwnTests.Runs | 1 | 2026-12-04T10:00:00Z | #6004\n", _scoped, _now)[0], "")
     for _event in ("push", "workflow_dispatch"):
         _dev = cp.quarantine_for_run(_event, True, _qtext, None, _now)[0]
         check(f"quarantine plan: a {_event} on dev honors the entry in dev mode", (json.loads(_dev)["mode"], len(json.loads(_dev)["honored"])), ("dev", 1))

@@ -33,6 +33,16 @@ public partial class DuckDbFactCollector
     /// <summary>All of a pass's fetches together. Past it the remaining candidates are unverified.</summary>
     internal static readonly TimeSpan PlanInputTotalTimeout = TimeSpan.FromSeconds(15);
 
+    /// <summary>
+    /// A test seam: the time one fetch may take. The default is <see cref="PlanInputFetchTimeout"/>. A test that holds a fetch while it
+    /// checks the fetches started would otherwise have the fetch time out, and its pair counted unverified, whenever the machine takes
+    /// longer than the limit to run the steps between the fetch's start and its release (#10592).
+    /// </summary>
+    internal TimeSpan PlanInputFetchTimeoutForTests { get; set; } = PlanInputFetchTimeout;
+
+    /// <summary>A test seam: the time all of a pass's fetches may take together. The default is <see cref="PlanInputTotalTimeout"/> (#10592).</summary>
+    internal TimeSpan PlanInputTotalTimeoutForTests { get; set; } = PlanInputTotalTimeout;
+
     /// <summary>A plan check that takes longer than this logs one Information line with its split (#9195).</summary>
     internal static readonly TimeSpan PlanInputSlowThreshold = TimeSpan.FromSeconds(1);
 
@@ -171,7 +181,7 @@ public partial class DuckDbFactCollector
         var started = Stopwatch.GetTimestamp();
 
         using var overall = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
-        overall.CancelAfter(PlanInputTotalTimeout);
+        overall.CancelAfter(PlanInputTotalTimeoutForTests);
 
         for (var i = 0; i < candidates.Count; i++)
         {
@@ -439,7 +449,8 @@ public partial class DuckDbFactCollector
         AnalysisContext context, PlanFetchBudget budget,
         string databaseName, long planId, CancellationToken overallToken, CancellationToken notNeeded)
     {
-        var fetchLimit = PlanInputFetchTimeout;
+        var perFetchLimit = PlanInputFetchTimeoutForTests;
+        var fetchLimit = perFetchLimit;
         var allowance = context.InteractiveRead ? context.InteractiveFetches : null;
         if (overallToken.IsCancellationRequested) return new PlanFetch(null, Tried: false);
         if (context.InteractiveRead)
@@ -513,8 +524,8 @@ public partial class DuckDbFactCollector
                 /* #9195: the pass's fetch time running out is the pass's limit, not this plan's: no skip entry. */
                 skipPlan = !overallToken.IsCancellationRequested;
 
-                /* #9195: an interactive call's allowance can cut a fetch short of PlanInputFetchTimeout. That is the call's limit too. */
-                if (fetchLimit < PlanInputFetchTimeout) skipPlan = false;
+                /* #9195: an interactive call's allowance can cut a fetch short of the per-fetch limit. That is the call's limit too. */
+                if (fetchLimit < perFetchLimit) skipPlan = false;
             }
             else
             {

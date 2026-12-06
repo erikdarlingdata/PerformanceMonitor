@@ -42,6 +42,9 @@ namespace PerformanceMonitorLite.Tests;
 /// LocalDataService read and every MCP read tool that answers on the fresh store answering on the upgraded one with the same row
 /// counts (for an MCP tool, the elements of every array in its answer, summed); and the housekeeping passes (archival, retention,
 /// the purges, the size reset) leaving the two stores alike.
+/// <para>#10584: the reads and the housekeeping passes are in <see cref="Lite313StoreUpgradeReadsTests"/> and
+/// <see cref="Lite313StoreUpgradeHousekeepingTests"/>. A class runs whole on one CI test leg, and each test builds the v81 store, climbs it
+/// and loads a fresh one before its own work, so the one class outlasted a leg. The run stays here, internal, for those classes.</para>
 /// <para>Set <c>LITE_UPGRADE_STORE_DIR</c> to a folder holding a real store (monitor.duckdb, archive, config) to run the same checks
 /// on a copy of it; <c>LITE_UPGRADE_REPORT</c> names a file for the full report.</para>
 /// </summary>
@@ -73,26 +76,9 @@ public sealed class Lite313StoreUpgradeTests : IDisposable
     [Fact]
     public async Task A313Store_ClimbsToTheCurrentSchema_WithEveryTableColumnAndRow_AndNoNonFatalStep()
     {
-        var run = await RunAsync(FromFixtureAsync, reads: false, housekeeping: false);
+        var run = await RunAsync(_root, FromFixtureAsync, reads: false, housekeeping: false);
         Assert.Equal(81, run.VersionBefore);
         Assert.True(run.Climb.Count == 0, Report("the climb", run.Climb, run));
-    }
-
-    [Fact]
-    public async Task AnUpgraded313Store_AnswersEveryTabAndMcpRead_LikeAFreshStoreOfTheSameRows()
-    {
-        var run = await RunAsync(FromFixtureAsync, reads: true, housekeeping: false);
-        Assert.True(run.ReadsSwept > 250, $"only {run.ReadsSwept} reads were swept: the reflection under-enumerated LocalDataService and the MCP tools");
-        Assert.True(run.ReadsWithRows > 40, $"only {run.ReadsWithRows} reads returned rows on the fresh store: the seeded rows are not visible to the reads");
-        Assert.True(run.McpReadsWithRows > 20, $"only {run.McpReadsWithRows} MCP tools answered rows on the fresh store: the row count reads nothing, or the seeded rows are not visible to the tools");
-        Assert.True(run.Reads.Count == 0, Report("the reads", run.Reads, run));
-    }
-
-    [Fact]
-    public async Task AnUpgraded313Store_RunsTheHousekeepingPasses_LikeAFreshStoreOfTheSameRows()
-    {
-        var run = await RunAsync(FromFixtureAsync, reads: false, housekeeping: true);
-        Assert.True(run.Housekeeping.Count == 0, Report("the housekeeping passes", run.Housekeeping, run));
     }
 
     [Fact]
@@ -100,20 +86,20 @@ public sealed class Lite313StoreUpgradeTests : IDisposable
     {
         var source = Environment.GetEnvironmentVariable("LITE_UPGRADE_STORE_DIR");
         Assert.SkipWhen(string.IsNullOrEmpty(source), "LITE_UPGRADE_STORE_DIR is not set");
-        var run = await RunAsync(dir => FromFolderAsync(source!, dir), reads: true, housekeeping: true);
+        var run = await RunAsync(_root, dir => FromFolderAsync(source!, dir), reads: true, housekeeping: true);
         var reportPath = Environment.GetEnvironmentVariable("LITE_UPGRADE_REPORT");
         if (!string.IsNullOrEmpty(reportPath)) File.WriteAllText(reportPath, run.Details.ToString());
         var all = run.Climb.Concat(run.Reads).Concat(run.Housekeeping).ToList();
         Assert.True(all.Count == 0, Report("the real store", all, run));
     }
 
-    private static string Report(string what, List<string> findings, UpgradeRun run) =>
+    internal static string Report(string what, List<string> findings, UpgradeRun run) =>
         $"{findings.Count} finding(s) in {what}:" + Environment.NewLine + string.Join(Environment.NewLine, findings) +
         Environment.NewLine + Environment.NewLine + run.Details;
 
     /* ═══════════════════════════ the run ═══════════════════════════ */
 
-    private sealed class UpgradeRun
+    internal sealed class UpgradeRun
     {
         public int VersionBefore;
         public readonly List<string> Climb = new();
@@ -125,18 +111,18 @@ public sealed class Lite313StoreUpgradeTests : IDisposable
         public int McpReadsWithRows;
     }
 
-    private sealed record Store(string Dir, string DbPath, string ArchiveDir, string ConfigDir);
+    internal sealed record Store(string Dir, string DbPath, string ArchiveDir, string ConfigDir);
 
-    private async Task<UpgradeRun> RunAsync(Func<string, Task<Store>> make, bool reads, bool housekeeping)
+    internal static async Task<UpgradeRun> RunAsync(string root, Func<string, Task<Store>> make, bool reads, bool housekeeping)
     {
         var run = new UpgradeRun();
-        var v81 = await make(Path.Combine(_root, "v81"));
+        var v81 = await make(Path.Combine(root, "v81"));
         var before = await SnapshotAsync(v81.DbPath, views: false);
         run.VersionBefore = (int)before.Version;
         run.Details.AppendLine($"source: schema v{before.Version}, {before.Tables.Count} tables, {before.Tables.Values.Sum()} rows, " +
             $"{Directory.GetFiles(v81.ArchiveDir, "*.parquet", SearchOption.AllDirectories).Length} archive files");
 
-        var upgraded = CopyStore(v81, Path.Combine(_root, "upgraded"));
+        var upgraded = CopyStore(v81, Path.Combine(root, "upgraded"));
         var upgradedLog = new List<(LogLevel Level, string Message)>();
         using var upgradedDb = new DuckDbInitializer(upgraded.DbPath, new CapturingLogger<DuckDbInitializer>(upgradedLog));
         try
@@ -152,7 +138,7 @@ public sealed class Lite313StoreUpgradeTests : IDisposable
         foreach (var (level, message) in upgradedLog.Where(l => l.Level >= LogLevel.Information && l.Message.Contains("migration", StringComparison.OrdinalIgnoreCase)))
             run.Details.AppendLine($"  log {level}: {message}");
 
-        var fresh = await FreshOfTheSameRowsAsync(v81, Path.Combine(_root, "fresh"));
+        var fresh = await FreshOfTheSameRowsAsync(v81, Path.Combine(root, "fresh"));
         var freshLog = new List<(LogLevel Level, string Message)>();
         using var freshDb = new DuckDbInitializer(fresh.DbPath, new CapturingLogger<DuckDbInitializer>(freshLog));
         await freshDb.InitializeAsync();
@@ -267,7 +253,7 @@ public sealed class Lite313StoreUpgradeTests : IDisposable
 
     /// <summary>The fixture's store: its timestamps placed against the test clock, its archive files rebuilt with COPY, and the
     /// three servers in a servers.json, the way 3.13.0 left them.</summary>
-    private static async Task<Store> FromFixtureAsync(string dir)
+    internal static async Task<Store> FromFixtureAsync(string dir)
     {
         var store = NewStore(dir);
         var now = DateTime.UtcNow.AddMinutes(-5);
