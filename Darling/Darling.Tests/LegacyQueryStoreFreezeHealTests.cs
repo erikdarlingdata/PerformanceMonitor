@@ -361,7 +361,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>
-    /// #10581: the heal rewrites a boundary day an older build damaged, once per boundary. Day 15 is the boundary day (the source and the
+    /// #10581: the heal rewrites the boundary day an older build damaged, once, when the marker carries no boundary_done key (a marker
+    /// an older build wrote). Day 15 is the boundary day (the source and the
     /// raw table lose their rows below day 15 05:00, so the heal reaches up to day 16), no day is missing from the corrected daily, and
     /// day 15 holds the legacy day's row count with smaller sums: neither the row-count compare nor a cut (none runs) finds it. One heal
     /// pass writes it back from the legacy daily and the marker names day 15. A second pass on the next UTC day, with the boundary
@@ -394,6 +395,42 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var damaged = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
             Assert.Equal(damaged, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10581: once the marker names a rewritten boundary day, a boundary day that moves is not rewritten from the legacy daily. The
+    /// first pass rewrites day 15 (the marker carries no key) and the marker names it. The source and the raw table then lose their
+    /// rows below day 16 05:00, so the boundary is day 16. Day 16's 06:30 interval is seen twice: the legacy daily counts its executions
+    /// twice and the corrected daily once, with the same row count. The next pass leaves day 16's corrected rows as they are, where a
+    /// rewrite on every move of the boundary would swap them for the legacy daily's double-counted totals (#10227's correction undone
+    /// for each day that passes the boundary of a frozen store).
+    /// </summary>
+    [Fact]
+    public Task AMovedBoundaryDay_KeepsItsCorrectedTotals_OnceTheMarkerNamesARewrittenDay()
+        => RunLiveAsync("moved boundary day keeps corrected totals", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.Equal(1L, corrected16.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day16, day16.AddDays(1), ct), corrected16);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
         });
 
     /// <summary>Lowers the executions of the corrected daily's <paramref name="day"/> by one: the same rows with smaller sums.</summary>
