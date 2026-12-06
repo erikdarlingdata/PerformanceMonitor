@@ -61,7 +61,12 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         var read = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, ServerId, ["NIGHTLY INDEX WORK"], AsOf, 14, 30, ct);
 
         Assert.Equal(OffsetMinutes, read.UtcOffsetMinutes);
+        Assert.True(read.ClockCollected);
         Assert.False(read.HasAgentBackupJob);
+        /* The database no collection could read is left out of every total and counted. Day -3's failed probe on a
+           database that has a size on other days still drops that collection. */
+        Assert.Equal(1, read.UnreadDatabases);
+        Assert.Equal(1000m, read.CurrentDataSizeMb);
         /* Only the tagged job. Its runs are the outcome rows of local days -13 to 0 (the as-of instant is 07:00 local),
            plus the failed run, oldest first. The step row, the second copy, the run 20 days back and the other server's
            rows are not read. */
@@ -81,6 +86,11 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         var other = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, OtherServerId, [IndexJob], AsOf, 14, 30, ct);
         Assert.True(other.HasAgentBackupJob);
         Assert.Equal(0, other.UtcOffsetMinutes);
+        /* No zone or offset is collected for the other server, so its runs were read as UTC, and the answer says so. */
+        Assert.False(other.ClockCollected);
+        var otherResult = await DarlingPerfCastMaintenanceReader.ProjectAsync(
+            dataSource, OtherServerId, [new MaintenanceJobTag(IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0))], AsOf, 14, 1m, 30, ct);
+        Assert.Contains(MaintenanceWindowProjection.NoServerClockAssumption, otherResult.Assumptions);
 
         var result = await DarlingPerfCastMaintenanceReader.ProjectAsync(
             dataSource, ServerId, [new MaintenanceJobTag(IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0))], AsOf, 14, 1m, 30, ct);
@@ -90,6 +100,8 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         Assert.Equal(3.00m, p.CrossingGrowth);
         Assert.Equal(1, p.FailedRunsLeftOut);
         Assert.Contains(MaintenanceWindowProjection.BackupsOutsideAgentAssumption, result.Assumptions);
+        Assert.Contains(MaintenanceWindowProjection.UnreadDatabasesAssumption(1), result.Assumptions);
+        Assert.DoesNotContain(MaintenanceWindowProjection.NoServerClockAssumption, result.Assumptions);
         Assert.True(result.Untested);
     }
 
@@ -108,6 +120,13 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         Enumerable.Range(25, 7).Select(d => new DateTime(2026, 10, d, 0, 0, 0, DateTimeKind.Unspecified))
             .Concat(Enumerable.Range(2, 7).Select(d => new DateTime(2026, 11, d, 0, 0, 0, DateTimeKind.Unspecified)))
             .ToArray();
+
+    /* Failed runs after the last successful one, at the larger sizes of late November. */
+    private static readonly DateTime[] NewerFailedRuns =
+    [
+        new(2026, 11, 20, 1, 0, 0, DateTimeKind.Unspecified),
+        new(2026, 11, 21, 1, 0, 0, DateTimeKind.Unspecified),
+    ];
 
     /// <summary>The size total collected at 05:30 UTC on <paramref name="utcDay"/>: 1000 MB plus 5 MB a day from
     /// 2026-10-15.</summary>
@@ -153,8 +172,8 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
             var job = Assert.Single(read.Jobs);
             /* The lookback starts 45 days before the as-of instant, 2026-10-16 12:00 UTC, 08:00 local daylight time. The
                failed run at 08:30 local is in it and the one at 07:30 is not. */
-            var failed = Assert.Single(job.Runs, r => r.Outcome == MaintenanceRunOutcome.Failed);
-            Assert.Equal(new DateTime(2026, 10, 16, 8, 30, 0, DateTimeKind.Unspecified), failed.StartLocal);
+            var failed = job.Runs.Where(r => r.Outcome == MaintenanceRunOutcome.Failed).Select(r => r.StartLocal).ToArray();
+            Assert.Equal(new[] { new DateTime(2026, 10, 16, 8, 30, 0, DateTimeKind.Unspecified) }.Concat(NewerFailedRuns).ToArray(), failed);
             var succeeded = job.Runs.Where(r => r.Outcome == MaintenanceRunOutcome.Succeeded).ToList();
             Assert.Equal(DstRunDays.Select(d => d.AddHours(1)).ToArray(), succeeded.Select(r => r.StartLocal).ToArray());
             Assert.Equal(expectedSizes, succeeded.Select(r => r.DataSizeMb).ToArray());
@@ -162,10 +181,11 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
             var result = await DarlingPerfCastMaintenanceReader.ProjectAsync(dataSource, serverId, [tag], AsOf, 45, 1m, 30, ct);
             var p = Assert.Single(result.Jobs);
             /* The 06:00 deadline is 06:00 local on both sides of the change: 5 hours from 01:00. The line is 6000 s plus
-               4 s per MB on 13 sized runs, and today's size is the newest total, 1230 MB, so the crossing is
-               12000 / 4920 = 2.44x. */
+               4 s per MB on 13 sized runs. Today's size is the newest total, 1230 MB, not the last successful run's
+               1120 MB and not the newer failed runs' sizes, so the crossing is 12000 / 4920 = 2.44x. */
             Assert.Equal(18000d, p.WindowSeconds);
             Assert.Equal(13, p.FittedRuns);
+            Assert.Equal(3, p.FailedRunsLeftOut);
             Assert.Equal(1, p.RunsWithoutSizeLeftOut);
             Assert.Equal(1230m, p.CurrentDataSizeMb);
             Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, p.Status);
@@ -224,6 +244,10 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
             }
             await SeedRun(c, ct, serverId, serverName, IndexJob, 0, new DateTime(2026, 10, 16, 7, 30, 0, DateTimeKind.Unspecified), 0, 40L);
             await SeedRun(c, ct, serverId, serverName, IndexJob, 0, new DateTime(2026, 10, 16, 8, 30, 0, DateTimeKind.Unspecified), 0, 40L);
+            foreach (var start in NewerFailedRuns)
+            {
+                await SeedRun(c, ct, serverId, serverName, IndexJob, 0, start, 0, 300L);
+            }
         }
 
         var purge = new DateTime(2026, 11, 20, 2, 0, 0, DateTimeKind.Unspecified);
@@ -254,6 +278,10 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
             await SeedFile(c, ct, ServerId, ServerName, at, "SalesDb", 3, "ROWS", each);
             await SeedFile(c, ct, ServerId, ServerName, at, "SalesDb", 2, "LOG", 777m);
             await SeedFile(c, ct, ServerId, ServerName, at, "tempdb", 1, "ROWS", 50000m);
+            /* A database whose used size no collection could read, as an unreadable availability group secondary stores. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, total_size_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                CollectionIdGenerator.Next(), at, ServerId, ServerName, "ReplicaDb", 1, "file1", "ROWS", 4000m);
         }
         /* Day -3 at 05:00 UTC: file 3's used-space probe failed, so this collection is not a total. */
         await SeedFile(c, ct, ServerId, ServerName, LocalDay(-3).AddHours(5), "SalesDb", 1, "ROWS", 9000m);

@@ -22,14 +22,18 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// <see cref="UtcOffsetMinutes"/> and <see cref="TimeZoneId"/> are the newest collected clock, 0 and null when none is
 /// collected. <see cref="JobHistoryCollected"/> is false when the server has no job history row in the lookback at all
 /// (a PostgreSQL target, an Azure SQL Database or a stopped Agent). <see cref="CurrentDataSizeMb"/> is the newest
-/// collected total in the lookback, null when there is none.</summary>
+/// collected total in the lookback, null when there is none. <see cref="UnreadDatabases"/> counts the databases left out
+/// of every total because no collection in the lookback read their used size. <see cref="ClockCollected"/> is false when
+/// the server has no collected time zone or offset, so run starts were read as UTC.</summary>
 public sealed record PerfCastMaintenanceRead(
     int UtcOffsetMinutes,
     string? TimeZoneId,
     IReadOnlyList<MaintenanceJobHistory> Jobs,
     bool JobHistoryCollected,
     bool HasAgentBackupJob,
-    decimal? CurrentDataSizeMb);
+    decimal? CurrentDataSizeMb,
+    int UnreadDatabases,
+    bool ClockCollected);
 
 /// <summary>
 /// The store reads behind PerfCast's maintenance windows (#10527). It reads the job outcome rows of <c>job_history</c>
@@ -104,26 +108,51 @@ AND   jh.run_status BETWEEN 0 AND 3
 AND   jh.run_duration_seconds IS NOT NULL
 ORDER BY jh.job_id, jh.instance_id, jh.run_datetime";
 
+    /* The data files of the size read: $1 server_id, $2 the window start (exclusive) and $3 the as-of instant (inclusive),
+       naive UTC. Only data files count, and tempdb does not, because its size follows workload. The whole-database row an
+       Azure SQL Database sibling had (no file id) is not a file. A database whose used size is NULL in every collection of
+       the window (an availability group secondary that cannot be read stores NULL every cycle) is unread. */
+    private const string SizeFilesCte = @"
+WITH files AS (
+    SELECT
+        s.collection_time,
+        s.database_name,
+        s.used_size_mb
+    FROM v_database_size_stats AS s
+    WHERE s.server_id = $1
+    AND   s.collection_time > $2
+    AND   s.collection_time <= $3
+    AND   s.file_id IS NOT NULL
+    AND   s.file_type_desc = 'ROWS'
+    AND   s.database_name <> 'tempdb'
+),
+unread AS (
+    SELECT f.database_name
+    FROM files AS f
+    GROUP BY f.database_name
+    HAVING count(f.used_size_mb) = 0
+)";
+
     /// <summary>
-    /// The server's total used data file size at each size collection. $1 server_id, $2 the window start (exclusive) and
-    /// $3 the as-of instant (inclusive), naive UTC. Only data files count, and tempdb does not, because its size follows
-    /// workload. A collection in which any data file's used-space probe failed is left out, because its total would read
-    /// low. The whole-database row an Azure SQL Database sibling had (no file id) is not a file.
+    /// The server's total used data file size at each size collection, over the databases that are not unread. $1
+    /// server_id, $2 the window start (exclusive) and $3 the as-of instant (inclusive), naive UTC. An unread database (its
+    /// used size NULL in every collection of the window) is left out of every total and counted by
+    /// <see cref="UnreadDatabasesSql"/>. A collection in which a database that has a size in other collections reads NULL
+    /// is still left out, so a partial total never reads as shrinkage.
     /// </summary>
-    public const string SizeTotalsSql = @"
+    public const string SizeTotalsSql = SizeFilesCte + @"
 SELECT
-    s.collection_time,
-    sum(s.used_size_mb) AS used_mb
-FROM v_database_size_stats AS s
-WHERE s.server_id = $1
-AND   s.collection_time > $2
-AND   s.collection_time <= $3
-AND   s.file_id IS NOT NULL
-AND   s.file_type_desc = 'ROWS'
-AND   s.database_name <> 'tempdb'
-GROUP BY s.collection_time
-HAVING count(*) FILTER (WHERE s.used_size_mb IS NULL) = 0
-ORDER BY s.collection_time";
+    f.collection_time,
+    sum(f.used_size_mb) AS used_mb
+FROM files AS f
+WHERE NOT EXISTS (SELECT 1 FROM unread AS u WHERE u.database_name = f.database_name)
+GROUP BY f.collection_time
+HAVING count(*) FILTER (WHERE f.used_size_mb IS NULL) = 0
+ORDER BY f.collection_time";
+
+    /// <summary>The number of unread databases <see cref="SizeTotalsSql"/> leaves out, with the same parameters.</summary>
+    public const string UnreadDatabasesSql = SizeFilesCte + @"
+SELECT count(*) FROM unread";
 
     /// <summary>
     /// Whether the server has any job history in the lookback, and whether it ran an Agent backup job in the window. A job
@@ -201,7 +230,9 @@ SELECT
         }
 
         /* Sizes from a day before the lookback start, so the first run in it can pair with a total up to a day old. */
-        var sizes = await ReadSizeTotalsAsync(dataSource, serverId, startUtc.AddHours(-MaxSizeAgeHours), asOf, commandTimeoutSeconds, cancellationToken);
+        var sizeFrom = startUtc.AddHours(-MaxSizeAgeHours);
+        var sizes = await ReadSizeTotalsAsync(dataSource, serverId, sizeFrom, asOf, commandTimeoutSeconds, cancellationToken);
+        var unread = await ReadUnreadDatabasesAsync(dataSource, serverId, sizeFrom, asOf, commandTimeoutSeconds, cancellationToken);
         var sizeTimes = sizes.Select(s => s.At).ToArray();
 
         var jobs = runsByJob.Values
@@ -216,7 +247,8 @@ SELECT
         var (collected, hasBackup) = await ReadAgentJobsAsync(dataSource, serverId, localStart, localEnd, floor, commandTimeoutSeconds, cancellationToken);
         var newest = clocks.Count == 0 ? null : clocks[^1];
         return new PerfCastMaintenanceRead(
-            newest?.OffsetMinutes ?? 0, newest?.TimeZoneId, jobs, collected, hasBackup, sizes.Count == 0 ? null : sizes[^1].Mb);
+            newest?.OffsetMinutes ?? 0, newest?.TimeZoneId, jobs, collected, hasBackup, sizes.Count == 0 ? null : sizes[^1].Mb,
+            unread, ClockCollected: clocks.Count > 0);
     }
 
     /// <summary>Reads and projects: the maintenance windows for one server's tagged jobs.</summary>
@@ -226,8 +258,20 @@ SELECT
     {
         ArgumentNullException.ThrowIfNull(tags);
         var read = await ReadAsync(dataSource, serverId, tags.Select(t => t.JobName).ToList(), asOfUtc, lookbackDays, commandTimeoutSeconds, cancellationToken);
-        return MaintenanceWindowProjection.Project(tags, read.Jobs, read.JobHistoryCollected, read.HasAgentBackupJob, read.CurrentDataSizeMb,
-            DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), dataMultiplier);
+        var facts = new MaintenanceServerFacts(read.JobHistoryCollected, read.HasAgentBackupJob, read.CurrentDataSizeMb, read.UnreadDatabases, read.ClockCollected);
+        return MaintenanceWindowProjection.Project(tags, read.Jobs, facts, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), dataMultiplier);
+    }
+
+    private static async Task<int> ReadUnreadDatabasesAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime fromUtc, DateTime asOfUtc, int timeout, CancellationToken ct)
+    {
+        await using var command = dataSource.CreateCommand(UnreadDatabasesSql);
+        command.CommandTimeout = timeout;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified) });
+        var value = await command.ExecuteScalarAsync(ct);
+        return value is null or DBNull ? 0 : Convert.ToInt32(value, CultureInfo.InvariantCulture);
     }
 
     /// <summary>One <c>server_properties</c> clock snapshot and the clock it resolves to.</summary>

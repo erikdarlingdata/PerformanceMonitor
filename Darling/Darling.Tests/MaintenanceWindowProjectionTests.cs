@@ -346,7 +346,7 @@ public sealed class MaintenanceWindowProjectionTests
         var result = MaintenanceWindowProjection.Project(
             [new MaintenanceJobTag(IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(3, 40))],
             [new MaintenanceJobHistory(IndexJob, GrowingRuns(size => 10 * (long)size))],
-            jobHistoryCollected: true, serverHasAgentBackupJob: true, currentDataSizeMb: 900m, AsOf, 1m);
+            new MaintenanceServerFacts(CurrentDataSizeMb: 900m), AsOf, 1m);
 
         var job = Assert.Single(result.Jobs);
         Assert.Equal(900m, job.CurrentDataSizeMb);
@@ -373,9 +373,90 @@ public sealed class MaintenanceWindowProjectionTests
     public void ServerWithNoJobHistory_SaysSo_InsteadOfTheBackupSentence()
     {
         var result = MaintenanceWindowProjection.Project(
-            [Tag(IndexJob, 6)], [], jobHistoryCollected: false, serverHasAgentBackupJob: false, currentDataSizeMb: null, AsOf, 1m);
+            [Tag(IndexJob, 6)], [], new MaintenanceServerFacts(JobHistoryCollected: false, HasAgentBackupJob: false), AsOf, 1m);
 
         Assert.Contains(MaintenanceWindowProjection.JobHistoryNotCollectedAssumption, result.Assumptions);
         Assert.DoesNotContain(MaintenanceWindowProjection.BackupsOutsideAgentAssumption, result.Assumptions);
+    }
+
+    [Fact]
+    public void FlatDurationThatAlreadyOverruns_IsPastTheWindowToday()
+    {
+        /* Every run takes 20000 s whatever the size: slope 0, past the 18000 s window today. */
+        var job = One(GrowingRuns(_ => 20000));
+
+        Assert.Equal(0d, job.Fit!.SecondsPerMb, 9);
+        Assert.Equal(MaintenanceProjectionStatus.PastWindowToday, job.Status);
+        Assert.Null(job.CrossingGrowth);
+    }
+
+    [Fact]
+    public void ShrinkingDurationThatAlreadyOverruns_IsPastTheWindowToday()
+    {
+        /* 30000 s less 10 s per MB: 20000 s at today's 1000 MB, past the 18000 s window, on a falling line. */
+        var job = One(GrowingRuns(size => 30000 - 10 * (long)size));
+
+        Assert.True(job.Fit!.SecondsPerMb < 0);
+        Assert.Equal(MaintenanceProjectionStatus.PastWindowToday, job.Status);
+        Assert.Null(job.CrossingGrowth);
+    }
+
+    [Fact]
+    public void TodaysSizeOfZero_GivesNoGrowthNumber_AndSaysWhy()
+    {
+        var result = MaintenanceWindowProjection.Project(
+            [Tag(IndexJob, 6)], [new MaintenanceJobHistory(IndexJob, GrowingRuns(size => 6000 + 4 * (long)size))],
+            new MaintenanceServerFacts(CurrentDataSizeMb: 0m), AsOf, 1m);
+
+        var job = Assert.Single(result.Jobs);
+        Assert.Equal(MaintenanceProjectionStatus.NoGrowthNumber, job.Status);
+        Assert.Null(job.CrossingGrowth);
+        Assert.Contains("Today's data size is 0 MB", job.Summary);
+    }
+
+    [Fact]
+    public void TodaysSizeOfZero_WithTheInterceptAtTheWindow_DoesNotThrow()
+    {
+        /* 18000 s plus 4 s per MB: the intercept is the 18000 s window, so at 0 MB the crossing is 0 / 0. The job at 0 MB
+           already fills the window, so it is past it today, with no growth number. */
+        var result = MaintenanceWindowProjection.Project(
+            [Tag(IndexJob, 6)], [new MaintenanceJobHistory(IndexJob, GrowingRuns(size => 18000 + 4 * (long)size))],
+            new MaintenanceServerFacts(CurrentDataSizeMb: 0m), AsOf, 1m);
+
+        var job = Assert.Single(result.Jobs);
+        Assert.Equal(MaintenanceProjectionStatus.PastWindowToday, job.Status);
+        Assert.Null(job.CrossingGrowth);
+    }
+
+    [Fact]
+    public void NewerFailedRunsAtALargerSize_MoveTodaysSize()
+    {
+        /* Two failed runs after the last successful one, at 1100 MB and 1200 MB. With no total passed in, today's size is
+           the newest run's, 1200 MB, so the crossing is (18000 - 6000) / (4 x 1200) = 2.5x, not 3x. */
+        var runs = GrowingRuns(size => 6000 + 4 * (long)size);
+        runs.Add(new MaintenanceWindowRun(FirstDay.AddDays(10).AddHours(1), 300, MaintenanceRunOutcome.Failed, 1100m));
+        runs.Add(new MaintenanceWindowRun(FirstDay.AddDays(11).AddHours(1), 300, MaintenanceRunOutcome.Failed, 1200m));
+
+        var job = One(runs);
+
+        Assert.Equal(1200m, job.CurrentDataSizeMb);
+        Assert.Equal(MaintenanceProjectionStatus.CrossesWindow, job.Status);
+        Assert.Equal(2.50m, job.CrossingGrowth);
+        Assert.Equal(2, job.FailedRunsLeftOut);
+    }
+
+    [Fact]
+    public void ServerWithNoClock_AndUnreadDatabases_SaysSo()
+    {
+        var result = MaintenanceWindowProjection.Project(
+            [Tag(IndexJob, 6)], [], new MaintenanceServerFacts(UnreadDatabases: 2, ClockCollected: false), AsOf, 1m);
+
+        Assert.Contains(MaintenanceWindowProjection.NoServerClockAssumption, result.Assumptions);
+        Assert.Contains(MaintenanceWindowProjection.UnreadDatabasesAssumption(2), result.Assumptions);
+        Assert.StartsWith("2 databases", MaintenanceWindowProjection.UnreadDatabasesAssumption(2));
+
+        var known = MaintenanceWindowProjection.Project([Tag(IndexJob, 6)], [], new MaintenanceServerFacts(), AsOf, 1m);
+        Assert.DoesNotContain(MaintenanceWindowProjection.NoServerClockAssumption, known.Assumptions);
+        Assert.DoesNotContain(known.Assumptions, a => a.Contains("no readable used size", StringComparison.Ordinal));
     }
 }
