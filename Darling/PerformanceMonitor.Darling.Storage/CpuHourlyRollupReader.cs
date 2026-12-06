@@ -25,14 +25,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <param name="P95Cpu">The hour's p95 CPU percent, <c>percentile_disc(0.95)</c> over the hour's rows, read from the combined histogram:
 /// exact for SQL Server's whole percents, the whole percent at or below the exact value for PostgreSQL's fractional ones. Null when the
 /// hour's histogram is empty or NULL.</param>
-/// <param name="OverCounted">The hour holds more than <see cref="CpuHourlyRollup.MaxRowsPerSampleHour"/> rows, so at least one minute is
-/// stored twice and counted twice in every value above. Flagged, never trimmed.</param>
+/// <param name="OverCounted">The hour holds more rows than its engine writes in an hour (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>),
+/// so at least one sample is stored twice and counted twice in every value above. Flagged, never trimmed.</param>
 /// <param name="CpuCount">The server's CPU count for the hour, from the newest <c>server_properties</c> row collected before the hour ends,
 /// through <see cref="ServerHardwareScope.OwnCpuCount"/>. Null before the server's first stored row, null for an Azure SQL Database
 /// without vCores, and always null for PostgreSQL, which collects no CPU count.</param>
 /// <param name="MeanCoresUsed">CPU percent times the hour's CPU count over 100, from the mean. Null when the CPU count is.</param>
 /// <param name="P95CoresUsed">The same from the p95. Null when the CPU count or the p95 is.</param>
-/// <param name="OtherSampleCount">The SQL Server rows of the hour carrying an other-process CPU value. Zero for PostgreSQL.</param>
+/// <param name="OtherSampleCount">The SQL Server rows of the hour carrying an other-process CPU value. Zero for PostgreSQL, and zero for
+/// Azure SQL Database, whose collector writes a literal 0 that measures nothing.</param>
 /// <param name="MeanOtherCpu">The mean other-process CPU percent over those rows, null when there are none.</param>
 /// <param name="MaxOtherCpu">The highest other-process CPU percent of the hour, null when there is none.</param>
 public sealed record CpuHourlyRollupHour(
@@ -55,8 +56,8 @@ public sealed record CpuHourlyRollupHour(
 /// rows. A sample hour sits in more than one row when its minutes were collected in more than one collection hour, so the reader adds
 /// counts and sums, takes the max of the maxima and adds the histograms slot by slot, then takes the mean, the max and the p95 of the whole
 /// hour. A minute stored twice is counted twice: the raw tables have no key on the sample minute, so nothing removes the copy, and a sample
-/// hour with more than <see cref="CpuHourlyRollup.MaxRowsPerSampleHour"/> rows comes back with <see cref="CpuHourlyRollupHour.OverCounted"/>
-/// set. A plain view under the rollup's name (a store without TimescaleDB) answers the same rows.
+/// hour with more rows than its engine writes in an hour (<see cref="CpuHourlyRollup.MaxRowsPerSampleHourFor"/>, by the engine edition of
+/// the hour's <c>server_properties</c> snapshot) comes back with <see cref="CpuHourlyRollupHour.OverCounted"/> set. A plain view under the rollup's name (a store without TimescaleDB) answers the same rows.
 ///
 /// <para>The hour's CPU count comes from <c>collect.server_properties</c>, never stored in the rollup. The collector writes a snapshot
 /// when it connects and then about once a day (the on-load recapture), so most hours have none of their own. One query per server reads the newest snapshot at
@@ -143,7 +144,7 @@ public static class CpuHourlyRollupReader
         NpgsqlConnection connection, string sql, bool withCpuCount, int serverId, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
     {
         var hours = new SortedDictionary<DateTime, Pieces>();
-        await using (var command = new NpgsqlCommand(sql, connection))
+        await using (var command = new NpgsqlCommand(sql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds })
         {
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
@@ -186,8 +187,11 @@ public static class CpuHourlyRollupReader
 
         var snapshots = withCpuCount && hours.Count > 0
             ? await ReadCpuCountSnapshotsAsync(connection, serverId, fromUtc, toUtc, cancellationToken)
-            : Array.Empty<(DateTime CollectedUtc, int? CpuCount)>();
+            : Array.Empty<(DateTime CollectedUtc, int? CpuCount, int? EngineEdition)>();
 
+        /* An hour before the window's first snapshot takes that snapshot's engine: a server's engine does not change between snapshots,
+           while its CPU count can, so only the engine is read backward. */
+        int? engineEdition = snapshots.Count > 0 ? snapshots[0].EngineEdition : null;
         var result = new List<CpuHourlyRollupHour>(hours.Count);
         var next = 0;
         int? cpuCount = null;
@@ -197,9 +201,13 @@ public static class CpuHourlyRollupReader
             while (next < snapshots.Count && snapshots[next].CollectedUtc < hour.AddHours(1))
             {
                 cpuCount = snapshots[next].CpuCount;
+                engineEdition = snapshots[next].EngineEdition;
                 next++;
             }
 
+            /* Azure SQL Database's collector reads sys.dm_db_resource_stats and writes other_process_cpu_utilization as a literal 0, so
+               its other-process value is not measured and reads as none. */
+            var otherMeasured = !ServerHardwareScope.HardwareIsTheHosts(engineEdition);
             var mean = pieces.Sum / pieces.Count;
             var p95 = PercentileDisc(pieces.Histogram, 0.95);
             result.Add(new CpuHourlyRollupHour(
@@ -209,13 +217,13 @@ public static class CpuHourlyRollupReader
                 mean,
                 pieces.Max,
                 p95,
-                pieces.Count > CpuHourlyRollup.MaxRowsPerSampleHour,
+                pieces.Count > CpuHourlyRollup.MaxRowsPerSampleHourFor(engineEdition),
                 cpuCount,
                 cpuCount is int cores ? mean * cores / 100.0 : null,
                 cpuCount is int cores95 && p95 is double p95Value ? p95Value * cores95 / 100.0 : null,
-                pieces.OtherCount,
-                pieces.OtherCount > 0 ? pieces.OtherSum / pieces.OtherCount : null,
-                pieces.OtherMax));
+                otherMeasured ? pieces.OtherCount : 0,
+                otherMeasured && pieces.OtherCount > 0 ? pieces.OtherSum / pieces.OtherCount : null,
+                otherMeasured ? pieces.OtherMax : null));
         }
 
         return result;
@@ -223,12 +231,12 @@ public static class CpuHourlyRollupReader
 
     /// <summary>The window's <c>server_properties</c> snapshots, oldest first, each with its own CPU count resolved through
     /// <see cref="ServerHardwareScope.OwnCpuCount"/>: the vCores on Azure SQL Database (null for a DTU objective or an elastic pool, which
-    /// expose none), the stored CPU count everywhere else.</summary>
-    private static async Task<IReadOnlyList<(DateTime CollectedUtc, int? CpuCount)>> ReadCpuCountSnapshotsAsync(
+    /// expose none), the stored CPU count everywhere else. Each also carries its engine edition, which sets the hour's row bound.</summary>
+    private static async Task<IReadOnlyList<(DateTime CollectedUtc, int? CpuCount, int? EngineEdition)>> ReadCpuCountSnapshotsAsync(
         NpgsqlConnection connection, int serverId, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
     {
-        var snapshots = new List<(DateTime CollectedUtc, int? CpuCount)>();
-        await using var command = new NpgsqlCommand(SqlServerCpuCountSql, connection);
+        var snapshots = new List<(DateTime CollectedUtc, int? CpuCount, int? EngineEdition)>();
+        await using var command = new NpgsqlCommand(SqlServerCpuCountSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(toUtc, DateTimeKind.Unspecified));
@@ -237,7 +245,8 @@ public static class CpuHourlyRollupReader
         {
             snapshots.Add((
                 DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
-                ServerHardwareScope.OwnCpuCount(NullableInt(reader, 1), NullableInt(reader, 2), NullableInt(reader, 3))));
+                ServerHardwareScope.OwnCpuCount(NullableInt(reader, 1), NullableInt(reader, 2), NullableInt(reader, 3)),
+                NullableInt(reader, 1)));
         }
 
         return snapshots;

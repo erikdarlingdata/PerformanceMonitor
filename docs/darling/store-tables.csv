@@ -21,6 +21,7 @@ column_stats,collected,yes,current column statistics density rows
 column_stats_runs,collected,yes,
 column_stats_state,internal,no,column statistics progress
 cpu_scheduler_stats,collected,yes,
+cpu_utilization_hourly,derived,derived,hourly SQL Server CPU rollup kept 396 days
 cpu_utilization_stats,collected,yes,
 darling_schema_version,internal,no,store migration versions
 database_config,collected,yes,
@@ -79,6 +80,7 @@ pg_blocking_edges,collected,yes,
 pg_buffer_usage,collected,yes,
 pg_column_stats,collected,yes,
 pg_cpu_utilization,collected,yes,
+pg_cpu_utilization_hourly,derived,derived,hourly PostgreSQL CPU rollup kept 396 days
 pg_database_size_stats,collected,yes,
 pg_database_stats,collected,yes,
 pg_deadlocks,collected,yes,

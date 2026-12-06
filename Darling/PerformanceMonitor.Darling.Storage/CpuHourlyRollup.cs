@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -39,8 +40,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para><b>A minute stored twice is counted twice.</b> The raw tables carry no key on the sample minute (<c>PgSchemaGenerator</c>). The
 /// SQL Server collector skips a re-read ring buffer record by a 20 s watermark tolerance, so a step of the monitored server's clock past
 /// that tolerance can store a minute again under a new stamp, and two writers for one server at once could do the same on either engine.
-/// Both are rare by construction. The reader flags a combined sample hour with more than 60 rows (both engines write one row per
-/// sampled minute) and never trims it.</para>
+/// Both are rare by construction. The reader flags a combined sample hour with more rows than its engine writes in an hour (one per
+/// sampled minute, and one per 15 seconds on Azure SQL Database, <see cref="MaxRowsPerSampleHourFor"/>) and never trims it.</para>
 ///
 /// <para><b>Lifecycle.</b> A continuous aggregate (materialized only, created <c>WITH NO DATA</c>) where the raw table is a hypertable, a
 /// plain view over the same select elsewhere (<see cref="CreateSqlServerFallbackViewSql"/>), which the ensure sweep drops for the
@@ -63,8 +64,18 @@ public static class CpuHourlyRollup
     /// Written in days, as every retention horizon in the registry is: 396 days is the first whole day past 13 average months.</summary>
     public const string RetentionInterval = "396 days";
 
-    /// <summary>The most rows one sample hour holds when no minute is stored twice: both engines write one row per sampled minute.</summary>
+    /// <summary>The most rows one sample hour holds when no minute is stored twice, for a target that writes one row per sampled minute:
+    /// a PostgreSQL target, and a SQL Server read from the scheduler ring buffer.</summary>
     public const int MaxRowsPerSampleHour = 60;
+
+    /// <summary>The most rows one Azure SQL Database sample hour holds: its collector reads <c>sys.dm_db_resource_stats</c>, which holds one
+    /// row per 15 seconds.</summary>
+    public const int AzureSqlDatabaseMaxRowsPerSampleHour = 240;
+
+    /// <summary>The row bound of a SQL Server sample hour by the engine edition of its <c>server_properties</c> snapshot. A server with no
+    /// snapshot reads as one row per minute.</summary>
+    public static int MaxRowsPerSampleHourFor(int? engineEdition)
+        => ServerHardwareScope.HardwareIsTheHosts(engineEdition) ? AzureSqlDatabaseMaxRowsPerSampleHour : MaxRowsPerSampleHour;
 
     /// <summary>The histogram's upper bound and bucket count: one bucket per whole value from 0 to 127. A power of two, so
     /// <c>width_bucket(v, 0, 128, 128)</c> is exactly v + 1 for every whole percent v.</summary>
@@ -178,7 +189,11 @@ GROUP BY server_id, date_trunc('hour', collection_time), date_trunc('hour', samp
     END IF;
 
     IF v_hypertable THEN
+        v_created := to_regclass('collect.{view}') IS NULL;
         EXECUTE '{createSql.Replace("'", "''", StringComparison.Ordinal)}';
+        IF v_created AND EXISTS (SELECT 1 FROM collect.{source} LIMIT 1) THEN
+            {RefillMarkerSql(view)}
+        END IF;
     ELSIF to_regclass('collect.{view}') IS NULL THEN
         EXECUTE '{fallbackSql.Replace("'", "''", StringComparison.Ordinal)}';
     END IF;
@@ -189,9 +204,20 @@ GROUP BY server_id, date_trunc('hour', collection_time), date_trunc('hour', samp
 DO $$
 DECLARE
     v_hypertable boolean := false;
+    v_created boolean := false;
 BEGIN{body}END $$;
 {ServerPropertiesRetentionSql}";
     }
+
+    /// <summary>
+    /// The #10320 refill marker for <paramref name="view"/>, the row <c>TimescaleSupport.MarkRebuiltRollupAsync</c> writes. The rung
+    /// writes it when it creates the aggregate <c>WITH NO DATA</c> over a raw table that holds rows: the ensure sweep that follows finds
+    /// the aggregate already there and writes none, and the refresh policy fills only its four day window, so without the marker the
+    /// raw history older than that is never rolled up and is lost once raw retention drops it. A marker already standing keeps its width.
+    /// </summary>
+    private static string RefillMarkerSql(string view) => $@"INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
+            VALUES (0, '{TimescaleSupport.RebuiltRollupRefillOwner}', '{view}', '{TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets}', now() AT TIME ZONE 'UTC')
+            ON CONFLICT (server_id, collector_name, state_key) DO NOTHING;";
 
     /// <summary>The retention <c>server_properties</c> keeps by default, the rollups' horizon in days, so the hours a CPU lookback reads
     /// still hold the snapshot that gives their CPU count.</summary>

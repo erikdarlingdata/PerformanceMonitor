@@ -199,12 +199,31 @@ public static class RollupBackfill
     /// </summary>
     public static string ProbeSql(string view, string source, string sourceTimeColumn) => $@"
 SELECT
-    (SELECT min({sourceTimeColumn}) FROM collect.{source}) AS source_oldest,
+    (SELECT min({sourceTimeColumn}) FROM collect.{source}{SourceOldestFilterFor(view)}) AS source_oldest,
     (SELECT min(bucket) FROM collect.{view}) AS coverage_oldest,
     (SELECT count(DISTINCT bucket) FROM collect.{view}) AS materialized_buckets,
     (SELECT hypertable_size(format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass)
      FROM timescaledb_information.continuous_aggregates AS c
      WHERE c.view_schema = 'collect' AND c.view_name = '{view}') AS materialized_bytes";
+
+    /// <summary>
+    /// The rollup's own row filter as a <c>WHERE</c> clause for the oldest source row the backfill aims at (#10530), set for the rollups on
+    /// <see cref="TimescaleSupport.OffGridBackfillRollups"/> and read from their CREATE in <see cref="TimescaleSupport.OffGridAggregates"/>.
+    /// Their sources hold rows the rollup never admits: the CPU rollups skip a row with no sample stamp, which every row stored before V134
+    /// is. Measured against the unfiltered oldest row, the rollup's coverage could never reach it, and <c>--backfill-rollups</c> and the
+    /// #10320 refill would report it short on every run. Empty for every other rollup.
+    /// </summary>
+    public static string SourceOldestFilterFor(string view)
+    {
+        if (!TimescaleSupport.OffGridBackfillRollups.Any(r => string.Equals(r.View, view, StringComparison.Ordinal)))
+        {
+            return string.Empty;
+        }
+
+        var createSql = TimescaleSupport.OffGridAggregates.FirstOrDefault(a => string.Equals(a.View, view, StringComparison.Ordinal)).CreateSql;
+        var filter = createSql is null ? string.Empty : TimescaleSupport.MaterializationHoleSourceFilterFor(createSql);
+        return filter.Length == 0 ? string.Empty : " WHERE " + filter;
+    }
 
     /// <summary>
     /// A BOUNDED refresh over one slice. Both bounds are bound parameters and explicitly cast:
@@ -682,14 +701,14 @@ AND   ca.user_view_name = '{view}'";
     /// tightest.</para>
     /// </summary>
     public static async Task<DateTime?> OldestInstantAsync(
-        NpgsqlConnection connection, string relation, string timeColumn, CancellationToken cancellationToken)
+        NpgsqlConnection connection, string relation, string timeColumn, CancellationToken cancellationToken, string sourceFilter = "")
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
-        using var command = new NpgsqlCommand($"SELECT min({timeColumn}) FROM collect.{relation}", connection)
+        using var command = new NpgsqlCommand($"SELECT min({timeColumn}) FROM collect.{relation}{sourceFilter}", connection)
         {
             CommandTimeout = ProbeTimeoutSeconds,
         };

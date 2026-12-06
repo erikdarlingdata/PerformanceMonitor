@@ -341,6 +341,109 @@ public sealed class CpuHourlyRollupLiveTests
     }
 
     [Fact]
+    public async Task AnAzureSqlDatabaseHour_Of240FifteenSecondRows_IsNotOverCounted_AndItsLiteralZeroOtherCpuReadsAsNotMeasured()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        /* sys.dm_db_resource_stats holds one row per 15 seconds, so a healthy Azure SQL Database hour stores 240 rows, each with the
+           collector's literal 0 for other-process CPU. H2 holds one row more, a 15 second sample stored twice. */
+        var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
+        for (var sample = 0; sample < 480; sample++)
+        {
+            rows.Add((H1.AddSeconds(15 * sample).AddSeconds(5), H1.AddSeconds(15 * sample), 30, 0));
+        }
+
+        rows.Add((H2.AddMinutes(30).AddSeconds(7), H2.AddMinutes(30), 30, 0));
+        await SeedSqlServerAsync(connection, rows, ct);
+        await SeedPropertiesAsync(connection, H1.AddMinutes(-20), AzureSqlDatabaseEdition, 8, 2, ct);
+        await RefreshAsync(connection, CpuHourlyRollup.SqlServerView, ct);
+
+        var hours = await CpuHourlyRollupReader.ReadSqlServerAsync(connection, SqlServerId, H1, H2.AddHours(1), ct);
+        Assert.Equal(2, hours.Count);
+        Assert.Equal(240L, hours[0].SampleCount);
+        Assert.False(hours[0].OverCounted, "240 rows is one Azure SQL Database hour at one row per 15 seconds");
+        Assert.Equal(0L, hours[0].OtherSampleCount);
+        Assert.Null(hours[0].MeanOtherCpu);
+        Assert.Null(hours[0].MaxOtherCpu);
+        Assert.Equal(2, hours[0].CpuCount);
+        Assert.Equal(241L, hours[1].SampleCount);
+        Assert.True(hours[1].OverCounted, "241 rows in one Azure SQL Database hour means a sample stored twice");
+    }
+
+    [Fact]
+    public async Task TheRung_WritesTheRefillMarker_WhenItCreatesARollupOverARawTableThatHoldsRows()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        /* A store upgraded with TimescaleDB: both raw tables are hypertables holding rows, and V337 has not run, so neither rollup exists.
+           The rung creates both WITH NO DATA, and the ensure sweep that follows finds them standing. */
+        await SeedSqlServerAsync(connection, new[] { (H1.AddSeconds(5), H1, 20, (int?)null) }, ct);
+        await SeedPostgresAsync(connection, new[] { (H1.AddSeconds(5), H1, 20.5) }, ct);
+        await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{CpuHourlyRollup.SqlServerView}", ct);
+        await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{CpuHourlyRollup.PostgresView}", ct);
+        await ExecuteAsync(connection, "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = 'rebuilt_rollup_refill'", ct);
+        await ExecuteAsync(connection, $"DELETE FROM darling_schema_version WHERE version >= {CpuHourlyRollup.Version}", ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        var markers = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, ct);
+        Assert.Contains(CpuHourlyRollup.SqlServerView, markers);
+        Assert.Contains(CpuHourlyRollup.PostgresView, markers);
+
+        /* A rung run again over rollups that stand writes nothing: the refill pass deletes the marker once the rollup holds its history. */
+        await ExecuteAsync(connection, "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = 'rebuilt_rollup_refill'", ct);
+        await ExecuteAsync(connection, $"DELETE FROM darling_schema_version WHERE version >= {CpuHourlyRollup.Version}", ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, ct));
+    }
+
+    [Fact]
+    public async Task TheBackfillProbe_AimsAtTheOldestRowTheRollupAdmits_SoAStoreWithPreV134RowsConverges()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+
+        /* Rows stored before V134 carry no sample_time_utc, so the rollup never admits them. The oldest row it admits is an hour ten days
+           before H1. */
+        var old = H1.AddDays(-10);
+        await ExecuteAsync(connection, $"""
+            INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+            VALUES (900001, '{Ts(old.AddDays(-5))}', {SqlServerId}, 'cpu-hourly-server', '{Ts(old.AddDays(-5))}', NULL, 25, NULL);
+            """, ct);
+        var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
+        for (var minute = 0; minute < 60; minute++)
+        {
+            rows.Add((old.AddMinutes(minute).AddSeconds(5), old.AddMinutes(minute), 40, null));
+        }
+
+        await SeedSqlServerAsync(connection, rows, ct);
+        var target = Assert.Single(RollupBackfill.Targets, t => t.View == CpuHourlyRollup.SqlServerView);
+        var disclosure = new RefreshDisclosure(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
+        await RollupBackfill.RunSliceAsync(connection, target.View, old.Date, old.Date.AddDays(1), disclosure, ct);
+
+        var probe = await RollupBackfill.ProbeAsync(connection, target.View, target.Source, target.SourceTimeColumn, ct);
+        Assert.Equal(old.AddSeconds(5), probe.SourceOldestUtc);
+        Assert.Equal(old, probe.CoverageOldestUtc);
+        Assert.Equal(
+            old.AddSeconds(5),
+            await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, ct, RollupBackfill.SourceOldestFilterFor(target.View)));
+    }
+
+    [Fact]
     public async Task AMinuteStoredTwice_IsCountedTwice_AndShowsInTheOverCountFlag()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

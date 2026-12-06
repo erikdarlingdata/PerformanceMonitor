@@ -294,7 +294,7 @@ For both, `default` clears the stored value, so the next level applies. Without 
 
 ### `--backfill-rollups`, `--collapse-legacy-slices` and `--recompress-plan-dim`
 
-`--backfill-rollups` includes the hourly CPU rollups `collect.cpu_utilization_hourly` and `collect.pg_cpu_utilization_hourly` ([#10530](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10530)). An upgraded store creates them empty and its refresh policy fills only the last four days, so run `--backfill-rollups` once to roll up the raw CPU history the store already holds before raw retention drops it.
+`--backfill-rollups` includes the hourly CPU rollups `collect.cpu_utilization_hourly` and `collect.pg_cpu_utilization_hourly` ([#10530](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10530)). An upgraded store creates them empty, and the upgrade marks each one whose raw table holds rows, so the service's housekeeping pass rolls up the raw CPU history the store already holds over its next passes. `--backfill-rollups` does the same in one run, before raw retention drops any of it. Rows stored before V134 have no sample time and are never rolled up, so neither counts them as missing.
 
 All three accept `--dry-run`. It prints the plan and changes nothing. `--recompress-plan-dim` also accepts `--vacuum-full` and `--no-vacuum-full`. By default it compacts the table after the conversion when that returns space. `--no-vacuum-full` skips the compaction. `--vacuum-full` compacts a table that was converted earlier.
 
