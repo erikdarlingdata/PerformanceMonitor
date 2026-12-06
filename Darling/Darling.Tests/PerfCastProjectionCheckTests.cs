@@ -158,6 +158,8 @@ public sealed class PerfCastProjectionCheckLiveTests
             }
 
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Server, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", ServerId, Server);
             await seed(connection, ct);
         }
 
