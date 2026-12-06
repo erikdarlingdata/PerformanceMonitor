@@ -75,8 +75,9 @@ public static partial class TimescaleSupport
     /// <summary>The slice width, in the rollup's own buckets, a new marker starts at (#10320).</summary>
     public const int RebuiltRollupRefillInitialWidthBuckets = 6;
 
-    /// <summary>How long the reads and the width write after a cut may take: the pass is already over its budget (#10320).</summary>
-    private static readonly TimeSpan RebuiltRollupRefillAfterCutTimeout = TimeSpan.FromSeconds(10);
+    /// <summary>How long the reads and the width write after a cut may take: the pass is already over its budget (#10320). Public so the
+    /// retention pass counts it in the reserve it keeps for the steps after a capped refill (#10635).</summary>
+    public static readonly TimeSpan RebuiltRollupRefillAfterCutTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Writes a rollup's refill marker: $1 the view, $2 the starting slice width.</summary>
     private const string MarkRebuiltRollupSql = $@"
@@ -649,6 +650,10 @@ SELECT EXISTS (
                     var maxWidth = RebuiltRollupRefillMaxWidthBuckets(target.BucketWidth);
                     startWidth = widths[target.View];
                     width = Math.Clamp(startWidth, 1, maxWidth);
+                    /* #10634: V337 creates the CPU hourly aggregates and marks them for this refill without a sweep before it, and the sweep's
+                       own width step may have failed for the view. The first slice would then make chunks at TimescaleDB's default width.
+                       Nothing happens when the width is set or the view is not off the grid. */
+                    await EnsureOffGridMaterializationChunkIntervalAsync(connection, target.View, cancellationToken);
                     var floorAtStart = probe.CoverageOldestUtc;
                     var invalidations = await RollupBackfill.ReadInvalidationLogAsync(connection, target.View, cancellationToken);
                     var ranAll = true;

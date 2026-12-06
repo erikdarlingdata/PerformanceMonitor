@@ -854,7 +854,7 @@ public sealed partial class DarlingWorker
                would refresh the same aggregate on two connections at the same time for no gain. */
             /* #10609: capped at what the pass has left after the tail reserve, so the seam repair cannot take the time the coverage sweep and
                the purge trigger keep. A step with nothing left is skipped, and the next pass resumes it. */
-            var seamStepBudget = CapRetentionStepBudget(s_seamRepairBudget, s_retentionReevaluationBudget, passClock.Elapsed, s_retentionTailReserve, s_retentionStepMinimumBudget);
+            var seamStepBudget = CapRetentionStep(s_seamRepairBudget, passClock.Elapsed);
             if (_materializationHoleRepairRunning)
             {
                 _logger.LogDebug("Retention re-evaluation: skipping the seam-only repair this pass — a full materialization-hole repair is already running in this process and covers the same seam.");
@@ -902,8 +902,8 @@ public sealed partial class DarlingWorker
                        cut it off mid-statement) must not stop the coverage sweep, the purge trigger or the
                        epoch relaunch below, the exact isolation this whole catch exists to preserve. An
                        unreadable count logs as "unknown" rather than ending the pass here. */
-                    /* #10609: the capped seam repair can end at exactly the pass budget less the tail reserve, so this re-read runs inside the
-                       reserve. Its own short budget, linked to the pass token, bounds it: a cut by that budget logs "unknown" like a failed
+                    /* #10609: the capped seam repair ends at the pass budget less the tail reserve less the cleanup allowance (#10635), so this
+                       re-read fits in the allowance and the tail keeps its reserve. Its own short budget, linked to the pass token, bounds it: a cut by that budget logs "unknown" like a failed
                        read, while the pass's own cancel and shutdown still pass through. Without it the pass token could fire in the re-read,
                        escape the filter below and skip the coverage sweep and the purge. */
                     string hoursDeferred;
@@ -951,7 +951,7 @@ public sealed partial class DarlingWorker
             else
             {
                 /* #10609: capped the same way as the seam repair, so the refill cannot take the tail reserve either. */
-                var refillStepBudget = CapRetentionStepBudget(s_rebuiltRollupRefillBudget, s_retentionReevaluationBudget, passClock.Elapsed, s_retentionTailReserve, s_retentionStepMinimumBudget);
+                var refillStepBudget = CapRetentionStep(s_rebuiltRollupRefillBudget, passClock.Elapsed);
                 if (refillStepBudget <= TimeSpan.Zero)
                 {
                     _logger.LogInformation("Retention re-evaluation: skipped the rebuilt rollup refill this pass to keep the reserve for the policy sweep and the raw purge; the next pass resumes it.");

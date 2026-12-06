@@ -216,9 +216,27 @@ public sealed partial class DarlingWorker : BackgroundService
        like one with nothing left, so a sub-second cap does not start a step that pauses at once and logs a WARNING. */
     private static readonly TimeSpan s_retentionStepMinimumBudget = TimeSpan.FromSeconds(10);
 
-    /* #10609: the budget of the count of still-deferred seam hours the seam repair's pause log reads. It runs in the tail reserve, so it
-       gets a short budget of its own instead of the pass's. */
+    /* #10609: the budget of the count of still-deferred seam hours the seam repair's pause log reads. It runs after a capped seam
+       repair, so it gets a short budget of its own instead of the pass's. #10635: the capped step's end leaves room for it, see
+       RetentionCleanupAllowance. */
     private static readonly TimeSpan s_seamRereadBudget = TimeSpan.FromSeconds(10);
+
+    /* #10635: the time a step capped by CapRetentionStepBudget may still spend after its cut: the seam repair's re-read (s_seamRereadBudget)
+       or the refill's width write and floor read (TimescaleSupport.RebuiltRollupRefillAfterCutTimeout), each on its own 10 s. The two never
+       stack: after a seam cut the refill is skipped when the seam's cleanup overran, and the refill's cleanup runs only after its own cut.
+       So the larger of the two is the most one capped step takes after its budget. */
+    internal static TimeSpan RetentionCleanupAllowance =>
+        s_seamRereadBudget > TimescaleSupport.RebuiltRollupRefillAfterCutTimeout ? s_seamRereadBudget : TimescaleSupport.RebuiltRollupRefillAfterCutTimeout;
+
+    /* #10635: what a capped step leaves for the steps after it: the tail reserve plus the cleanup the step itself may need after its cut.
+       Counted in the reserve the cap uses, a capped step ends early enough for its cleanup to fit and the tail keeps its whole minute.
+       Before this, the cleanup ran inside the tail reserve, up to about 12 s of the 60 s with the client's cancel drain. */
+    internal static TimeSpan RetentionStepReserve => s_retentionTailReserve + RetentionCleanupAllowance;
+
+    /* #10635: a retention pass step's budget against the pass clock: the step's own budget, the pass's budget less what has elapsed and
+       less RetentionStepReserve, and the minimum below which the step is skipped. The pass and the test both read it from here. */
+    internal static TimeSpan CapRetentionStep(TimeSpan stepBudget, TimeSpan elapsed) =>
+        CapRetentionStepBudget(stepBudget, s_retentionReevaluationBudget, elapsed, RetentionStepReserve, s_retentionStepMinimumBudget);
 
     /* #10609: the pass's budgets for the test that checks the capped child budgets against the real values. */
     internal static TimeSpan RetentionPassBudget => s_retentionReevaluationBudget;

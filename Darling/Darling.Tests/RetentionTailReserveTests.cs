@@ -29,8 +29,7 @@ public sealed class RetentionTailReserveTests
         DarlingWorker.RetentionPassBudget - DarlingWorker.RetentionCopyReserve;
 
     private static TimeSpan Cap(TimeSpan stepBudget, TimeSpan elapsed) =>
-        DarlingWorker.CapRetentionStepBudget(stepBudget, DarlingWorker.RetentionPassBudget, elapsed, DarlingWorker.RetentionTailReserve,
-            DarlingWorker.RetentionStepMinimumBudget);
+        DarlingWorker.CapRetentionStep(stepBudget, elapsed);
 
     [Fact]
     public void CopyAndSeamRepairAtTheirFullBudgets_LeaveTheRefillNothing_AndItIsSkipped()
@@ -45,10 +44,47 @@ public sealed class RetentionTailReserveTests
         Assert.True(seam > TimeSpan.Zero);
         elapsed += seam;
 
-        /* What is left is exactly the tail reserve, so the refill's capped budget is zero and the pass skips it. */
+        /* What is left is exactly the step reserve (the tail reserve and the cleanup allowance, #10635), so the refill's capped budget is
+           zero and the pass skips it. */
         var refill = Cap(DarlingWorker.RetentionRefillBudget, elapsed);
         Assert.True(refill <= TimeSpan.Zero, $"the refill got {refill} with {elapsed} spent");
-        Assert.Equal(DarlingWorker.RetentionTailReserve, DarlingWorker.RetentionPassBudget - elapsed);
+        Assert.Equal(DarlingWorker.RetentionStepReserve, DarlingWorker.RetentionPassBudget - elapsed);
+    }
+
+    /// <summary>
+    /// #10635: after a step capped by the pass, its cleanup (the seam repair's re-read, the refill's width write and floor read) takes its
+    /// whole allowance, and the tail still has its whole reserve. The step spends its whole capped budget, as the worst case does.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(45)]
+    [InlineData(120)]
+    [InlineData(150)]
+    [InlineData(175)]
+    [InlineData(200)]
+    public void ACappedStepPlusItsFullCleanup_LeavesTheTailItsWholeReserve(int copySeconds)
+    {
+        var elapsed = TimeSpan.FromSeconds(copySeconds);
+
+        var seam = Cap(DarlingWorker.RetentionSeamRepairBudget, elapsed);
+        if (seam > TimeSpan.Zero)
+        {
+            elapsed += seam + DarlingWorker.RetentionCleanupAllowance;
+        }
+
+        Assert.True(
+            DarlingWorker.RetentionPassBudget - elapsed >= DarlingWorker.RetentionTailReserve,
+            $"after the seam repair and its cleanup {DarlingWorker.RetentionPassBudget - elapsed} is left for the tail, under {DarlingWorker.RetentionTailReserve}");
+
+        var refill = Cap(DarlingWorker.RetentionRefillBudget, elapsed);
+        if (refill > TimeSpan.Zero)
+        {
+            elapsed += refill + DarlingWorker.RetentionCleanupAllowance;
+        }
+
+        Assert.True(
+            DarlingWorker.RetentionPassBudget - elapsed >= DarlingWorker.RetentionTailReserve,
+            $"after the refill and its cleanup {DarlingWorker.RetentionPassBudget - elapsed} is left for the tail, under {DarlingWorker.RetentionTailReserve}");
     }
 
     [Theory]

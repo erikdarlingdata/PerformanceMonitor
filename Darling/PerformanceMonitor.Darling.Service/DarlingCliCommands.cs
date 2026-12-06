@@ -10446,6 +10446,12 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                     $"    {forcedSlices:N0} of {plan.Slices:N0} slices run forced: the rollup counts them as built but holds nothing in them, so a plain refresh over them would do nothing. Its own retention dropping buckets it had built leaves this shape."));
             }
 
+            /* #10634: the width an off-grid aggregate's chunks get is set by the service's start sweep. This verb can run after a rung
+               created the aggregate (V337's CPU rollups) and before that sweep, or after the sweep's width step failed for the view, and
+               its first slice would then make chunks at TimescaleDB's default width, which stay until retention ages them out. Nothing
+               happens when the width is set or the view is not off the grid. */
+            await TimescaleSupport.EnsureOffGridMaterializationChunkIntervalAsync(connection, plan.View, cancellationToken);
+
             var completed = 0L;
             var sliceFailed = false;
             var forceUnavailable = false;
