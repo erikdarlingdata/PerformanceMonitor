@@ -69,8 +69,10 @@ TREE_GUARDS_SECONDS = 64.0
 # .github/workflows, and a dev push or dispatch that runs every area. Measured on leg 1 of dispatch run 47652001279 they took 292 s
 # (ci-plan-test.py 164 s and ci-select-mcp-descriptions-test.py 80 s of it, both of which ran the cost-model planner over the whole
 # class catalog, and ci-plan-listed-test.py 29 s), against 68 s on dev run 47640257980, and they were what the leg's 943 s held
-# beyond its parts (620 + 106 + 184 s). The planner now probes a leg in O(1), so they are about 40 percent of that.
-SCRIPT_TESTS_SECONDS = 130.0
+# beyond its parts (620 + 106 + 184 s). The planner now reads each test tree once per process and probes a leg in O(1): on leg 1
+# of pull request run 47665741334 the script tests ran 15:21:10 to 15:22:41, 90 s (ci-plan-test.py 50 s, ci-leg-cost-test.py 19 s,
+# ci-select-mcp-descriptions-test.py 2.5 s, ci-plan-listed-test.py 0.2 s), rounded up to 10 s.
+SCRIPT_TESTS_SECONDS = 100.0
 # The factors the weight tables were written with (darling-shard-pack.py CHAIN_WEIGHT and PARALLEL_CONCURRENCY).
 TABLE_CHAIN = 0.8
 TABLE_PARALLEL = 4.0
