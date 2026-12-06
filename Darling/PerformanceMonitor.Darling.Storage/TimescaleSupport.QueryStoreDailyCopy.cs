@@ -64,9 +64,11 @@ public enum QueryStoreDailyCopyOutcome
 /// <paramref name="AnalyzeCut"/> is the start of the chunk whose own ANALYZE the last pass that worked on that range was cut inside, in
 /// the materialization <paramref name="AnalyzeCutMaterialization"/>, null when that pass was not cut inside a chunk. A marker without
 /// them, or with another materialization (a rebuilt corrected daily), has no cut recorded. <paramref name="BoundaryRewritten"/> is the
-/// heal's boundary day the last commit that wrote it from the legacy daily wrote (#10581). A heal pass facing a marker without it
-/// (every marker an older build wrote) rewrites its boundary day once, so a day an older build damaged (every key kept, smaller
-/// sums) is found, and the marker then names it. A marker that carries it never has a moved boundary day rewritten for that reason.</summary>
+/// heal's boundary day the last commit that wrote it from the legacy daily wrote (#10581). The commit that completes the first copy
+/// writes the marker's floor into it when it is null: the copy ran on this build, so no older build's heal cut can have damaged a
+/// boundary day and there is nothing to repair. A heal pass facing a done marker without it (a marker an older build wrote) rewrites
+/// its boundary day once, so a day an older build damaged (every key kept, smaller sums) is found, and the marker then names it.
+/// A marker that carries it never has a moved boundary day rewritten for that reason.</summary>
 public sealed record QueryStoreDailyCopyMarker(
     DateTime Floor, DateTime LegacyFirst, DateTime Low, string State, int BatchDays = TimescaleSupport.QueryStoreDailyCopyBatchDays,
     string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null,
@@ -1126,8 +1128,8 @@ LIMIT 1";
                once a UTC day on a frozen store, an intact boundary day holds corrected rows that count a twice-seen interval once (#10560
                above), and the legacy daily counts it twice, so rewriting each day as it passes the boundary would undo #10227's
                correction for the store's whole history. Since #10560 the digest of each cut finds new cut damage, and the owed-day path
-               above and the short-day check below handle a moved boundary. A store that is not frozen when this build first runs writes
-               no key, so the first boundary day after it freezes is rewritten once. */
+               above and the short-day check below handle a moved boundary. A copy whose whole first run was on this build gets the key
+               when it completes (the done commit below), so its first boundary day is not rewritten: no older-build cut ever ran on it. */
             shortDay = boundaryDay;
         }
         else if (shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
@@ -1208,9 +1210,14 @@ LIMIT 1";
                 {
                     /* Zero batches (legacy daily empty, or wholly at or above F) and the last batch both end here: the copy is whole. The
                        chunks of [Low, F) are analyzed after the batches and stay pending in the marker until that ANALYZE has finished. */
+                    /* #10581: the commit that completes the copy on this build names the marker's floor as the boundary day's rewrite, so the
+                       heal never rewrites an intact boundary day from the legacy daily. A heal cut needs a done marker, so none can have run
+                       before this commit, on any build, and a copy an older build began and this build finishes has nothing to repair
+                       either. A done marker an older build wrote carries no key and still gets its one rewrite. */
                     marker = marker with
                     {
                         State = QueryStoreDailyCopyMarker.Done,
+                        BoundaryRewritten = marker.BoundaryRewritten ?? marker.Floor,
                         AnalyzeFrom = marker.Low < marker.Floor ? marker.Low : null,
                         AnalyzeCut = null,
                         AnalyzeCutMaterialization = null,
