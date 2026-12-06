@@ -52,6 +52,8 @@ public sealed class CompareOverlapTests : IDisposable
     /// A collector whose plan fetch limits are the hang guard: the product's 5 s for one fetch and 15 s for a pass would end a fetch
     /// a test holds while it checks the fetches started, and count its pair unverified, whenever the machine takes that long to run the
     /// steps between the fetch's start and its release. A fetch's time is a limit of the product and no test passes or fails by it (#10592).
+    /// The same holds for a test that compares the fetches started: a latest-plan fetch the limit ended starts no best-plan fetch when the
+    /// pair's fetches run in turn, and does when they run together, so the two runs start different plans (#10603).
     /// </summary>
     private static DuckDbFactCollector WithHangGuardFetchLimits(DuckDbFactCollector collector)
     {
@@ -534,7 +536,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         Assert.Equal(inTurn.Reply, overlapped.Reply);
         Assert.Equal(inTurn.Baseline, overlapped.Baseline);
         Assert.Equal(inTurn.Comparison, overlapped.Comparison);
-        Assert.Equal(inTurn.Fetched, overlapped.Fetched);
+        /* The plan ids as one string, so a failure prints every fetch of both compares: the collection diff stops at the fifth (#10603). */
+        Assert.Equal(string.Join(", ", inTurn.Fetched), string.Join(", ", overlapped.Fetched));
         Assert.Contains(overlapped.Comparison, f => f.Contains("PLAN_REGRESSION", StringComparison.Ordinal));
         /* Two compares, three fetches each: the fetches are part of what is compared. */
         Assert.Equal(6, overlapped.Fetched.Length);
