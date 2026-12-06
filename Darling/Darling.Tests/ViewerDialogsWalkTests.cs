@@ -221,21 +221,32 @@ public sealed class ViewerDialogsWalkTests
     public void ManageServers_ShowsEveryColumnAtItsDefaultSize_WithNoHorizontalScrollBar()
     {
         using var dir = new TempDir();
-        var (scrollBar, lastColumnRight, gridWidth) = StaTestThread.Run(() => WithTheme(() =>
+        var (design, area, scrollBar, lastColumnRight, gridWidth) = StaTestThread.Run(() => WithTheme(() =>
         {
             var (servers, profiles) = dir.Stores();
+            /* #10510: Windows clamps a shown window to the desktop, so on a desktop narrower than the dialog a shown window is not at
+               its default size. The frame comes from the dialog shown, and the columns are measured in a second dialog laid out
+               unshown at the content area its default size leaves inside that frame. */
+            var shown = new ManageServersWindow(servers, profiles, null);
+            Show(shown);
+            var frame = FrameOf(shown);
+            shown.Close();
+
             var window = new ManageServersWindow(servers, profiles, null);
-            Show(window);
+            var contentArea = new Size(window.Width - frame.Width, window.Height - frame.Height);
+            var root = LayOutUnshown(window, contentArea);
+            StaTestThread.WaitForIdle(window.Dispatcher, ClippedTextProbe.SettleLimit);
+            root.UpdateLayout();
             var grid = (DataGrid)window.FindName("ServersGrid");
             var scroll = ClippedTextProbe.Descendants(grid).OfType<ScrollViewer>().First();
             var last = ClippedTextProbe.Descendants(grid).OfType<DataGridColumnHeader>().Single(h => h.Content as string == "Last Collected");
-            var result = (scroll.ComputedHorizontalScrollBarVisibility, Math.Round(last.TransformToAncestor(grid).Transform(new Point(last.ActualWidth, 0)).X, 1), Math.Round(grid.ActualWidth, 1));
-            window.Close();
-            return result;
+            return (new Size(window.Width, window.Height), contentArea, scroll.ComputedHorizontalScrollBarVisibility, Math.Round(last.TransformToAncestor(grid).Transform(new Point(last.ActualWidth, 0)).X, 1), Math.Round(grid.ActualWidth, 1));
         }));
 
-        Assert.True(scrollBar == Visibility.Collapsed, $"the grid needs a horizontal scroll bar at its default size (Last Collected ends at {lastColumnRight} in a {gridWidth} grid)");
-        Assert.True(lastColumnRight <= gridWidth + 0.5, $"Last Collected ends at {lastColumnRight}, past the grid's {gridWidth}");
+        var at = $"{design.Width} x {design.Height} window, {area.Width} x {area.Height} content area";
+        Assert.True(area.Width > 0 && area.Width < design.Width && area.Height > 0 && area.Height < design.Height, $"no frame came off the window's size: {at}");
+        Assert.True(scrollBar == Visibility.Collapsed, $"the grid needs a horizontal scroll bar at its default size (Last Collected ends at {lastColumnRight} in a {gridWidth} grid, {at})");
+        Assert.True(lastColumnRight <= gridWidth + 0.5, $"Last Collected ends at {lastColumnRight}, past the grid's {gridWidth} ({at})");
     }
 
     [Fact]
@@ -339,14 +350,26 @@ public sealed class ViewerDialogsWalkTests
     private static string Describe((double Left, double Gap) at) => $"{at.Left} px in from the card's edge, {at.Gap} px below the heading";
 
     /// <summary>Lays out a window's content at the window's own size without showing it, so its Loaded never fires.</summary>
-    private static FrameworkElement LayOutUnshown(Window window)
+    private static FrameworkElement LayOutUnshown(Window window) => LayOutUnshown(window, new Size(window.Width, window.Height));
+
+    /// <summary>Lays out a window's content at the given size without showing it, so its Loaded never fires.</summary>
+    private static FrameworkElement LayOutUnshown(Window window, Size size)
     {
         var root = (FrameworkElement)window.Content;
-        var size = new Size(window.Width, window.Height);
         root.Measure(size);
         root.Arrange(new Rect(size));
         root.UpdateLayout();
         return root;
+    }
+
+    /// <summary>
+    /// A shown window's frame, the width and height its border and title bar take: the window's outer size less the size of the
+    /// template root that fills its content area. The frame does not change when Windows clamps the window to the desktop.
+    /// </summary>
+    private static Size FrameOf(Window window)
+    {
+        var client = (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
+        return new Size(window.ActualWidth - client.ActualWidth, window.ActualHeight - client.ActualHeight);
     }
 
     private static Border CardOf(DependencyObject element)
