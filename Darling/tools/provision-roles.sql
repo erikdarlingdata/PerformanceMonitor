@@ -3099,9 +3099,27 @@ BEGIN
    GRANT INSERT, UPDATE, DELETE ON config.identity_capacity_exclusions TO mcp;
 END $do$;
 
--- 3e4. PerfCast maintenance job tags (#10527): the MCP set_maintenance_job tool upserts (INSERT, UPDATE) one
+-- 3e4. PerfCast marks of resolved (#10531): the MCP mark_perfcast_problem_resolved tool inserts one
+--      config.perfcast_problem_marks row and dismiss_perfcast_problem sets one's second dismissal. UPDATE is by column: only the
+--      dismissal's three, since no MCP statement sets the sighting and check columns. remove_perfcast_problem_mark
+--      deletes one mark: DELETE has no column form, so it is on this one table only. Their read, get_saved_perfcast_projections,
+--      runs on SELECT on all of config (step 2). The table is created by V338: on a store below it the block warns and skips, so
+--      the rest of the script still runs. Re-run the script once the service has migrated the store. Until then the three writes
+--      answer a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_problem_marks') IS NULL THEN
+      RAISE WARNING 'The PerfCast marks table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT, UPDATE (dismissed_again_at, dismissed_again_by, dismissed_again_reason) ON config.perfcast_problem_marks TO mcp;
+   GRANT DELETE ON config.perfcast_problem_marks TO mcp;
+END $do$;
+
+-- 3e5. PerfCast maintenance job tags (#10527): the MCP set_maintenance_job tool upserts (INSERT, UPDATE) one
 --      config.perfcast_maintenance_jobs row and remove_maintenance_job deletes one (DELETE). get_maintenance_jobs and the
---      projection that reads the tags run on SELECT on all of config (step 2). The table is created by V337: on a store below
+--      projection that reads the tags run on SELECT on all of config (step 2). The table is created by V339: on a store below
 --      it the block warns and skips, so the rest of the script still runs. Run the script again once the service has migrated
 --      the store. Until then the two writes answer a permission error.
 DO $do$

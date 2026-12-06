@@ -45,7 +45,7 @@ public sealed record PerfCastMaintenanceJob(
 }
 
 /// <summary>
-/// V337 (#10527): <c>config.perfcast_maintenance_jobs</c>, per-server user configuration for PerfCast's maintenance
+/// V339 (#10527): <c>config.perfcast_maintenance_jobs</c>, per-server user configuration for PerfCast's maintenance
 /// windows, and the one copy of the SQL over it. It mirrors <c>config.identity_capacity_exclusions</c>: an identity key,
 /// a cascade on the server, a <c>lower()</c> unique index and the caller's identity on every write. No retention: a row
 /// lives until it is removed or its server is.
@@ -57,7 +57,7 @@ public sealed record PerfCastMaintenanceJob(
 public static class PerfCastMaintenanceJobStore
 {
     /// <summary>The store schema version that has the table.</summary>
-    public const int Version = 337;
+    public const int Version = 339;
 
     /// <summary>The table, and the viewer probe's sentinel.</summary>
     public const string Table = "config.perfcast_maintenance_jobs";

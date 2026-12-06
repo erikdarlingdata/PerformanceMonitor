@@ -1178,10 +1178,32 @@ def restore_input(path: str) -> bool:
     return low.rsplit("/", 1)[-1] in _BUILD_INPUT_NAMES or low.endswith(_BUILD_INPUT_SUFFIXES)
 
 
+# #10543: pr.yml defines the plan's non-leg jobs, so a change to it runs each of them to test its own edit, whatever test classes
+# the plan narrows to.
+PR_WORKFLOW = ".github/workflows/pr.yml"
+
+
+def exporter_run(event: str, base_ref: str, plan_areas: str, files: list[str]) -> bool:
+    """Whether pr.yml's exporter job runs: an event that is not a pull request or a push, a plan of every area, a base other than
+    dev, an empty or untrusted file list, an exporter or root file, Directory.Packages.props, or a change to pr.yml itself."""
+    areas = Rules().areas(files)
+    return (
+        event not in ("pull_request", "push")
+        or plan_areas == "all"
+        or base_ref != "dev"
+        or not files
+        or any(f.startswith("unknown/") for f in files)
+        or bool(areas["exporter"])
+        or bool(areas["root"])
+        or "Directory.Packages.props" in files
+        or PR_WORKFLOW in files
+    )
+
+
 def harness_restore(event: str, base_ref: str, plan_areas: str, files: list[str]) -> bool:
     """Whether pr.yml's build job restores the WPF smoke harness in locked mode.
 
-    True when a changed file is a restore input or a file of the harness itself. Also true on every run whose file list
+    True when a changed file is a restore input, a file of the harness itself or pr.yml (the job is defined there, #10543). Also true on every run whose file list
     cannot narrow anything: an event that is not a pull request or a push, a plan of every area, a base other than dev,
     an empty list, and a list that cannot be trusted (an unknown/ path)."""
     return (
@@ -1191,6 +1213,7 @@ def harness_restore(event: str, base_ref: str, plan_areas: str, files: list[str]
         or not files
         or any(f.startswith("unknown/") for f in files)
         or any(restore_input(f) or f.startswith(HARNESS_DIR) for f in files)
+        or PR_WORKFLOW in files
     )
 
 
@@ -1498,14 +1521,16 @@ def private_const_reason(f: str, const_lines: "list[str]", source: "str | None")
 
 
 def shared_change_reason(shared: list[str], diff_text: "str | None",
-                         registrations: "dict[str, str]" = REGISTRATION_FILES) -> "str | None":
+                         registrations: "dict[str, str]" = REGISTRATION_FILES, compiled: bool = True) -> "str | None":
     """Why a change to these shared-project files runs everything (#5951), or None when the map may select by edges.
 
     A file in `registrations` is FULL. Otherwise `diff_text` (`git diff -U0` with the csharp driver's hunk headers, as
     symbol_diff_text() builds it) is read: FULL when a `+` or `-` line declares a `const` or an `enum`, or a hunk
     sits inside an enum body (its header is the enum's declaration, the nearest type or member line above it).
     Without a diff, or for a `.cs` file the diff does not hold, the answer is FULL: a change that is not read is not
-    narrowed. A shared file that is not C# holds no constant or enum, so it is never FULL for this rule."""
+    narrowed. A shared file that is not C# holds no constant or enum, so it is never FULL for this rule.
+    compiled=False (#10543) leaves the const and enum checks out: the answer is then only a registration file or a diff
+    that cannot be read, the two reasons map_select keeps FULL when it is given the readers of the changed compiled values."""
     for f in shared:
         if f in registrations:
             return f"{f} is a shared-project registration file ({registrations[f]})"
@@ -1514,6 +1539,10 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
         return None
     if diff_text is None:
         return f"{cs_files[0]} is in a shared project and its diff could not be read (keep-full)"
+    if not compiled:
+        sections = {m.group(1) for m in re.finditer(r"^diff --git a/.+? b/(.+)$", diff_text, re.M)}
+        missing = [f for f in cs_files if f not in sections]
+        return f"{missing[0]} is in a shared project and the diff does not hold it (keep-full)" if missing else None
     sections: dict[str, list[str]] = {}
     sources: dict[str, list[str]] = {}
     current: "list[str] | None" = None
@@ -1557,12 +1586,242 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
                 const_lines.append(ln[1:])
             elif _ENUM_DECL.match(ln[1:]):
                 return f"{f} adds or removes an enum (a compiled value the map's edges cannot see)"
+        if f in sources and "const" in "".join(sources[f]):
+            # #10590: a hunk on a continuation line of a multiline const (its `const T Name =` header is an unchanged context
+            # line) changes the compiled value as much as an edit of the header does, so the header line joins `const_lines`
+            # and private_const_reason() judges it like any other: a private const stays selected by the map's edges.
+            src_lines = sources[f]
+            ranges = [r for r in (_hunk_new_lines(ln) for ln in lines if ln.startswith("@@")) if r]
+            for first, last, _names in _const_spans("\n".join(src_lines)):
+                if any(lo <= last and hi >= first for lo, hi in ranges) and _CONST_DECL.match(src_lines[first - 1]):
+                    const_lines.append(src_lines[first - 1])
         if const_lines:
             # #10402: a private const that no code outside its type can read selects by the map's edges like any edit.
             why = private_const_reason(f, const_lines, "\n".join(sources[f]) if f in sources else None)
             if why:
                 return why
     return None
+
+
+_ENUM_NAME = re.compile(r"\benum\s+(\w+)")
+_HUNK_NEW = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def _hunk_new_lines(hunk: str) -> "tuple[int, int] | None":
+    """The first and last line, on the after side, that a `-U0` hunk header touches (#10590). A hunk that only deletes lines
+    (`+c,0`) sits between line c and line c+1, so both count."""
+    m = _HUNK_NEW.match(hunk)
+    if not m:
+        return None
+    start = int(m.group(1))
+    count = 1 if m.group(2) is None else int(m.group(2))
+    return (start, start + count - 1) if count else (start, start + 1)
+
+
+def _const_spans(source: str) -> "list[tuple[int, int, list[str]]]":
+    """(first line, last line, names) of every `const` statement of `source`, over every line it spans (#10590): a
+    multiline `const string Sql =` whose header line is not in a diff is still the const a continuation-line edit changes.
+    Comments and string literals are blanked first, so a `;` in a literal does not end the statement."""
+    code = cs_code_and_literals(source)[0]
+    out = []
+    for m in _CONST_STMT.finditer(code):
+        names = [nm.strip() for seg in _split_top_level(m.group(2)) if "=" in seg
+                 for nm in [seg.split("=", 1)[0]] if re.fullmatch(r"\w+", nm.strip())]
+        out.append((code.count("\n", 0, m.start()) + 1, code.count("\n", 0, m.end()) + 1, names))
+    return out
+
+
+def _diff_sources(diff_text: str) -> "dict[str, str]":
+    """{path: source after the change} of the `SOURCE` blocks symbol_diff_text() appends (_const_sources)."""
+    out: "dict[str, str]" = {}
+    lines = diff_text.split("\n")
+    pos = 0
+    while pos < len(lines):
+        line = lines[pos]
+        pos += 1
+        hm = re.match(r"(\d+) (.+)$", line[len(_SRC_MARK) + 7:]) if line.startswith(_SRC_MARK + "SOURCE ") else None
+        if hm:
+            count = int(hm.group(1))
+            out[hm.group(2)] = "\n".join(ln[len(_SRC_MARK):] for ln in lines[pos:pos + count])
+            pos += count
+    return out
+
+
+def compiled_names(shared: list[str], diff_text: "str | None") -> "set[str]":
+    """The names of the consts and enums a shared-project diff declares, changes or removes on a `+` or `-` line, and of the
+    enum whose body a hunk sits in (its header names it), in the `.cs` files of `shared` (#10543). Every name of a
+    `const int A = 1, B = 2;` line counts. A hunk inside a multiline const (its `const <type> Name =` header is an unchanged
+    context line) names the const too, read from the file's source in the diff (#10590). Empty without a diff."""
+    if not diff_text:
+        return set()
+    wanted = {f for f in shared if f.endswith(".cs")}
+    names: set[str] = set()
+    touched: "dict[str, list[tuple[int, int]]]" = {}
+    path = ""
+    current = False
+    for line in diff_text.split("\n"):
+        if line.startswith(_SRC_MARK):
+            continue
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
+            path = m.group(2) if m else ""
+            current = bool(m) and path in wanted
+        elif not current:
+            continue
+        elif line.startswith("@@"):
+            header = line.split("@@", 2)[2] if line.count("@@") >= 2 else ""
+            names.update(m.group(1) for m in _ENUM_NAME.finditer(header))
+            rng = _hunk_new_lines(line)
+            if rng:
+                touched.setdefault(path, []).append(rng)
+        elif line[:1] in ("+", "-") and not line.startswith(("+++", "---")):
+            text = line[1:]
+            if _CONST_DECL.match(text):
+                stmt = _CONST_STMT.search(text)
+                names.update(m.group(1) for m in re.finditer(r"(?:^|,)\s*(\w+)\s*=", stmt.group(2) if stmt else ""))
+                m = _CONST_MODS.match(text)
+                if m:
+                    names.add(m.group(2))
+            elif _ENUM_DECL.match(text):
+                names.update(m.group(1) for m in _ENUM_NAME.finditer(text))
+    if touched:
+        sources = _diff_sources(diff_text)
+        for path, ranges in touched.items():
+            if path in sources:
+                for first, last, in_const in _const_spans(sources[path]):
+                    if any(lo <= last and hi >= first for lo, hi in ranges):
+                        names.update(in_const)
+    return {n for n in names if n}
+
+
+# A const or a static readonly field and its initializer: the value of `const int A = B / 2, C = 3;` is what a changed `B` moves.
+_VALUE_DECL = re.compile(r"\b(?:const|static\s+readonly)\s+[\w.:<>\[\]?]+\s+([^;]*);")
+_ENUM_BODY_START = re.compile(r"\benum\s+(\w+)[^{;]*\{")
+_TEST_ATTR_WORDS = ("Fact", "Theory")
+
+
+_DECL_WORD = re.compile(r"\b(?:const|readonly|enum)\b")
+
+
+def _declarations(text: str) -> "list[tuple[str, set[str]]]":
+    """(name, words of its initializer or body) of every const, static readonly field and enum of `text`, read with its
+    comments and string literals blanked (#10554): a `;` inside `"SET NOCOUNT ON; "` does not end a declaration, and the
+    words "enum on" in a doc comment do not open an enum body."""
+    decls: "list[tuple[str, set[str]]]" = []
+    text = cs_code_and_literals(text)[0]
+    for m in _VALUE_DECL.finditer(text):
+        for seg in _split_top_level(m.group(1)):
+            if "=" in seg:
+                nm, expr = seg.split("=", 1)
+                if re.fullmatch(r"\w+", nm.strip()):
+                    decls.append((nm.strip(), set(re.findall(r"\w+", expr))))
+    for em in _ENUM_BODY_START.finditer(text):
+        depth, j = 1, em.end()
+        while j < len(text) and depth:
+            depth += (text[j] == "{") - (text[j] == "}")
+            j += 1
+        decls.append((em.group(1), set(re.findall(r"\w+", text[em.end():j]))))
+    return decls
+
+
+def derived_names(names: "set[str]", texts) -> "set[str]":
+    """`names` plus every const, static readonly field and enum whose initializer or body names one of them, to a fixed point
+    (#10543): `MaxSecretLength = MaxSecretBytes / 2` changes with `MaxSecretBytes`, and an enum member that reads a private
+    const changes the enum's value. `texts` is the source of the files that can declare them. A file is read (and its
+    comments and literals blanked, the slow part) only once it holds a word of the names so far, which every declaration
+    it adds must."""
+    out = set(names)
+    pending = [t for t in texts if _DECL_WORD.search(t)]
+    decls: "list[tuple[str, set[str]]]" = []
+    while out and pending:
+        pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(out)) + r")\b")
+        still = []
+        for text in pending:
+            if pattern.search(text):
+                decls.extend(_declarations(text))
+            else:
+                still.append(text)
+        if len(still) == len(pending):
+            break
+        pending = still
+        grew = True
+        while grew:
+            grew = False
+            for nm, words in decls:
+                if nm not in out and words & out:
+                    out.add(nm)
+                    grew = True
+    return out
+
+
+def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) -> "dict | None":
+    """{"named": {suite: {Class, ...}}, "files": [repo paths]} for the changed compiled values `names` (#10543): every test
+    class whose source names one of them as a whole word, with no cap (a value compiled into its caller has no call edge
+    to its file, so the map alone cannot find who reads it), and every product .cs file that names one, so map_select also runs the
+    classes that ran code from a file the value is compiled into (a test helper that names one counts too, below). `names` first grows to the consts, static readonly fields
+    and enums derived from it (derived_names). A test-project file that names a value and holds no test (a fake, a helper)
+    adds the test classes whose source names one of its classes, and the helpers those name in turn. None when `names` is
+    empty (a change flagged as a const or enum change whose names could not be read is not narrowed, #10554) or when git cannot
+    list the files: map_select then keeps the change FULL."""
+    if not names:
+        return None
+    out: dict = {"named": {}, "files": []}
+    listing = _git(root, "ls-files", "--", "*.cs")
+    if listing is None:
+        return None
+    index = index if index is not None else test_file_index(root)
+    product: "dict[str, str]" = {}
+    classless: "list[str]" = []
+    indexed = {entry[1] for entry in index}
+    suite_dirs = tuple(d.replace(os.sep, "/") + "/" for d in SUITE_DIRS.values())
+    for rel in listing.splitlines():
+        if not rel:
+            continue
+        in_tests = bool(_TEST_PROJECT_FILE.search(rel))
+        # #10590: test_file_index() lists a test file only when it declares a class, so a file of one top-level enum
+        # (`enum TestFlag { X = SharedConst }`) is not in `index`. Its text still derives the enum from a changed value.
+        if in_tests and (rel in indexed or not rel.startswith(suite_dirs)):
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if in_tests:
+            classless.append(text)
+        else:
+            product[rel] = text
+    names = derived_names(derived_names(names, product.values()), classless)
+    pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
+    out["files"] = [rel for rel, text in product.items() if pattern.search(text)]
+    # A test-project file that names a value, or a helper class an earlier one declared, joins whether or not it also holds tests
+    # (#10554): a helper class declared beside a test class is used by other test files, and a const it declares that
+    # reads the value is a changed value too, so `names` grows from its text and the pass repeats to a fixed point.
+    helpers: "set[str]" = set()
+    done: "set[str]" = set()
+    grew = True
+    while grew:
+        grew = False
+        for suite, rel, classes, _rig, words in index:
+            if rel in done or not ((names | helpers) & words):
+                continue
+            done.add(rel)
+            grew = True
+            out["named"].setdefault(suite, set()).update(classes)
+            if not any(w in words for w in _TEST_ATTR_WORDS):
+                out["files"].append(rel)
+            try:
+                with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                helpers.update(classes)
+                continue
+            # Only a class that holds no test is a helper another file can use: a test class is named by no one, and
+            # following it would chain through every test class that names a test class.
+            helpers.update(set(classes) - _holders_of(text.split("\n")))
+            names = derived_names(derived_names(names, [text]), classless)
+    out["files"] = list(dict.fromkeys(out["files"]))
+    return out
 
 
 # map_select()'s `reason` for a change that holds documentation files only (#5894).
@@ -1677,7 +1936,8 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
                max_drift: int = MAP_MAX_DRIFT, base_ref: str = "",
                named: "dict[str, set[str]] | None" = None, guard_stage_separate: bool = False,
                shared_diff: "str | None" = None, shared_dirs: "tuple[str, ...]" = SHARED_PROJECT_DIRS,
-               listed: "Callable[[str, str], bool] | None" = None, quiet: "set[str] | None" = None) -> dict:
+               listed: "Callable[[str, str], bool] | None" = None, quiet: "set[str] | None" = None,
+               compiled: "dict | None" = None) -> dict:
     """Which test classes a pull request runs, from a class-to-file map. Pure: no file, git or clock access
     (`now` is the clock; `max_age_days=None` turns the age check off, for a replay of old runs).
 
@@ -1720,8 +1980,13 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     `-U0` diff text; None means the diff could not be read, which is FULL). Any other shared file selects by the
     map's edges. A keep-full file forces FULL only when the pull request's own change holds it: one that changed on dev since
     the map goes through the class links like any other drifted file.
+    `compiled` (#10543) is compiled_readers()' answer for the consts and enums the shared diff changes. Given, a const or enum
+    change is not FULL: it selects by the map's edges as any shared change does, plus every class `compiled` names and every
+    class that covers a file in `compiled["files"]` (a file the value is compiled into). A registration file or a diff that
+    cannot be read stays FULL. None keeps the const and enum rule FULL.
 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
+    "reach": {suite: {Class: reason}} (#10590: the first QUARANTINE_REACH reason that reaches each class, kept whatever `why` shows, so a class `why` explains by "reads the tree", the guard stage or the environment gate still shows the change that reaches it),
     "seconds": {suite: float}, "total": {suite: int}}`. FULL (never "nothing") whenever the map cannot be trusted:
     missing, unreadable, wrong schema, too old, drift over `max_drift` files, a keep-full file, a file the map knows
     nothing about, or any event but a pull request. That includes a new product .cs file that no text pattern of
@@ -1764,10 +2029,14 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         if any(matches(p, f) for p in keep_full):
             return _full(f"{f} is a keep-full file")
     shared = [f for f in changed if f.startswith(shared_dirs) and not f.endswith(".md")]
+    compiled_why = ""
     if shared:
         why_shared = shared_change_reason(shared, shared_diff)
         if why_shared:
-            return _full(why_shared)
+            # #10543: with the readers of the changed values, only a registration file or an unread diff stays FULL.
+            if compiled is None or shared_change_reason(shared, shared_diff, compiled=False):
+                return _full(why_shared)
+            compiled_why = why_shared
     known: set[str] = {u for u in universe if isinstance(u, str)}
     parsed: dict[str, dict[str, tuple[set[str], set[str]]]] = {}
     for suite, entries in classes.items():
@@ -1851,35 +2120,38 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     via: dict[str, dict[str, str]] = {}
     selected: dict[str, list[str]] = {}
     why: dict[str, dict[str, str]] = {}
+    reach: dict[str, dict[str, str]] = {}
     seconds: dict[str, float] = {}
     total: dict[str, int] = {}
     for suite in sorted(set(parsed) | set(discovered)):
         found = discovered.get(suite, {})
         mapped = parsed.get(suite, {})
         reasons: dict[str, str] = {}
+        # #10590: the QUARANTINE_REACH reasons apart from the winning one. "reads the tree" is set before the symbol and
+        # shared-const passes below, which only fill an empty slot, so a class the tree rule selected and a change also reaches
+        # would show no reach if `reach` read the winner alone.
+        hits: dict[str, str] = {}
+
+        def give(cls: str, reason: str) -> None:
+            reasons.setdefault(cls, reason)
+            if reason in QUARANTINE_REACH:
+                hits.setdefault(cls, reason)
+
         for cls, (own, covered) in mapped.items():
             if live_set & own:
-                reasons[cls] = "own file changed"
+                give(cls, "own file changed")
             elif live_set & covered:
-                reasons[cls] = "covers a changed file"
+                give(cls, "covers a changed file")
                 # #5872: the changed file (a shared base class, fixture or product file) the dependency walk came from.
                 via.setdefault(suite, {})[cls] = sorted(live_set & covered)[0]
             elif text_hit(cls):
-                reasons[cls] = "reads the tree" if globs.get(cls) == "tree" else "text pattern"
+                give(cls, "reads the tree" if globs.get(cls) == "tree" else "text pattern")
         for cls, traits in ([] if docs_only else found.items()):
             if cls not in mapped:
                 # #5872: a helper type (a fake, a logger, a harness) declares no test, so the map never has it and the
                 # runner runs nothing for it; only a class that holds or inherits a test is new.
                 if NO_TESTS_TRAIT not in traits:
                     reasons[cls] = "new class"
-            elif "Stage=Guard" in traits:
-                reasons.setdefault(cls, "guard stage")
-            if GATE_TRAIT in traits and NO_TESTS_TRAIT not in traits:
-                deps = GATE_ENV_DEPS.get(cls)
-                if deps is None:
-                    reasons.setdefault(cls, "gated on an environment the map shards lack")
-                elif any(matches(p, f) for p in deps for f in live):
-                    reasons.setdefault(cls, "gated on an environment the map shards lack, and a file it reads changed")
         # #5872: a changed test class's xunit collection mates run too: they share its fixture and its serialized
         # statics, and moving a class into a collection (a changed [Collection] attribute) changes what runs beside
         # them. A collection over COLLECTION_MATE_CAP classes (live-postgres, about 650) is a serialization bucket for
@@ -1894,30 +2166,56 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
             for t in sorted(x for x in found.get(cls, ()) if x.startswith(COLLECTION_PREFIX)):
                 if len(members.get(t, ())) <= COLLECTION_MATE_CAP:
                     for mate in members.get(t, ()):
-                        reasons.setdefault(mate, "shares a collection with a changed class")
+                        give(mate, "shares a collection with a changed class")
         # #5776: a class whose source names a symbol the change declares or edits runs too. The map links a class to
         # the files it RAN; a class that only reads a source file as text, or reflects over a catalog, has no such
         # link, and a small pull request whose files the map knows would leave it out. Last, with setdefault, so a
         # class keeps the reason it already had and the selection only grows.
         for cls in sorted({} if docs_only else (named or {}).get(suite, ())):
             if cls in mapped or cls in found:
-                reasons.setdefault(cls, "names a changed symbol")
+                give(cls, "names a changed symbol")
+        # #10543: a changed shared const or enum is compiled into each caller, so its readers run: the classes whose source
+        # names it, and the classes that ran code from a file that names it.
+        if compiled_why:
+            callers = set(compiled.get("files", ())) & known
+            for cls in sorted(compiled.get("named", {}).get(suite, ())):
+                if cls in mapped or cls in found:
+                    give(cls, "names a changed shared const or enum")
+            for cls, (_own, covered) in mapped.items():
+                if callers & covered:
+                    give(cls, "covers a file a changed shared const or enum is compiled into")
+        # #10590: the guard stage and the environment gate select a class for nearly every change, so they fill in after every
+        # other reason has had its turn: a class one of the reasons above reaches keeps that reason, which quarantine_decide()
+        # reads as the pull request reaching the class.
+        for cls, traits in ([] if docs_only else found.items()):
+            if cls in mapped and "Stage=Guard" in traits:
+                reasons.setdefault(cls, "guard stage")
+            if GATE_TRAIT in traits and NO_TESTS_TRAIT not in traits:
+                deps = GATE_ENV_DEPS.get(cls)
+                if deps is None:
+                    reasons.setdefault(cls, "gated on an environment the map shards lack")
+                elif any(matches(p, f) for p in deps for f in live):
+                    reasons.setdefault(cls, "gated on an environment the map shards lack, and a file it reads changed")
         # #7739: a class the map has never seen (it only reaches `reasons` through the tree scan's text rules) must be one the
         # test host lists, or a plan that names it stops its leg (#6734).
         if listed is not None:
             for c in [c for c in reasons if c not in mapped and not listed(suite, c)]:
                 del reasons[c]
+                hits.pop(c, None)
         # #5894: the caller runs the whole Stage=Guard trait on its own, so a Guard class in the selection would run twice.
         # It keeps its `why` entry (the printed summary still counts it) but is not selected.
         in_guard_stage = {c for c in reasons if "Stage=Guard" in found.get(c, ())} if guard_stage_separate else set()
         kept = sorted(c for c in reasons if c not in in_guard_stage)
         selected[suite] = kept
+        # #10590: the reach reasons apart from the display `why` below, which says "run in the guard stage" for a Guard class
+        # whatever reached it, so quarantine_decide() still sees a Guard or Env class the change reaches.
+        reach[suite] = {c: hits[c] for c in sorted(hits)}
         why[suite] = {c: ("run in the guard stage" if c in in_guard_stage else reasons[c]) for c in sorted(reasons)}
         seconds[suite] = round(sum(_seconds(classes[suite][c]) for c in kept if c in mapped), 3)
         total[suite] = len(set(mapped) | set(found))
     return {"full": False, "reason": DOCS_ONLY_REASON if docs_only else "", "selected": selected, "why": why,
-            "seconds": seconds, "total": total, "via": via, "drift": len(drift) if drift_applies else 0,
-            "unknown": unknown, "docs_only": docs_only,
+            "seconds": seconds, "total": total, "via": via, "reach": reach, "drift": len(drift) if drift_applies else 0,
+            "unknown": unknown, "docs_only": docs_only, "compiled": compiled_why,
             "guard_stage_separate": guard_stage_separate}
 
 
@@ -2331,18 +2629,26 @@ def _const_sources(root: str, members: str, revs: "tuple[str, ...]") -> str:
     """The text, after the change, of each shared-project .cs file the diff gives a `const` line (#10402), behind
     _SRC_MARK so every reader of the diff skips it: shared_change_reason() reads it to tell a private const no outside
     code can read from one that may be read. The second rev of a range is the after side, the working tree for one
-    rev. A file that cannot be read adds no block, and its const keeps the full suite."""
-    paths: list[str] = []
+    rev. A file that cannot be read adds no block, and its const keeps the full suite. A shared file whose hunk sits inside
+    a multiline const adds its block too, so compiled_names() can name that const from a continuation line (#10590)."""
+    const_paths: set[str] = set()
+    hunks: "dict[str, list[tuple[int, int]]]" = {}
     path = ""
     for ln in members.split("\n"):
         m = re.match(r"diff --git a/(.+?) b/(.+)$", ln)
         if m:
             path = m.group(2)
-        elif (path.startswith(SHARED_PROJECT_DIRS) and path.endswith(".cs") and path not in paths
-              and ln[:1] in ("+", "-") and _CONST_DECL.match(ln[1:])):
-            paths.append(path)
+            if path.startswith(SHARED_PROJECT_DIRS) and path.endswith(".cs"):
+                hunks.setdefault(path, [])
+        elif path in hunks:
+            if ln.startswith("@@"):
+                rng = _hunk_new_lines(ln)
+                if rng:
+                    hunks[path].append(rng)
+            elif ln[:1] in ("+", "-") and _CONST_DECL.match(ln[1:]):
+                const_paths.add(path)
     out = ""
-    for p in paths:
+    for p, ranges in hunks.items():
         if len(revs) >= 2:
             text = _git(root, "show", f"{revs[1]}:{p}")
         else:
@@ -2354,6 +2660,10 @@ def _const_sources(root: str, members: str, revs: "tuple[str, ...]") -> str:
         if text is None:
             continue
         body = text.replace("\r\n", "\n").split("\n")
+        if p not in const_paths and not (
+                "const" in text and any(lo <= last and hi >= first for first, last, _n in _const_spans("\n".join(body))
+                                        for lo, hi in ranges)):
+            continue
         out += f"\n{_SRC_MARK}SOURCE {len(body)} {p}\n" + "".join(f"{_SRC_MARK}{ln}\n" for ln in body)
     return out
 
@@ -2565,10 +2875,13 @@ def description_classes(files: "list[str]", root: str = ROOT,
 
 
 def with_description_classes(named: "dict[str, set[str]] | dict[str, list[str]] | None", files: "list[str]", root: str = ROOT,
-                             classes: "dict[str, dict[str, set[str]]] | None" = None) -> "dict[str, set[str]] | None":
+                             classes: "dict[str, dict[str, set[str]]] | None" = None,
+                             compiled: "dict | None" = None) -> "dict[str, set[str]] | None":
     """`named` (the classes a change names) joined with description_classes() of `files`; None stays None when nothing joins, so a
-    caller that could not read the change keeps saying so. Never removes a class."""
-    extra = description_classes(files, root, classes)
+    caller that could not read the change keeps saying so. Never removes a class.
+    `compiled` (#10543) is compiled_readers()' answer: a const a tool's `[Description(...)]` reads is copied into the attribute,
+    which runs no code, so the files the changed value is compiled into count as changed for the description rule too."""
+    extra = description_classes(list(files) + [f for f in (compiled or {}).get("files", ()) if f not in files], root, classes)
     if not extra:
         return None if named is None else {s: set(v) for s, v in named.items()}
     out = {s: set(v) for s, v in (named or {}).items()}
@@ -2801,7 +3114,8 @@ QUARANTINE_HOURS = 72
 # "reads the tree", "guard stage", "new class" and "gated on an environment" are NOT reach: they select a class for
 # nearly every change, and an unrelated pull request failing on one of them is the case this list exists for.
 QUARANTINE_REACH = ("own file changed", "covers a changed file", "text pattern", "names a changed symbol",
-                    "shares a collection with a changed class")
+                    "shares a collection with a changed class", "names a changed shared const or enum",
+                    "covers a file a changed shared const or enum is compiled into")
 # A test runner's name prefix says which suite a test belongs to.
 QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("Lite.Tests.", "lite"))
 # One line of the runner's own log (the xUnit.net v3 in-process runner, as run-ci-leg.ps1 and run-darling-pg-shard.ps1 Tee it
@@ -2903,7 +3217,8 @@ def quarantine_decide(entries: list[dict], now: "datetime.datetime", selection: 
     * it is younger than `hours` from its timestamp, whatever else is true (it never renews itself);
     * the name says which suite it belongs to;
     * in "pull_request" mode only: `selection`, map_select's answer for this pull request, is usable (not FULL) and no
-      class named in the test's name is selected for a reason in QUARANTINE_REACH, so the pull request touches the test's
+      class named in the test's name is selected for a reason in QUARANTINE_REACH (read from the selection's `reach`, and from
+      its `why`), so the pull request touches the test's
       own file or a file the map says reaches it, and runs the test. Whether dev's latest push failed the test no longer
       matters (#10400: an intermittent test is dev-green most of the time).
 
@@ -2938,8 +3253,12 @@ def quarantine_decide(entries: list[dict], now: "datetime.datetime", selection: 
                 no("no usable test map selection, so the pull request's reach is unknown and the test runs")
                 continue
             segments = set(re.split(r"[.+/]", name))
-            hit = next(((cls, reason) for per in why.values() if isinstance(per, dict) for cls, reason in per.items()
-                        if cls in segments and reason in QUARANTINE_REACH), None)
+            # `reach` (#10590) holds the reach reasons whatever `why` shows for a Guard class; a selection without it has `why` only.
+            reach = selection.get("reach") if isinstance(selection.get("reach"), dict) else {}
+            # Only this test's own suite counts (#10590): a reached Guard class of one suite does not refuse a same-named
+            # quarantined test of the other.
+            hit = next(((cls, reason) for per in [why.get(suite), reach.get(suite)] if isinstance(per, dict)
+                        for cls, reason in per.items() if cls in segments and reason in QUARANTINE_REACH), None)
             if hit:
                 no(f"this pull request reaches it ({hit[0]}: {hit[1]}), so it runs the test")
                 continue

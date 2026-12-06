@@ -116,10 +116,11 @@ public static class TimeRangeNotes
     public const int MinSamples = 3;
 
     /// <summary>
-    /// "Data starts Oct 3, 2:00 pm" when the range starts more than <see cref="DataStartSlack"/> before
-    /// <paramref name="dataStartUtc"/>, else <c>null</c>. The time is in the range's display zone.
+    /// "Data starts 03.10 14:00" (de-DE) when the range starts more than <see cref="DataStartSlack"/> before
+    /// <paramref name="dataStartUtc"/>, else <c>null</c>. The time is in the range's display zone, written in
+    /// <paramref name="culture"/>'s short date and time (#10559); null is <see cref="CultureInfo.CurrentCulture"/>.
     /// </summary>
-    public static string? DataStartNote(ResolvedTimeRange range, DateTime? dataStartUtc)
+    public static string? DataStartNote(ResolvedTimeRange range, DateTime? dataStartUtc, CultureInfo? culture = null)
     {
         if (dataStartUtc is null)
         {
@@ -132,7 +133,7 @@ public static class TimeRangeNotes
             return null;
         }
 
-        return "Data starts " + range.FormatBound(dataStart, includeSeconds: false);
+        return "Data starts " + range.DisplayBound(dataStart, includeSeconds: false, culture ?? CultureInfo.CurrentCulture);
     }
 
     /// <summary>

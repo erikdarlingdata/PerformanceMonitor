@@ -84,22 +84,25 @@ public sealed class QueryStoreComposeStampWriterGuardLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: ThisHour().AddHours(1));
+        /* Two hours past this one: the store's clock can pass the top of the hour while the arrange step runs, so the seed also holds the hour after (#10575). */
+        var (scratch, connection, source, _) = await ArrangeAsync(ct, build: false, at: ThisHour().AddHours(2));
         var bodySucceeded = false;
         try
         {
-            /* The seed ends one hour later than the default (see the Arrange call), so the hour built here is the store's current hour: a writer
-               that just began is before that hour plus the one-hour guard (QueryStoreComposeStamp.WriterGuardSql). From the hour before it the
-               guard no longer defers a build for a writer that began in the current hour. */
-            var hour = hourNow.AddHours(-1);
             await using var builder = await source.OpenConnectionAsync(ct);
 
-            /* A direct write into the leaf that holds the hour's seed rows locks the leaf, not the parent. */
-            var leaf = await TextAsync(connection, $"SELECT tableoid::regclass::text FROM collect.query_store_interval_wide WHERE collection_time = TIMESTAMP '{At(hour.AddMinutes(5))}' LIMIT 1", ct);
-            Assert.False(string.IsNullOrEmpty(leaf));
+            DateTime hour;
             await using (var leafWriter = await OpenWriterAsync(scratch, ct))
             await using (var open = await leafWriter.BeginTransactionAsync(ct))
             {
+                /* The hour built here is the hour the writer's transaction began in, read from the store as that transaction's now(), the very
+                   value the guard reads back as xact_start. The writer therefore began before that hour plus the one-hour guard
+                   (QueryStoreComposeStamp.WriterGuardSql) whatever the test machine's clock says (#10575). */
+                hour = await WriterHourAsync(leafWriter, ct);
+
+                /* A direct write into the leaf that holds the hour's seed rows locks the leaf, not the parent. */
+                var leaf = await TextAsync(connection, $"SELECT tableoid::regclass::text FROM collect.query_store_interval_wide WHERE collection_time = TIMESTAMP '{At(hour.AddMinutes(5))}' LIMIT 1", ct);
+                Assert.False(string.IsNullOrEmpty(leaf));
                 await InsertRowAsync(leafWriter, 1, hour.AddMinutes(10), 9_200_001, ct, leaf);
                 Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM pg_locks WHERE locktype = 'relation' AND mode = 'RowExclusiveLock' AND pid = {leafWriter.ProcessID} AND relation = 'collect.query_store_interval_wide'::regclass", ct));
                 Assert.Null(await QueryStoreComposeStamp.BuildHourAsync(builder, hour, DateTime.UtcNow, ct));
@@ -206,23 +209,27 @@ public sealed class QueryStoreComposeStampWriterGuardLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct, build: false, at: ThisHour().AddHours(1));
+        /* Two hours past this one: the store's clock can pass the top of the hour while the arrange step runs, so the seed also holds the hour after (#10575). */
+        var (scratch, connection, source, arranged) = await ArrangeAsync(ct, build: false, at: ThisHour().AddHours(2));
         var bodySucceeded = false;
         try
         {
             await using var writer = await OpenWriterAsync(scratch, ct);
             await using var open = await writer.BeginTransactionAsync(ct);
+            /* The writer's hour is the store's now() of its own transaction, the value the guard reads back as xact_start, so the writer began
+               before that hour plus the one-hour guard (QueryStoreComposeStamp.WriterGuardSql) and holds that hour and every later one back.
+               hourNow is that hour plus one, so the expectations below name the hours from it and not from the test machine's clock (#10575).
+               The tick's clocks stay on the arranged hour, which the coverage claim is written from. */
+            var hourNow = (await WriterHourAsync(writer, ct)).AddHours(1);
             await InsertRowAsync(writer, 1, hourNow.AddMinutes(-50), 9_200_003, ct);
 
-            /* The seed ends one hour later than the default (see the Arrange call), so its newest hour, hourNow - 1 h, is the store's current hour:
-               this writer, begun now, is before that hour plus the one-hour guard (QueryStoreComposeStamp.WriterGuardSql) and holds it back. A store
-               clock eight hours ahead makes the plan's newest hours ones the writer would defer too, one more than a tick builds. */
+            /* A store clock eight hours ahead makes the plan's newest hours ones the writer would defer too, one more than a tick builds. */
             var logger = new CapturingTestLogger();
             var now = new DateTime(2026, 10, 8, 12, 0, 0, DateTimeKind.Utc);
             var watch = new QueryStoreComposeStamp.DeferralWatch(() => now);
-            var options = new QueryStoreComposeStamp.TickOptions(watch, ClockWithin(hourNow).AddHours(8));
+            var options = new QueryStoreComposeStamp.TickOptions(watch, ClockWithin(arranged).AddHours(8));
 
-            var first = await QueryStoreComposeStamp.RunTickAsync(source, ClockWithin(hourNow), RetentionDays, logger, () => TimeSpan.Zero, ct, options);
+            var first = await QueryStoreComposeStamp.RunTickAsync(source, ClockWithin(arranged), RetentionDays, logger, () => TimeSpan.Zero, ct, options);
             Assert.Equal(0, first.Failed);
             Assert.Equal(0, first.DeferredForWriters);
             Assert.True(first.HeldBack > 0, "the plan should report the hours the writer holds back");
@@ -236,7 +243,7 @@ public sealed class QueryStoreComposeStampWriterGuardLiveTests
             Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
 
             /* The second tick in a row that held hours back: the Warning, naming the writer, never its query. */
-            var second = await QueryStoreComposeStamp.RunTickAsync(source, ClockWithin(hourNow), RetentionDays, logger, () => TimeSpan.Zero, ct, options);
+            var second = await QueryStoreComposeStamp.RunTickAsync(source, ClockWithin(arranged), RetentionDays, logger, () => TimeSpan.Zero, ct, options);
             Assert.Equal(0, second.Failed);
             Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
             var line = Assert.Single(logger.Lines, l => l.StartsWith("Warning:", StringComparison.Ordinal));
@@ -249,7 +256,7 @@ public sealed class QueryStoreComposeStampWriterGuardLiveTests
 
             /* A third tick inside the ten minutes says nothing more at Warning. */
             now = now.AddMinutes(9);
-            await QueryStoreComposeStamp.RunTickAsync(source, ClockWithin(hourNow), RetentionDays, logger, () => TimeSpan.Zero, ct, options);
+            await QueryStoreComposeStamp.RunTickAsync(source, ClockWithin(arranged), RetentionDays, logger, () => TimeSpan.Zero, ct, options);
             Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
 
             await open.CommitAsync(ct);

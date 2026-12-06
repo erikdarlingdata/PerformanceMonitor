@@ -32,6 +32,15 @@ public sealed class StoreServerCertificateTests
 {
     private static string Hex(X509Certificate2 certificate) => Convert.ToHexString(SHA256.HashData(certificate.RawData));
 
+    /// <summary>
+    /// #10558: the handshake deadline in the tests that run a real handshake. The service's 5 s deadline covers the client's connect, its
+    /// chain build in the validation callback and every thread pool hop on both ends of a loopback handshake, and a test process that has
+    /// just started after a build, or a box busy with a large test run, can stretch that past 5 s. These tests check what the store
+    /// presents, not how fast, so they give the handshake a bound that only a hung handshake reaches, and that still ends a hang inside
+    /// the class step's timeout. The service keeps <see cref="StoreServerCertificate.HandshakeTimeout"/>.
+    /// </summary>
+    private static readonly TimeSpan HandshakeBound = TimeSpan.FromMinutes(2);
+
     private static string NewFolder()
     {
         var folder = Path.Combine(Path.GetTempPath(), "store-cert-" + Guid.NewGuid().ToString("N")[..8]);
@@ -482,6 +491,7 @@ public sealed class StoreServerCertificateTests
 
                         return StoreServerCertificate.FromPresented(certificate, chain);
                     },
+                    HandshakeBound,
                     ct);
 
                 Assert.True(report.Tls == "on", $"tls={report.Tls}: {report.Message}");
@@ -529,6 +539,7 @@ public sealed class StoreServerCertificateTests
                     revocation = chain?.ChainPolicy.RevocationMode;
                     return StoreServerCertificate.FromPresented(certificate, chain);
                 },
+                HandshakeBound,
                 ct);
 
             Assert.True(report.Tls == "on", $"tls={report.Tls}: {report.Message}");
@@ -583,14 +594,16 @@ public sealed class StoreServerCertificateTests
         try
         {
             var postgres = new PostgresConfig { Managed = false };
-            var report = await StoreServerCertificate.ReadAsync(postgres, "on", $"Host=127.0.0.1;Port={port};Username=u;Database=d", ct);
+            var report = await StoreServerCertificate.ReadAsync(
+                postgres, "on", $"Host=127.0.0.1;Port={port};Username=u;Database=d", HandshakeBound, ct);
 
             Assert.True(report.Tls == "on", $"tls={report.Tls}: {report.Message}");
             Assert.Equal("tls_handshake", report.Source);
             Assert.Equal(Hex(leaf), report.Server!.Sha256);
             Assert.Equal(leaf.NotAfter.ToUniversalTime(), report.Server.NotAfterUtc);
             Assert.Null(report.Root);
-            Assert.False(await sawStartup.Task.WaitAsync(TimeSpan.FromSeconds(10), ct), "the client sent bytes after the handshake");
+            /* The listener's side of the same handshake runs on the same box, so its wait has the same bound. */
+            Assert.False(await sawStartup.Task.WaitAsync(HandshakeBound, ct), "the client sent bytes after the handshake");
         }
         finally
         {
@@ -713,8 +726,8 @@ public sealed class StoreServerCertificateTests
         {
             var postgres = new PostgresConfig { Managed = false };
             var connectionString = $"Host=127.0.0.1;Port={port};Username=u;Database=d";
-            var first = await StoreServerCertificate.ReadAsync(postgres, "on", connectionString, ct);
-            var second = await StoreServerCertificate.ReadAsync(postgres, "on", connectionString, ct);
+            var first = await StoreServerCertificate.ReadAsync(postgres, "on", connectionString, HandshakeBound, ct);
+            var second = await StoreServerCertificate.ReadAsync(postgres, "on", connectionString, HandshakeBound, ct);
 
             Assert.True(first.Tls == "on", $"tls={first.Tls}: {first.Message}");
             Assert.Equal(first.Server!.Sha256, second.Server!.Sha256);

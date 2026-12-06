@@ -53,7 +53,7 @@ public sealed class PerfCastMaintenanceJobToolPolicyTests
 }
 
 /* #1776 own-store: each test mints its own scratch database, so nothing here shares rows with another test. */
-/// <summary>#10527 over a real store: the V337 table through <c>get_maintenance_jobs</c>, <c>set_maintenance_job</c> and
+/// <summary>#10527 over a real store: the V339 table through <c>get_maintenance_jobs</c>, <c>set_maintenance_job</c> and
 /// <c>remove_maintenance_job</c>. A tag set over MCP reaches the maintenance window projection. The writes record the caller's
 /// token identity. Hostile job names are stored as typed, a name that differs only by case or by surrounding spaces is the same
 /// row, and a server's tags go with the server. One server five hours behind UTC runs a job daily at 01:00 local that grows with

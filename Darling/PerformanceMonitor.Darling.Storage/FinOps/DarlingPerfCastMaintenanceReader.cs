@@ -315,7 +315,7 @@ OR     (bool_or(jh.job_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
         return MaintenanceWindowProjection.Project(tags, read.Jobs, facts, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), dataMultiplier);
     }
 
-    /// <summary>Reads the server's tags from <c>config.perfcast_maintenance_jobs</c> (V337) and projects them: the
+    /// <summary>Reads the server's tags from <c>config.perfcast_maintenance_jobs</c> (V339) and projects them: the
     /// maintenance windows for every job tagged on the server, each with the kind and finish time its tag holds. Returns the
     /// tag rows beside the result. A server with no tag gets no job.</summary>
     public static async Task<(IReadOnlyList<PerfCastMaintenanceJob> Tags, MaintenanceWindowResult Result)> ProjectTaggedAsync(

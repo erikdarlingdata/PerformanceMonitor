@@ -49,7 +49,7 @@ namespace PerformanceMonitor.Collectors;
 ///
 /// <para><b>Cadence and cost.</b> Hourly: a database's size moves in checkpoint- and autovacuum-sized steps,
 /// not continuously, and a trend a year long does not need minutes. A year of retention (the ladder's
-/// existing 365-day tier — <c>server_properties</c> and the PostgreSQL configuration snapshots live there)
+/// existing 365-day tier — <c>job_history</c> and the PostgreSQL configuration snapshots live there)
 /// because "how has this grown since last year" is the question the series is for. The row cost is
 /// trivial: ~50 clusters × ~5 databases × 24 rows a day is ~6,000 rows a day fleet-wide, a rounding error
 /// beside the per-minute families.</para>
