@@ -714,12 +714,14 @@ with tempfile.TemporaryDirectory() as groot:
     check("compiled: no changed name gives no answer, so the change stays FULL (#10554)", cs.compiled_readers(groot, set(), idx), None)
     # #10554: a test file that holds a test and a helper class joins like a helper-only file. MixedTests names Limit and declares
     # FakeRecords and a const that reads it, and UserTests names only the helper class, UsesTwice only the const.
-    put("Lite.Tests/MixedTests.cs", "class MixedTests { [Fact] public void T() { int x = Foo.Limit; } }\nclass FakeRecords { const int Twice = Foo.Limit * 2; }\n")
+    put("Lite.Tests/MixedTests.cs", "class MixedTests {\n    [Fact]\n    public void T() { int x = Foo.Limit; }\n}\nclass FakeRecords { const int Twice = Foo.Limit * 2; }\n")
     idx_mixed = [("lite", "Lite.Tests/MixedTests.cs", ["MixedTests", "FakeRecords"], False, {"MixedTests", "FakeRecords", "Foo", "Limit", "Twice", "Fact"}),
                  ("lite", "Lite.Tests/UserTests.cs", ["UserTests"], False, {"UserTests", "FakeRecords", "Fact"}),
                  ("lite", "Lite.Tests/UsesTwiceTests.cs", ["UsesTwiceTests"], False, {"UsesTwiceTests", "Twice", "Fact"}),
+                 ("lite", "Lite.Tests/NamesTestClassTests.cs", ["NamesTestClassTests"], False, {"NamesTestClassTests", "MixedTests", "Fact"}),
                  ("lite", "Lite.Tests/UnrelatedTests.cs", ["UnrelatedTests"], False, {"UnrelatedTests", "Other", "Fact"})]
     got = cs.compiled_readers(groot, {"Limit"}, idx_mixed)
+    # A class that names a test class (not a helper) is not followed: nothing reads a test class.
     check("compiled: a test file with a test and a helper: the classes that use the helper or its const run too (#10554)",
           got["named"], {"lite": {"MixedTests", "FakeRecords", "UserTests", "UsesTwiceTests"}})
 check("compiled: a folder git cannot list gives no answer, so the const change stays FULL",

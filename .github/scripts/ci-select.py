@@ -1701,7 +1701,7 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
     names = derived_names(names, product.values())
     pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
     out["files"] = [rel for rel, text in product.items() if pattern.search(text)]
-    # A test-project file that names a value, or a class an earlier one declared, joins whether or not it also holds tests
+    # A test-project file that names a value, or a helper class an earlier one declared, joins whether or not it also holds tests
     # (#10554): a helper class declared beside a test class is used by other test files, and a const it declares that
     # reads the value is a changed value too, so `names` grows from its text and the pass repeats to a fixed point.
     helpers: "set[str]" = set()
@@ -1715,14 +1715,18 @@ def compiled_readers(root: str, names: "set[str]", index: "list | None" = None) 
             done.add(rel)
             grew = True
             out["named"].setdefault(suite, set()).update(classes)
-            helpers.update(classes)
             if not any(w in words for w in _TEST_ATTR_WORDS):
                 out["files"].append(rel)
             try:
                 with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
-                    names = derived_names(names, [fh.read()])
+                    text = fh.read()
             except OSError:
-                pass
+                helpers.update(classes)
+                continue
+            # Only a class that holds no test is a helper another file can use: a test class is named by no one, and
+            # following it would chain through every test class that names a test class.
+            helpers.update(set(classes) - _holders_of(text.split("\n")))
+            names = derived_names(names, [text])
     out["files"] = list(dict.fromkeys(out["files"]))
     return out
 
