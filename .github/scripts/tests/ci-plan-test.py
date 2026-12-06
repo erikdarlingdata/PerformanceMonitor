@@ -1332,7 +1332,7 @@ r = ci_only_plan([PR_YML])
 check("misses: a pull request of pr.yml is not the full suite", r["full_suite"], "false")
 
 # The self-test leg counts in MAX_LEGS: a CI file beside a product file in a suite of many classes plans 16 legs, not 17.
-big_guard = {**big, "classes": {"darling": classes([f"B{i}" for i in range(100)], guard={"B0"}), "lite": l_cls}}
+big_guard = {**big, "classes": {"darling": classes([f"B{i}" for i in range(100)], guard={"B0"}), "lite": {}}}
 r = cp.plan("pull_request", "dev", "feature/x", [], [PR_YML, SERVICE], rules, big_guard, selection=None,
             self_test_map=lambda: (None, "none"), readers_of=NO_READERS)
 check("misses: the self-test leg stays inside MAX_LEGS", (int(r["legs"]) <= cp.MAX_LEGS, r["legs"], r["self_test_note"] != ""), (True, str(cp.MAX_LEGS), True))
