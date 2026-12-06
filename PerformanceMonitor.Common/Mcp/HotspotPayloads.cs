@@ -27,9 +27,11 @@ public static class HotspotPayloads
 {
     public const string AreaTempDb = "tempdb";
 
-    /// <summary>#10520: the analyze_window tempdb coverage note, returned only when the cap dropped something. Names this payload's keys.</summary>
+    /// <summary>#10520: the analyze_window tempdb coverage note, returned only when the cap dropped something. Names this payload's keys.
+    /// The dropped count is read by cycle time, and a cycle is stamped after its events, so the note says a cycle at either edge can
+    /// hold grows from the neighbouring window: on a short analyze_window window that is a large part of the count.</summary>
     public const string DefaultTraceGrowthEventsDroppedNote =
-        "Stored sub-second tempdb auto-grows are capped at 50 per collection cycle. default_trace_growth_events_dropped is how many the cap dropped in this window, so add it to default_trace_growth_events for the full count.";
+        "Stored sub-second tempdb auto-grows are capped at 50 per collection cycle. default_trace_growth_events_dropped is how many the cap dropped in the collection cycles stamped inside this window, so add it to default_trace_growth_events for the full count. A cycle is stamped after its events, so the dropped grows of a cycle at either edge can belong to the neighbouring window.";
     public static readonly IReadOnlyList<string> SupportedAreas = [AreaTempDb];
     public static readonly IReadOnlyList<string> ValidFocusValues = ["BOTH", "DATA", "LOG"];
 
