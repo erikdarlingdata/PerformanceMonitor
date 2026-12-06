@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -49,7 +50,8 @@ public sealed record SqlLimitsStoreFacts(
 
 /// <summary>
 /// Reads the PerfCast SQL Server and edition limits' facts from the store (#10526): the newest <c>server_properties</c> row (edition,
-/// engine edition, product version, CPU and vCore count), worker thread samples from <c>cpu_scheduler_stats</c>, memory in use from
+/// engine edition, product version, and the CPU count as <see cref="ServerHardwareScope.OwnCpuCount"/> gives it, which is the
+/// vcore_count on an Azure SQL Database and none for a DTU-model objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, memory in use from
 /// <c>memory_stats</c>, each file of the newest <c>database_size_stats</c> snapshot and the database count from it, and the identity
 /// columns as <see cref="DarlingIdentityCapacityReader"/> reads them for <c>get_identity_capacity</c>, linked and never computed again.
 /// Every window ends at the <c>asOf</c> the caller passes.
@@ -333,7 +335,7 @@ ORDER BY d.database_name, d.file_name";
             null,
             info,
             engineEdition,
-            platform == PerfCastPlatform.AzureSqlDatabase ? vcoreCount ?? cpuCount : cpuCount,
+            ServerHardwareScope.OwnCpuCount(engineEdition, cpuCount, vcoreCount),
             memoryInUseMb,
             databaseCount,
             workers,

@@ -30,6 +30,8 @@ public sealed class PerfCastSqlLimitsReaderTests
     private const string SqlServerName = "perfcast-limits-sql";
     private const string PostgresServerName = "perfcast-limits-pg";
     private const string NoPropertiesServerName = "perfcast-limits-new";
+    private const string AzureServerName = "perfcast-limits-azure";
+    private const string DtuServerName = "perfcast-limits-dtu";
 
     private static int IdOf(string name) => ServerIdHelper.GetDeterministicHashCode(name);
 
@@ -42,6 +44,16 @@ public sealed class PerfCastSqlLimitsReaderTests
         await DarlingMcpTestData.RegisterServerAsync(c, IdOf(PostgresServerName), PostgresServerName, ct);
         await DarlingMcpTestData.RegisterServerAsync(c, IdOf(NoPropertiesServerName), NoPropertiesServerName, ct);
         await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", IdOf(PostgresServerName));
+
+        /* Azure SQL Database: the stored cpu_count is the schedulers it sees (4), the vCores it is given are 2, and a DTU objective names none. */
+        await DarlingMcpTestData.RegisterServerAsync(c, IdOf(AzureServerName), AzureServerName, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_S_Gen5_2', 5, 4, 2)",
+            CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), IdOf(AzureServerName), AzureServerName);
+        await DarlingMcpTestData.RegisterServerAsync(c, IdOf(DtuServerName), DtuServerName, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Azure SQL Database (Standard)', 'S3', 5, 4, NULL)",
+            CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), IdOf(DtuServerName), DtuServerName);
 
         /* An older row, the newest at or before as_of, and one after as_of: the reader takes the middle one. */
         foreach (var (before, edition, version, engine, cpus) in new (TimeSpan, string, string, int, int)[]
@@ -170,8 +182,19 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     });
 
     [Fact]
-    public Task APostgresTargetIsNotCollectedWithTheEngineReason_AndAServerWithNoPropertiesIsUnavailable() => WithStoreAsync(async (ds, ct) =>
+    public Task AnAzureDatabaseCountsItsVcores_APostgresTargetIsNotCollected_AndAServerWithNoPropertiesIsUnavailable() => WithStoreAsync(async (ds, ct) =>
     {
+        var azure = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(AzureServerName), AzureServerName, AsOf, 24, cancellationToken: ct);
+        Assert.Equal(DarlingSqlLimitsReader.StatusOk, azure.Status);
+        Assert.Equal(new SqlServerEditionInfo(PerfCastPlatform.AzureSqlDatabase, null, "General Purpose Serverless"), azure.Edition);
+        Assert.Equal((int?)2, azure.CpuCount);
+        Assert.Equal((int?)80, SqlLimitsEngine.Evaluate(azure.ToRequest(1, true, 2)!).EditionRow?.MaxCores);
+
+        var dtu = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(DtuServerName), DtuServerName, AsOf, 24, cancellationToken: ct);
+        Assert.Equal(DarlingSqlLimitsReader.StatusOk, dtu.Status);
+        Assert.Null(dtu.CpuCount);
+        Assert.Equal("Standard", dtu.Edition?.Edition);
+
         var pg = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(PostgresServerName), PostgresServerName, AsOf, 24, cancellationToken: ct);
         Assert.Equal(DarlingSqlLimitsReader.StatusNotCollected, pg.Status);
         Assert.StartsWith($"{PostgresServerName} runs {MonitoredEngineKind.DescribeEngineKind("postgres")}.", pg.Reason, StringComparison.Ordinal);
