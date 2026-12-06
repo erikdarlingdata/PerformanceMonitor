@@ -2723,6 +2723,133 @@ LIMIT 1", connection);
             Assert.Equal(0, stamped.SliceNext);
         });
 
+    /// <summary>
+    /// #10560: a budget that runs out with no batch under way leaves a 1-day marker as it is. On a frozen store whose corrected daily
+    /// lost day 14, the heal cuts before its batches, and a second session holds a lock on the corrected daily's materialization that
+    /// the cut's refresh waits on. The budget is cancelled once the copy's session waits for that lock. The pass is a failed pass, the
+    /// marker keeps 1 day in 2 slices (more slices cannot make the cut shorter), and its line says no batch rolled back. Once the lock
+    /// is gone the next pass heals with the same slice count and clears the failure count.
+    /// </summary>
+    [Fact]
+    public Task ABudgetThatRunsOutInTheHealCut_KeepsTheSliceCount_AndSaysNoBatchRolledBack()
+        => RunLiveAsync("budget out in the heal cut", async (connection, connectionString, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            await InsertRowAsync(connection, D0.AddDays(15).AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            var cutoff = D0.AddDays(15).AddHours(5);
+            await using (var dropRaw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+            {
+                dropRaw.Parameters.AddWithValue(cutoff);
+                await dropRaw.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var dropSource = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, IntervalHourly, ct)} WHERE bucket < $1", connection))
+            {
+                dropSource.Parameters.AddWithValue(cutoff);
+                Assert.True(await dropSource.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 2 }, ct);
+
+            await using var holder = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+            await holder.OpenAsync(ct);
+            await using var hold = await holder.BeginTransactionAsync(ct);
+            await using (var lockMat = new NpgsqlCommand($"LOCK TABLE {await MaterializationAsync(connection, CorrectedDaily, ct)} IN SHARE MODE", holder, hold))
+            {
+                await lockMat.ExecuteNonQueryAsync(ct);
+            }
+
+            var log = new CapturingTestLogger();
+            var pid = connection.ProcessID;
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, log, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
+                Assert.True(await WaitUntilWaitsForALockAsync(connectionString, pid, run, ct), "the heal's cut never waited for the held lock");
+                copyBudget.Cancel();
+                Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await run);
+            }
+
+            Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            var kept = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(1, kept.BatchDays);
+            Assert.Equal(2, kept.Slices);
+            Assert.Null(kept.SliceDay);
+            Assert.Contains("with no batch under way, so no batch rolled back; the next batch takes 1 day in 2 slices", log.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("the batch under way rolled back", log.Joined, StringComparison.Ordinal);
+
+            await hold.RollbackAsync(ct);
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct));
+            }
+
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.Equal(2, (await MarkerAsync(connection, ct))!.Slices);
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), D0.AddDays(16), ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct));
+        });
+
+    /// <summary>
+    /// #10560: a day whose slices are spread across passes counts once against the pass's batches. Days 9, 10 and 11 (6 servers each)
+    /// are gone from a whole copy whose marker cuts a day in 2 slices. A pass whose cap is spent after its first commit writes slice 0 of
+    /// day 11. A pass of 2 batches then writes slice 1 of day 11 (its one count) and both slices of day 10, and leaves day 9 empty.
+    /// Counting each slice would stop it with day 10 in part, and not counting the resumed day would let it write day 9 too.
+    /// </summary>
+    [Fact]
+    public Task ADaySlicedAcrossPasses_CountsOnceAgainstThePassesBatches()
+        => RunLiveAsync("sliced day across passes", async (connection, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            var day9 = D0.AddDays(9);
+            var day10 = D0.AddDays(10);
+            var day11 = D0.AddDays(11);
+            await DropCorrectedDayAsync(connection, day9, ct);
+            await DropCorrectedDayAsync(connection, day10, ct);
+            await DropCorrectedDayAsync(connection, day11, ct);
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 2 }, ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, capSpent: () => true));
+            Assert.Equal(3L, (await DailyHashAsync(connection, CorrectedDaily, day11, day11.AddDays(1), ct)).Rows);
+            Assert.Equal(day11, (await MarkerAsync(connection, ct))!.SliceDay);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 2));
+            Assert.Equal(await DailyHashAsync(connection, LegacyDaily, day10, day11.AddDays(1), ct), await DailyHashAsync(connection, CorrectedDaily, day10, day11.AddDays(1), ct));
+            Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, day9, day9.AddDays(1), ct)).Rows);
+            Assert.Null((await MarkerAsync(connection, ct))!.SliceDay);
+        });
+
+    /// <summary>True once the session <paramref name="pid"/> waits for any lock, read from a session of its own every 50 ms. False when
+    /// <paramref name="run"/> ends first, or after 1200 reads (about a minute).</summary>
+    private static async Task<bool> WaitUntilWaitsForALockAsync(string connectionString, int pid, Task run, CancellationToken ct)
+    {
+        await using var watch = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        await watch.OpenAsync(ct);
+        for (var poll = 0; poll < 1200 && !run.IsCompleted; poll++)
+        {
+            await using (var read = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)", watch))
+            {
+                read.Parameters.AddWithValue(pid);
+                if (await read.ExecuteScalarAsync(ct) is true)
+                {
+                    return true;
+                }
+            }
+
+            await Task.Delay(50, ct);
+        }
+
+        return false;
+    }
+
     /// <summary>Deletes the day <paramref name="day"/> from the corrected daily's materialization, as a rebuild or a lost chunk leaves it.</summary>
     private static async Task DropCorrectedDayAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
     {

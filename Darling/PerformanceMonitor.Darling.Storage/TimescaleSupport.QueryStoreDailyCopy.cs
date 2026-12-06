@@ -208,7 +208,8 @@ public sealed record QueryStoreDailyCopyMarker(
 /// heal again. A step-down to more slices keeps the day under way and starts it again at slice 0 of the new count: slice 0 deletes and
 /// writes its whole range, and each later slice its own, so the day ends whole whatever the earlier count wrote. A batch of one day that
 /// outruns the budget (a heal's single missing day, the short-day rewrite) goes straight to slices, since halving a day count cannot
-/// make a one-day batch smaller.</para>
+/// make a one-day batch smaller. A budget that runs out with no batch under way (the heal's cut, or a read before a batch) leaves a
+/// 1-day marker as it is, since more slices cannot make those shorter.</para>
 ///
 /// <para><b>Level-triggered.</b> F is pinned in the marker. While the legacy daily exists, a pass compares the legacy daily's days
 /// below F with the corrected materialization day by day and copies the days the materialization lacks, so a dropped or rebuilt
@@ -456,8 +457,8 @@ LIMIT $3";
     /// <paramref name="copyBudget"/> (linked to the pass's, cancelled by the caller), starting no new batch once <paramref name="batchCap"/>
     /// has gone. When the copy's own budget runs out, the statement under way is cancelled and its batch rolls back; the cancel is caught
     /// here and counted as a failed pass with the cause "budget" (from <see cref="QueryStoreDailyCopyAlertAfter"/> in a row it logs an
-    /// error), the marker's batch size halves (down to 1 day, and from there its slice count doubles, #10560) and otherwise stays where the
-    /// last committed batch put it, and the answer is
+    /// error), the marker's batch size halves (down to 1 day, and from there its slice count doubles, #10560, unless no batch was under
+    /// way) and otherwise stays where the last committed batch put it, and the answer is
     /// <see cref="QueryStoreDailyCopyOutcome.Copying"/>, so the steps after it still run and the next pass resumes from the marker. A
     /// cancel of <paramref name="passToken"/> (the pass's budget or shutdown) propagates. <paramref name="afterBatch"/> is called with
     /// the count of batches committed after each commit.
@@ -477,11 +478,13 @@ LIMIT $3";
         }
         catch (OperationCanceledException) when (copyBudget.IsCancellationRequested && !passToken.IsCancellationRequested)
         {
-            var (next, whole) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, underWay.Value, passToken);
+            var failedDays = underWay.Value;
+            var (next, whole) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, failedDays, passToken);
+            var what = failedDays > 0 ? "and the batch under way rolled back" : "with no batch under way, so no batch rolled back";
             await RecordQueryStoreDailyCopyPassAsync(
                 connection, logger, QueryStoreDailyCopyOutcome.Refused,
                 string.Create(CultureInfo.InvariantCulture,
-                    $"budget: the pass ran out of its budget after {clock.Elapsed.TotalSeconds:F1} s and the batch under way rolled back; the next batch takes {next ?? "the same size"}"),
+                    $"budget: the pass ran out of its budget after {clock.Elapsed.TotalSeconds:F1} s {what}; the next batch takes {next ?? "the same size"}"),
                 passToken, heal: whole);
             return QueryStoreDailyCopyOutcome.Copying;
         }
@@ -496,7 +499,9 @@ LIMIT $3";
     /// The next smaller batch after one outran the copy's budget, written under the copy's lock: the batch size halves down to 1 day, and
     /// from 1 day the slice count doubles up to <see cref="QueryStoreDailyCopyMaxSlices"/> (#10560), so a day too large for the budget is
     /// still copied, a slice at a time. A batch of one day (<paramref name="failedDays"/>) goes straight to slices, whatever the batch
-    /// size: halving a day count cannot make it smaller, and each halving would cost one more failed pass. A new slice count keeps the day
+    /// size: halving a day count cannot make it smaller, and each halving would cost one more failed pass. At 1 day with no batch under
+    /// way (<paramref name="failedDays"/> 0: the heal's cut or a read before a batch outran the budget) the marker stays as it is, since
+    /// more slices cannot make those shorter. A new slice count keeps the day
     /// under way and starts it again at slice 0 (a slice of one count is not a slice of another, and a heal lists only days with no row,
     /// so a cursor dropped here would leave the day in part for good). At the most slices the cursor stays, so the slice that outran the
     /// budget is the next pass's first batch. Returns the new batch's description (<see cref="DescribeQueryStoreDailyCopyBatch"/>), or
@@ -520,6 +525,13 @@ LIMIT $3";
                 if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
                 {
                     return (null, whole);
+                }
+
+                /* #10560: no batch was under way (the heal's cut, a day list, a count or the server id read outran the budget). More
+                   slices cannot make any of those shorter, so at 1 day the marker stays as it is. */
+                if (failedDays == 0 && marker.BatchDays == 1)
+                {
+                    return (DescribeQueryStoreDailyCopyBatch(marker), marker.IsDone);
                 }
 
                 var smaller = marker.BatchDays > 1 && failedDays != 1
