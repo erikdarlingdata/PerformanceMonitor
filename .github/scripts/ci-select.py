@@ -1586,6 +1586,15 @@ def shared_change_reason(shared: list[str], diff_text: "str | None",
                 const_lines.append(ln[1:])
             elif _ENUM_DECL.match(ln[1:]):
                 return f"{f} adds or removes an enum (a compiled value the map's edges cannot see)"
+        if f in sources and "const" in "".join(sources[f]):
+            # #10590: a hunk on a continuation line of a multiline const (its `const T Name =` header is an unchanged context
+            # line) changes the compiled value as much as an edit of the header does, so the header line joins `const_lines`
+            # and private_const_reason() judges it like any other: a private const stays selected by the map's edges.
+            src_lines = sources[f]
+            ranges = [r for r in (_hunk_new_lines(ln) for ln in lines if ln.startswith("@@")) if r]
+            for first, last, _names in _const_spans("\n".join(src_lines)):
+                if any(lo <= last and hi >= first for lo, hi in ranges):
+                    const_lines.append(src_lines[first - 1])
         if const_lines:
             # #10402: a private const that no code outside its type can read selects by the map's edges like any edit.
             why = private_const_reason(f, const_lines, "\n".join(sources[f]) if f in sources else None)
@@ -1977,7 +1986,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     cannot be read stays FULL. None keeps the const and enum rule FULL.
 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
-    "reach": {suite: {Class: reason}} (#10590: the classes `why` explains by a QUARANTINE_REACH reason, kept whatever `why` shows),
+    "reach": {suite: {Class: reason}} (#10590: the first QUARANTINE_REACH reason that reaches each class, kept whatever `why` shows, so a class `why` explains by "reads the tree", the guard stage or the environment gate still shows the change that reaches it),
     "seconds": {suite: float}, "total": {suite: int}}`. FULL (never "nothing") whenever the map cannot be trusted:
     missing, unreadable, wrong schema, too old, drift over `max_drift` files, a keep-full file, a file the map knows
     nothing about, or any event but a pull request. That includes a new product .cs file that no text pattern of
@@ -2118,15 +2127,25 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         found = discovered.get(suite, {})
         mapped = parsed.get(suite, {})
         reasons: dict[str, str] = {}
+        # #10590: the QUARANTINE_REACH reasons apart from the winning one. "reads the tree" is set before the symbol and
+        # shared-const passes below, which only fill an empty slot, so a class the tree rule selected and a change also reaches
+        # would show no reach if `reach` read the winner alone.
+        hits: dict[str, str] = {}
+
+        def give(cls: str, reason: str) -> None:
+            reasons.setdefault(cls, reason)
+            if reason in QUARANTINE_REACH:
+                hits.setdefault(cls, reason)
+
         for cls, (own, covered) in mapped.items():
             if live_set & own:
-                reasons[cls] = "own file changed"
+                give(cls, "own file changed")
             elif live_set & covered:
-                reasons[cls] = "covers a changed file"
+                give(cls, "covers a changed file")
                 # #5872: the changed file (a shared base class, fixture or product file) the dependency walk came from.
                 via.setdefault(suite, {})[cls] = sorted(live_set & covered)[0]
             elif text_hit(cls):
-                reasons[cls] = "reads the tree" if globs.get(cls) == "tree" else "text pattern"
+                give(cls, "reads the tree" if globs.get(cls) == "tree" else "text pattern")
         for cls, traits in ([] if docs_only else found.items()):
             if cls not in mapped:
                 # #5872: a helper type (a fake, a logger, a harness) declares no test, so the map never has it and the
@@ -2147,24 +2166,24 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
             for t in sorted(x for x in found.get(cls, ()) if x.startswith(COLLECTION_PREFIX)):
                 if len(members.get(t, ())) <= COLLECTION_MATE_CAP:
                     for mate in members.get(t, ()):
-                        reasons.setdefault(mate, "shares a collection with a changed class")
+                        give(mate, "shares a collection with a changed class")
         # #5776: a class whose source names a symbol the change declares or edits runs too. The map links a class to
         # the files it RAN; a class that only reads a source file as text, or reflects over a catalog, has no such
         # link, and a small pull request whose files the map knows would leave it out. Last, with setdefault, so a
         # class keeps the reason it already had and the selection only grows.
         for cls in sorted({} if docs_only else (named or {}).get(suite, ())):
             if cls in mapped or cls in found:
-                reasons.setdefault(cls, "names a changed symbol")
+                give(cls, "names a changed symbol")
         # #10543: a changed shared const or enum is compiled into each caller, so its readers run: the classes whose source
         # names it, and the classes that ran code from a file that names it.
         if compiled_why:
             callers = set(compiled.get("files", ())) & known
             for cls in sorted(compiled.get("named", {}).get(suite, ())):
                 if cls in mapped or cls in found:
-                    reasons.setdefault(cls, "names a changed shared const or enum")
+                    give(cls, "names a changed shared const or enum")
             for cls, (_own, covered) in mapped.items():
                 if callers & covered:
-                    reasons.setdefault(cls, "covers a file a changed shared const or enum is compiled into")
+                    give(cls, "covers a file a changed shared const or enum is compiled into")
         # #10590: the guard stage and the environment gate select a class for nearly every change, so they fill in after every
         # other reason has had its turn: a class one of the reasons above reaches keeps that reason, which quarantine_decide()
         # reads as the pull request reaching the class.
@@ -2182,6 +2201,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         if listed is not None:
             for c in [c for c in reasons if c not in mapped and not listed(suite, c)]:
                 del reasons[c]
+                hits.pop(c, None)
         # #5894: the caller runs the whole Stage=Guard trait on its own, so a Guard class in the selection would run twice.
         # It keeps its `why` entry (the printed summary still counts it) but is not selected.
         in_guard_stage = {c for c in reasons if "Stage=Guard" in found.get(c, ())} if guard_stage_separate else set()
@@ -2189,7 +2209,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         selected[suite] = kept
         # #10590: the reach reasons apart from the display `why` below, which says "run in the guard stage" for a Guard class
         # whatever reached it, so quarantine_decide() still sees a Guard or Env class the change reaches.
-        reach[suite] = {c: reasons[c] for c in sorted(reasons) if reasons[c] in QUARANTINE_REACH}
+        reach[suite] = {c: hits[c] for c in sorted(hits)}
         why[suite] = {c: ("run in the guard stage" if c in in_guard_stage else reasons[c]) for c in sorted(reasons)}
         seconds[suite] = round(sum(_seconds(classes[suite][c]) for c in kept if c in mapped), 3)
         total[suite] = len(set(mapped) | set(found))
@@ -3235,7 +3255,9 @@ def quarantine_decide(entries: list[dict], now: "datetime.datetime", selection: 
             segments = set(re.split(r"[.+/]", name))
             # `reach` (#10590) holds the reach reasons whatever `why` shows for a Guard class; a selection without it has `why` only.
             reach = selection.get("reach") if isinstance(selection.get("reach"), dict) else {}
-            hit = next(((cls, reason) for per in [*why.values(), *reach.values()] if isinstance(per, dict)
+            # Only this test's own suite counts (#10590): a reached Guard class of one suite does not refuse a same-named
+            # quarantined test of the other.
+            hit = next(((cls, reason) for per in [why.get(suite), reach.get(suite)] if isinstance(per, dict)
                         for cls, reason in per.items() if cls in segments and reason in QUARANTINE_REACH), None)
             if hit:
                 no(f"this pull request reaches it ({hit[0]}: {hit[1]}), so it runs the test")
