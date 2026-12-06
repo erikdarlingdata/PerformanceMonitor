@@ -758,6 +758,49 @@ _hs_direct = {(s_, c_) for s_, _f, cls_, _g, w_ in _real_idx if "HealthSeverity"
 _all_classes = {(s_, c_) for s_, _f, cls_, _g, _w in _real_idx for c_ in cls_}
 check("compiled: a HealthSeverity change selects the classes that name it, a small part of the suite (#10554)",
       (bool(_hs_direct), _hs_direct <= _hs_named, len(_hs_named) < len(_all_classes) // 4), (True, True, True))
+# #10590: a pull request that edits a single-line const and the continuation line of a multiline const (its `const T Name =` header
+# is an unchanged context line) names both consts, so the readers of the multiline one run. A second multiline const sits in another
+# shared file whose diff holds no const header line. A test-project file that holds only an enum whose member reads a changed const
+# is not in test_file_index() (it declares no class), and the classes that read that enum run too.
+with tempfile.TemporaryDirectory() as groot:
+    def run_git(*args):
+        return subprocess.run(["git", "-C", groot, *args], capture_output=True, text=True, check=True).stdout
+    def put(rel, text):
+        os.makedirs(os.path.dirname(os.path.join(groot, rel)), exist_ok=True)
+        with open(os.path.join(groot, rel), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    _BAR = "PerformanceMonitor.Common/Bar.cs"
+    def _foo(small, tail):
+        return ("class Foo {\n    public const int Small = %d;\n    public const int Mode = Small + 1;\n    public const string Sql =\n"
+                '        "SELECT " +\n        "%s";\n}\n' % (small, tail))
+    def _bar(tail):
+        return 'class Bar {\n    public const string Other =\n        "%s";\n}\n' % tail
+    put(COLL, _foo(1, "a"))
+    put(_BAR, _bar("x"))
+    put("Lite.Tests/SqlTests.cs", "class SqlTests { [Fact] public void T() { var s = Foo.Sql; } }\n")
+    put("Lite.Tests/OtherTests.cs", "class OtherTests { [Fact] public void T() { var s = Bar.Other; } }\n")
+    put("Lite.Tests/SmallTests.cs", "class SmallTests { [Fact] public void T() { var s = Foo.Small; } }\n")
+    put("Lite.Tests/UnrelatedTests.cs", "class UnrelatedTests { [Fact] public void T() { var s = Foo.Nothing; } }\n")
+    put("Lite.Tests/ModeFlag.cs", "public enum ModeFlag\n{\n    X = Foo.Mode,\n}\n")
+    put("Lite.Tests/FlagTests.cs", "class FlagTests { [Fact] public void T() { var f = ModeFlag.X; } }\n")
+    run_git("init", "-q")
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+    put(COLL, _foo(2, "b"))
+    put(_BAR, _bar("y"))
+    run_git("add", "-A")
+    run_git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "two")
+    _diff = cs.symbol_diff_text(groot, "HEAD^1", "HEAD")
+    _got_names = cs.compiled_names([COLL, _BAR], _diff)
+    check("compiled: the continuation line of a multiline const names the const, beside a single-line const edit (#10590)",
+          ("Small" in _got_names, "Sql" in _got_names), (True, True))
+    check("compiled: the continuation line of a multiline const in another shared file names it too (#10590)", "Other" in _got_names, True)
+    check("compiled: a const whose lines the diff does not touch is not named (#10590)", "Mode" in _got_names, False)
+    _idx = cs.test_file_index(groot)
+    check("compiled: the classes that read the multiline consts and the single-line one run (#10590)",
+          cs.compiled_readers(groot, _got_names, _idx)["named"]["lite"] - {"FlagTests"}, {"SqlTests", "OtherTests", "SmallTests"})
+    check("compiled: a class that reads an enum of a test file with no class, whose member reads the changed const, runs (#10590)",
+          cs.compiled_readers(groot, {"Small"}, _idx)["named"], {"lite": {"SmallTests", "FlagTests"}})
 # A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
@@ -1290,6 +1333,25 @@ with tempfile.TemporaryDirectory() as _qd:
         check(f"quarantine plan: {_cls} is selected for '{_reason}'", _shared_sel["why"]["darling"].get(_cls), _reason)
         check(f"quarantine plan: a pull request that reaches {_cls} only through '{_reason}' runs it",
               cp.quarantine_for_run("pull_request", False, _qt, {"sel": _shared_sel}, _now)[0], "")
+    # #10590: a Stage=Guard class and a Gate=Env class that a changed shared const reaches (the compiled readers name them) stays
+    # reached for the quarantine whatever the display `why` says: the guard stage and the environment gate used to take the reason
+    # first, and with the guard stage run on its own the display reads "run in the guard stage".
+    _gate_cls = {**cc_cat["classes"], "darling": {**cc_cat["classes"]["darling"], "D4": {"Gate=Env"}}}
+    _gate_readers = {"named": {"darling": {"D1", "D4"}}, "files": []}
+    for _sep in (True, False):
+        _gate_sel = cs.map_select(make_map(), [SHARED], [], _gate_cls, max_age_days=None, shared_diff=shared_const,
+                                  compiled=_gate_readers, guard_stage_separate=_sep)
+        for _cls in ("D1", "D4"):
+            _qt = f"Darling.Tests.{_cls}.Runs | 1 | 2026-12-04T10:00:00Z | #6002\n"
+            check(f"quarantine plan: a pull request that reaches {_cls} through a changed shared const runs it (guard stage separate {_sep}, #10590)",
+                  cp.quarantine_for_run("pull_request", False, _qt, {"sel": _gate_sel}, _now)[0], "")
+    # The same two classes with no change that reaches them are still left out of the run, as before.
+    _gate_far = cs.map_select(make_map(), [LITE_SRC], [], _gate_cls, max_age_days=None, guard_stage_separate=True)
+    for _cls in ("D1", "D4"):
+        _qt = f"Darling.Tests.{_cls}.Runs | 1 | 2026-12-04T10:00:00Z | #6002\n"
+        check(f"quarantine plan: a pull request that does not reach {_cls} still leaves it out (#10590)",
+              [h["name"] for h in json.loads(cp.quarantine_for_run("pull_request", False, _qt, {"sel": _gate_far}, _now)[0])["honored"]],
+              [f"Darling.Tests.{_cls}.Runs"])
     for _event in ("push", "workflow_dispatch"):
         _dev = cp.quarantine_for_run(_event, True, _qtext, None, _now)[0]
         check(f"quarantine plan: a {_event} on dev honors the entry in dev mode", (json.loads(_dev)["mode"], len(json.loads(_dev)["honored"])), ("dev", 1))
