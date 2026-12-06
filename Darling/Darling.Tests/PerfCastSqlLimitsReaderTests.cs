@@ -1,0 +1,220 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10526: the store reader that feeds the PerfCast SQL Server and edition limits engine, on seeded store rows, plus its engine
+/// edition and edition text mapping. Own-store: each live fact seeds its own scratch database.
+/// </summary>
+public sealed class PerfCastSqlLimitsReaderTests
+{
+    private static readonly DateTime AsOf = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+
+    private const string SqlServerName = "perfcast-limits-sql";
+    private const string PostgresServerName = "perfcast-limits-pg";
+    private const string NoPropertiesServerName = "perfcast-limits-new";
+
+    private static int IdOf(string name) => ServerIdHelper.GetDeterministicHashCode(name);
+
+    private static DateTime At(TimeSpan before) => DarlingMcpTestData.Naive(AsOf - before);
+
+    private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        var id = IdOf(SqlServerName);
+        await DarlingMcpTestData.RegisterServerAsync(c, id, SqlServerName, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, IdOf(PostgresServerName), PostgresServerName, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, IdOf(NoPropertiesServerName), NoPropertiesServerName, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", IdOf(PostgresServerName));
+
+        /* An older row, the newest at or before as_of, and one after as_of: the reader takes the middle one. */
+        foreach (var (before, edition, version, engine, cpus) in new (TimeSpan, string, string, int, int)[]
+        {
+            (TimeSpan.FromDays(3), "Express Edition (64-bit)", "15.0.2000.5", 4, 4),
+            (TimeSpan.FromHours(2), "Standard Edition (64-bit)", "16.0.4135.4", 2, 32),
+            (TimeSpan.FromHours(-1), "Enterprise Edition: Core-based Licensing (64-bit)", "17.0.1000.7", 3, 64),
+        })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, physical_memory_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 262144)",
+                CollectionIdGenerator.Next(), At(before), id, SqlServerName, edition, version, engine, cpus);
+        }
+
+        /* Worker samples: one before the 24-hour window, two inside it. */
+        foreach (var (before, current, max) in new (TimeSpan, int, int)[]
+        {
+            (TimeSpan.FromHours(30), 900, 2000),
+            (TimeSpan.FromHours(3), 300, 1000),
+            (TimeSpan.FromHours(1), 450, 1000),
+        })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, max_workers_count, total_current_workers_count, total_runnable_tasks_count, total_work_queue_count) VALUES ($1, $2, $3, $4, $5, $6, 0, 0)",
+                CollectionIdGenerator.Next(), At(before), id, SqlServerName, max, current);
+        }
+
+        foreach (var (before, total, bufferPool) in new (TimeSpan, int, int)[]
+        {
+            (TimeSpan.FromHours(5), 100000, 90000),
+            (TimeSpan.FromHours(1), 140000, 131072),
+        })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_server_memory_mb, buffer_pool_mb) VALUES ($1, $2, $3, $4, $5, $6)",
+                CollectionIdGenerator.Next(), At(before), id, SqlServerName, total, bufferPool);
+        }
+
+        /* An older file snapshot, the newest one, and a newer volume-only row that carries no file. */
+        const string fileSql = "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+        await DarlingMcpTestData.ExecAsync(c, ct, fileSql, CollectionIdGenerator.Next(), At(TimeSpan.FromDays(2)), id, SqlServerName, "Sales", 1, "ROWS", "Sales_old", 500m, -1m);
+        foreach (var (db, fileId, type, file, size, max) in new (string, int, string, string, decimal, decimal)[]
+        {
+            ("Sales", 1, "ROWS", "Sales_data", 1000m, -1m),
+            ("Sales", 2, "LOG", "Sales_log", 200m, 2097152m),
+            ("Archive", 1, "ROWS", "Archive_data", 500m, 1000m),
+        })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, fileSql, CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), id, SqlServerName, db, fileId, type, file, size, max);
+        }
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, volume_mount_point, volume_total_mb, volume_free_mb) VALUES ($1, $2, $3, $4, 'D:\\', 800000, 400000)",
+            CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), id, SqlServerName);
+
+        /* One identity column scanned twice in the identity window, so get_identity_capacity's read has a rate and a projection. */
+        foreach (var (before, last) in new (TimeSpan, string)[] { (TimeSpan.FromDays(4), "1900000000"), (TimeSpan.FromHours(2), "2000000000") })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, 'Sales')",
+                CollectionIdGenerator.Next(), At(before), id, SqlServerName);
+            await DarlingMcpTestData.ExecAsync(c, ct, @"
+INSERT INTO collect.identity_capacity
+(collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, data_type, type_precision, last_value, seed_value, increment_value, percent_used)
+VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 1::numeric, 1::numeric, $6)",
+                CollectionIdGenerator.Next(), At(before), id, SqlServerName, last, double.Parse(last, System.Globalization.CultureInfo.InvariantCulture) / int.MaxValue * 100.0);
+        }
+    }
+
+    private static async Task WithStoreAsync(Func<NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live PerfCast limits reader test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await SeedAsync(connection, ct);
+        }
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await body(ds, ct);
+    }
+
+    [Fact]
+    public Task ASqlServerIsReadFromTheNewestRowsAtOrBeforeAsOf_AndFeedsTheEngine() => WithStoreAsync(async (ds, ct) =>
+    {
+        var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(SqlServerName), SqlServerName, AsOf, 24, cancellationToken: ct);
+
+        Assert.Equal(DarlingSqlLimitsReader.StatusOk, facts.Status);
+        Assert.Null(facts.Reason);
+        Assert.Equal(new SqlServerEditionInfo(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)"), facts.Edition);
+        Assert.Equal((int?)2, facts.EngineEdition);
+        Assert.Equal((int?)32, facts.CpuCount);
+        Assert.Equal((double?)131072, facts.MemoryInUseMb);
+
+        Assert.Equal(new[] { (300, 1000), (450, 1000) }, facts.WorkerSamples.Select(w => (w.CurrentWorkers, w.MaxWorkers)).ToArray());
+        Assert.Equal(AsOf.AddHours(-1), facts.WorkerSamples[^1].SampleTimeUtc);
+
+        Assert.Equal(new[] { "Archive_data", "Sales_data", "Sales_log" }, facts.Files.Select(f => f.FileName).ToArray());
+        Assert.True(facts.Files.Single(f => f.FileName == "Sales_log").IsLog);
+        Assert.False(facts.Files.Single(f => f.FileName == "Sales_data").IsLog);
+        Assert.Equal((double?)1000, facts.Files.Single(f => f.FileName == "Archive_data").MaxSizeMb);
+        Assert.Equal(200d, facts.Files.Single(f => f.FileName == "Sales_log").SizeMb);
+        Assert.Equal((int?)2, facts.DatabaseCount);
+
+        /* The identity link carries get_identity_capacity's own figures for the column. */
+        var read = await DarlingIdentityCapacityReader.ReadAsync(
+            ds, IdOf(SqlServerName), DatabaseFilter.All, DarlingMcpTestData.Naive(AsOf.AddHours(-DarlingSqlLimitsReader.IdentityHoursBack)),
+            DarlingMcpTestData.Naive(AsOf), cancellationToken: ct);
+        var column = Assert.Single(read.Columns);
+        var link = Assert.Single(facts.IdentityColumns);
+        Assert.Equal(("Sales", "dbo", "Orders", "Id"), (link.DatabaseName, link.SchemaName, link.TableName, link.ColumnName));
+        Assert.Equal(column.PercentUsed!.Value, link.PercentUsed);
+        Assert.NotNull(column.Exhaustion);
+        Assert.Equal((DateTime?)DateTime.SpecifyKind(column.CapturedAt, DateTimeKind.Utc).AddDays(column.Exhaustion!.Value.DaysLeft), link.ProjectedExhaustionUtc);
+
+        /* The facts feed the engine: SQL Server 2022 Standard can use 24 cores. */
+        var request = facts.ToRequest(1.6, queriesCheckPassed: true, coresNeeded: 30);
+        Assert.NotNull(request);
+        var result = SqlLimitsEngine.Evaluate(request!);
+        Assert.Equal((int?)24, result.EditionRow?.MaxCores);
+        var cores = result.Findings.Where(f => f.Kind == SqlLimitKind.EditionCores).ToList();
+        Assert.Contains(cores, f => f.Crossed && f.Sentence.Contains("this edition can use 24", StringComparison.Ordinal));
+        Assert.Contains(result.Findings, f => f.Kind == SqlLimitKind.IdentityColumn && f.ReachedAtUtc == link.ProjectedExhaustionUtc);
+    });
+
+    [Fact]
+    public Task APostgresTargetIsNotCollectedWithTheEngineReason_AndAServerWithNoPropertiesIsUnavailable() => WithStoreAsync(async (ds, ct) =>
+    {
+        var pg = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(PostgresServerName), PostgresServerName, AsOf, 24, cancellationToken: ct);
+        Assert.Equal(DarlingSqlLimitsReader.StatusNotCollected, pg.Status);
+        Assert.StartsWith($"{PostgresServerName} runs {MonitoredEngineKind.DescribeEngineKind("postgres")}.", pg.Reason, StringComparison.Ordinal);
+        Assert.Contains("permanent engine capability gap", pg.Reason, StringComparison.Ordinal);
+        Assert.Null(pg.Edition);
+        Assert.Null(pg.ToRequest(1.6, true, 30));
+
+        var fresh = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(NoPropertiesServerName), NoPropertiesServerName, AsOf, 24, cancellationToken: ct);
+        Assert.Equal(DarlingSqlLimitsReader.StatusUnavailable, fresh.Status);
+        Assert.Contains("server properties", fresh.Reason, StringComparison.Ordinal);
+        Assert.Null(fresh.ToRequest(1.6, true, 30));
+    });
+
+    [Fact]
+    public void EngineEditionsMapToThePlatformsMicrosoftDocuments()
+    {
+        Assert.Equal(PerfCastPlatform.SqlServer, DarlingSqlLimitsReader.PlatformOf(2));
+        Assert.Equal(PerfCastPlatform.SqlServer, DarlingSqlLimitsReader.PlatformOf(3));
+        Assert.Equal(PerfCastPlatform.SqlServer, DarlingSqlLimitsReader.PlatformOf(4));
+        Assert.Equal(PerfCastPlatform.AzureSqlDatabase, DarlingSqlLimitsReader.PlatformOf(5));
+        Assert.Equal(PerfCastPlatform.AzureSqlManagedInstance, DarlingSqlLimitsReader.PlatformOf(8));
+        foreach (var other in new[] { 1, 6, 9, 11, 12 })
+            Assert.Null(DarlingSqlLimitsReader.PlatformOf(other));
+        Assert.StartsWith("https://learn.microsoft.com/", DarlingSqlLimitsReader.EngineEditionSourceUrl, StringComparison.Ordinal);
+        Assert.Equal(new DateOnly(2026, 12, 6), DarlingSqlLimitsReader.EngineEditionCheckedOn);
+    }
+
+    [Fact]
+    public void EditionTextAndVersionAreTakenAsTheReferenceMatchesThem()
+    {
+        Assert.Equal((int?)16, DarlingSqlLimitsReader.MajorVersionOf("16.0.4135.4"));
+        Assert.Null(DarlingSqlLimitsReader.MajorVersionOf(null));
+        Assert.Null(DarlingSqlLimitsReader.MajorVersionOf("unknown"));
+
+        Assert.Equal("General Purpose", DarlingSqlLimitsReader.EditionTextFor(PerfCastPlatform.AzureSqlDatabase, "Azure SQL Database (General Purpose)", "GP_Gen5_8"));
+        Assert.Equal("General Purpose Serverless", DarlingSqlLimitsReader.EditionTextFor(PerfCastPlatform.AzureSqlDatabase, "Azure SQL Database (General Purpose)", "GP_S_Gen5_2"));
+        Assert.Equal("Hyperscale", DarlingSqlLimitsReader.EditionTextFor(PerfCastPlatform.AzureSqlDatabase, "Azure SQL Database (Hyperscale)", "HS_Gen5_4"));
+        Assert.Null(DarlingSqlLimitsReader.EditionTextFor(PerfCastPlatform.AzureSqlDatabase, "Azure SQL Database", null));
+        Assert.Null(DarlingSqlLimitsReader.EditionTextFor(PerfCastPlatform.AzureSqlManagedInstance, "SQL Azure", null));
+        Assert.Equal("Developer Edition (64-bit)", DarlingSqlLimitsReader.EditionTextFor(PerfCastPlatform.SqlServer, " Developer Edition (64-bit) ", null));
+
+        /* Each Azure SQL Database tier text finds its reference row. */
+        foreach (var tier in new[] { "General Purpose", "General Purpose Serverless", "Business Critical", "Hyperscale" })
+            Assert.NotNull(PlatformLimitReference.Find(PerfCastPlatform.AzureSqlDatabase, null, tier));
+    }
+}
