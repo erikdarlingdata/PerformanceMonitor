@@ -25,6 +25,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// reference has no rows for), and <c>unavailable</c> when the store holds no <c>server_properties</c> row for the server yet.
 /// <see cref="Reason"/> says why in a plain sentence for the last two. <see cref="BufferPoolMb"/> is null when no row in the window
 /// carries a buffer pool size. Each <c>CollectedAtUtc</c> is the capture time of the row its facts come from, or null when there is none.
+/// <see cref="VirtualMachineType"/> is the newest properties row's <c>virtual_machine_type</c> (V341, #10573) on SQL Server, and null on
+/// an Azure platform or for a row collected before V341.
 /// </summary>
 public sealed record SqlLimitsStoreFacts(
     string Status,
@@ -57,7 +59,7 @@ public sealed record SqlLimitsStoreFacts(
 
 /// <summary>
 /// Reads the PerfCast SQL Server and edition limits' facts from the store (#10526): the newest <c>server_properties</c> row (edition,
-/// engine edition, product version, service objective, sockets and cores per socket, and the CPU count as
+/// engine edition, product version, service objective, sockets and cores per socket, host type, the database the row was read in, and the CPU count as
 /// <see cref="ServerHardwareScope.OwnCpuCount"/> gives it, which is the vcore_count on an Azure SQL Database and none for a DTU-model
 /// objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, the newest buffer pool size from
 /// <c>memory_stats</c>, each file of the newest <c>database_size_stats</c> snapshot and the database count from it, and the identity
