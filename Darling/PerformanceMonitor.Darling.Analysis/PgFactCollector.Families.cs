@@ -32,9 +32,10 @@ public sealed partial class PgFactCollector
 
     /// <summary>
     /// #10446: the most family reads each window of a period comparison runs at once. A comparison reads both windows at
-    /// once from the MCP host's pool of 24, so each window keeps a width the pool holds twice over (8 family connections
-    /// for the two), plus the baseline lookups that run beside them (one per baselined metric). It sits under
-    /// <see cref="MaxFamilyParallelism"/>, which the family gate clamps to.
+    /// once from the MCP host's pool of 24, so one comparison holds 8 family connections for the two windows, plus one
+    /// baseline lookup per baselined metric beside them (<see cref="ComparisonBanding.BaselinedMetricsFor"/>): 12 in
+    /// all on a SQL Server target and 15 on a PostgreSQL target. It sits under <see cref="MaxFamilyParallelism"/>,
+    /// which the family gate clamps to.
     /// </summary>
     internal const int ComparisonFamilyParallelism = 4;
 
@@ -42,7 +43,7 @@ public sealed partial class PgFactCollector
     /// #9879: the families an on-demand pass queues for the gate after every other family. Each reads a large history
     /// relation (the query, procedure, plan-cache and performance-counter history, and the three the busiest stores
     /// measured holding a slot past the family deadline), so under the deadline one of them can hold a slot until the
-    /// instant. When they queued in list order ahead of the cheap families, the three free slots went to them and every
+    /// instant. When they queued in list order ahead of the cheap families, the free slots went to them and every
     /// family listed after them never started, the cheap ones included. Queued last, they take a slot only once the
     /// cheap families have had theirs. Only the start order moves: the reply keeps list order.
     /// </summary>
