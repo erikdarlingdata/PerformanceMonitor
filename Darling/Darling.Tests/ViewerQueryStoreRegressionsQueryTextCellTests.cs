@@ -19,8 +19,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10504: the Query Text cell of the Viewer's Query Store Regressions grid shows the query on one trimmed line, the way every
-/// other Query Text column in the server tab does. A sample with the batch's own line breaks and indentation, wrapped under a 90 px
-/// cap, made each row several lines tall and cut the last visible line through its letters. The real grid is taken off a real
+/// other Query Text column in the server tab does. The sample keeps the batch's own line breaks and indentation, so a wrapped cell
+/// would make each row several lines tall and cut the last visible line through its letters. The real grid is taken off a real
 /// server tab, themed as the app themes it, and shown with a short single-line row and a long multi-line row: the long row is as
 /// tall as the short one, its cell text has no line break, and the tooltip, Copy Cell, the CSV export, the repro script and the
 /// double-click history window all still get the whole text.
