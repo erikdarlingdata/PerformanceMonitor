@@ -39,13 +39,15 @@ public sealed class MaterializationHoleRepairTests
     {
         var targets = TimescaleSupport.MaterializationHoleTargets;
         var registered = TimescaleSupport.HourlyAggregates.Concat(TimescaleSupport.DailyAggregates).Concat(TimescaleSupport.BaselineAggregates)
-            .Concat(TimescaleSupport.OffGridAggregates.Where(a => TimescaleSupport.RollupViews.Any(r => r.View == a.View)).Select(a => (a.CreateSql, a.View))).ToArray();
+            .Concat(TimescaleSupport.OffGridAggregates
+                .Where(a => TimescaleSupport.RollupViews.Any(r => r.View == a.View) || TimescaleSupport.OffGridBackfillRollups.Any(r => r.View == a.View))
+                .Select(a => (a.CreateSql, a.View))).ToArray();
 
         Assert.Equal(registered.Length, targets.Count);
         // #3653 LC: 26 (A6 lane LB's count) minus the six the freeze took out of HourlyAggregates/DailyAggregates
         // (they stay in TimescaleSupport.RollupViews and FrozenRollupAggregates, but nothing repairs them now).
-        /* 20 + the two io hourlies (#5329) + the two io dailies built from them (#10226) + the two off-grid CPU hourlies in RollupViews
-           (#10530), less the interval hourly and the interval daily of each io pair, frozen by #10226. */
+        /* 20 + the two io hourlies (#5329) + the two io dailies built from them (#10226) + the two off-grid CPU hourlies in
+           OffGridBackfillRollups (#10530), less the interval hourly and the interval daily of each io pair, frozen by #10226. */
         Assert.Equal(26 - 2 * TimescaleSupport.IoSupersededHourlyRollups.Length, targets.Count);
         Assert.Equal(registered.Select(a => a.View).OrderBy(v => v, StringComparer.Ordinal), targets.Select(t => t.View).OrderBy(v => v, StringComparer.Ordinal));
 

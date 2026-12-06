@@ -118,6 +118,8 @@ public static class RollupBackfill
                HourlyAggregates.Concat(DailyAggregates).Single(...), which no longer has an entry for any of
                the six and would throw the moment anything read it. */
             .Where(r => !TimescaleSupport.IsFrozenRollupAggregate(r.View))
+            /* #10530: the raw-sourced off-grid rollups, which are not in the coverage-probe set RollupViews. */
+            .Concat(TimescaleSupport.OffGridBackfillRollups)
             .Select(r => new RollupBackfillTarget(
                 r.View,
                 r.RawTable,

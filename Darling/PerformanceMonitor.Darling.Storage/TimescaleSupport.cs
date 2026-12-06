@@ -12549,10 +12549,17 @@ AND   ca.view_name IN ({views})";
            (RollupCoverage.IoDailyFor reads them), the backfill verb orders them after their hourly source, and the hole scan sees them. */
         (QueryStatsIoDailyView, "query_stats", QueryStatsIoHourlyView, "bucket", DailyBucket),
         (ProcedureStatsIoDailyView, "procedure_stats", ProcedureStatsIoHourlyView, "bucket", DailyBucket),
+    };
 
-        /* #10530: the hourly CPU rollups, raw-sourced and hourly-bucketed, created WITH NO DATA with a four day refresh window. Registered
-           here so --backfill-rollups (RollupBackfill.Targets) rolls up the raw CPU history an existing store already holds, and the hole scan
-           sees them. RollupAvailability names neither, so the coverage probe skips both and no reader routes on their floors. */
+    /// <summary>
+    /// #10530: the raw-sourced members of <see cref="OffGridAggregates"/> that <c>--backfill-rollups</c> and the hole scan walk, in the
+    /// shape of a <see cref="RollupViews"/> row. Each is created <c>WITH NO DATA</c> with a refresh window of a few days, so an existing
+    /// store's older raw history reaches it only through the backfill. They are kept out of <see cref="RollupViews"/>, which is the
+    /// coverage-probe set: no reader routes on their floors. <see cref="RollupBackfill.Targets"/> appends them to the rollups that list
+    /// derives, and <see cref="MaterializationHoleTargets"/> reads their CREATE from <see cref="OffGridAggregates"/>.
+    /// </summary>
+    public static readonly (string View, string RawTable, string Source, string SourceTimeColumn, TimeSpan BucketWidth)[] OffGridBackfillRollups =
+    {
         (CpuHourlyRollup.SqlServerView, "cpu_utilization_stats", "cpu_utilization_stats", "collection_time", HourlyBucket),
         (CpuHourlyRollup.PostgresView, "pg_cpu_utilization", "pg_cpu_utilization", "collection_time", HourlyBucket),
     };
