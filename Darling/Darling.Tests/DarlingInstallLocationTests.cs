@@ -2764,6 +2764,39 @@ function Get-CimInstance {
     }
 
     /// <summary>
+    /// #9898, #10555: a folder a process makes is owned by its token's default owner, and a folder made under a parent
+    /// that carries CREATOR OWNER (the system drive root does) also gets an explicit Full Control grant to that owner.
+    /// An elevated interactive token's default owner is Administrators (a CI runner, a developer's shell). Under an SSH
+    /// logon or Git Bash it is the user, so a probe root made there carries a grant to the user that
+    /// <c>Lock-DarlingInstallTree</c> rightly treats as a stranger's. The probes that mean the Administrators case run
+    /// this first: it states the default owner on the probe's own token (children inherit it, nothing outside this
+    /// process changes) and prints <c>defaultOwnerSet=0</c> when the token took it. A token that cannot take the change
+    /// (not elevated) keeps its own owner.
+    /// </summary>
+    private const string ProbeAdministratorsDefaultOwner = """
+        Add-Type -Namespace Pm9898 -Name DefaultOwner -MemberDefinition '
+            [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+            [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length);
+            [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+            [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+            public static int SetOwner(byte[] sid) {
+                IntPtr token;
+                if (!OpenProcessToken(GetCurrentProcess(), 0x88, out token)) { return Marshal.GetLastWin32Error(); }
+                IntPtr block = Marshal.AllocHGlobal(IntPtr.Size + sid.Length);
+                try {
+                    Marshal.Copy(sid, 0, block + IntPtr.Size, sid.Length);
+                    Marshal.WriteIntPtr(block, block + IntPtr.Size);
+                    return SetTokenInformation(token, 4, block, IntPtr.Size) ? 0 : Marshal.GetLastWin32Error();
+                }
+                finally { Marshal.FreeHGlobal(block); CloseHandle(token); }
+            }'
+        $probeAdminsSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+        $probeAdminsBytes = New-Object byte[] $probeAdminsSid.BinaryLength
+        $probeAdminsSid.GetBinaryForm($probeAdminsBytes, 0)
+        'defaultOwnerSet=' + [Pm9898.DefaultOwner]::SetOwner($probeAdminsBytes)
+        """;
+
+    /// <summary>
     /// #5628: the PowerShell half of the same check, for the probes that set an owner or an ACE on a real file or
     /// folder. <c>Confirm-ProbeAcl</c> reads the object back and prints <c>setup.LABEL=True</c> only when the owner
     /// (when given) and every listed SID (as an explicit allow ACE) are there. Setting an owner other than the
@@ -3320,8 +3353,13 @@ function Get-CimInstance {
         probe.AppendLine(ExtractFunction(InstallScript, "Get-DarlingServiceSids"));
         AppendServiceWrittenList(probe, InstallScript);
         probe.AppendLine(ExtractFunction(InstallScript, "Lock-DarlingInstallTree"));
+        probe.AppendLine("$ErrorActionPreference = 'Stop'");
+        // #10555: the root is made under the system drive root, whose CREATOR OWNER entry grants the root's owner Full
+        // Control. Under a user default owner that is a grant to the user, which the lock does not trust: it resets the root
+        // to inherit the drive root again, BUILTIN\Users's create rights come back, and the probe counts them. This test
+        // means the Administrators case.
+        probe.AppendLine(ProbeAdministratorsDefaultOwner);
         probe.AppendLine("""
-            $ErrorActionPreference = 'Stop'
             $root = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ('pm4043-r1-lock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
             try {
                 'elevated=' + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -3357,6 +3395,7 @@ function Get-CimInstance {
                and pg-runtime-prev\ on this fresh tree and grants the service account Modify on each - an
                explicit grant Get-UntrustedWriteGrantees must still flag as untrusted when the caller does not
                name the account. */
+            Assert.Contains("defaultOwnerSet=0", answers);
             Assert.True(without > 0, "a freshly locked tree must still name the service account as untrusted when the caller does not say who it is - otherwise this test proves nothing about the new parameter: " + string.Join(" | ", answers));
         }
         else
@@ -3871,33 +3910,12 @@ function Get-CimInstance {
         AppendServiceWrittenList(probe, InstallScript);
         probe.AppendLine(ExtractFunction(InstallScript, "Lock-DarlingInstallTree"));
         probe.AppendLine(ConfirmProbeAclFunction);
+        probe.AppendLine("$ErrorActionPreference = 'Stop'");
+        // #9898: the lock makes pg-runtime-prev\ itself, so under a user default owner it rightly reports that folder as
+        // owned by a user. This test means the Administrators case. The not-elevated branch below reads a token that
+        // cannot take the change.
+        probe.AppendLine(ProbeAdministratorsDefaultOwner);
         probe.AppendLine("""
-            $ErrorActionPreference = 'Stop'
-            # #9898: the lock makes pg-runtime-prev\ itself, and a folder a process makes is owned by its token's default owner.
-            # An elevated interactive token's is Administrators (a CI runner, a developer's shell) and an SSH logon's is the user,
-            # so the lock rightly reports that folder as owned by a user there. This test means the Administrators case: state it
-            # on this probe's own token (children inherit it, nothing outside this process changes). A token that cannot take the
-            # change (not elevated) keeps its own owner, and the not-elevated branch below is the one that reads it.
-            Add-Type -Namespace Pm9898 -Name DefaultOwner -MemberDefinition '
-                [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-                [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length);
-                [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-                [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-                public static int SetOwner(byte[] sid) {
-                    IntPtr token;
-                    if (!OpenProcessToken(GetCurrentProcess(), 0x88, out token)) { return Marshal.GetLastWin32Error(); }
-                    IntPtr block = Marshal.AllocHGlobal(IntPtr.Size + sid.Length);
-                    try {
-                        Marshal.Copy(sid, 0, block + IntPtr.Size, sid.Length);
-                        Marshal.WriteIntPtr(block, block + IntPtr.Size);
-                        return SetTokenInformation(token, 4, block, IntPtr.Size) ? 0 : Marshal.GetLastWin32Error();
-                    }
-                    finally { Marshal.FreeHGlobal(block); CloseHandle(token); }
-                }'
-            $adminsSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
-            $adminsBytes = New-Object byte[] $adminsSid.BinaryLength
-            $adminsSid.GetBinaryForm($adminsBytes, 0)
-            'defaultOwnerSet=' + [Pm9898.DefaultOwner]::SetOwner($adminsBytes)
             $root = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ('pm4034-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
             try {
                 New-Item -ItemType Directory -Path "$root\pg-runtime\pgsql\bin", "$root\planted" -Force | Out-Null
