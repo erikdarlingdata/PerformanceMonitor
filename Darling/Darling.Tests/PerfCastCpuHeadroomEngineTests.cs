@@ -466,4 +466,192 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(19.5, only.MeanPercent, 6);
         Assert.Equal(37.05, only.P95Percent, 6);
     }
+
+    [Fact]
+    public void UnresolvedStepOnAQuietServerKeepsItsHoursAndGetsNoQuietSentence()
+    {
+        // 5% CPU for two weeks, then 15%: a level step on a server whose outer band (about 29% at most) stays under half the
+        // 80% limit. Unresolved, the answer is low confidence and keeps every hour. since_step resolves it and is quiet.
+        DateTime stepAt = LookbackStart.AddDays(14);
+        var cpu = Cpu((h, i) => (h >= stepAt ? 15.0 : 5.0) + Noise(i) * 0.1);
+
+        var unresolved = Project(cpu);
+
+        Assert.NotNull(unresolved.LevelStep);
+        Assert.Equal(stepAt, unresolved.LevelStep!.StartUtc);
+        Assert.True(unresolved.Summary.LowConfidence);
+        Assert.True(unresolved.BandMeasured);
+        Assert.Null(unresolved.Summary.QuietSentence);
+        Assert.Equal(PerfCastHeadroomState.NotReached, unresolved.Summary.Headroom.State);
+        Assert.Equal(28 * 24, unresolved.Hours.Count);
+        Assert.True(unresolved.Hours.Max(h => h.Upper95) <= 40.0, $"outer band peaks at {unresolved.Hours.Max(h => h.Upper95)}");
+
+        var since = Project(cpu, choice: LevelShiftChoice.SinceStep);
+
+        Assert.False(since.Summary.LowConfidence);
+        Assert.Equal("No CPU limit within 4 weeks at today's queries.", since.Summary.QuietSentence);
+        Assert.Equal(PerfCastHeadroomState.Quiet, since.Summary.Headroom.State);
+        Assert.Empty(since.Hours);
+    }
+
+    [Fact]
+    public void SpikyWorkloadMovesTheNinetyFifthPercentileAlongItsOwnSlope()
+    {
+        // The mean rises 0.2 points per batch request/sec and the hourly 95th percentile 0.5. At 1x the 23:00 peak is
+        // 10 + 0.5 x 125 = 72.5%, so 80% is reached at 1 + 7.5 / 62.5 = 1.12x on the 95th percentile's slope (the mean's
+        // would need 1.3x, past the 1.2x offered). At 1.2x 22:00 projects 70 + 0.1 x 120 = 82%, the first hour over, and
+        // 23:00 projects 85% for the 95th percentile and 35% for the mean.
+        var cpu = LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                5.0 + 0.2 * LoadWithSpike(h.Hour) + Noise(h.Index),
+                10.0 + 0.5 * LoadWithSpike(h.Hour) + Noise(h.Index)))
+            .ToList();
+
+        var result = Project(cpu, load: LoadHours(), multiplier: 1.2);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.InRange(result.Multiplier.Slope, 0.19, 0.21);
+        Assert.True(result.Multiplier.P95FitHolds);
+        Assert.InRange(result.Multiplier.P95Slope, 0.49, 0.51);
+        Assert.Equal(1.2, result.QueriesMultiplierApplied);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, result.Summary.Headroom.State);
+        Assert.InRange(result.Summary.Headroom.ReachedAtMultiplier!.Value, 1.1, 1.14);
+        Assert.Equal(AsOf.AddHours(22), result.Summary.Headroom.ReachedAtUtc);
+        var late = result.Hours.First(h => h.HourUtc.Hour == 23);
+        Assert.InRange(late.ProjectedP95, 84.0, 86.0);
+        Assert.InRange(late.ProjectedMean, 34.0, 36.0);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "queries_multiplier" && a.Sentence.Contains("moves along its own fit", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WeakNinetyFifthPercentileFitMovesByTheLargerSlope()
+    {
+        // The mean rises 0.4 points per batch request/sec. The hourly 95th percentile rises 0.1 on the quieter hours and
+        // jumps 30 points from 110/sec, so its own fit misses the busiest 20% and fails. It moves by the larger slope, 0.4:
+        // at 1.2x the 23:00 hour projects 10 + 0.1 x 125 + 30 + 0.4 x 0.2 x 125 = 62.5%, not 55% on its own 0.1.
+        var cpu = LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                5.0 + 0.4 * LoadWithSpike(h.Hour) + Noise(h.Index),
+                10.0 + 0.1 * LoadWithSpike(h.Hour) + (LoadWithSpike(h.Hour) >= 110.0 ? 30.0 : 0.0) + Noise(h.Index)))
+            .ToList();
+
+        var result = Project(cpu, load: LoadHours(), multiplier: 1.2);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.False(result.Multiplier.P95FitHolds);
+        Assert.InRange(result.Multiplier.P95Slope, 0.39, 0.41);
+        var late = result.Hours.First(h => h.HourUtc.Hour == 23);
+        Assert.InRange(late.ProjectedP95, 61.5, 63.5);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "queries_multiplier" && a.Sentence.Contains("larger of its slope and the mean's", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CpuCountSamplesInLocalTimeAreReadAsUtc()
+    {
+        // 4 CPUs, then 8 for the last two weeks, given once as UTC and once as the same instants in local time.
+        DateTime eightFrom = AsOf.AddDays(-14);
+        var utcCounts = new[] { new CpuCountSample(LookbackStart, 4), new CpuCountSample(eightFrom, 8) };
+        var localCounts = new[] { new CpuCountSample(LookbackStart.ToLocalTime(), 4), new CpuCountSample(eightFrom.ToLocalTime(), 8) };
+        var cpu = LookbackHours()
+            .Select(h =>
+            {
+                double f = h.Hour >= eightFrom ? 0.5 : 1.0;
+                return new CpuHourSample(h.Hour, 60, (Pattern(h.Hour) + Noise(h.Index)) * f, (Pattern(h.Hour) + Noise(h.Index) + P95Lift) * f);
+            })
+            .ToList();
+
+        var utc = Project(cpu, utcCounts);
+        var local = Project(cpu, localCounts);
+
+        Assert.Equal(8, local.TodayCpuCount);
+        var change = Assert.Single(local.CpuCountChanges);
+        Assert.Equal(eightFrom, change.ChangedAtUtc);
+        Assert.Equal(DateTimeKind.Utc, change.ChangedAtUtc.Kind);
+        Assert.Equal("CPU count went from 4 to 8 on 11-16 00:00. History is shown in today's 8 CPUs.", local.CpuCountSentence);
+        Assert.Equal(utc.CpuCountSentence, local.CpuCountSentence);
+        Assert.Equal(utc.Hours, local.Hours);
+    }
+
+    [Fact]
+    public void HoursWithANonFiniteMeanOrPercentileAreLeftOutAndCounted()
+    {
+        // Every Tuesday 03:00: two with an infinite mean, two with a negative infinite 95th percentile.
+        var clean = Cpu((h, i) => Pattern(h) + Noise(i));
+        static bool Broken(DateTime h) => h.DayOfWeek == DayOfWeek.Tuesday && h.Hour == 3;
+        var broken = clean
+            .Select(h => !Broken(h.HourUtc) ? h
+                : h.HourUtc.Day % 2 == 0 ? h with { MeanPercent = double.PositiveInfinity }
+                : h with { P95Percent = double.NegativeInfinity })
+            .ToList();
+
+        var result = Project(broken);
+        var without = Project(clean.Where(h => !Broken(h.HourUtc)).ToList());
+
+        Assert.Equal(without.Hours, result.Hours);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "non_finite_hours" && a.Sentence.StartsWith("4 CPU hours have no finite mean or 95th percentile", StringComparison.Ordinal));
+        Assert.DoesNotContain(without.Summary.Assumptions, a => a.Key == "non_finite_hours");
+        Assert.All(result.Hours, h => Assert.True(double.IsFinite(h.ProjectedP95) && double.IsFinite(h.ProjectedMean) && double.IsFinite(h.Upper95)));
+    }
+
+    [Fact]
+    public void HourWithNoPercentileFromTheFeederIsLeftOutNotReadAsAValue()
+    {
+        // #10546: a rollup feeder with a null P95 for an hour passes NaN. Every Monday 10:00 has none, so that hour of the
+        // week falls back to the 10:00 median of the other days, weekdays 60% plus the 5-point lift.
+        var clean = Cpu((h, i) => Pattern(h) + Noise(i));
+        static bool NoP95(DateTime h) => h.DayOfWeek == DayOfWeek.Monday && h.Hour == 10;
+        var fed = clean.Select(h => NoP95(h.HourUtc) ? h with { P95Percent = double.NaN } : h).ToList();
+
+        var result = Project(fed);
+        var without = Project(clean.Where(h => !NoP95(h.HourUtc)).ToList());
+
+        Assert.Equal(without.Hours, result.Hours);
+        Assert.InRange(result.Hours.First(h => NoP95(h.HourUtc)).ProjectedP95, 64.5, 65.5);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "non_finite_hours" && a.Sentence.StartsWith("4 CPU hours", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TwoCountedHoursFourteenDaysApartAreThinAndNeverQuiet()
+    {
+        // Two 10% hours, the same hour of the week two weeks apart: two week blocks, but no covered day.
+        var cpu = new[]
+        {
+            new CpuHourSample(AsOf.AddDays(-14).AddHours(-1), 60, 10.0, 10.0),
+            new CpuHourSample(AsOf.AddHours(-1), 60, 10.0, 10.0),
+        };
+
+        var result = Project(cpu);
+
+        Assert.Equal(2, result.LookbackWeeksUsed);
+        Assert.True(result.Summary.LowConfidence);
+        Assert.False(result.BandMeasured);
+        Assert.Null(result.Summary.QuietSentence);
+        Assert.NotEqual(PerfCastHeadroomState.Quiet, result.Summary.Headroom.State);
+        Assert.NotEmpty(result.Hours);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "band" && a.Sentence.Contains("fewer than 14 UTC days of at least 12 counted hours", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ThirteenCoveredDaysAreThinAndFourteenAreNot()
+    {
+        // The first 7 days of the lookback and its last 6 or 7, every hour 10%: two week blocks either way.
+        foreach (var (lastDays, thin) in new[] { (6, true), (7, false) })
+        {
+            var cpu = LookbackHours()
+                .Where(h => h.Hour < LookbackStart.AddDays(7) || h.Hour >= AsOf.AddDays(-lastDays))
+                .Select(h => new CpuHourSample(h.Hour, 60, 10.0, 10.0))
+                .ToList();
+
+            var result = Project(cpu);
+
+            Assert.Equal(2, result.LookbackWeeksUsed);
+            Assert.Equal(thin, result.Summary.LowConfidence);
+            Assert.Equal(!thin, result.BandMeasured);
+            Assert.Equal(thin ? null : "No CPU limit within 4 weeks at today's queries.", result.Summary.QuietSentence);
+        }
+    }
 }

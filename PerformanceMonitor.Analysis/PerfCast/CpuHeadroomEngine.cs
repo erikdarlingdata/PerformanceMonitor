@@ -83,28 +83,49 @@ public static class CpuHeadroomEngine
         double limitPercent = request.LimitPercent > 0 && double.IsFinite(request.LimitPercent) ? request.LimitPercent : DefaultLimitPercent;
         double requestedMultiplier = double.IsFinite(request.QueriesMultiplier) ? request.QueriesMultiplier : 1.0;
 
+        // An hour with a non-finite mean or 95th percentile (a feeder with no 95th percentile for an hour passes NaN) is
+        // left out and counted, never read as a value.
+        int nonFiniteHours = request.CpuHours.Count(h => !IsFinite(h));
         var counted = request.CpuHours
             .Where(h => h.SampledMinutes >= MinimumSampledMinutes)
+            .Where(IsFinite)
             .GroupBy(h => HourOf(h.HourUtc))
             .Select(g => g.First() with { HourUtc = g.Key })
             .OrderBy(h => h.HourUtc)
             .ToList();
         var subject = new PerfCastSubject("server", request.SubjectName ?? "");
+        PerfCastAssumption? nonFiniteAssumption = nonFiniteHours == 0
+            ? null
+            : new PerfCastAssumption("non_finite_hours", string.Create(
+                CultureInfo.InvariantCulture,
+                $"{nonFiniteHours} CPU hour{(nonFiniteHours == 1 ? " has" : "s have")} no finite mean or 95th percentile and {(nonFiniteHours == 1 ? "is" : "are")} left out."));
         if (counted.Count == 0)
         {
             string reason = string.Create(CultureInfo.InvariantCulture, $"No hour in the lookback has {MinimumSampledMinutes} or more sampled CPU minutes, so there is nothing to project from.");
+            var noDataAssumptions = new List<PerfCastAssumption> { new("counted_hours", string.Create(CultureInfo.InvariantCulture, $"An hour counts when at least {MinimumSampledMinutes} of its minutes were sampled.")) };
+            if (nonFiniteAssumption is not null)
+            {
+                noDataAssumptions.Add(nonFiniteAssumption);
+            }
+
             var noData = new PerfCastSummary(
                 subject,
                 null,
                 new PerfCastLimit("cpu", limitPercent, "percent of today's CPUs", string.Create(CultureInfo.InvariantCulture, $"{limitPercent:0.#}% CPU")),
                 new PerfCastHeadroom(PerfCastHeadroomState.NoData, "queries", null, 1.0, null, reason),
-                new[] { new PerfCastAssumption("counted_hours", string.Create(CultureInfo.InvariantCulture, $"An hour counts when at least {MinimumSampledMinutes} of its minutes were sampled.")) },
+                noDataAssumptions,
                 true,
                 null);
             return new CpuProjection(reason, null, 0, 1.0, 0, Array.Empty<CpuProjectionHour>(), Array.Empty<CpuCountChange>(), null, null, null, noData, false);
         }
 
-        var counts = request.CpuCounts.Where(c => c.CpuCount > 0).OrderBy(c => c.SampleTimeUtc).ToList();
+        // Count samples are compared in UTC, a Local time converted first as HourOf does, so the hour each count applies to
+        // and each change's time are UTC.
+        var counts = request.CpuCounts
+            .Where(c => c.CpuCount > 0)
+            .Select(c => c with { SampleTimeUtc = ToUtc(c.SampleTimeUtc) })
+            .OrderBy(c => c.SampleTimeUtc)
+            .ToList();
         DateTime lookbackEnd = counted[^1].HourUtc.AddHours(1);
         int? todayCount = counts.Count == 0 ? null : CountAt(counts, counted[^1].HourUtc);
 
@@ -126,6 +147,10 @@ public static class CpuHeadroomEngine
                 ? new PerfCastAssumption("cores_used", string.Create(CultureInfo.InvariantCulture, $"CPU is cores used, each hour's CPU percent times that hour's CPU count, shown as a percent of today's {c} CPUs."))
                 : new PerfCastAssumption("cores_used", "No CPU count was collected, so CPU percent is used as it was sampled."),
         };
+        if (nonFiniteAssumption is not null)
+        {
+            assumptions.Add(nonFiniteAssumption);
+        }
 
         // Level step.
         var step = FindLevelStep(hours, changes);
@@ -215,8 +240,8 @@ public static class CpuHeadroomEngine
 
         assumptions.Add(new("model", string.Create(CultureInfo.InvariantCulture, $"Each hour of the week is projected as the median of that hour over the {n} lookback weeks used, for the hourly 95th percentile and the hourly mean.")));
         assumptions.Add(!thin
-            ? new PerfCastAssumption("band", "The band comes from predicting each lookback week from the others. It widens for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule not yet checked against later data.")
-            : new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The history used covers fewer than {ThinCoveredDays} days of at least {StepMinimumHoursPerDay} counted hours, or fewer than 2 weeks, so there is too little history for a band. No band is measured and the projection is low confidence.")));
+            ? new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The band comes from predicting each lookback week from the others. It widens for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule not yet checked against later data. A band needs at least {ThinCoveredDays} UTC days of at least {StepMinimumHoursPerDay} counted hours in at least 2 weeks."))
+            : new PerfCastAssumption("band", string.Create(CultureInfo.InvariantCulture, $"The history used covers fewer than {ThinCoveredDays} UTC days of at least {StepMinimumHoursPerDay} counted hours, or fewer than 2 weeks, so there is too little history for a band. No band is measured and the projection is low confidence.")));
         assumptions.Add(new("no_trend", "No CPU trend line is drawn. A trend needs 8 weeks of history and this read uses at most 4."));
 
         // Queries multiplier.
@@ -281,8 +306,10 @@ public static class CpuHeadroomEngine
             bool beyond = false;
             if (check.Passed && m != 1.0)
             {
+                // The 95th percentile moves along its own slope against load and the mean along the mean's.
                 double load = loadModel.Predict(hour);
-                double delta = check.Slope * (m - 1.0) * load;
+                double delta = check.P95Slope * (m - 1.0) * load;
+                double meanDelta = check.Slope * (m - 1.0) * load;
                 double asked = m * load;
                 double stretch = 1.0;
                 if (check.HighestLoad > 0 && asked > check.HighestLoad * (1.0 + 1e-9))
@@ -297,7 +324,7 @@ public static class CpuHeadroomEngine
                 hi80 = center + (hi80 - p95) * stretch;
                 hi95 = center + (hi95 - p95) * stretch;
                 p95 = center;
-                mean += delta;
+                mean += meanDelta;
             }
 
             return new CpuProjectionHour(
@@ -361,7 +388,7 @@ public static class CpuHeadroomEngine
                     continue;
                 }
 
-                best = Math.Min(best, 1.0 + (limitPercent - p95Model.Predict(h)) / (check.Slope * load));
+                best = Math.Min(best, 1.0 + (limitPercent - p95Model.Predict(h)) / (check.P95Slope * load));
             }
 
             if (best <= highestOffered)
@@ -394,10 +421,11 @@ public static class CpuHeadroomEngine
             headroomSentence += " There is too little history for a band, so the projection is low confidence.";
         }
 
-        // Quiet: the outer band at the highest multiplier offered stays far under the limit, on a measured band.
+        // Quiet: the outer band at the highest multiplier offered stays far under the limit, on a confident answer (a
+        // measured band and no unresolved level step). A low-confidence answer keeps its hours.
         string? quietSentence = null;
         var atHighest = projected.Select(h => ProjectHour(h.HourUtc, highestOffered)).ToList();
-        if (!thin && reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
+        if (!lowConfidence && reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
         {
             quietSentence = check.Passed
                 ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {highestOffered:0.0#}x queries.")
@@ -418,7 +446,7 @@ public static class CpuHeadroomEngine
             : PerfCastHeadroomState.NotReached;
 
         // Today's use: the highest hourly 95th percentile in the 24 hours before the as-of time, in today's CPUs.
-        DateTime asOf = request.AsOfUtc.Kind == DateTimeKind.Local ? request.AsOfUtc.ToUniversalTime() : request.AsOfUtc;
+        DateTime asOf = ToUtc(request.AsOfUtc);
         var lastDay = hours.Where(h => h.HourUtc >= asOf.AddHours(-24) && h.HourUtc < asOf).ToList();
         double? todayUse = lastDay.Count == 0 ? null : Round(lastDay.Max(h => h.P95));
         if (todayUse is null)
@@ -447,9 +475,13 @@ public static class CpuHeadroomEngine
     /// <summary>The UTC hour that holds <paramref name="time"/>.</summary>
     public static DateTime HourOf(DateTime time)
     {
-        DateTime utc = time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : time;
+        DateTime utc = ToUtc(time);
         return new(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, DateTimeKind.Utc);
     }
+
+    private static DateTime ToUtc(DateTime time) => time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : time;
+
+    private static bool IsFinite(CpuHourSample hour) => double.IsFinite(hour.MeanPercent) && double.IsFinite(hour.P95Percent);
 
     /// <summary>The continuous percentile of an ascending array (linear between ranks, as percentile_cont).</summary>
     public static double PercentileSorted(IReadOnlyList<double> sorted, double fraction)
@@ -633,26 +665,43 @@ public static class CpuHeadroomEngine
     {
         var pairs = hours
             .Where(h => loadByHour.ContainsKey(h.HourUtc))
-            .Select(h => (Load: loadByHour[h.HourUtc], Cpu: h.Mean))
+            .Select(h => (Load: loadByHour[h.HourUtc], Cpu: h.Mean, P95: h.P95))
             .OrderBy(p => p.Load)
             .ToList();
         if (pairs.Count < MultiplierMinimumHours)
         {
             return new QueriesMultiplierCheck(
                 false, pairs.Count, 0, 0, 0, 0, pairs.Count == 0 ? 0 : pairs.Max(p => p.Load), 1.0,
-                string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: only {pairs.Count} hours have both CPU and batch requests, and the check needs {MultiplierMinimumHours}."));
+                string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: only {pairs.Count} hours have both CPU and batch requests, and the check needs {MultiplierMinimumHours}."),
+                0,
+                false);
         }
 
         int fitCount = (int)Math.Floor(pairs.Count * 0.8);
         var fit = pairs.Take(fitCount).ToList();
         var busy = pairs.Skip(fitCount).ToList();
-        double meanX = fit.Average(p => p.Load), meanY = fit.Average(p => p.Cpu);
-        double sxx = fit.Sum(p => (p.Load - meanX) * (p.Load - meanX));
-        double sxy = fit.Sum(p => (p.Load - meanX) * (p.Cpu - meanY));
-        double slope = sxx > 0 ? sxy / sxx : 0;
-        double intercept = meanY - slope * meanX;
-        double inError = fit.Average(p => Math.Abs(p.Cpu - (intercept + slope * p.Load)));
-        double busyError = busy.Average(p => Math.Abs(p.Cpu - (intercept + slope * p.Load)));
+
+        // One line per measure on the quieter 80% of hours, judged on the busiest 20%.
+        (double Slope, double Intercept, double InError, double BusyError) Line(Func<(double Load, double Cpu, double P95), double> y)
+        {
+            double meanX = fit.Average(p => p.Load), meanY = fit.Average(y);
+            double sxx = fit.Sum(p => (p.Load - meanX) * (p.Load - meanX));
+            double sxy = fit.Sum(p => (p.Load - meanX) * (y(p) - meanY));
+            double s = sxx > 0 ? sxy / sxx : 0;
+            double b = meanY - s * meanX;
+            return (s, b, fit.Average(p => Math.Abs(y(p) - (b + s * p.Load))), busy.Average(p => Math.Abs(y(p) - (b + s * p.Load))));
+        }
+
+        bool Holds((double Slope, double Intercept, double InError, double BusyError) line) =>
+            line.Slope > 0 && line.BusyError <= BusyErrorRatioLimit * Math.Max(line.InError, InSampleErrorFloor);
+
+        var meanLine = Line(p => p.Cpu);
+        var p95Line = Line(p => p.P95);
+        double slope = meanLine.Slope, intercept = meanLine.Intercept, inError = meanLine.InError, busyError = meanLine.BusyError;
+        // The 95th percentile moves along its own fit when that fit passes the same check, else along the larger of its
+        // slope and the mean's, so a weak 95th percentile fit never moves less than the mean.
+        bool p95Holds = Holds(p95Line);
+        double p95Slope = p95Holds ? p95Line.Slope : Math.Max(slope, p95Line.Slope);
         double highestLoad = pairs[^1].Load;
 
         var byHourOfWeek = hours
@@ -663,13 +712,16 @@ public static class CpuHeadroomEngine
         double typicalPeak = byHourOfWeek.Count == 0 ? 0 : byHourOfWeek.Max();
         double highestMultiplier = typicalPeak > 0 ? Math.Max(1.0, Math.Floor(highestLoad / typicalPeak * 100 + 1e-9) / 100) : 1.0;
 
-        bool passed = slope > 0 && busyError <= BusyErrorRatioLimit * Math.Max(inError, InSampleErrorFloor);
+        bool passed = Holds(meanLine);
+        string p95Words = p95Holds
+            ? string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile moves along its own fit, {p95Slope:0.###} points per batch request/sec against {slope:0.###} for the mean.")
+            : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile's own fit is weak (slope {p95Line.Slope:0.###}, busiest 20% missed by {p95Line.BusyError:0.##} points against {p95Line.InError:0.##} in sample), so it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per batch request/sec.");
         string sentence = passed
-            ? string.Create(CultureInfo.InvariantCulture, $"CPU fitted against batch requests on the quieter 80% of hours predicts the busiest 20% within {BusyErrorRatioLimit:0.#} times its in-sample error ({busyError:0.##} against {inError:0.##} points), so the queries multiplier scales CPU along that line up to {highestMultiplier:0.0#}x, the highest load the server has shown.")
+            ? string.Create(CultureInfo.InvariantCulture, $"CPU fitted against batch requests on the quieter 80% of hours predicts the busiest 20% within {BusyErrorRatioLimit:0.#} times its in-sample error ({busyError:0.##} against {inError:0.##} points), so the queries multiplier scales CPU along that line up to {highestMultiplier:0.0#}x, the highest load the server has shown.{p95Words}")
             : slope <= 0
                 ? "The queries multiplier is not offered: CPU does not rise with batch requests on this server."
                 : string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: CPU fitted against batch requests on the quieter 80% of hours misses the busiest 20% by {busyError:0.##} points against {inError:0.##} in sample, more than {BusyErrorRatioLimit:0.#} times.");
-        return new QueriesMultiplierCheck(passed, pairs.Count, slope, intercept, inError, busyError, highestLoad, passed ? highestMultiplier : 1.0, sentence);
+        return new QueriesMultiplierCheck(passed, pairs.Count, slope, intercept, inError, busyError, highestLoad, passed ? highestMultiplier : 1.0, sentence, p95Slope, p95Holds);
     }
 
     internal static int HourOfWeek(DateTime hour) => (int)hour.DayOfWeek * 24 + hour.Hour;

@@ -15,7 +15,9 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// <summary>
 /// One hour of sampled CPU (#10524): how many of its minutes were sampled, and the mean and 95th percentile of the
 /// sampled minutes' CPU percent. The percentile is the continuous one (linear between ranks), the same as PostgreSQL's
-/// percentile_cont, so an hour aggregated in the store and one built here by <see cref="FromMinutes"/> agree.
+/// percentile_cont, so an hour aggregated in the store and one built here by <see cref="FromMinutes"/> agree. A feeder
+/// with no mean or 95th percentile for an hour (a rollup row with a null P95, #10546) passes NaN: the engine leaves an
+/// hour with a non-finite value out and counts it in the non_finite_hours assumption.
 /// </summary>
 public sealed record CpuHourSample(DateTime HourUtc, int SampledMinutes, double MeanPercent, double P95Percent)
 {
@@ -100,8 +102,10 @@ public sealed record CpuLevelStep(
     string Sentence);
 
 /// <summary>
-/// The per-server queries multiplier check (#10524): CPU fitted against Batch Requests/sec on the quieter 80% of hours
-/// by load, judged on the busiest 20%.
+/// The per-server queries multiplier check (#10524): the hourly mean CPU fitted against Batch Requests/sec on the quieter
+/// 80% of hours by load, judged on the busiest 20%. <paramref name="Slope"/> moves the projected mean.
+/// <paramref name="P95Slope"/> moves the projected 95th percentile and its band: the 95th percentile's own slope when its
+/// fit passes the same check (<paramref name="P95FitHolds"/>), else the larger of that slope and <paramref name="Slope"/>.
 /// </summary>
 public sealed record QueriesMultiplierCheck(
     bool Passed,
@@ -112,7 +116,9 @@ public sealed record QueriesMultiplierCheck(
     double BusyHourError,
     double HighestLoad,
     double HighestMultiplier,
-    string Sentence);
+    string Sentence,
+    double P95Slope,
+    bool P95FitHolds);
 
 /// <summary>
 /// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty apart from
