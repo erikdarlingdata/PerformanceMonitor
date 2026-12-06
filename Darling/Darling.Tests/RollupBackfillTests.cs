@@ -841,10 +841,11 @@ public sealed class RollupBackfillTests
         Assert.True(correctedHourly.IsHierarchical);
         Assert.Equal(TimeSpan.FromHours(1), correctedHourly.BucketWidth);
 
-        /* Every target's width matches the one declared beside its view in the single source list. */
+        /* Every target's width matches the one declared beside its view in the list that declares it: RollupViews, or
+           OffGridBackfillRollups for the raw-sourced off-grid rollups (#10530). */
         foreach (var target in RollupBackfill.Targets)
         {
-            var declared = TimescaleSupport.RollupViews.Single(r =>
+            var declared = TimescaleSupport.RollupViews.Concat(TimescaleSupport.OffGridBackfillRollups).Single(r =>
                 string.Equals(r.View, target.View, StringComparison.Ordinal));
             Assert.Equal(declared.BucketWidth, target.BucketWidth);
         }
@@ -886,7 +887,8 @@ public sealed class RollupBackfillTests
     }
 
     /// <summary>
-    /// The backfill covers exactly the rollups the ROUTER can route to, EXCEPT the six #3653 LC froze. A
+    /// The backfill covers exactly the rollups the ROUTER can route to, EXCEPT the six #3653 LC froze, plus the
+    /// raw-sourced off-grid rollups of <see cref="TimescaleSupport.OffGridBackfillRollups"/>, which no reader routes on (#10530). A
     /// rollup the router uses but the backfill skips would ordinarily stay permanently un-materialized — its
     /// windows served from raw forever, and its raw purge held forever, which is #1759 unfixed for that table
     /// — but a frozen rollup's watermark never advances again by construction (no refresh policy —
@@ -901,8 +903,16 @@ public sealed class RollupBackfillTests
         var routedAndBackfillable = TimescaleSupport.RollupViews
             .Select(r => r.View)
             .Where(v => !TimescaleSupport.IsFrozenRollupAggregate(v))
+            /* #10530: plus the raw-sourced off-grid rollups, which the backfill fills and no reader routes on. */
+            .Concat(TimescaleSupport.OffGridBackfillRollups.Select(r => r.View))
             .OrderBy(v => v, StringComparer.Ordinal)
             .ToArray();
+
+        /* An off-grid rollup listed in RollupViews too would be planned twice. */
+        foreach (var (view, _, _, _, _) in TimescaleSupport.OffGridBackfillRollups)
+        {
+            Assert.DoesNotContain(view, TimescaleSupport.RollupViews.Select(r => r.View));
+        }
 
         Assert.Equal(
             routedAndBackfillable,
@@ -922,9 +932,17 @@ public sealed class RollupBackfillTests
         }
 
         /* And each remaining target names the same raw table the router falls back to, or the backfill would
-           chase a coverage target the router never compares against. */
+           chase a coverage target the router never compares against. An off-grid rollup has no router entry, so it names the
+           raw table its aggregate reads (#10530). */
         foreach (var target in RollupBackfill.Targets)
         {
+            if (TimescaleSupport.OffGridBackfillRollups.Any(r => string.Equals(r.View, target.View, StringComparison.Ordinal)))
+            {
+                Assert.Null(RollupCoverage.RawTableFor(target.View));
+                Assert.Equal(TimescaleSupport.SourceTableFor(target.View), target.RawTable);
+                continue;
+            }
+
             Assert.Equal(RollupCoverage.RawTableFor(target.View), target.RawTable);
         }
     }

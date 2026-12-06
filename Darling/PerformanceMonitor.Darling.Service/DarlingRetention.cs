@@ -975,7 +975,7 @@ public static class DarlingRetention
                 utcNow.AddDays(-PersonalTokenRetentionDays), logger, cancellationToken,
                 batchSize: SingleShotStatement, pacer: walPacer);
 
-            /* config.perfcast_saved_projections and config.perfcast_problem_marks (V337, #10531): a saved projection goes
+            /* config.perfcast_saved_projections and config.perfcast_problem_marks (V338, #10531): a saved projection goes
                PerfCastSavedRetentionDays after it was saved, its hours, consumers and headroom with it (ON DELETE CASCADE), and a mark goes
                that long after its last activity. One statement each: a server holds a few saved projections and marks. Failure-isolated
                like every sibling. Their columns are timestamptz, so the cutoff binds with a UTC kind (timestamptz), the way the slim

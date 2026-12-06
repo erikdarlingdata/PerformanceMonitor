@@ -3,7 +3,11 @@
 
   darling-shard-pack.py pack    --classes FILE --shards N --shard K [--weights FILE]
   darling-shard-pack.py refresh --timings DIR [DIR ...] --out FILE [--tests-dir DIR]
+  darling-shard-pack.py collections --tests-dir DIR
   darling-shard-pack.py --self-test
+
+`collections` (#10541) prints the xunit collection of every test class under DIR that sits in a named one, and the names of
+the collections declared DisableParallelization = true. run-ci-leg.ps1 reads it to split a leg's slice into its processes.
 
 `pack` reads the discovered class list (one class per line), assigns every class to one of N shards, and prints the
 classes of shard K, one per line, after one comment line that starts with '#'. Every shard runs the same
@@ -48,6 +52,7 @@ import io
 import json
 import math
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -61,6 +66,7 @@ CHAIN_COLLECTION = "live-postgres"
 CHAIN_WEIGHT = 0.8
 PARALLEL_CONCURRENCY = 4.0
 HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 DEFAULT_WEIGHTS = os.path.join(HERE, "darling-shard-weights.json")
 DEFAULT_TESTS_DIR = os.path.join(HERE, "..", "..", "Darling", "Darling.Tests")
 
@@ -187,6 +193,79 @@ def write_table(path, weights, runs):
     json.loads(text)
 
 
+# #10541: the xunit collection each test class sits in, read from the sources, for run-ci-leg.ps1's split of a slice into the
+# processes of a leg. A `[Collection(...)]` attribute belongs to the next class or record declared after it with nothing but
+# attributes and modifiers between. A class with no attribute takes its base class's, as xunit reads an inherited attribute.
+_COLLECTION_USE = re.compile(r"\[\s*(?:Xunit\.)?Collection\(\s*([^)\]]+?)\s*\)\s*\]")
+_TYPE_DECL = re.compile(r"\b(?:class|record)\s+([A-Za-z_]\w*)")
+_BASE_TYPE = re.compile(r"\s*(?:<[^>{;]*>)?\s*(?:\([^){;]*\))?\s*:\s*([A-Za-z_][\w.]*)")
+_CONST = re.compile(r'\bconst\s+string\s+([A-Za-z_]\w*)\s*=\s*"([^"]*)"')
+
+
+def _source_texts(dirs):
+    """The .cs sources under dirs, with every line that starts as a comment blanked: a doc comment quotes attributes."""
+    out = []
+    for d in dirs:
+        for p in sorted(glob.glob(os.path.join(d, "**", "*.cs"), recursive=True)) if os.path.isdir(d) else []:
+            try:
+                with open(p, encoding="utf-8-sig") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            out.append("\n".join("" if ln.lstrip().startswith("//") else ln for ln in text.split("\n")))
+    return out
+
+
+def class_collections(tests_dir):
+    """{simple class name: set of collection names} for every class under tests_dir that sits in a named collection, and
+    the set of collection expressions it could not resolve (each kept in the map as '?' + the expression). The name is a
+    string literal, a `Holder.Member` constant (`const string Member = "..."` in a class Holder, in either test tree, as
+    lite-shard-pack.py's serial_collection_names reads it) or a bare `Member` constant of the class the attribute sits on."""
+    texts = _source_texts([tests_dir])
+    every = texts + _source_texts([os.path.join(REPO_ROOT, "Darling", "Darling.Tests"), os.path.join(REPO_ROOT, "Lite.Tests")])
+    consts = {}
+    for text in every:
+        decls = [(m.start(), m.group(1)) for m in _TYPE_DECL.finditer(text)]
+        for c in _CONST.finditer(text):
+            owner = [name for pos, name in decls if pos < c.start()]
+            if owner:
+                consts.setdefault((owner[-1], c.group(1)), c.group(2))
+    direct, bases, unresolved = {}, {}, set()
+    for text in texts:
+        for d in _TYPE_DECL.finditer(text):
+            b = _BASE_TYPE.match(text, d.end())
+            if b:
+                bases.setdefault(d.group(1), b.group(1).rpartition(".")[2])
+        for m in _COLLECTION_USE.finditer(text):
+            expr = m.group(1).strip()
+            if "\\" in expr or "{" in expr or '""' in expr or "+" in expr:
+                continue  # the text of a string that quotes the attribute, not an attribute
+            decl = _TYPE_DECL.search(text, m.end())
+            if not decl or any(ch in text[m.end():decl.start()] for ch in "{};"):
+                continue
+            cls = decl.group(1)
+            if expr.startswith("global::"):
+                expr = expr[len("global::"):]
+            if len(expr) >= 2 and expr[0] == expr[-1] == '"':
+                name = expr[1:-1]
+            else:
+                holder, _, member = expr.rpartition(".")
+                name = consts.get((holder.rpartition(".")[2] if holder else cls, member))
+            if name is None:
+                unresolved.add(expr)
+                name = "?" + expr
+            direct.setdefault(cls, set()).add(name)
+    result = {}
+    for cls in set(direct) | set(bases):
+        seen, cur = set(), cls
+        while cur and cur not in direct and cur not in seen:
+            seen.add(cur)
+            cur = bases.get(cur)
+        if cur in direct:
+            result[cls] = set(direct[cur])
+    return result, unresolved
+
+
 def arg(args, name, default=None, many=False):
     if name not in args:
         return [] if many else default
@@ -219,6 +298,23 @@ def main(argv):
         print(f"# method={method} classes={len(set(classes))} shard_loads={','.join(format(x, '.0f') for x in loads)}")
         for c in out[shard]:
             print(c)
+        return 0
+    if cmd == "collections":
+        # #10541: `use<TAB>Class<TAB>collection` for every class in a named collection ('?' + the expression when the name
+        # could not be resolved), then `serial<TAB>name` for every collection declared DisableParallelization = true.
+        tests_dir = arg(args, "--tests-dir")
+        if not tests_dir or not os.path.isdir(tests_dir):
+            print("collections: --tests-dir DIR (an existing test project folder) is required", file=sys.stderr)
+            return 2
+        uses, _ = class_collections(tests_dir)
+        for cls in sorted(uses):
+            for name in sorted(uses[cls]):
+                print(f"use\t{cls}\t{name}")
+        names, unresolved = _lite_pack().serial_collection_names(tests_dir)
+        for name in sorted(names):
+            print(f"serial\t{name}")
+        for expr in sorted(unresolved):
+            print(f"serial\t?{expr}")
         return 0
     if cmd == "refresh":
         dirs, out_path = arg(args, "--timings", many=True), arg(args, "--out")
@@ -295,6 +391,19 @@ def self_test():
     err = io.StringIO()
     kept = without_missing_classes({"Darling.Tests.DarlingShardPackNoSuchClassTests": 1.0}, err)
     assert kept == {} and err.getvalue().count("DarlingShardPackNoSuchClassTests") == 1, (kept, err.getvalue())
+    # #10541 class_collections: a literal, a Holder.Name constant, a global:: prefix, an inherited attribute, and a doc comment
+    # or a string that quotes an attribute, which is no attribute.
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "a.cs"), "w", encoding="utf-8") as f:
+            f.write('public static class HolderCollection\n{\n    public const string Name = "held";\n}\n'
+                    '[Collection("lit")]\n[Trait("Cost", "Slow")]\npublic sealed class LitTests {}\n'
+                    '[Collection(global::N.HolderCollection.Name)]\npublic class HeldTests {}\n'
+                    'public sealed class DerivedTests : HeldTests {}\n'
+                    '/// <c>[Collection("doc")]</c>\npublic sealed class PlainTests { string s = "[Collection(\\"q\\")]"; }\n'
+                    '[Collection(Missing.Name)]\npublic sealed class LostTests {}\n')
+        uses, unresolved = class_collections(tmp)
+        assert uses == {"LitTests": {"lit"}, "HeldTests": {"held"}, "DerivedTests": {"held"}, "LostTests": {"?Missing.Name"}}, uses
+        assert unresolved == {"Missing.Name"}, unresolved
     print("darling-shard-pack self-test passed")
     return 0
 

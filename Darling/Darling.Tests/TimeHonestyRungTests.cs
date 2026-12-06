@@ -445,6 +445,16 @@ public sealed class TimeHonestyRungLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* The climb runs V337 again over the shared store, and V337 writes the #10320 refill marker when it creates a CPU rollup over a raw
+           table that holds rows, which other classes' rows can be. A marker standing before the climb may be another class's, so cleanup
+           deletes only the markers the climb adds. */
+        var markersBefore = await ReadCpuRollupMarkersAsync(connection, ct);
+
+        /* The climb replays every rung from 134 up, so it creates any rung's view or continuous aggregate the shared store lacks when the
+           class starts, and the collection fixture's residue check reads what it adds as debris (#1873, the #9974 shape). Cleanup drops
+           the views the climb adds, so the class leaves the store's relations as it found them. */
+        var relationsBefore = await ReadRelationsAsync(connection, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -463,6 +473,8 @@ public sealed class TimeHonestyRungLivePostgresTests
                belongs to the top rung's own test. Both tables are hypertables here (the fixture store converts
                them), so this is the ADD COLUMN the fleet will run. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "DROP VIEW IF EXISTS collect.v_cpu_utilization_stats");
+            /* V337's CPU rollup groups on sample_time_utc, so it goes before the column does. The climb runs V337 again and puts it back. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, RungRewindArtifacts.Ladder.Single(r => r.Version == CpuHourlyRollup.Version).DropSql!);
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.cpu_utilization_stats DROP COLUMN IF EXISTS sample_time_utc");
             await DarlingMcpTestData.ExecAsync(connection, ct, "CREATE VIEW collect.v_cpu_utilization_stats AS SELECT * FROM collect.cpu_utilization_stats");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS time_zone_id");
@@ -667,9 +679,19 @@ SELECT deskewed FROM (
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
                 await DeleteRowsAsync(cleanup, cleanupCt);
-                using var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup);
-                servers.Parameters.AddWithValue(ServerId);
-                await servers.ExecuteNonQueryAsync(cleanupCt);
+                using (var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup))
+                {
+                    servers.Parameters.AddWithValue(ServerId);
+                    await servers.ExecuteNonQueryAsync(cleanupCt);
+                }
+
+                await DeleteMarkersTheClimbAddedAsync(cleanup, markersBefore, cleanupCt);
+                var left = (await ReadCpuRollupMarkersAsync(cleanup, cleanupCt)).Except(markersBefore).ToArray();
+                Assert.True(left.Length == 0, "refill marker rows the climb added outlive the class: " + string.Join(", ", left));
+
+                await DropViewsTheClimbAddedAsync(cleanup, relationsBefore, cleanupCt);
+                var added = (await ReadRelationsAsync(cleanup, cleanupCt)).Except(relationsBefore).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                Assert.True(added.Length == 0, "relations the climb added outlive the class: " + string.Join(", ", added));
             });
         }
     }
@@ -757,5 +779,100 @@ VALUES ($1, $2, $3, $4, $5, $6, 0)",
             cleanup.Parameters.AddWithValue(ServerId);
             await cleanup.ExecuteNonQueryAsync(ct);
         }
+    }
+
+    private static readonly string[] CpuRollupViews = { CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView };
+
+    /// <summary>The CPU rollups that hold a #10320 refill marker row (server 0, the refill owner, the view as the key).</summary>
+    private static async Task<HashSet<string>> ReadCpuRollupMarkersAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
+    {
+        using var read = new NpgsqlCommand(
+            "SELECT state_key FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = ANY($2)", connection);
+        read.Parameters.AddWithValue(TimescaleSupport.RebuiltRollupRefillOwner);
+        read.Parameters.AddWithValue(CpuRollupViews);
+        using var reader = await read.ExecuteReaderAsync(ct);
+        var views = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct))
+        {
+            views.Add(reader.GetString(0));
+        }
+
+        return views;
+    }
+
+    /// <summary>The relations the collection fixture's residue check compares: tables, views and materialized views in collect, config
+    /// and public, schema-qualified.</summary>
+    private static async Task<HashSet<string>> ReadRelationsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
+    {
+        using var read = new NpgsqlCommand(
+            "SELECT n.nspname || '.' || c.relname FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace " +
+            "WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')", connection);
+        using var reader = await read.ExecuteReaderAsync(ct);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct))
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return names;
+    }
+
+    /// <summary>Drops each view or continuous aggregate standing now that was not there before the climb, a continuous aggregate with
+    /// DROP MATERIALIZED VIEW and a plain view with DROP VIEW. CASCADE reaches only relations that depend on one the climb created, which
+    /// the climb created too.</summary>
+    private static async Task DropViewsTheClimbAddedAsync(NpgsqlConnection connection, IReadOnlySet<string> before, System.Threading.CancellationToken ct)
+    {
+        var aggregates = new HashSet<string>(StringComparer.Ordinal);
+        using (var probe = new NpgsqlCommand("SELECT to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                using var read = new NpgsqlCommand("SELECT view_schema || '.' || view_name FROM timescaledb_information.continuous_aggregates", connection);
+                using var reader = await read.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    aggregates.Add(reader.GetString(0));
+                }
+            }
+        }
+
+        var views = new List<(string Schema, string Name, bool Materialized)>();
+        using (var read = new NpgsqlCommand(
+            "SELECT n.nspname, c.relname, c.relkind = 'm' FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace " +
+            "WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('v', 'm')", connection))
+        using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var (schema, name, materialized) = (reader.GetString(0), reader.GetString(1), reader.GetBoolean(2));
+                if (!before.Contains(schema + "." + name))
+                {
+                    views.Add((schema, name, materialized));
+                }
+            }
+        }
+
+        foreach (var (schema, name, materialized) in views)
+        {
+            var kind = materialized || aggregates.Contains(schema + "." + name) ? "MATERIALIZED VIEW" : "VIEW";
+            using var drop = new NpgsqlCommand($"DROP {kind} IF EXISTS \"{schema}\".\"{name}\" CASCADE", connection);
+            await drop.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    /// <summary>Deletes the CPU rollup refill markers that were not there before the climb, and leaves a marker that was.</summary>
+    private static async Task DeleteMarkersTheClimbAddedAsync(NpgsqlConnection connection, IReadOnlySet<string> before, System.Threading.CancellationToken ct)
+    {
+        var added = CpuRollupViews.Where(view => !before.Contains(view)).ToArray();
+        if (added.Length == 0)
+        {
+            return;
+        }
+
+        using var delete = new NpgsqlCommand(
+            "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = ANY($2)", connection);
+        delete.Parameters.AddWithValue(TimescaleSupport.RebuiltRollupRefillOwner);
+        delete.Parameters.AddWithValue(added);
+        await delete.ExecuteNonQueryAsync(ct);
     }
 }

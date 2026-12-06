@@ -12,6 +12,12 @@ inputs:
     description: Passed to actions/setup-dotnet as `cache-dependency-path`.
     required: false
     default: ''
+  reuse-image-sdk:
+    description: >-
+      'true' links the Windows runner image's own copy of the pinned SDK into the install folder, so the install finds it
+      in place and downloads nothing (#10542). A runner image without that exact version installs it as before.
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -33,6 +39,39 @@ runs:
       shell: pwsh
       run: |
         "DOTNET_INSTALL_DIR=$(Join-Path $env:RUNNER_TEMP 'dotnet-pinned')" >> $env:GITHUB_ENV
+
+    # #10542: the install below spent about 20 s of a build job downloading and unpacking the 300 MB SDK zip, and the
+    # windows-latest image already carries this exact SDK. This step fills the fresh folder with junctions to the image's
+    # folders (host, shared, packs and the rest) and copies its root files, but links only the pinned version under sdk/,
+    # so the dotnet in this folder still sees no other SDK and the check below still holds. The install script then finds
+    # the SDK and the runtime it asks for already in place and skips both downloads. setup-dotnet still sets PATH and
+    # DOTNET_ROOT and restores the NuGet cache as before. An image without the pinned version leaves the folder empty
+    # and the install downloads it.
+    - name: Link the runner image's copy of the pinned SDK
+      if: inputs.reuse-image-sdk == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      env:
+        PINNED_SDK: ${{ steps.globaljson_sdk.outputs.version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $imageDotnet = Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $imageDotnet) { Write-Host "No dotnet on PATH, so the SDK is installed."; return }
+        $image = Split-Path -Parent $imageDotnet.Source
+        $imageSdk = Join-Path $image (Join-Path 'sdk' $env:PINNED_SDK)
+        if (-not (Test-Path (Join-Path $imageSdk 'dotnet.dll'))) {
+          Write-Host "The runner image has no SDK $($env:PINNED_SDK) under $image, so it is installed."
+          return
+        }
+        $dir = $env:DOTNET_INSTALL_DIR
+        New-Item -ItemType Directory -Force -Path (Join-Path $dir 'sdk') | Out-Null
+        foreach ($item in @(Get-ChildItem -Force -Path $image)) {
+          if ($item.Name -eq 'sdk') { continue }
+          $target = Join-Path $dir $item.Name
+          if ($item.PSIsContainer) { New-Item -ItemType Junction -Path $target -Target $item.FullName | Out-Null }
+          else { Copy-Item -Path $item.FullName -Destination $target }
+        }
+        New-Item -ItemType Junction -Path (Join-Path $dir (Join-Path 'sdk' $env:PINNED_SDK)) -Target $imageSdk | Out-Null
+        Write-Host "Linked the runner image's SDK $($env:PINNED_SDK) from $image into $dir"
 
     - name: Install the SDK
       uses: actions/setup-dotnet@v6

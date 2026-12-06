@@ -444,6 +444,161 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// #10541: takes back every grant the ladder made in the template to a role other than the builder. Several rungs grant
+    /// to <c>viewer</c> and <c>mcp</c> only when those cluster-wide roles exist, so a template built while a test had them
+    /// in place held grants to them. Every clone then carried those grants, and the template, which lives until the process
+    /// exits, kept the roles from being dropped: CI's final phase runs the cluster-role classes in a fresh process, its first
+    /// class created <c>mcp</c> and <c>viewer</c> before its first store built the template, and its DROP ROLE failed with
+    /// 2BP01. Revoked here, a template is the same whichever roles exist when it is built, as it is when none do. A role the
+    /// builder may not act for is left as it was.
+    ///
+    /// <para><b>Database-local on purpose.</b> <c>DROP OWNED BY</c> also revokes the role's privileges on shared objects
+    /// (databases, tablespaces, parameters) across the whole cluster. A cluster that hosts a live store, or whose other
+    /// tests grant CONNECT on their own database, lost those grants on every template build, and a concurrent test in
+    /// another process could see it happen. So this revokes by object kind inside the template: tables, sequences and
+    /// routines of every non-system schema (TimescaleDB's <c>_timescaledb_*</c> schemas included), the schemas, the
+    /// template database's own ACL, and the template's default privileges. A role left with any ACL row in the template
+    /// after that holds a kind of object not listed here, and the build fails naming it instead of passing quietly.</para>
+    /// </summary>
+    internal static async Task RevokeRoleGrantsAsync(NpgsqlConnection template)
+    {
+        const string TemplateAclRows =
+            """
+            d.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass
+            AND d.deptype = 'a'
+            AND (d.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+                 OR (d.dbid = 0
+                     AND d.classid = 'pg_catalog.pg_database'::pg_catalog.regclass
+                     AND d.objid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())))
+            """;
+
+        var roles = new List<string>();
+        await using (var find = new NpgsqlCommand(
+            $"""
+            SELECT DISTINCT r.rolname
+            FROM pg_catalog.pg_shdepend AS d
+            JOIN pg_catalog.pg_roles AS r ON r.oid = d.refobjid
+            WHERE {TemplateAclRows}
+              AND r.rolname <> current_user
+              AND pg_catalog.pg_has_role(current_user, r.oid, 'USAGE')
+            """, template))
+        await using (var reader = await find.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                roles.Add(reader.GetString(0));
+            }
+        }
+
+        if (roles.Count == 0)
+        {
+            return;
+        }
+
+        string database;
+        await using (var name = new NpgsqlCommand("SELECT pg_catalog.current_database()", template))
+        {
+            database = (string)(await name.ExecuteScalarAsync())!;
+        }
+
+        var schemas = new List<string>();
+        await using (var find = new NpgsqlCommand(
+            "SELECT nspname FROM pg_catalog.pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' ORDER BY nspname",
+            template))
+        await using (var reader = await find.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                schemas.Add(reader.GetString(0));
+            }
+        }
+
+        foreach (var role in roles)
+        {
+            var quotedRole = QuoteIdentifier(role);
+            foreach (var schema in schemas)
+            {
+                var quotedSchema = QuoteIdentifier(schema);
+                await using var revoke = new NpgsqlCommand(
+                    $"REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA {quotedSchema} FROM {quotedRole};"
+                    + $"REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA {quotedSchema} FROM {quotedRole};"
+                    + $"REVOKE ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA {quotedSchema} FROM {quotedRole};"
+                    + $"REVOKE ALL PRIVILEGES ON SCHEMA {quotedSchema} FROM {quotedRole}",
+                    template);
+                await revoke.ExecuteNonQueryAsync();
+            }
+
+            await using (var revokeDatabase = new NpgsqlCommand(
+                $"REVOKE ALL PRIVILEGES ON DATABASE {QuoteIdentifier(database)} FROM {quotedRole}", template))
+            {
+                await revokeDatabase.ExecuteNonQueryAsync();
+            }
+
+            var defaults = new List<string>();
+            await using (var find = new NpgsqlCommand(
+                """
+                SELECT pg_catalog.pg_get_userbyid(a.defaclrole), n.nspname, a.defaclobjtype
+                FROM pg_catalog.pg_default_acl AS a
+                LEFT JOIN pg_catalog.pg_namespace AS n ON n.oid = a.defaclnamespace
+                WHERE EXISTS (
+                    SELECT 1 FROM pg_catalog.aclexplode(a.defaclacl) AS x
+                    WHERE x.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1))
+                  AND pg_catalog.pg_has_role(current_user, a.defaclrole, 'USAGE')
+                """, template))
+            {
+                find.Parameters.AddWithValue(role);
+                await using var reader = await find.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var kind = reader.GetChar(2) switch
+                    {
+                        'r' => "TABLES",
+                        'S' => "SEQUENCES",
+                        'f' => "FUNCTIONS",
+                        'T' => "TYPES",
+                        'n' => "SCHEMAS",
+                        var other => throw new InvalidOperationException($"Template default privileges of role {role} hold an object type this cleanup does not know ('{other}')."),
+                    };
+                    var inSchema = reader.IsDBNull(1) ? string.Empty : $" IN SCHEMA {QuoteIdentifier(reader.GetString(1))}";
+                    defaults.Add($"ALTER DEFAULT PRIVILEGES FOR ROLE {QuoteIdentifier(reader.GetString(0))}{inSchema} REVOKE ALL ON {kind} FROM {quotedRole}");
+                }
+            }
+
+            foreach (var statement in defaults)
+            {
+                await using var revokeDefault = new NpgsqlCommand(statement, template);
+                await revokeDefault.ExecuteNonQueryAsync();
+            }
+
+            var left = new List<string>();
+            await using (var check = new NpgsqlCommand(
+                $"""
+                SELECT pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid)
+                FROM pg_catalog.pg_shdepend AS d
+                WHERE {TemplateAclRows}
+                  AND d.refobjid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1)
+                """, template))
+            {
+                check.Parameters.AddWithValue(role);
+                await using var reader = await check.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    left.Add(reader.GetString(0));
+                }
+            }
+
+            if (left.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"The store template still holds grants to role {role} after the revokes (#10541): {string.Join("; ", left)}. "
+                    + "The cleanup revokes tables, sequences, routines, schemas, the database and default privileges, so a grant on another kind of object needs its own revoke in ScratchPostgres.RevokeRoleGrantsAsync.");
+            }
+        }
+    }
+
+    private static string QuoteIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
+
     private static async Task<StoreTemplate> BuildTemplateAsync(string baseConnectionString)
     {
         var template = await CreateEmptyAsync(baseConnectionString, plainPostgres: false, TemplateCreator, CancellationToken.None);
@@ -453,6 +608,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             {
                 await connection.OpenAsync();
                 await PerformanceMonitor.Darling.Storage.PgMigrations.MigrateAsync(connection);
+                await RevokeRoleGrantsAsync(connection);
                 if (template.TimescaleEnabled)
                 {
                     await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);

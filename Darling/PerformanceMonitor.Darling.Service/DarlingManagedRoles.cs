@@ -1592,8 +1592,8 @@ GRANT INSERT, UPDATE, DELETE ON {config}.identity_capacity_exclusions TO {mcp};
 -- The MCP PerfCast mark tools (#10531): mark_perfcast_problem_resolved inserts one config.perfcast_problem_marks row and
 -- dismiss_perfcast_problem sets one's second dismissal. UPDATE is by column: only the dismissal's three, since no MCP statement sets the
 -- sighting and check columns. remove_perfcast_problem_mark deletes one mark: DELETE has no column form, so it is on
--- this one table only. get_saved_perfcast_projections runs on SELECT on all of config. Created by V337 and guarded
--- on the table like provision-roles.sql, so a store below V337 skips the grant and still commits the rest. Nothing wider, and no
+-- this one table only. get_saved_perfcast_projections runs on SELECT on all of config. Created by V338 and guarded
+-- on the table like provision-roles.sql, so a store below V338 skips the grant and still commits the rest. Nothing wider, and no
 -- grant to web (no web editor). The retention purge runs as the owner.
 DO $$
 BEGIN

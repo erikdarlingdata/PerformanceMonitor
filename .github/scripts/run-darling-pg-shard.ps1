@@ -9,7 +9,9 @@
   callers is passed in; the env blocks, the cluster set-up, the build fetching and the path gates stay in each
   workflow. Run from the repository root, after Darling.Tests was built in Release.
 
-  -Shard / -ShardCount   this leg's index and the matrix's leg count (strategy.job-total).
+  -Shard / -ShardCount   this leg's index and the matrix's leg count (strategy.job-total). With -ShardCount 1 nothing is cut
+                         and -Shard only names the files and log lines, so it may be a label: run-ci-leg.ps1 runs a leg as
+                         several processes and names each by part (3-main, 3-p, 3-m, #10541).
   -EventName             the workflow event. Only 'pull_request' leaves out Cost=Slow classes (#5459 change 5);
                          the SLOW_PR, SLOW_REPO and SLOW_BASE_REF environment variables carry the rest of that lookup
                          (a pull request into main, SLOW_BASE_REF=main, skips nothing).
@@ -35,7 +37,7 @@
                          caller needs only the Release build (nightly.yml and run-ci-leg.ps1 both have it).
 #>
 param(
-    [Parameter(Mandatory)][int] $Shard,
+    [Parameter(Mandatory)][string] $Shard,
     [Parameter(Mandatory)][int] $ShardCount,
     [string] $EventName = '',
     [string] $GuardBuildUsed = '',

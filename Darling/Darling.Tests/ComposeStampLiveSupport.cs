@@ -210,6 +210,33 @@ INSERT INTO {table}
 VALUES (TIMESTAMP '{At(collectionTime)}', {serverId}, 'dbX', 99, 99, 'Regular', TIMESTAMP '{At(collectionTime.AddMinutes(-3))}', TIMESTAMP '{At(collectionTime)}',
         'modX', 'hashX', 7, 1000, 500, 2000, 900, {interval})", ct);
 
+    /// <summary>
+    /// #10575: one late-or-own-hour row written at an hour taken from the STORE's clock inside the same statement. The row trigger's WHEN reads
+    /// <c>clock_timestamp()</c> (not the test machine's clock), so a row aimed at "the current hour" by <see cref="ThisHour"/> goes late when the
+    /// store's clock passes the top of the hour before the insert. Here the hour is <c>date_trunc('hour', clock_timestamp()) - hoursBack</c> read in
+    /// the INSERT itself, so only the microseconds between that read and the trigger's own read are left open. Returns the hour the row landed in,
+    /// which is what the test's expectations are written from. <paramref name="hoursBack"/> 0 is the store's current hour (not late), 1 is the hour before (late).
+    /// </summary>
+    internal static async Task<DateTime> InsertRowAtStoreHourAsync(NpgsqlConnection connection, int serverId, int hoursBack, int minute, long interval, CancellationToken ct, string table = "collect.query_store_interval_wide")
+    {
+        await using var command = new NpgsqlCommand($@"
+INSERT INTO {table}
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us, runtime_stats_interval_id)
+SELECT t.ct, {serverId}, 'dbX', 99, 99, 'Regular', t.ct - interval '3 minutes', t.ct,
+       'modX', 'hashX', 7, 1000, 500, 2000, 900, {interval}
+FROM (SELECT date_trunc('hour', clock_timestamp() AT TIME ZONE 'UTC') - {hoursBack} * interval '1 hour' + {minute} * interval '1 minute' AS ct) AS t
+RETURNING date_trunc('hour', collection_time)", connection) { CommandTimeout = 120 };
+        return (DateTime)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>The hour (UTC, whole) of the transaction start of <paramref name="connection"/>'s open transaction: <c>now()</c> is fixed for the transaction, and it is the very value <c>pg_stat_activity.xact_start</c> shows the writer guard (#10575). Run it as the transaction's first statement.</summary>
+    internal static async Task<DateTime> WriterHourAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT date_trunc('hour', now() AT TIME ZONE 'UTC')", connection);
+        return (DateTime)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     /// <summary>The 'now' a builder tick is given: half past <paramref name="hourNow"/>, taken from the same clock read as the seed's hour so a run that crosses an hour boundary mid-test cannot move the builder's cut-off past the seeded data.</summary>
     internal static DateTime ClockWithin(DateTime hourNow) => hourNow + ClockOffset;
 

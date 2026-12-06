@@ -3103,7 +3103,7 @@ END $do$;
 --      config.perfcast_problem_marks row and dismiss_perfcast_problem sets one's second dismissal. UPDATE is by column: only the
 --      dismissal's three, since no MCP statement sets the sighting and check columns. remove_perfcast_problem_mark
 --      deletes one mark: DELETE has no column form, so it is on this one table only. Their read, get_saved_perfcast_projections,
---      runs on SELECT on all of config (step 2). The table is created by V337: on a store below it the block warns and skips, so
+--      runs on SELECT on all of config (step 2). The table is created by V338: on a store below it the block warns and skips, so
 --      the rest of the script still runs. Re-run the script once the service has migrated the store. Until then the three writes
 --      answer a permission error.
 DO $do$

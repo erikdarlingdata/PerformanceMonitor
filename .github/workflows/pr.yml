@@ -184,7 +184,8 @@ jobs:
       # so there is one copy of the patterns. A run that plans every area (the hourly dispatch, a push the map answered FULL for),
       # a pull request that is not against dev, an empty file list and a file list that cannot be trusted all run it; a dev push
       # with a file list follows the pull request's rule (#7819). Root files (the solution, Directory.*.props, global.json,
-      # nuget.config) are in the `root` filter.
+      # nuget.config) are in the `root` filter. A change to this workflow runs it too (ci-select.py's exporter_run, #10543): the plan
+      # narrows that change to the classes that read the file, and the jobs it defines still run to test their own edit.
       - name: Decide whether the exporter job runs
         id: exporter
         if: steps.skip.outputs.skip != 'true'
@@ -203,17 +204,7 @@ jobs:
           sys.modules["ci_select"] = mod
           spec.loader.exec_module(mod)
           files = [ln.strip() for ln in open("changed.txt", encoding="utf-8") if ln.strip()]
-          areas = mod.Rules().areas(files)
-          run = (
-              os.environ["EVENT_NAME"] not in ("pull_request", "push")
-              or os.environ["PLAN_AREAS"] == "all"
-              or os.environ["BASE_REF"] != "dev"
-              or not files
-              or any(f.startswith("unknown/") for f in files)
-              or areas["exporter"]
-              or areas["root"]
-              or "Directory.Packages.props" in files
-          )
+          run = mod.exporter_run(os.environ["EVENT_NAME"], os.environ["BASE_REF"], os.environ["PLAN_AREAS"], files)
           print("exporter=" + ("true" if run else "false"))
           PY
 
@@ -387,6 +378,7 @@ jobs:
         with:
           cache: true
           cache-dependency-path: '**/packages.lock.json'
+          reuse-image-sdk: true
 
       # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
       # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
@@ -405,15 +397,18 @@ jobs:
 
       # #10053: Darling.Tests builds in its own job, beside the Lite.Tests job, so the two builds no longer run one after the
       # other in one MSBuild process. Each job is its own runner, so a library the two share is built in both and no file is
-      # written twice. The Release build keeps warnings as errors and analyzers. Every output is where a build of this test
-      # project alone puts it.
+      # written twice. Every output is where a build of this test project alone puts it.
+      # #10542: every test leg waits for this build, so it runs no analyzers (RunAnalyzers=false skips the analyzers and still
+      # runs the source generators). Warnings stay errors here. The analyzer job below builds the same project with the
+      # analyzers on, beside the legs, and the verdict job fails `CI result` when it fails.
+      # #10599: -graph (MSBuild static graph) measured about 24 s faster for this build on these runners (trial runs 47653147809 and 47656325321).
       - name: Build Darling.Tests
         if: steps.go.outputs.go == 'true'
         shell: bash
         run: |
           set -euo pipefail
 
-          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false
 
       # #5320, #8756: the statement filter release gate, before the tag. StatementCensus_PendingEntries_BlockARelease fails
       # while any statement-column census entry or watched writer is pending, in every normal Darling test run, so a pull
@@ -567,6 +562,7 @@ jobs:
         with:
           cache: true
           cache-dependency-path: '**/packages.lock.json'
+          reuse-image-sdk: true
 
       # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
       # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
@@ -583,14 +579,15 @@ jobs:
 
           dotnet restore Lite.Tests/Lite.Tests.csproj --locked-mode
 
-      # #10053: Lite.Tests builds in its own job, beside the Darling.Tests job (see that job's build step).
+      # #10053: Lite.Tests builds in its own job, beside the Darling.Tests job (see that job's build step). #10542: no
+      # analyzers here either, as in that step, and the analyzer job checks this project too.
       - name: Build Lite.Tests
         if: steps.go.outputs.go == 'true'
         shell: bash
         run: |
           set -euo pipefail
 
-          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore
+          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false
 
       # Where this lite build was made and from what, for the legs' check (each build job writes its own file, so a fetch that lacks one fails). No dot-prefix (upload-artifact skips hidden files).
       - name: Record where the lite build was made
@@ -646,6 +643,65 @@ jobs:
           compression-level: 1
           overwrite: true
           if-no-files-found: error
+
+  # #10542: the analyzers and the zero-warning bar, off the path to the first test leg. The two build jobs above skip the
+  # analyzers, so this job builds each test project exactly as it built before: Release, analyzers on, warnings as errors.
+  # Nothing waits for it but the verdict job, which fails `CI result` when it fails. It starts when the plan job ends, beside
+  # the build jobs, and no test leg waits for it. One matrix entry per test project, as the build jobs are split.
+  # #10591: the job needs the plan and takes restore-harness's `if:`, so the plan decides for both matrix entries. It used to run
+  # its own skip and plan steps and write one job output from both entries, and a matrix job's output is the last entry to finish,
+  # so the verdict job could pass with one test project never analyzed. A skipped job here is the plan saying nothing builds.
+  analyzers:
+    name: Analyzers and warnings ${{ matrix.project }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: Darling.Tests
+            path: Darling/Darling.Tests/Darling.Tests.csproj
+          - project: Lite.Tests
+            path: Lite.Tests/Lite.Tests.csproj
+    steps:
+      # #6497: as in the build jobs, a runner that cannot start a process fails here in seconds.
+      - name: Check the runner can start a process
+        timeout-minutes: 2
+        shell: bash
+        run: dotnet --version
+
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+          reuse-image-sdk: true
+
+      # Locked mode and `set -euo pipefail`, as the build jobs' restore (LockedModeRestoreCoverageTests). The build jobs'
+      # restore of the same project carries the lock file message, so a mismatch is explained there.
+      - name: Restore ${{ matrix.project }}
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.path }}
+        run: |
+          set -euo pipefail
+
+          dotnet restore "${PROJECT}" --locked-mode
+
+      # The build the build jobs ran before #10542: Release, with the analyzers, and Directory.Build.props turns every
+      # warning into an error, so an analyzer warning fails this step.
+      - name: Build ${{ matrix.project }} with analyzers
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.path }}
+        run: |
+          set -euo pipefail
+
+          dotnet build "${PROJECT}" -c Release --no-restore -graph
 
   # #10053: the WPF smoke harness restore used to ride in the Lite.Tests build job, behind the plan job's harness_restore answer.
   # The build jobs now start with the plan job and decide without the plan's areas, which that answer reads, so the restore is
@@ -1204,7 +1260,7 @@ jobs:
   # Named "CI verdict", never "CI result": `CI result` is the commit status this job sets.
   verdict:
     name: CI verdict
-    needs: [plan, build-darling, build-lite, restore-harness, test, pg-old-targets, pinned-hours, exporter, compaction-repro]
+    needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, pg-old-targets, pinned-hours, exporter, compaction-repro]
     # A run that does not go and is not train-blocked has nothing to say, so skip the runner; a failed plan job still reports.
     # The scheduled re-dispatch and an hourly run that found its commit already covered plan nothing and say nothing (#7819).
     if: ${{ always() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
@@ -1238,6 +1294,7 @@ jobs:
           HARNESS_RESULT: ${{ needs.restore-harness.result }}
           BUILD_DARLING_BUILT: ${{ needs.build-darling.outputs.built }}
           BUILD_LITE_BUILT: ${{ needs.build-lite.outputs.built }}
+          ANALYZERS_RESULT: ${{ needs.analyzers.result }}
           TEST_RESULT: ${{ needs.test.result }}
           PLAN_PG_OLD: ${{ needs.plan.outputs.pg_old_targets }}
           PG_OLD_RESULT: ${{ needs.pg-old-targets.result }}
@@ -1275,6 +1332,12 @@ jobs:
             # that there was nothing to build (the plan and the job disagree) fails the run here.
             [ "${BUILD_DARLING_RESULT}" = "success" ] || { state=failure; failed="${failed} build-darling (${BUILD_DARLING_RESULT})"; }
             [ "${BUILD_LITE_RESULT}" = "success" ] || { state=failure; failed="${failed} build-lite (${BUILD_LITE_RESULT})"; }
+            # #10542, #10591: the analyzer job runs after the plan, on the plan's own answer, as restore-harness does. A run the plan
+            # builds needs it to be a success, and a matrix job's result is a failure when either test project's entry failed, so an
+            # analyzer warning (an error there) fails `CI result`. A run the plan does not build skips it. Only the result decides,
+            # because a matrix job's output is the last entry to finish and could hide an entry that built nothing.
+            want_analyzers=skipped; [ "${PLAN_BUILD}" = "true" ] && want_analyzers=success
+            [ "${ANALYZERS_RESULT}" = "${want_analyzers}" ] || { state=failure; failed="${failed} analyzers (${ANALYZERS_RESULT})"; }
             if [ "${PLAN_BUILD}" = "true" ]; then
               [ "${BUILD_DARLING_RESULT}" != "success" ] || [ "${BUILD_DARLING_BUILT}" = "true" ] || { state=failure; failed="${failed} build-darling (built nothing, the plan builds)"; }
               [ "${BUILD_LITE_RESULT}" != "success" ] || [ "${BUILD_LITE_BUILT}" = "true" ] || { state=failure; failed="${failed} build-lite (built nothing, the plan builds)"; }

@@ -59,7 +59,7 @@ public sealed record PerfCastSavedProjectionDetail(
     IReadOnlyList<PerfCastProjectionHeadroom> Headroom);
 
 /// <summary>
-/// V337 (#10531): the saved PerfCast projections and the marks of resolved, and the one copy of the SQL over them. A saved projection keeps
+/// V338 (#10531): the saved PerfCast projections and the marks of resolved, and the one copy of the SQL over them. A saved projection keeps
 /// what the user saw (its inputs, its hourly band, per hour the top consumers, per limit the headroom), so a later check can say whether it
 /// came true and v2's ceilings (#10533) read the baseline the user saw. A mark of resolved is kept apart from every projection: it hides a
 /// problem's highlight and never changes what a projection holds or computes.
@@ -71,7 +71,7 @@ public sealed record PerfCastSavedProjectionDetail(
 public static class PerfCastSavedProjectionStore
 {
     /// <summary>The store schema version that has the tables.</summary>
-    public const int Version = 337;
+    public const int Version = 338;
 
     /// <summary>The header table, and the viewer probe's sentinel.</summary>
     public const string Table = "config.perfcast_saved_projections";
