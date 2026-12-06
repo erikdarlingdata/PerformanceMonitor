@@ -172,6 +172,24 @@ public sealed class PerfCastProblemMarkTests
     }
 
     [Fact]
+    public void AnEmptyDetailPart_IsNoKey_ForTheBuilderAndForTheCheck_AndEveryKeyTheBuilderGivesHasItsDetail()
+    {
+        foreach (var key in new[] { "cpu", "cpu:", "cpu::", "cpu:crossed:", "cpu::crossed", "identity_column:db::t:id" })
+        {
+            Assert.False(Kinds.HasDetail(key), key);
+        }
+
+        Assert.Throws<ArgumentException>(() => Kinds.Key(Kinds.Cpu, "crossed", ""));
+        Assert.Throws<ArgumentException>(() => Kinds.Key(Kinds.Cpu));
+        foreach (var key in new[] { Kinds.Key(Kinds.Cpu, "crossed"), Kinds.Key(Kinds.IdentityColumn, "a:b", "dbo", "t", "id"),
+            Kinds.Key(Kinds.IdentityColumn, new string('x', 300), "dbo", "t", "id") })
+        {
+            Assert.True(Kinds.HasDetail(key), key);
+            Assert.True(Kinds.IsWellFormed(key), key);
+        }
+    }
+
+    [Fact]
     public void TheKeyShape_AdmitsPercentOnlyWithTwoUppercaseHexDigits_AndTheHashFormOnlyWhole()
     {
         var hash = new string('a', 60) + "09f3";
@@ -386,11 +404,11 @@ public sealed class PerfCastSavedProjectionLiveTests
     }
 
     [Fact]
-    public async Task ABareKindOrAnEmptyDetail_IsRefused_NamingTheKindDetailForm_AndNothingIsWritten()
+    public async Task ABareKindOrAnEmptyDetailPart_IsRefused_NamingTheKindDetailForm_AndNothingIsWritten_AndAWholeKeyStillMarks()
     {
         await WithStoreAsync(async (postgres, ct) =>
         {
-            foreach (var key in new[] { "cpu", "cpu:", "worker_threads", "edition_memory:" })
+            foreach (var key in new[] { "cpu", "cpu:", "worker_threads", "edition_memory:", "cpu::", "cpu:crossed:", "identity_column:db::t:id" })
             {
                 var refused = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, key, "fixed", T0, NullLogger.Instance, ct));
                 Assert.Equal("invalid", refused.GetProperty("status").GetString());
@@ -398,6 +416,10 @@ public sealed class PerfCastSavedProjectionLiveTests
             }
 
             Assert.Equal(0L, await CountMarksAsync(postgres, ct));
+
+            Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, "cpu:crossed", "fixed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+            Assert.Equal(1L, await CountMarksAsync(postgres, ct));
         });
     }
 
