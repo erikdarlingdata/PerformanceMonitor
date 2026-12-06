@@ -991,7 +991,7 @@ LIMIT 1";
            never takes, below) can fire: with no key the full heal check, CopyDaysAsync included, would run every pass for good. The
            heal stamp is cleared in the same write, so the shortcut waits for a check that reaches the end of its range. No store read is
            added: the frozen check and the legacy daily's last day are the ones the heal's upper edge needs above. */
-        if (marker.IsDone && legacyLastDay is null && marker.BoundaryRewritten is null)
+        if (frozenAndDone && legacyLastDay is null && marker.BoundaryRewritten is null)
         {
             marker = marker with { BoundaryRewritten = marker.Floor, HealedDay = null };
             await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
