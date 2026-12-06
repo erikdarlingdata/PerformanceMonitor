@@ -678,8 +678,7 @@ LIMIT $3";
                    good. The key is written by that rewrite (or by a first copy completed on this build), so the store takes the shortcut
                    again afterwards. It is the last condition, so a store that would not take the shortcut anyway reads nothing more, and a
                    store whose key is present reads nothing more either. */
-                && !(marker.BoundaryRewritten is null
-                    && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false))
+                )
             {
                 logger?.LogDebug(
                     "Query Store corrected daily copy (#10227): the heal check of {Day:yyyy-MM-dd} is current (same materialization, same oldest bucket), so this pass checks nothing.",
@@ -1115,7 +1114,7 @@ LIMIT 1";
                 }
                 else
                 {
-                    shortDay = owed;
+                    shortDay = null;
                 }
             }
             else
