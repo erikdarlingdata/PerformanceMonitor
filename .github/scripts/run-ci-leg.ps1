@@ -274,7 +274,7 @@ $serialSort = @{
         'store-lock-rendezvous'                     = 'P'  # the store's static ReaderWriterLockSlim
         'credential-manager'                        = 'M'  # the Windows Credential Manager, shared by every process
         'QueryStoreMemoryPins'                      = 'M'  # DuckDB reads under a fixed memory_limit, unsure, so M
-        'timing'                                    = 'M'  # timing
+        'timing'                                    = 'M'  # timing, and CollectorPassTimerTests, whose delay order a busy runner swapped
     }
 }
 
