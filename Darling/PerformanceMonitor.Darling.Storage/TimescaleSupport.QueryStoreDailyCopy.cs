@@ -970,10 +970,26 @@ LIMIT 1";
         if (healMissingAboveFloor && legacyFirst is DateTime healFirst && healFirst < healUpper)
         {
             string? beforeCut = null;
+            var owing = marker;
             if (boundaryInHeal && marker.BoundaryRewrite != boundaryDay)
             {
                 beforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken);
-                var owing = marker with { BoundaryRewrite = boundaryDay };
+                owing = owing with { BoundaryRewrite = boundaryDay };
+            }
+
+            /* #10560: a cut that changes a day whose slices are under way overwrites the slices already committed, and the cursor would
+               resume after them. So the held day's digest is read the same way, its cursor is written back to slice 0 before the cut, and
+               the cursor is put back after the cut only when the digest did not change. */
+            string? heldBeforeCut = null;
+            var heldNext = marker.SliceNext;
+            if (marker.SliceDay is DateTime heldDay && heldDay >= healFirst && heldDay < healUpper && marker.SliceNext > 0)
+            {
+                heldBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, heldDay, cancellationToken);
+                owing = owing with { SliceNext = 0 };
+            }
+
+            if (owing != marker)
+            {
                 await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, owing.Serialize(), cancellationToken);
                 marker = owing;
             }
@@ -987,10 +1003,22 @@ LIMIT 1";
                 await cut.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            var settled = marker;
             if (beforeCut is not null
                 && await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken) == beforeCut)
             {
-                marker = marker with { BoundaryRewrite = null };
+                settled = settled with { BoundaryRewrite = null };
+            }
+
+            if (heldBeforeCut is not null && marker.SliceDay is DateTime heldAfter
+                && await QueryStoreDailyCopyDayDigestAsync(connection, materialization, heldAfter, cancellationToken) == heldBeforeCut)
+            {
+                settled = settled with { SliceNext = heldNext };
+            }
+
+            if (settled != marker)
+            {
+                marker = settled;
                 await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
             }
         }
@@ -1049,6 +1077,12 @@ LIMIT 1";
                    materialization, or a cursor that names none) holds none of them, so the day starts again at slice 0. */
                 days = [held];
                 slice = string.Equals(marker.SliceMaterialization, identity, StringComparison.Ordinal) ? marker.SliceNext : 0;
+
+                /* An owed day under way is finished here, so it is not rewritten again from slice 0 after its last slice. */
+                if (shortDay == held)
+                {
+                    shortDay = null;
+                }
             }
             else if (!firstCopy && shortDay is DateTime shortOne)
             {
