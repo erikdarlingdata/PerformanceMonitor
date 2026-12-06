@@ -56,8 +56,9 @@ public static class CpuHourlyRollup
     /// <summary>The PostgreSQL CPU rollup.</summary>
     public const string PostgresView = "pg_cpu_utilization_hourly";
 
-    /// <summary>How long both rollups keep their buckets: 13 months, so a lookback can hold a year and the same weeks of the year before.</summary>
-    public const string RetentionInterval = "13 months";
+    /// <summary>How long both rollups keep their buckets: 13 months, so a lookback can hold a year and the same weeks of the year before.
+    /// Written in days, as every retention horizon in the registry is: 396 days is the first whole day past 13 average months.</summary>
+    public const string RetentionInterval = "396 days";
 
     /// <summary>The most rows one sample hour holds when no minute is stored twice: both engines write one row per sampled minute.</summary>
     public const int MaxRowsPerSampleHour = 60;

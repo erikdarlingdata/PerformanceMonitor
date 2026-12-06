@@ -242,9 +242,13 @@ public sealed class CpuHourlyRollupLiveTests
                 Assert.Equal("01:00:00", reader.GetString(2));
             }
 
-            /* The retention job's drop_after, compared as an interval with 13 months (TimescaleDB writes it back as "1 year 1 mon"). */
+            /* The retention job's drop_after: 396 days, the first whole day past 13 months of 30.44 days, so at least 13 months by
+               PostgreSQL's own interval comparison too. */
+            Assert.Equal("396 days", await ScalarAsync<string>(connection,
+                "SELECT config->>'drop_after' FROM timescaledb_information.jobs " +
+                $"WHERE hypertable_schema = 'collect' AND hypertable_name = '{view}' AND proc_name = 'policy_retention'", ct));
             Assert.True(await ScalarAsync<bool>(connection,
-                "SELECT (config->>'drop_after')::interval = interval '13 months' FROM timescaledb_information.jobs " +
+                "SELECT (config->>'drop_after')::interval >= interval '13 months' FROM timescaledb_information.jobs " +
                 $"WHERE hypertable_schema = 'collect' AND hypertable_name = '{view}' AND proc_name = 'policy_retention'", ct), $"{view} keeps 13 months");
             Assert.Contains(TimescaleSupport.RetentionPolicies, p => p.Relation == view && p.Coverage.SequenceEqual(new[] { view }));
         }
@@ -341,14 +345,16 @@ public sealed class CpuHourlyRollupLiveTests
 
     private static async Task SeedPostgresAsync(NpgsqlConnection connection, IEnumerable<(DateTime Collected, DateTime Sample, double Cpu)> rows, CancellationToken ct)
     {
+        var id = await ScalarAsync<long>(connection, "SELECT COALESCE(max(collection_id), 0)::bigint FROM collect.pg_cpu_utilization", ct);
         foreach (var (collected, sample, cpu) in rows)
         {
             await using var command = new NpgsqlCommand(
-                "INSERT INTO collect.pg_cpu_utilization (collection_time, server_id, server_name, sample_time, cpu_percent) VALUES ($1, $2, 'cpu-hourly-pg', $3, $4)", connection);
+                "INSERT INTO collect.pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent) VALUES ($5, $1, $2, 'cpu-hourly-pg', $3, $4)", connection);
             command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(collected, DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(PostgresServerId);
             command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(sample, DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(cpu);
+            command.Parameters.AddWithValue(++id);
             await command.ExecuteNonQueryAsync(ct);
         }
     }
