@@ -1,0 +1,88 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10609: the hourly retention pass keeps a tail reserve for the coverage sweep, the raw purge trigger and the epoch relaunch.
+/// The seam repair and the rebuilt rollup refill get the smaller of their own budget and what the pass has left after that reserve.
+/// These tests walk the pass's steps in order with the real budgets and the helper the pass calls, each step spending its whole
+/// budget, which is the worst case the issue describes.
+/// </summary>
+public sealed class RetentionTailReserveTests
+{
+    /// <summary>
+    /// The copy's batch budget is the pass budget less its reserve (its finish budget, the seam repair's budget and the tail reserve),
+    /// the same arithmetic the pass hands the copy.
+    /// </summary>
+    private static TimeSpan CopyBatchBudget() =>
+        DarlingWorker.RetentionPassBudget
+        - (TimescaleSupport.QueryStoreDailyCopyFinishBudget
+           + DarlingWorker.RetentionSeamRepairBudget + DarlingWorker.RetentionTailReserve);
+
+    private static TimeSpan Cap(TimeSpan stepBudget, TimeSpan elapsed) =>
+        DarlingWorker.CapRetentionStepBudget(stepBudget, DarlingWorker.RetentionPassBudget, elapsed, DarlingWorker.RetentionTailReserve);
+
+    [Fact]
+    public void CopyAndSeamRepairAtTheirFullBudgets_LeaveTheRefillNothing_AndItIsSkipped()
+    {
+        var finish = TimescaleSupport.QueryStoreDailyCopyFinishBudget;
+
+        /* The copy spends its whole batch budget and its whole finish budget. */
+        var elapsed = CopyBatchBudget() + finish;
+
+        /* The seam repair takes the whole of its capped budget. */
+        var seam = Cap(DarlingWorker.RetentionSeamRepairBudget, elapsed);
+        Assert.True(seam > TimeSpan.Zero);
+        elapsed += seam;
+
+        /* What is left is exactly the tail reserve, so the refill's capped budget is zero and the pass skips it. */
+        var refill = Cap(DarlingWorker.RetentionRefillBudget, elapsed);
+        Assert.True(refill <= TimeSpan.Zero, $"the refill got {refill} with {elapsed} spent");
+        Assert.Equal(DarlingWorker.RetentionTailReserve, DarlingWorker.RetentionPassBudget - elapsed);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    [InlineData(45)]
+    [InlineData(90)]
+    [InlineData(120)]
+    public void WhateverTheCopySpent_TheStepsNeverEatIntoTheTailReserve(int copySeconds)
+    {
+        var elapsed = TimeSpan.FromSeconds(copySeconds);
+        var limit = DarlingWorker.RetentionPassBudget - DarlingWorker.RetentionTailReserve;
+
+        var seam = Cap(DarlingWorker.RetentionSeamRepairBudget, elapsed);
+        if (seam > TimeSpan.Zero)
+        {
+            elapsed += seam;
+        }
+        Assert.True(elapsed <= limit, $"after the seam repair {elapsed} is past {limit}");
+
+        var refill = Cap(DarlingWorker.RetentionRefillBudget, elapsed);
+        if (refill > TimeSpan.Zero)
+        {
+            elapsed += refill;
+        }
+        Assert.True(elapsed <= limit, $"after the refill {elapsed} is past {limit}");
+    }
+
+    [Fact]
+    public void ACappedBudget_IsNeverMoreThanTheStepsOwnBudget()
+    {
+        var own = TimeSpan.FromMinutes(2);
+        Assert.Equal(own, DarlingWorker.CapRetentionStepBudget(own, TimeSpan.FromMinutes(5), TimeSpan.Zero, TimeSpan.FromMinutes(1)));
+        Assert.Equal(TimeSpan.FromSeconds(30), DarlingWorker.CapRetentionStepBudget(own, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(210), TimeSpan.FromMinutes(1)));
+    }
+}

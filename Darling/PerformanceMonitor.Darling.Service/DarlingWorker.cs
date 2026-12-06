@@ -205,6 +205,18 @@ public sealed partial class DarlingWorker : BackgroundService
        stops at TimescaleSupport.RebuiltRollupRefillSlicesPerPass slices, whichever comes first. */
     private static readonly TimeSpan s_rebuiltRollupRefillBudget = TimeSpan.FromMinutes(1);
 
+    /* #10609: the time the end of the retention pass keeps for the coverage sweep, the raw purge trigger and the epoch relaunch. The
+       corrected daily copy's reserve, the seam repair's budget and the rebuilt-rollup refill's budget are all capped against it: a step
+       gets the smaller of its own budget and what the pass has left after this reserve, and a step with nothing left is skipped for the
+       pass and resumes on the next one. */
+    private static readonly TimeSpan s_retentionTailReserve = TimeSpan.FromMinutes(1);
+
+    /* #10609: the pass's budgets for the test that checks the capped child budgets against the real values. */
+    internal static TimeSpan RetentionPassBudget => s_retentionReevaluationBudget;
+    internal static TimeSpan RetentionSeamRepairBudget => s_seamRepairBudget;
+    internal static TimeSpan RetentionRefillBudget => s_rebuiltRollupRefillBudget;
+    internal static TimeSpan RetentionTailReserve => s_retentionTailReserve;
+
     /* #10320: each kind of refill WARNING (no room, a refused plan, a pass with no progress) once per UTC day per rollup. */
     private readonly RebuiltRollupRefillWarnings _rebuiltRollupRefillWarnings = new();
 
