@@ -1141,7 +1141,6 @@ LIMIT 1";
 
         /* #10581: an owed day cleared above with no rewrite does not settle the boundary day, so this runs after it, not instead of it. */
         var legacyHoldsBoundary = false;
-        var keptKeys = false;
         if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
         {
             legacyHoldsBoundary = await ScalarAsync(
@@ -1151,9 +1150,8 @@ LIMIT 1";
                daily holds on that day and the legacy daily lacks (a legacy refresh that missed a key the source captured) would be
                deleted with nothing to put back. One bounded read of that one day. A day that holds such a key is not rewritten, and the
                key is written as for a legacy gap below: the day keeps what it holds, as it did before the one-time rewrite existed. */
-            keptKeys = legacyHoldsBoundary
-                && await QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync(connection, materialization, boundaryDay, cancellationToken);
-            if (keptKeys)
+            if (legacyHoldsBoundary
+                && await QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync(connection, materialization, boundaryDay, cancellationToken))
             {
                 legacyHoldsBoundary = false;
                 logger?.LogInformation(
@@ -1189,7 +1187,7 @@ LIMIT 1";
                when it completes (the done commit below), so its first boundary day is not rewritten: no older-build cut ever ran on it. */
             shortDay = boundaryDay;
         }
-        else if (shortDay is null && !keptKeys && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
+        else if (shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
         {
             shortDay = boundaryDay;
         }
