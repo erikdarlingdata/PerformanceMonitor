@@ -255,6 +255,35 @@ public sealed class PerfCastSavedProjectionLiveTests
         return (long)(await count.ExecuteScalarAsync(ct))!;
     }
 
+    /// <summary>Every page of a server's list, from offset 0 through each next_offset. Each page is within the response budget, starts where
+    /// the page before it said the rest starts, and holds at least one projection or mark.</summary>
+    private static async Task<System.Collections.Generic.List<JsonElement>> ReadListPagesAsync(NpgsqlDataSource postgres, string server, DateTime now, CancellationToken ct)
+    {
+        var pages = new System.Collections.Generic.List<JsonElement>();
+        var offset = 0;
+        while (true)
+        {
+            var json = await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, server, null, now, ct, offset);
+            Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, $"list page at offset {offset} is over the response budget");
+            var page = Parse(json);
+            pages.Add(page);
+            Assert.Equal(offset, page.GetProperty("offset").GetInt32());
+            var held = page.GetProperty("projections").GetArrayLength() + page.GetProperty("marks").GetArrayLength();
+            Assert.True(held > 0, $"list page at offset {offset} holds nothing");
+            if (!page.GetProperty("truncated").GetBoolean())
+            {
+                Assert.Equal(JsonValueKind.Null, page.GetProperty("next_offset").ValueKind);
+                return pages;
+            }
+
+            var next = page.GetProperty("next_offset").GetInt32();
+            Assert.Equal(offset + held, next);
+            Assert.Contains($"without projection_id and with offset {next}", page.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            offset = next;
+            Assert.True(pages.Count < 200, "the list pages never ended");
+        }
+    }
+
     private static Task<long> SaveAsync(NpgsqlDataSource postgres, DateTime savedAt, CancellationToken ct, int? serverId = null) =>
         PerfCastSavedProjectionStore.SaveAsync(
             postgres, serverId ?? ServerId, savedAt, "mcp:named token ops, client says: test",
@@ -710,16 +739,22 @@ public sealed class PerfCastSavedProjectionLiveTests
             await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:oldest", T0.AddDays(-1), "mcp:test", null, 30, ct);
             await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:oldest", T0.AddDays(2), 30, ct);
 
-            var read = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(3), ct));
-            var keys = read.GetProperty("marks").EnumerateArray().Select(m => m.GetProperty("problem_key").GetString()).ToList();
+            /* 500 marks are past the response budget, so they come in pages, and every page carries the totals of the whole read. */
+            var pages = await ReadListPagesAsync(postgres, Server, T0.AddDays(3), ct);
+            Assert.True(pages.Count > 1, "500 marks fit one page, so the budget was not tested");
+            Assert.All(pages, page =>
+            {
+                Assert.Equal(502, page.GetProperty("marks_total").GetInt32());
+                Assert.True(page.GetProperty("marks_truncated").GetBoolean());
+                Assert.Equal(500, page.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
+            });
+            var keys = pages.SelectMany(p => p.GetProperty("marks").EnumerateArray()).Select(m => m.GetProperty("problem_key").GetString()).ToList();
             Assert.Equal(500, keys.Count);
-            Assert.Equal(502, read.GetProperty("marks_total").GetInt32());
-            Assert.True(read.GetProperty("marks_truncated").GetBoolean());
+            Assert.Equal(500, keys.Distinct(StringComparer.Ordinal).Count());
             Assert.Equal("cpu:oldest", keys[0]);
             Assert.Equal("cpu:fill501", keys[1]);
             Assert.DoesNotContain("cpu:fill1", keys);
             Assert.DoesNotContain("cpu:fill2", keys);
-            Assert.Equal(500, read.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
 
             /* A write reads its own mark by key, so a mark past the cap is still found. */
             var again = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:fill1", null, T0.AddDays(3), NullLogger.Instance, ct));
@@ -808,6 +843,144 @@ public sealed class PerfCastSavedProjectionLiveTests
     }
 
     [Fact]
+    public async Task AListPastTheResponseBudget_IsCutUnderIt_WithTheTotalsRight_AndTheNextOffsetReadsTheRestWithNothingLostOrRepeated()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            /* 52 saved projections, one a minute apart back from T0: the newest 50 are listed, the two oldest are not. */
+            await using (var fill = postgres.CreateCommand(
+                "INSERT INTO config.perfcast_saved_projections (server_id, saved_at, saved_by, model, lookback_days, lookahead_days, queries_multiplier) " +
+                "SELECT $1, $2 - g * interval '1 minute', 'mcp:test', 'hour_of_week_median', 28, 28, 1 FROM generate_series(1, 52) AS g"))
+            {
+                fill.Parameters.AddWithValue(ServerId);
+                fill.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = T0 });
+                await fill.ExecuteNonQueryAsync(ct);
+            }
+
+            /* 120 marks with a 400-character reason each, well past the 32 KB budget with the projections. The newest mark is cpu:m120. */
+            await using (var fill = postgres.CreateCommand(
+                "INSERT INTO config.perfcast_problem_marks (server_id, problem_key, marked_at, marked_by, reason) " +
+                "SELECT $1, 'cpu:m' || g, $2 + g * interval '1 minute', 'mcp:test', repeat('r', 400) FROM generate_series(1, 120) AS g"))
+            {
+                fill.Parameters.AddWithValue(ServerId);
+                fill.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = T0 });
+                await fill.ExecuteNonQueryAsync(ct);
+            }
+
+            var pages = await ReadListPagesAsync(postgres, Server, T0.AddDays(1), ct);
+            Assert.True(pages.Count > 1, "the list fit one page, so the budget was not tested");
+            Assert.True(pages[0].GetProperty("truncated").GetBoolean());
+            Assert.All(pages, page =>
+            {
+                Assert.Equal(50, page.GetProperty("count").GetInt32());
+                Assert.Equal(52, page.GetProperty("projections_total").GetInt32());
+                Assert.True(page.GetProperty("projections_truncated").GetBoolean());
+                Assert.Equal(120, page.GetProperty("marks_total").GetInt32());
+                Assert.False(page.GetProperty("marks_truncated").GetBoolean());
+                Assert.Equal(120, page.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
+            });
+
+            /* Every listed projection once, newest first, then every mark once, newest activity first. */
+            var projections = pages.SelectMany(p => p.GetProperty("projections").EnumerateArray()).ToList();
+            Assert.Equal(50, projections.Select(p => p.GetProperty("projection_id").GetInt64()).Distinct().Count());
+            var savedAt = projections.Select(p => p.GetProperty("saved_at").GetDateTime()).ToList();
+            Assert.Equal(50, savedAt.Count);
+            Assert.Equal(T0.AddMinutes(-1), savedAt[0]);
+            Assert.Equal(T0.AddMinutes(-50), savedAt[^1]);
+            Assert.Equal(savedAt.OrderByDescending(t => t).ToList(), savedAt);
+            var keys = pages.SelectMany(p => p.GetProperty("marks").EnumerateArray()).Select(m => m.GetProperty("problem_key").GetString()).ToList();
+            Assert.Equal(120, keys.Count);
+            Assert.Equal(120, keys.Distinct(StringComparer.Ordinal).Count());
+            Assert.Equal("cpu:m120", keys[0]);
+            Assert.Equal("cpu:m1", keys[^1]);
+
+            /* An offset past the end answers the totals and nothing more to read. */
+            var past = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(1), ct, 10_000));
+            Assert.False(past.GetProperty("truncated").GetBoolean());
+            Assert.Equal(0, past.GetProperty("projections").GetArrayLength());
+            Assert.Equal(0, past.GetProperty("marks").GetArrayLength());
+            Assert.Equal(52, past.GetProperty("projections_total").GetInt32());
+            Assert.Equal(120, past.GetProperty("marks_total").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task ADismissalOfAMarkRemovedAndMarkedAgainAfterItWasRead_DismissesNothing_AndSaysTheMarkChanged_AndAPlainDismissalStillWorks()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "cpu:crossed";
+            var now = T0.AddDays(20);
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, Key, T0, "mcp:test", null, 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(8), 30, ct);
+            var first = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, Key, 30, ct))!;
+            Assert.Equal(PerfCastMarkState.CameBack, first.StateAt(now));
+
+            /* Between the call's read and its dismissal the mark is removed and the problem marked again, and the new mark came back too, so
+               only its mark_id tells it apart from the mark the call read. */
+            long secondId = 0;
+            var raced = Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Server, Key, "known batch job", now, NullLogger.Instance, ct,
+                afterRead: async c =>
+                {
+                    Assert.NotNull(await PerfCastSavedProjectionStore.RemoveMarkAsync(postgres, ServerId, Key, 30, c));
+                    await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, Key, T0.AddDays(1), "mcp:test", "fixed again", 30, c);
+                    await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0.AddDays(10), 30, c);
+                    secondId = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, Key, 30, c))!.MarkId;
+                }));
+            Assert.NotEqual(first.MarkId, secondId);
+            Assert.Equal("unchanged", raced.GetProperty("status").GetString());
+            Assert.Contains($"mark {first.MarkId} was removed, marked again or dismissed by another call", raced.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal(secondId, raced.GetProperty("mark").GetProperty("mark_id").GetInt64());
+            Assert.Equal("came_back", raced.GetProperty("mark").GetProperty("state").GetString());
+            var second = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, Key, 30, ct))!;
+            Assert.Null(second.DismissedAgainAt);
+            Assert.Equal("fixed again", second.Reason);
+
+            /* The same call with nothing in between dismisses the mark it reads. */
+            var plain = Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(postgres, Server, Key, "known batch job", now, NullLogger.Instance, ct));
+            Assert.Equal("dismissed", plain.GetProperty("status").GetString());
+            Assert.Equal(secondId, plain.GetProperty("mark").GetProperty("mark_id").GetInt64());
+            Assert.Equal("dismissed_again", plain.GetProperty("mark").GetProperty("state").GetString());
+
+            /* The list carries the mark_id the dismissal is fenced on. */
+            var listed = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, now, ct))
+                .GetProperty("marks").EnumerateArray().Single();
+            Assert.Equal(secondId, listed.GetProperty("mark_id").GetInt64());
+        });
+    }
+
+    [Fact]
+    public async Task ASecondDismissalThroughTheStore_IsWrittenOnlyForAMarkThatCameBack_AndOnlyOnce()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            /* Never seen, and seen only inside the first 7 days: both still hidden at day 20, so a direct store call writes nothing. */
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "cpu:quiet", T0, "mcp:test", null, 30, ct);
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "storage:data", T0, "mcp:test", null, 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "storage:data", T0.AddDays(3), 30, ct);
+            foreach (var key in new[] { "cpu:quiet", "storage:data" })
+            {
+                var mark = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, key, 30, ct))!;
+                Assert.False(await PerfCastSavedProjectionStore.DismissAgainAsync(postgres, ServerId, key, mark.MarkId, T0.AddDays(20), "mcp:test", "known batch job", 30, ct));
+                Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, key, 30, ct))!.DismissedAgainAt);
+            }
+
+            /* Seen at day 8: a dismissal dated day 6, before the mark can come back, writes nothing. Day 9 writes it, and a later one keeps it. */
+            await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, "storage:log", T0, "mcp:test", null, 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "storage:log", T0.AddDays(8), 30, ct);
+            var log = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "storage:log", 30, ct))!;
+            Assert.False(await PerfCastSavedProjectionStore.DismissAgainAsync(postgres, ServerId, "storage:log", log.MarkId, T0.AddDays(6), "mcp:test", "too early", 30, ct));
+            Assert.True(await PerfCastSavedProjectionStore.DismissAgainAsync(postgres, ServerId, "storage:log", log.MarkId, T0.AddDays(9), "mcp:test", "known batch job", 30, ct));
+            Assert.False(await PerfCastSavedProjectionStore.DismissAgainAsync(postgres, ServerId, "storage:log", log.MarkId, T0.AddDays(10), "mcp:other", "second try", 30, ct));
+            var dismissed = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "storage:log", 30, ct))!;
+            Assert.Equal("known batch job", dismissed.DismissedAgainReason);
+            Assert.Equal("mcp:test", dismissed.DismissedAgainBy);
+            Assert.Equal(T0.AddDays(9), dismissed.DismissedAgainAt);
+        });
+    }
+
+    [Fact]
     public async Task MarksAndProjections_StayOnTheirServer_OnReadAndWrite()
     {
         await WithStoreAsync(async (postgres, ct) =>
@@ -874,7 +1047,8 @@ public sealed class PerfCastSavedProjectionLiveTests
             {
                 await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, key, T0, "mcp:test", null, 30, ct);
                 await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, key, T0.AddDays(8), 30, ct);
-                Assert.True(await PerfCastSavedProjectionStore.DismissAgainAsync(postgres, ServerId, key, T0.AddDays(9), "mcp:test", "known batch job", 30, ct));
+                var markId = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, key, 30, ct))!.MarkId;
+                Assert.True(await PerfCastSavedProjectionStore.DismissAgainAsync(postgres, ServerId, key, markId, T0.AddDays(9), "mcp:test", "known batch job", 30, ct));
             }
 
             await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:dismissed-seen", sweepNow.AddDays(-2), 30, ct);

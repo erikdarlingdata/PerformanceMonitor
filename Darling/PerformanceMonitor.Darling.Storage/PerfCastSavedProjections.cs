@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -196,8 +195,8 @@ CREATE TABLE IF NOT EXISTS config.perfcast_problem_marks
     private const string HeaderColumns =
         "projection_id, server_id, saved_at, saved_by, model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database_name, multipliers::text, detail::text";
 
-    /// <summary>A server's saved projections, newest first, at most $2.</summary>
-    public const string ListSql = "SELECT " + HeaderColumns + " FROM config.perfcast_saved_projections WHERE server_id = $1 ORDER BY saved_at DESC, projection_id DESC LIMIT $2";
+    /// <summary>A server's saved projections, newest first, at most $2, each row with the server's total count of saved projections.</summary>
+    public const string ListSql = "SELECT " + HeaderColumns + ", count(*) OVER () FROM config.perfcast_saved_projections WHERE server_id = $1 ORDER BY saved_at DESC, projection_id DESC LIMIT $2";
 
     /// <summary>One saved projection's header by id, on its server.</summary>
     public const string HeaderSql = "SELECT " + HeaderColumns + " FROM config.perfcast_saved_projections WHERE projection_id = $1 AND server_id = $2";
@@ -238,11 +237,17 @@ ON CONFLICT (server_id, problem_key) DO NOTHING
     /// <summary>Removes one server's mark of one problem and answers the row it removed, or no row when there was no such mark.</summary>
     public const string RemoveMarkSql = "DELETE FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = $2 RETURNING " + MarkColumns;
 
-    /// <summary>The second dismissal of a mark, with its reason. It sets once: a mark already dismissed again keeps the first one.</summary>
+    /// <summary>One server's mark of one problem by its id, locked for the second dismissal. A mark removed and marked again has a new id,
+    /// so a dismissal of the mark that was read finds no row.</summary>
+    public const string MarkForDismissSql =
+        "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = $2 AND mark_id = $3 FOR UPDATE";
+
+    /// <summary>The second dismissal of one mark, by its id, with its reason. It sets once: a mark already dismissed again keeps the first one.
+    /// <see cref="DismissAgainAsync"/> runs it only after <see cref="MarkForDismissSql"/> has locked the mark and found it came back.</summary>
     public const string DismissAgainSql = """
 UPDATE config.perfcast_problem_marks
-SET dismissed_again_at = $3, dismissed_again_by = $4, dismissed_again_reason = $5
-WHERE server_id = $1 AND problem_key = $2 AND dismissed_again_at IS NULL
+SET dismissed_again_at = $2, dismissed_again_by = $3, dismissed_again_reason = $4
+WHERE mark_id = $1 AND dismissed_again_at IS NULL
 """;
 
     /// <summary>The rule that raised a problem saw it in the data at $3: the earliest sighting at or after 7 days from the mark
@@ -369,8 +374,8 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         return id;
     }
 
-    /// <summary>A server's saved projections, newest first.</summary>
-    public static async Task<List<PerfCastSavedProjection>> ListAsync(
+    /// <summary>A server's saved projections, newest first, at most <paramref name="limit"/>, with the server's total count.</summary>
+    public static async Task<PerfCastProjectionsRead> ListAsync(
         NpgsqlDataSource postgres, int serverId, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
@@ -378,7 +383,16 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(limit);
-        return await ReadHeadersAsync(command, cancellationToken);
+        var rows = new List<PerfCastSavedProjection>();
+        long total = 0;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(ReadHeader(reader));
+            total = reader.GetInt64(14);
+        }
+
+        return new PerfCastProjectionsRead(rows, (int)total);
     }
 
     /// <summary>One saved projection with its hours, consumers and headroom, or null when the server has no projection with that id.</summary>
@@ -392,7 +406,8 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
             command.CommandTimeout = commandTimeoutSeconds;
             command.Parameters.AddWithValue(projectionId);
             command.Parameters.AddWithValue(serverId);
-            header = (await ReadHeadersAsync(command, cancellationToken)).FirstOrDefault();
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            header = await reader.ReadAsync(cancellationToken) ? ReadHeader(reader) : null;
         }
 
         if (header is null)
@@ -515,20 +530,47 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         return await reader.ReadAsync(cancellationToken) ? ReadMark(reader) : null;
     }
 
-    /// <summary>Records the second dismissal of a mark; true when it was recorded, false when the mark has one already or does not exist.</summary>
+    /// <summary>Records the second dismissal of the mark <paramref name="markId"/>, one server's mark of one problem, only while that mark came
+    /// back at <paramref name="dismissedAt"/>: the mark is read and locked in one transaction, <see cref="PerfCastProblemMark.StateAt"/> decides
+    /// whether it came back, and the dismissal is written by its id. True when it was recorded. False, with nothing written, when the mark is
+    /// gone, was removed and marked again (a new id), has not come back, or was dismissed again already.</summary>
     public static async Task<bool> DismissAgainAsync(
-        NpgsqlDataSource postgres, int serverId, string problemKey, DateTime dismissedAt, string dismissedBy, string reason,
+        NpgsqlDataSource postgres, int serverId, string problemKey, long markId, DateTime dismissedAt, string dismissedBy, string reason,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        await using var command = postgres.CreateCommand(DismissAgainSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(problemKey);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(dismissedAt) });
-        command.Parameters.AddWithValue(dismissedBy);
-        command.Parameters.AddWithValue(reason);
-        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+        var at = Utc(dismissedAt);
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        PerfCastProblemMark? mark;
+        await using (var read = new NpgsqlCommand(MarkForDismissSql, connection, transaction))
+        {
+            read.CommandTimeout = commandTimeoutSeconds;
+            read.Parameters.AddWithValue(serverId);
+            read.Parameters.AddWithValue(problemKey);
+            read.Parameters.AddWithValue(markId);
+            await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+            mark = await reader.ReadAsync(cancellationToken) ? ReadMark(reader) : null;
+        }
+
+        if (mark is null || mark.StateAt(at) != PerfCastMarkState.CameBack)
+        {
+            return false;
+        }
+
+        int written;
+        await using (var update = new NpgsqlCommand(DismissAgainSql, connection, transaction))
+        {
+            update.CommandTimeout = commandTimeoutSeconds;
+            update.Parameters.AddWithValue(markId);
+            update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = at });
+            update.Parameters.AddWithValue(dismissedBy);
+            update.Parameters.AddWithValue(reason);
+            written = await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return written > 0;
     }
 
     /// <summary>Records that the rule that raised a marked problem saw it in the data at <paramref name="seenAt"/>.</summary>
@@ -558,22 +600,13 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task<List<PerfCastSavedProjection>> ReadHeadersAsync(NpgsqlCommand command, CancellationToken cancellationToken)
-    {
-        var rows = new List<PerfCastSavedProjection>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            rows.Add(new PerfCastSavedProjection(
-                reader.GetInt64(0), reader.GetInt32(1), AsUtc(reader.GetDateTime(2)), reader.GetString(3),
-                new PerfCastProjectionInputs(
-                    reader.GetString(4), reader.GetInt32(5), reader.GetInt32(6), reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetDouble(8),
-                    reader.IsDBNull(9) ? null : reader.GetInt32(9), reader.IsDBNull(10) ? null : reader.GetInt64(10), reader.IsDBNull(11) ? null : reader.GetString(11),
-                    reader.GetString(12), reader.GetString(13))));
-        }
-
-        return rows;
-    }
+    private static PerfCastSavedProjection ReadHeader(NpgsqlDataReader reader) =>
+        new(
+            reader.GetInt64(0), reader.GetInt32(1), AsUtc(reader.GetDateTime(2)), reader.GetString(3),
+            new PerfCastProjectionInputs(
+                reader.GetString(4), reader.GetInt32(5), reader.GetInt32(6), reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetDouble(8),
+                reader.IsDBNull(9) ? null : reader.GetInt32(9), reader.IsDBNull(10) ? null : reader.GetInt64(10), reader.IsDBNull(11) ? null : reader.GetString(11),
+                reader.GetString(12), reader.GetString(13)));
 
     private static async Task ExecuteIfAnyAsync(NpgsqlBatch batch, CancellationToken cancellationToken)
     {
@@ -616,6 +649,14 @@ public sealed record PerfCastMarksRead(IReadOnlyList<PerfCastProblemMark> Marks,
 {
     /// <summary>True when the server has more marks than the read returned.</summary>
     public bool Truncated => Total > Marks.Count;
+}
+
+/// <summary>One read of a server's saved projections: at most the limit asked for, newest first, and the server's total count of saved
+/// projections.</summary>
+public sealed record PerfCastProjectionsRead(IReadOnlyList<PerfCastSavedProjection> Projections, int Total)
+{
+    /// <summary>True when the server has more saved projections than the read returned.</summary>
+    public bool Truncated => Total > Projections.Count;
 }
 
 /// <summary>One mark of resolved: who marked the problem, when and why, what the rule that raised it has seen since, and when that rule last
