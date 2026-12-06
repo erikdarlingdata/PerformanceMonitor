@@ -43,7 +43,10 @@ public static class DarlingPerfCastStorageReader
     /// <para><c>collection_time</c> is <c>timestamp</c> without a time zone holding UTC, so the day bucket is a UTC day
     /// whatever the session's time zone. Within a day a row with a used size sorts before a row whose used-space probe
     /// failed, so the day keeps its last measured reading. <c>last_seen</c> is the file's newest row in the window, with
-    /// or without a used size.</para>
+    /// or without a used size, and <c>database_latest</c> its database's newest data file row, the latest size collection
+    /// of that database. Both come from the same statement as the samples, so they share one snapshot: an Azure SQL
+    /// Database size run commits each database on its own under one shared stamp, and a second read could see a stamp
+    /// newer than every file it was compared with.</para>
     /// </summary>
     public const string FileDailySamplesSql = @"
 SELECT DISTINCT ON (s.database_name, s.file_id, " + DayBucket + @")
@@ -59,7 +62,8 @@ SELECT DISTINCT ON (s.database_name, s.file_id, " + DayBucket + @")
     s.volume_free_mb,
     s.auto_growth_mb,
     s.growth_pct,
-    MAX(s.collection_time) OVER (PARTITION BY s.database_name, s.file_id) AS last_seen
+    MAX(s.collection_time) OVER (PARTITION BY s.database_name, s.file_id) AS last_seen,
+    MAX(s.collection_time) OVER (PARTITION BY s.database_name) AS database_latest
 FROM v_database_size_stats AS s
 WHERE s.server_id = $1
 AND   s.collection_time > $2
@@ -87,16 +91,6 @@ AND   s.file_id IS NOT NULL
 AND   ($4::text IS NULL OR s.database_name = $4)
 AND   " + ProjectedFileFilter + @" IS NOT TRUE
 ORDER BY s.database_name, s.file_id, s.collection_time DESC";
-
-    /// <summary>The server's latest size collection at or before the as-of instant, inside the recent window. The
-    /// collector stamps every file of one collection with the same <c>collection_time</c>. $1 server_id, $2 the recent
-    /// window start (exclusive), $3 the as-of instant (inclusive).</summary>
-    public const string LatestCollectionSql = @"
-SELECT MAX(s.collection_time)
-FROM v_database_size_stats AS s
-WHERE s.server_id = $1
-AND   s.collection_time > $2 AND s.collection_time <= $3
-AND   s.file_id IS NOT NULL";
 
     /// <summary>Each data file's daily samples over the last <see cref="StorageHeadroomProjection.LongLineDays"/> days
     /// up to <paramref name="asOfUtc"/>, for one server or one of its databases, plus every other file seen in the last
@@ -136,6 +130,7 @@ AND   s.file_id IS NOT NULL";
                 latestMeta = ReadFile(reader, db, fileId, samples) with
                 {
                     LastSeenUtc = DateTime.SpecifyKind(reader.GetDateTime(12), DateTimeKind.Utc),
+                    DatabaseLatestUtc = DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc),
                 };
                 samples.Add(new StorageFileSample(
                     CollectionTimeUtc: DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc),
@@ -172,31 +167,15 @@ AND   s.file_id IS NOT NULL";
             .ToList();
     }
 
-    /// <summary>The server's latest size collection at or before <paramref name="asOfUtc"/>, within the last
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days, or null when there is none.</summary>
-    public static async Task<DateTime?> GetLatestCollectionAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime asOfUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
-    {
-        var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
-        await using var command = dataSource.CreateCommand(LatestCollectionSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = asOf.AddDays(-StorageHeadroomProjection.RecentSampleDays) });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = asOf });
-        var latest = await command.ExecuteScalarAsync(cancellationToken);
-        return latest is DateTime stamp ? DateTime.SpecifyKind(stamp, DateTimeKind.Utc) : null;
-    }
-
-    /// <summary>Reads the series and the server's latest collection, and projects them: the storage headroom for one
-    /// server or one database. A file missing from the latest collection is left out.</summary>
+    /// <summary>Reads the series and projects it: the storage headroom for one server or one database. A file missing
+    /// from its own database's latest size collection is left out.</summary>
     public static async Task<StorageHeadroomResult> ProjectAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int lookaheadDays,
         decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var series = await GetFileSeriesAsync(dataSource, serverId, databaseName, asOfUtc, commandTimeoutSeconds, cancellationToken);
-        var latestCollection = await GetLatestCollectionAsync(dataSource, serverId, asOfUtc, commandTimeoutSeconds, cancellationToken);
         return StorageHeadroomProjection.Project(
-            series, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), lookaheadDays, dataMultiplier, latestCollection);
+            series, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), lookaheadDays, dataMultiplier);
     }
 
     private static NpgsqlCommand CreateCommand(

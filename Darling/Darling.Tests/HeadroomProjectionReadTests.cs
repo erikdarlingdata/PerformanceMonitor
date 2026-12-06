@@ -825,6 +825,53 @@ FROM generate_series(1 - $12::integer, 0) AS d",
             (long)Interlocked.Increment(ref s_sizeIdBase), days);
 
     [Fact]
+    public async Task AGrowingFileWithNoDate_IsListedBeforeTenFilesThatAreNotGrowing_AndTheSectionIsLowConfidence()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            /* Ten static data files with 50 MB free each, one that sat at 700 MB for 46 days, then grew 100 MB a day for
+               the last 14, with 1,000 MB free: its 14-day and 60-day lines disagree, so it gets no date. And one that grows
+               a steady 1 MB a day with 100 MB free, dated and confident, not full inside the lookahead. */
+            for (var db = 1; db <= 10; db++)
+            {
+                await FileDaysAsync(c, ct, BoxId, BoxServer, $"StaticDb{db:00}", 1, "ROWS", "D:\\", 500m, 0m, 50m);
+            }
+            await FileDaysAsync(c, ct, BoxId, BoxServer, "SteadyDb", 1, "ROWS", "E:\\", 1000m, 1m, 100m);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
+     used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT $4::bigint * 1000 + 500 + d, $3::timestamp + d * interval '1 day', $1, $2, 'GrowingDb', 1, 'GrowingDb_1', 'ROWS',
+       v.used, v.used, -1, 'G:\', 1000, 64
+FROM generate_series(-59, 0) AS d
+CROSS JOIN LATERAL (SELECT (CASE WHEN d >= -13 THEN 2000 + 100 * d ELSE 700 END)::numeric AS used) AS v",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddHours(-18)), (long)Interlocked.Increment(ref s_sizeIdBase));
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            var storage = root.GetProperty("storage");
+            Assert.Equal(12, storage.GetProperty("files_total").GetInt32());
+            Assert.Equal(0, storage.GetProperty("files_reaching_limit").GetInt32());
+            /* No file reaches its limit, so the growing and undated files come first by headroom and the static ones
+               after them, though each static file has less room. */
+            var files = storage.GetProperty("files").EnumerateArray().ToList();
+            Assert.Equal(10, files.Count);
+            Assert.Equal(new[] { "SteadyDb", "GrowingDb" }, files.Take(2).Select(f => f.GetProperty("database").GetString()).ToArray());
+            Assert.Equal("not_full_within_lookahead", files[0].GetProperty("status").GetString());
+            Assert.Equal("growth_uneven", files[1].GetProperty("status").GetString());
+            Assert.All(files.Skip(2), f => Assert.Equal("not_growing", f.GetProperty("status").GetString()));
+            /* The nearest file is confident, but no listed file reaches its limit and the growing one is low confidence,
+               so the section is low confidence. */
+            Assert.False(files[0].GetProperty("low_confidence").GetBoolean());
+            Assert.Equal("reached_with_growth", storage.GetProperty("state").GetString());
+            Assert.True(storage.GetProperty("low_confidence").GetBoolean());
+        });
+    }
+
+    [Fact]
     public async Task StorageSectionProjectsEachDataFile_AndDatabaseNameNarrowsIt()
     {
         var from = AsOf.AddDays(-14);
@@ -856,7 +903,17 @@ FROM generate_series(1 - $12::integer, 0) AS d",
             Assert.Equal(200.0, sales.GetProperty("headroom_mb").GetDouble(), 1);
             Assert.InRange((DateTime.Parse(sales.GetProperty("reached_at_utc").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind) - AsOf).TotalDays, 18.0, 20.0);
             Assert.Equal(JsonValueKind.Number, sales.GetProperty("fitted_used_mb").ValueKind);
-            Assert.Equal("not_reached", files[1].GetProperty("state").GetString());
+            /* reached_at_multiplier agrees with the state: SalesDb's 1x line reaches its 1200 MB limit by day 28 (1287.5
+               MB there), so it is at or below 1. headroom_multiplier is the limit over today's used size, 1.2. */
+            Assert.InRange(sales.GetProperty("reached_at_multiplier").GetDouble(), 0.0, 1.0);
+            Assert.Equal(1.2, sales.GetProperty("headroom_multiplier").GetDouble(), 6);
+            /* OtherDb's 1x line reaches 5028.75 MB at day 28, under its 107,400 MB limit: reached with growth at 21.36x,
+               under the 1000x offered, and no date at today's data. */
+            var other = files[1];
+            Assert.Equal("not_full_within_lookahead", other.GetProperty("status").GetString());
+            Assert.Equal("reached_with_growth", other.GetProperty("state").GetString());
+            Assert.Equal(21.36, other.GetProperty("reached_at_multiplier").GetDouble(), 6);
+            Assert.Equal(JsonValueKind.Null, other.GetProperty("reached_at_utc").ValueKind);
             var leftOut = Assert.Single(storage.GetProperty("left_out").EnumerateArray());
             Assert.Equal("log", leftOut.GetProperty("kind").GetString());
             Assert.Equal(2, leftOut.GetProperty("count").GetInt32());
