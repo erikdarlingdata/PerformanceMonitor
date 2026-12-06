@@ -16,6 +16,7 @@ jobs:
   # B0 rep 1: the baseline build exactly as pr.yml's build-darling, and the one artifact every leg variant uses.
   build-b0:
     name: build B0 r1 (artifact)
+    if: false # third push: only the Dev Drive builds rerun (the legs ran on the second push)
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -186,7 +187,9 @@ jobs:
         uses: ./.github/actions/setup-pinned-dotnet
         with:
           cache: true
-          cache-dependency-path: '**/packages.lock.json'
+          # A glob from the workspace root walks a Dev Drive's undeletable 'System Volume Information' and fails (EPERM), so the
+          # Dev Drive variants search under Darling/ only.
+          cache-dependency-path: ${{ matrix.devdrive == 'true' && 'Darling/**/packages.lock.json' || '**/packages.lock.json' }}
           reuse-image-sdk: true
 
       # B4: no Setup .NET. Report what the image carries and what `dotnet --version` says from the repo root, then go on with
