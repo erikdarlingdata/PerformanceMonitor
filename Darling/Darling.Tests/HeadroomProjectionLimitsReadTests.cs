@@ -71,6 +71,12 @@ public sealed class HeadroomProjectionLimitsReadLiveTests
         }
     }
 
+    /// <summary>
+    /// A flat CPU percent over half the 80% limit. At or under half the limit the CPU answer is quiet and lists no projected day, and
+    /// these tests read the days beside the limits section.
+    /// </summary>
+    private const int Busy = 60;
+
     /// <summary>Minute CPU rows at a flat percent from <paramref name="from"/> to <paramref name="to"/>.</summary>
     private static Task FlatMinutesAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, DateTime from, DateTime to, int percent) =>
         DarlingMcpTestData.ExecAsync(c, ct,
@@ -194,7 +200,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
         {
             await DarlingMcpTestData.RegisterServerAsync(c, PostgresId, PostgresServer, ct);
             await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", PostgresId);
-            await FlatMinutesAsync(c, ct, PostgresId, PostgresServer, from, AsOf, 40);
+            await FlatMinutesAsync(c, ct, PostgresId, PostgresServer, from, AsOf, Busy);
             await CountsAsync(c, ct, PostgresId, PostgresServer, from, AsOf, 8);
         }, async (postgres, ct) =>
         {
@@ -213,7 +219,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
         var from = AsOf.AddDays(-14);
         await WithStoreAsync(async (c, ct) =>
         {
-            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 40);
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
             await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
         }, async (postgres, ct) =>
         {
@@ -232,7 +238,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
         var from = AsOf.AddDays(-14);
         await WithStoreAsync(async (c, ct) =>
         {
-            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 40);
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
             await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
             await StandardPropertiesAsync(c, ct, 8, 1, 8);
             /* The limits read selects from memory_stats, which the CPU read never touches: without it the limits read throws. */
@@ -256,7 +262,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
         var from = AsOf.AddDays(-14);
         await WithStoreAsync(async (c, ct) =>
         {
-            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 40);
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
             await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
             await StandardPropertiesAsync(c, ct, 8, 1, 8);
             await FilesAsync(c, ct, "db1", 1, 400, full: true);
@@ -309,7 +315,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
         var from = AsOf.AddDays(-14);
         await WithStoreAsync(async (c, ct) =>
         {
-            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 40);
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
             await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
             await StandardPropertiesAsync(c, ct, 8, 1, 8);
             await FilesAsync(c, ct, "db1", 1, 2, full: false);
