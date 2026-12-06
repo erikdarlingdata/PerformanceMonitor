@@ -3940,18 +3940,28 @@ function Get-CimInstance {
         probe.AppendLine("""
             $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
             $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
-            'elevated=' + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'elevated=' + $elevated
+            if (-not $elevated) { return }
             'me=' + $me.Value
-            function Invoke-ProbeInstall([string]$case, [bool]$runStep) {
+            # The field order: the zip is extracted (here by an Administrators token, an elevated console's) before the script runs,
+            # then the install runs in the session named by $sessionOwner.
+            function Invoke-ProbeInstall([string]$case, [System.Security.Principal.SecurityIdentifier]$sessionOwner, [bool]$runStep) {
                 $root = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ("pm10562-$case-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
                 "$case.root=" + (Split-Path -Leaf $root)
                 try {
-                    "$case.ownerBefore=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
-                    if ($runStep) { "$case.problem=" + (Set-DarlingInstallDefaultOwner) }
-                    "$case.ownerAfter=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                    "$case.treeOwnerSet=" + (Set-ProbeDefaultOwner $admins)
                     New-Item -ItemType Directory -Path "$root\pg-runtime\pgsql\bin" -Force | Out-Null
                     Set-Content -LiteralPath "$root\pg-runtime\pgsql\bin\postgres.exe" -Value 'x'
                     Set-Content -LiteralPath "$root\svc.exe" -Value 'x'
+                    "$case.probeOwnerSet=" + (Set-ProbeDefaultOwner $sessionOwner)
+                    "$case.ownerBefore=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+                    if ($runStep) {
+                        $change = Set-DarlingInstallDefaultOwner
+                        "$case.problem=" + $change.Problem
+                        "$case.previous=" + $(if ($change.Previous) { $change.Previous.Value } else { '' })
+                    }
+                    "$case.ownerAfter=" + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
                     # 1b2 on a fresh install (no account yet), then 4b2 once the service exists.
                     @(Lock-DarlingInstallTree $root '') | ForEach-Object { "$case.open1b2:" + $_.Substring($root.Length) }
                     @(Lock-DarlingInstallTree $root 'NT AUTHORITY\LOCAL SERVICE') | ForEach-Object { "$case.open4b2:" + $_.Substring($root.Length) }
@@ -3972,13 +3982,10 @@ function Get-CimInstance {
                 }
             }
             # An elevated PowerShell console: Administrators is already the default owner.
-            'admins.probeOwnerSet=' + (Set-ProbeDefaultOwner $admins)
-            Invoke-ProbeInstall 'admins' $true
+            Invoke-ProbeInstall 'admins' $admins $true
             # An SSH logon or Git Bash: the user is the default owner.
-            'user.probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
-            Invoke-ProbeInstall 'user' $true
-            'control.probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
-            Invoke-ProbeInstall 'control' $false
+            Invoke-ProbeInstall 'user' $me $true
+            Invoke-ProbeInstall 'control' $me $false
             """);
 
         var answers = RunWindowsPowerShell(probe.ToString());
@@ -3991,19 +3998,22 @@ function Get-CimInstance {
 
         var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
         Assert.Contains("defaultOwnerSet=0", answers);
-        foreach (var setup in new[] { "admins.probeOwnerSet=0", "user.probeOwnerSet=0", "control.probeOwnerSet=0" })
+        foreach (var setup in new[] { "admins.treeOwnerSet=0", "admins.probeOwnerSet=0", "user.treeOwnerSet=0", "user.probeOwnerSet=0", "control.treeOwnerSet=0", "control.probeOwnerSet=0" })
         {
             Assert.True(answers.Contains(setup), $"the probe could not state its own default owner ({setup}): {all}");
         }
 
-        /* An elevated console's token is left as it is. */
+        /* An elevated console's token is left as it is, so there is nothing to put back. */
         Assert.Contains("admins.ownerBefore=S-1-5-32-544", answers);
         Assert.Contains("admins.problem=", answers);
+        Assert.Contains("admins.previous=", answers);
         Assert.Contains("admins.ownerAfter=S-1-5-32-544", answers);
 
-        /* The user's token takes Administrators, and what the lock then makes is owned by Administrators. */
+        /* The user's token takes Administrators, the step says whom it replaced, and what the lock then makes is owned by
+           Administrators. */
         Assert.Contains("user.ownerBefore=" + me, answers);
         Assert.Contains("user.problem=", answers);
+        Assert.Contains("user.previous=" + me, answers);
         Assert.Contains("user.ownerAfter=S-1-5-32-544", answers);
         Assert.Contains("user.prevOwner=S-1-5-32-544", answers);
 
@@ -4019,9 +4029,10 @@ function Get-CimInstance {
         Assert.Contains("admins.rootOnlyWithoutAccountCount=0", answers);
         Assert.Contains("admins.withAccountCount=0", answers);
 
-        /* The control: the same install from the user's token without the step is still reported open. */
+        /* The control: the same tree, installed from the user's token without the step, gets pg-runtime-prev made by the
+           user at 4b2, and the lock reports it open. */
         Assert.Contains("control.ownerAfter=" + me, answers);
-        Assert.True(answers.Exists(a => a.StartsWith("control.open1b2:", StringComparison.Ordinal)), "the probe no longer reproduces a user-owned session, so the cases above prove nothing: " + all);
+        Assert.True(answers.Exists(a => a.StartsWith(@"control.open4b2:\pg-runtime-prev", StringComparison.Ordinal)), "the probe no longer reproduces a user-owned session, so the cases above prove nothing: " + all);
 
         foreach (var left in new[] { "admins.left=False", "user.left=False", "control.left=False" })
         {
@@ -4047,11 +4058,15 @@ function Get-CimInstance {
             function Fail([string]$message) { $script:stopMessage = $message }
             $serviceName = 'PerformanceMonitor Darling'
             $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-            'elevated=' + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'elevated=' + $elevated
+            if (-not $elevated) { return }
             'me=' + $me.Value
             'probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
-            $problem = Set-DarlingInstallDefaultOwner (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545'))
+            $change = Set-DarlingInstallDefaultOwner (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545'))
+            $problem = $change.Problem
             'problem=' + $problem
+            'previous=' + $(if ($change.Previous) { $change.Previous.Value } else { '' })
             'ownerAfter=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
             $root = Join-Path ([IO.Path]::GetPathRoot([Environment]::SystemDirectory)) ('pm10562-stop-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
             'root=' + (Split-Path -Leaf $root)
@@ -4082,6 +4097,8 @@ function Get-CimInstance {
 
         var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
         Assert.Contains("probeOwnerSet=0", answers);
+        /* A refused change replaces nothing, so there is nothing to put back. */
+        Assert.Contains("previous=", answers);
         Assert.Contains("ownerAfter=" + me, answers);
 
         var problem = answers.Find(a => a.StartsWith("problem=", StringComparison.Ordinal));
@@ -4092,7 +4109,85 @@ function Get-CimInstance {
         Assert.Contains("This session's default owner is ", stop!);
         Assert.Contains($"({me})", stop!);
         Assert.Contains("Run this script from an elevated PowerShell console (Run as administrator)", stop!);
-        Assert.Contains("extract the zip into a folder that is not directly under a drive root", stop!);
+        Assert.Contains("extract the zip again from an elevated PowerShell console, then run this script there", stop!);
+        Assert.Contains("left=False", answers);
+    }
+
+    /// <summary>
+    /// #10562: the default owner the install replaced is put back when the script ends, so the PowerShell session that ran
+    /// it keeps its own. Run as <c>.\install-darling.ps1</c> in an SSH or Git Bash PowerShell, the script shares that
+    /// session's process, and without this every folder the user made there afterwards would be owned by Administrators.
+    /// The probe states the user as its own default owner, then runs a script made of the shipped functions, the shipped
+    /// line that makes the change and opens the try, a stop through the shipped <c>Fail</c> (its <c>exit</c>), and the
+    /// shipped finally. After that script returns, the probe's own token must have the user as default owner again.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void TheInstallDefaultOwner_IsPutBack_WhenTheScriptStops()
+    {
+        var lines = InstallScript.Replace("\r\n", "\n").Split('\n');
+        var change = Array.FindIndex(lines, l => l.StartsWith("$defaultOwnerChange = Set-DarlingInstallDefaultOwner", StringComparison.Ordinal));
+        Assert.True(change >= 0 && lines[change + 1] == "try {", "install-darling.ps1 no longer makes the default-owner change ahead of its try (#10562)");
+        var restore = Array.FindLastIndex(lines, l => l.StartsWith("finally { Restore-DarlingInstallDefaultOwner", StringComparison.Ordinal));
+        Assert.True(restore > change, "install-darling.ps1 no longer puts the default owner back in a finally (#10562)");
+
+        var child = new StringBuilder();
+        child.AppendLine("$ErrorActionPreference = 'Stop'");
+        child.AppendLine(ExtractFunction(InstallScript, "Fail"));
+        child.AppendLine(ExtractFunction(InstallScript, "Set-DarlingInstallDefaultOwner"));
+        child.AppendLine(ExtractFunction(InstallScript, "Restore-DarlingInstallDefaultOwner"));
+        child.AppendLine(lines[change]);
+        child.AppendLine(lines[change + 1]);
+        child.AppendLine("'inside=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value");
+        child.AppendLine("Fail 'stopped'");
+        child.AppendLine("'afterFail'");
+        child.AppendLine("}");
+        child.AppendLine(lines[restore]);
+
+        var probe = new StringBuilder();
+        probe.AppendLine("$ErrorActionPreference = 'Stop'");
+        probe.AppendLine(ProbeAdministratorsDefaultOwner);
+        probe.AppendLine(ProbeDefaultOwnerSetter);
+        /* Base64, since the shipped functions carry their own here-strings. */
+        probe.AppendLine("$childText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + Convert.ToBase64String(Encoding.UTF8.GetBytes(child.ToString())) + "'))");
+        probe.AppendLine("""
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            'elevated=' + $elevated
+            if (-not $elevated) { return }
+            'me=' + $me.Value
+            'probeOwnerSet=' + (Set-ProbeDefaultOwner $me)
+            'ownerBefore=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+            $childPath = Join-Path ([IO.Path]::GetTempPath()) ('pm10562-restore-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
+            try {
+                Set-Content -LiteralPath $childPath -Value $childText -Encoding UTF8
+                & $childPath
+                'childExit=' + $LASTEXITCODE
+                'ownerAfter=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value
+            }
+            finally {
+                Remove-Item -LiteralPath $childPath -Force -ErrorAction SilentlyContinue
+                'left=' + (Test-Path -LiteralPath $childPath)
+            }
+            """);
+
+        var answers = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join(" | ", answers);
+        if (!answers.Contains("elevated=True"))
+        {
+            Assert.Skip("the probe states the user as its default owner, which needs the same elevated token the install requires: " + all);
+            return;
+        }
+
+        var me = answers.Find(a => a.StartsWith("me=", StringComparison.Ordinal))!.Substring("me=".Length);
+        Assert.Contains("probeOwnerSet=0", answers);
+        Assert.Contains("ownerBefore=" + me, answers);
+        /* Inside the script the install's owner holds, the stop ends it, and the finally puts the session's own back. */
+        Assert.Contains("inside=S-1-5-32-544", answers);
+        Assert.DoesNotContain("afterFail", answers);
+        Assert.Contains("childExit=1", answers);
+        Assert.True(answers.Contains("ownerAfter=" + me), "the session that ran the install must have its own default owner back after the script stops: " + all);
         Assert.Contains("left=False", answers);
     }
 

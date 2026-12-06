@@ -1825,16 +1825,19 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
 # changes, and the programs this script starts inherit it. The lock is unchanged and trusts no new account: what this process makes
 # is owned by Administrators, whom the lock already trusts. A token whose default owner is already SYSTEM or Administrators is left
 # as it is. Windows takes the change only for a SID the token may assign as an owner, which for Administrators means an elevated
-# token. Returns $null when what this process makes from here on is owned by SYSTEM or Administrators, otherwise the sentence 1b2's
-# stop adds: the default owner found, why it was not changed, and what to do. $owner is the SID to set. The install never passes it.
+# token. Returns Problem, $null when what this process makes from here on is owned by SYSTEM or Administrators, otherwise the
+# sentence 1b2's stop adds (the default owner found, why it was not changed, and what to do), and Previous, the owner it replaced
+# ($null when it replaced none), which Restore-DarlingInstallDefaultOwner puts back when the script ends. $owner is the SID to set.
+# The install never passes it.
 function Set-DarlingInstallDefaultOwner([System.Security.Principal.SecurityIdentifier]$owner = (New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null))) {
     $wk = [System.Security.Principal.WellKnownSidType]
     $kept = @(
         (New-Object System.Security.Principal.SecurityIdentifier($wk::LocalSystemSid, $null)),
         (New-Object System.Security.Principal.SecurityIdentifier($wk::BuiltinAdministratorsSid, $null)))
     $found = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
-    if ($kept -contains $found) { return $null }
+    if ($kept -contains $found) { return [pscustomobject]@{ Problem = $null; Previous = $null } }
     $why = $null
+    $previous = $null
     try {
         if (-not ('DarlingNativeDefaultOwner' -as [type])) {
             Add-Type -TypeDefinition @'
@@ -1865,14 +1868,34 @@ public static class DarlingNativeDefaultOwner {
         $owner.GetBinaryForm($bytes, 0)
         $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
         if ($result -ne 0) { $why = "Windows refused the change, error $result" }
+        else { $previous = $found }
     }
     catch { $why = $_.Exception.Message }
     $now = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
-    if ($null -eq $why -and $kept -contains $now) { return $null }
+    if ($null -eq $why -and $kept -contains $now) { return [pscustomobject]@{ Problem = $null; Previous = $previous } }
     if ($null -eq $why) { $why = "the default owner is $($now.Value) after the change" }
     $name = try { $found.Translate([System.Security.Principal.NTAccount]).Value } catch { $found.Value }
     $ownerName = try { $owner.Translate([System.Security.Principal.NTAccount]).Value } catch { $owner.Value }
-    return "This session's default owner is $name ($($found.Value)), so every folder and file this install makes is owned by that account, and the install could not make $ownerName the default owner instead ($why). The lock trusts no user account, so what that account owns or was granted reads as open. Run this script from an elevated PowerShell console (Run as administrator), whose default owner is Administrators, or extract the zip into a folder that is not directly under a drive root, such as C:\Program Files\PerformanceMonitorDarling."
+    return [pscustomobject]@{ Previous = $previous; Problem = "This session's default owner is $name ($($found.Value)), so every folder and file this install makes is owned by that account, and the install could not make $ownerName the default owner instead ($why). The lock trusts no user account, so what that account owns or was granted reads as open. Run this script from an elevated PowerShell console (Run as administrator), whose default owner is Administrators. A folder this session extracted already carries its owner's grant, so extract the zip again from an elevated PowerShell console, then run this script there." }
+}
+
+# Puts back the default owner Set-DarlingInstallDefaultOwner replaced (#10562), so the PowerShell session that ran this script keeps
+# its own afterwards: a folder the user makes there later is the user's again, not one only an elevated session can change.
+# $previous is $null when nothing was replaced. It never throws: a failure is a warning, so it cannot hide the install's own
+# result or its stop.
+function Restore-DarlingInstallDefaultOwner($previous) {
+    if ($null -eq $previous) { return }
+    $why = $null
+    try {
+        $bytes = New-Object byte[] $previous.BinaryLength
+        $previous.GetBinaryForm($bytes, 0)
+        $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
+        if ($result -ne 0) { $why = "error $result" }
+    }
+    catch { $why = $_.Exception.Message }
+    if ($null -ne $why) {
+        try { Write-Warning "Could not put this session's default owner back to $($previous.Value) ($why). Close this PowerShell window: a new one starts with its own." } catch { }
+    }
 }
 
 # Runs Lock-DarlingInstallTree for this script (steps 1b2 and 4b2) and says what it found, with the by-hand fix.
@@ -2077,6 +2100,12 @@ $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 
 # Fresh install or upgrade, for 1b, 1c2 and 5a (see Test-DarlingIsUpgrade for why $existing alone is not enough under -MsiPhase).
 $isUpgrade = Test-DarlingIsUpgrade $MsiPhase ([bool]$MsiUpgrade) $existing
+
+# Nothing above makes anything under the install folder, and the first thing below that does is the lock at 1b2 (it makes the
+# runtime folders the service writes), so the default owner is set here, ahead of it (#10562). The rest of the script runs inside
+# the try, not re-indented, and the finally puts the session's own owner back however the script ends, Fail's exit included.
+$defaultOwnerChange = Set-DarlingInstallDefaultOwner
+try {
 
 # PostStart has nothing to check or lock: PreStart did all of it before the service started. The body below is not re-indented,
 # to keep the diff of this long block readable.
@@ -2313,10 +2342,7 @@ if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
     if ($lockAccount -eq 'LocalSystem') { $lockAccount = 'NT AUTHORITY\SYSTEM' }
     else { $lockAccount = $lockAccount -replace '^\.\\', "$env:COMPUTERNAME\" }
 }
-# The first step that makes anything under the install folder is the lock below (it makes the runtime folders the service writes),
-# so the default owner is set here, ahead of it (#10562). It stays set to the end: nothing later needs the old owner.
-$defaultOwnerProblem = Set-DarlingInstallDefaultOwner
-Invoke-InstallTreeLock $lockAccount -StopOnOpen -ownerProblem $defaultOwnerProblem
+Invoke-InstallTreeLock $lockAccount -StopOnOpen -ownerProblem $defaultOwnerChange.Problem
 
 # A first install needs no hand-edited darling.json (#6468). The service starts with no monitored servers, so a
 # missing darling.json is answered with a minimal one (the bundled store only) and the install carries on. The
@@ -3912,3 +3938,6 @@ elseif ($webEnabledInConfig) {
     # Turned on in darling.json but no address was logged during the wait above: say so, and where to look, instead of leaving the line out.
     Write-Host "  3. The web dashboard is turned on in darling.json, but the service did not report its address within 15 seconds. It may still be starting, or it did not start: its log is in $serviceLogDirectory (look for 'web dashboard')."
 }
+
+}
+finally { Restore-DarlingInstallDefaultOwner $defaultOwnerChange.Previous }
