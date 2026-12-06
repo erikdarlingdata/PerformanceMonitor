@@ -40,8 +40,8 @@ public sealed class PerfCastSqlLimitsEngineTests
 
     private static SqlServerEditionInfo Box(int major, string edition) => new(PerfCastPlatform.SqlServer, major, edition);
 
-    private static SqlServerEditionInfo AzureDb(string tier, string? objective) =>
-        new(PerfCastPlatform.AzureSqlDatabase, null, tier, 5, objective);
+    private static SqlServerEditionInfo AzureDb(string tier, string? objective, string? database = null) =>
+        new(PerfCastPlatform.AzureSqlDatabase, null, tier, 5, objective, database);
 
     [Fact]
     public void EditionWhoseCoreCapIsUnderTheProjectedNeedIsStatedPlainly()
@@ -272,7 +272,7 @@ public sealed class PerfCastSqlLimitsEngineTests
             new DatabaseFileSize("app", "app_log", IsLog: true, SizeMb: 1 * Tb, MaxSizeMb: null),
         };
 
-        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8"), databases: 40_000, files: files));
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), databases: 40_000, files: files));
 
         var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
         Assert.Equal(4.5 * Tb, db.Used);
@@ -280,6 +280,36 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.True(db.Crossed);
         Assert.Equal("The data files of app total 4,718,592 MB of the 4,194,304 MB Azure SQL Database General Purpose standard-series (Gen5) allows.", db.Sentence);
         Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_other_databases");
+    }
+
+    [Fact]
+    public void AzureSiblingDatabasesAreNotCheckedAgainstTheConnectedDatabasesTier()
+    {
+        // One files snapshot holds every database on the logical server, and the service objective is the connected database's.
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 100 * Gb, MaxSizeMb: null),
+            new DatabaseFileSize("master", "data_0", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+            new DatabaseFileSize("sibling", "sibling_data", IsLog: false, SizeMb: 5 * Tb, MaxSizeMb: null),
+            new DatabaseFileSize("sibling", "sibling_log", IsLog: true, SizeMb: 10 * Gb, MaxSizeMb: null),
+        };
+
+        var known = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), files: files));
+        var own = Assert.Single(known.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal("app", own.Subject);
+        Assert.False(own.Crossed);
+        var skipped = Assert.Single(known.Assumptions, a => a.Key == "database_size_other_databases");
+        Assert.Equal("The service objective GP_Gen5_8 describes app only, so no database size is checked against the tier for master and sibling.", skipped.Sentence);
+
+        // The store does not record which database the service objective describes: no database is checked against the tier.
+        var unknown = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8"), files: files));
+        Assert.DoesNotContain(unknown.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        var none = Assert.Single(unknown.Assumptions, a => a.Key == "database_size_other_databases");
+        Assert.Equal("The store does not record which database the service objective GP_Gen5_8 describes, so no database size is checked against the tier for app, master and sibling.", none.Sentence);
+
+        // File size caps are the engine's own, so every database's files are still checked.
+        Assert.Equal(4, unknown.Findings.Count(f => f.Kind == SqlLimitKind.FileSize));
     }
 
     [Fact]
@@ -290,7 +320,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var dbs = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
         Assert.Equal(32_767, dbs.Limit.Value);
         Assert.True(dbs.Crossed);
-        Assert.Equal("The instance has 32,767 databases of the 32,767 SQL Server allows.", dbs.Sentence);
+        Assert.Equal("The instance has 32,767 collected databases of the 32,767 SQL Server allows.", dbs.Sentence);
         Assert.Equal("https://learn.microsoft.com/en-us/sql/sql-server/maximum-capacity-specifications-for-sql-server", dbs.SourceUrl);
 
         var under = SqlLimitsEngine.Evaluate(Request(Box(12, "Standard Edition (64-bit)"), databases: 32_766));
@@ -436,6 +466,31 @@ public sealed class PerfCastSqlLimitsEngineTests
         var zeroMax = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
             workers: [new WorkerThreadSample(T0, 10, 0, WorkQueueCount: 5)]));
         Assert.DoesNotContain(zeroMax.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+    }
+
+    [Fact]
+    public void WorkerThreadsAtTheMaxWithNoCollectedQueueAreNotStatedAsNoTaskWaiting()
+    {
+        var unread = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            workers: [new WorkerThreadSample(T0, 800, 704, WorkQueueCount: null), new WorkerThreadSample(T0.AddHours(1), 300, 704, WorkQueueCount: 0)]));
+        Assert.False(Assert.Single(unread.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.DoesNotContain(unread.Assumptions, a => a.Key == "worker_threads_no_queue");
+        var notCollected = Assert.Single(unread.Assumptions, a => a.Key == "worker_threads_queue_not_collected");
+        Assert.Equal("The work queue was not collected for the 1 sample that reaches the max worker threads, so whether a task waited for a worker in it is not known, and no crossing is claimed for it.", notCollected.Sentence);
+
+        // Some samples at the max have a queue of 0 and some have none: each is said for what it is.
+        var mixed = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            workers:
+            [
+                new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0),
+                new WorkerThreadSample(T0.AddHours(1), 750, 704),
+                new WorkerThreadSample(T0.AddHours(2), 710, 704),
+            ]));
+        Assert.False(Assert.Single(mixed.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.Equal("No sample that reaches the max worker threads and has a collected work queue had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.",
+            Assert.Single(mixed.Assumptions, a => a.Key == "worker_threads_no_queue").Sentence);
+        Assert.Equal("The work queue was not collected for the 2 samples that reach the max worker threads, so whether a task waited for a worker in them is not known, and no crossing is claimed for them.",
+            Assert.Single(mixed.Assumptions, a => a.Key == "worker_threads_queue_not_collected").Sentence);
     }
 
     [Fact]

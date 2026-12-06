@@ -85,11 +85,12 @@ public sealed class PerfCastSqlLimitsReaderTests
         }
 
         /* Worker samples: one before the 24-hour window, three inside it, and the one with a max_workers_count of 0 is left out. */
-        foreach (var (before, current, max, queue) in new (TimeSpan, int, int, int)[]
+        foreach (var (before, current, max, queue) in new (TimeSpan, int, int, int?)[]
         {
             (TimeSpan.FromHours(30), 900, 2000, 0),
             (TimeSpan.FromHours(3), 300, 1000, 0),
             (TimeSpan.FromHours(2), 500, 0, 4),
+            (TimeSpan.FromMinutes(90), 400, 1000, null),
             (TimeSpan.FromHours(1), 450, 1000, 2),
         })
         {
@@ -226,7 +227,8 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Equal((DateTime?)AsOf.AddHours(-1), facts.MemoryCollectedAtUtc);
         Assert.Equal((DateTime?)AsOf.AddHours(-1), facts.FilesCollectedAtUtc);
 
-        Assert.Equal(new[] { (300, 1000, 0), (450, 1000, 2) }, facts.WorkerSamples.Select(w => (w.CurrentWorkers, w.MaxWorkers, w.WorkQueueCount)).ToArray());
+        /* A row with no work queue keeps a null queue: it was not collected, which is not a queue of 0. */
+        Assert.Equal(new (int, int, int?)[] { (300, 1000, 0), (400, 1000, null), (450, 1000, 2) }, facts.WorkerSamples.Select(w => (w.CurrentWorkers, w.MaxWorkers, w.WorkQueueCount)).ToArray());
         Assert.Equal(AsOf.AddHours(-1), facts.WorkerSamples[^1].SampleTimeUtc);
 
         Assert.Equal(new[] { "Archive_data", "Sales_data", "Sales_log" }, facts.Files.Select(f => f.FileName).ToArray());

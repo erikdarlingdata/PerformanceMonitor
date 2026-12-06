@@ -103,10 +103,11 @@ LIMIT 1";
 
     /// <summary>
     /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive). A row with no max_workers_count above zero has nothing to compare
-    /// with and is left out. A NULL total_work_queue_count reads as no task waiting, so it never makes a crossing.
+    /// with and is left out. A NULL total_work_queue_count stays null: the queue was not collected for that row, which is not the same
+    /// as no task waiting, and it never makes a crossing.
     /// </summary>
     public const string WorkersSql = @"
-SELECT collection_time, total_current_workers_count, max_workers_count, COALESCE(total_work_queue_count, 0)
+SELECT collection_time, total_current_workers_count, max_workers_count, total_work_queue_count
 FROM cpu_scheduler_stats
 WHERE server_id = $1
 AND   collection_time > $2
@@ -281,12 +282,15 @@ ORDER BY d.database_name, d.file_name";
         if (PlatformOf(engineEdition.Value) is not { } platform)
             return Empty(StatusNotCollected, EngineEditionReason(serverName, engineEdition.Value), engineEdition);
 
+        // DatabaseName stays null: server_properties does not record which database its row was read in, so on Azure SQL Database
+        // the engine checks no database's size against the service objective's tier and says so.
         var info = new SqlServerEditionInfo(
             platform,
             platform == PerfCastPlatform.SqlServer ? MajorVersionOf(productVersion) : null,
             EditionTextFor(platform, edition),
             engineEdition,
-            platform == PerfCastPlatform.AzureSqlDatabase ? serviceObjective : null);
+            platform == PerfCastPlatform.AzureSqlDatabase ? serviceObjective : null,
+            DatabaseName: null);
 
         var workers = new List<WorkerThreadSample>();
         await using (var command = postgres.CreateCommand(WorkersSql))
@@ -302,7 +306,7 @@ ORDER BY d.database_name, d.file_name";
                     DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
                     Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture),
                     Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
-                    Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture)));
+                    reader.IsDBNull(3) ? null : Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture)));
             }
         }
 

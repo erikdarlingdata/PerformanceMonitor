@@ -63,7 +63,7 @@ public static class SqlLimitsEngine
 
         WorkerThreads(request, findings, assumptions);
         FileSizes(request.Files, findings, assumptions);
-        DatabaseSizes(request, row, findings);
+        DatabaseSizes(request, row, findings, assumptions);
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
         DatabasesPerInstance(request, findings);
@@ -86,7 +86,8 @@ public static class SqlLimitsEngine
         // Each sample's workers are judged against that sample's own max_workers_count, so a peak from before a resize is never
         // compared with the max after it. total_current_workers_count holds idle pooled workers and the workers of system tasks,
         // which max_workers_count leaves out (#8778), so the count alone is not pressure: a sample crosses only when its workers reach
-        // its max and a task waited for a worker in it (total_work_queue_count above zero).
+        // its max and a task waited for a worker in it (total_work_queue_count above zero). A sample whose queue was not collected
+        // never crosses, and it is not stated as a sample with no task waiting either.
         bool Reaches(WorkerThreadSample s) => s.CurrentWorkers * applied >= s.MaxWorkers;
         var crossing = samples.Where(s => Reaches(s) && s.WorkQueueCount > 0).ToList();
         var crossed = crossing.Count > 0;
@@ -96,10 +97,23 @@ public static class SqlLimitsEngine
             .First();
         var peak = pick.CurrentWorkers;
         var max = pick.MaxWorkers;
-        if (!crossed && samples.Any(Reaches))
+        if (!crossed)
         {
-            assumptions.Add(new("worker_threads_no_queue",
-                "No sample that reaches the max worker threads had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."));
+            var reaching = samples.Where(Reaches).ToList();
+            var unmeasured = reaching.Count(s => s.WorkQueueCount is null);
+            if (reaching.Count > unmeasured)
+            {
+                assumptions.Add(new("worker_threads_no_queue", unmeasured == 0
+                    ? "No sample that reaches the max worker threads had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."
+                    : "No sample that reaches the max worker threads and has a collected work queue had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."));
+            }
+
+            if (unmeasured > 0)
+            {
+                assumptions.Add(new("worker_threads_queue_not_collected", unmeasured == 1
+                    ? "The work queue was not collected for the 1 sample that reaches the max worker threads, so whether a task waited for a worker in it is not known, and no crossing is claimed for it."
+                    : $"The work queue was not collected for the {unmeasured.ToString("N0", Inv)} samples that reach the max worker threads, so whether a task waited for a worker in them is not known, and no crossing is claimed for them."));
+            }
         }
 
         if (!r.QueriesCheckPassed && r.QueriesMultiplier != 1d)
@@ -186,14 +200,33 @@ public static class SqlLimitsEngine
         }
     }
 
-    private static void DatabaseSizes(SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings)
+    private static void DatabaseSizes(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
     {
         if (row is null || row.MaxDatabaseSizeMb is not { } cap || r.Files.Count == 0)
         {
             return;
         }
 
-        foreach (var db in r.Files.Where(f => !f.IsLog).GroupBy(f => f.DatabaseName, StringComparer.Ordinal))
+        var databases = r.Files.Where(f => !f.IsLog).GroupBy(f => f.DatabaseName, StringComparer.Ordinal).ToList();
+        if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
+        {
+            // An Azure SQL Database files snapshot holds every database on the logical server (the files collector runs in each one),
+            // and each has its own service objective. The tier row describes only the database server_properties is read in, so only
+            // that database is checked against it.
+            var own = r.Edition.DatabaseName;
+            var others = databases.Where(d => !string.Equals(d.Key, own, StringComparison.Ordinal)).Select(d => d.Key).ToList();
+            if (others.Count > 0)
+            {
+                assumptions.Add(new("database_size_other_databases", own is null
+                    ? $"The store does not record which database the service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes, so no database size is checked against the tier for {Names(others)}."
+                    : $"The service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes {own} only, so no database size is checked against the tier for {Names(others)}."));
+            }
+
+            databases = databases.Where(d => string.Equals(d.Key, own, StringComparison.Ordinal)).ToList();
+        }
+
+        foreach (var db in databases)
         {
             var size = db.Sum(f => f.SizeMb);
             findings.Add(new(
@@ -453,7 +486,7 @@ public static class SqlLimitsEngine
             new("databases per instance", cap, "databases", "the most databases per instance SQL Server allows"),
             count >= cap,
             Untested: false,
-            $"The instance has {count.ToString("N0", Inv)} databases of the {cap.ToString("N0", Inv)} SQL Server allows.",
+            $"The instance has {count.ToString("N0", Inv)} collected databases of the {cap.ToString("N0", Inv)} SQL Server allows.",
             engine.SourceUrl,
             engine.CheckedOn,
             null));
@@ -488,6 +521,19 @@ public static class SqlLimitsEngine
             PerfCastPlatform.AzureSqlDatabase => $"Azure SQL Database tier {e.Edition ?? "unknown"}",
             _ => $"Azure SQL Managed Instance tier {e.Edition ?? "unknown"}",
         };
+
+    /// <summary>Database names in a sentence: up to five by name, then how many more.</summary>
+    private static string Names(List<string> names)
+    {
+        const int Shown = 5;
+        var head = names.Take(Shown).ToList();
+        var listed = head.Count == 1
+            ? head[0]
+            : string.Join(", ", head.Take(head.Count - 1)) + (names.Count > Shown ? ", " : " and ") + head[^1];
+        return names.Count > Shown
+            ? $"{listed} and {(names.Count - Shown).ToString("N0", Inv)} more"
+            : listed;
+    }
 
     private static string Count(int n, string unit) => n.ToString("N0", Inv) + " " + unit + (n == 1 ? string.Empty : "s");
 

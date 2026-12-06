@@ -45,14 +45,20 @@ public enum SqlLimitKind
 /// <param name="Edition">The edition text, or the Azure service tier.</param>
 /// <param name="EngineEdition">SERVERPROPERTY('EngineEdition'), or null.</param>
 /// <param name="ServiceObjective">The Azure SQL Database service objective, for example "HS_Gen5_8", or null.</param>
+/// <param name="DatabaseName">
+/// On Azure SQL Database, the database the service objective and tier describe (the database <c>server_properties</c> is read in), or
+/// null when it is not known. Only that database's size is checked against the tier, because every other database on the logical
+/// server has its own service objective.
+/// </param>
 public sealed record SqlServerEditionInfo(
-    PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null);
+    PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
+    string? DatabaseName = null);
 
 /// <summary>
 /// One sample of worker threads: <c>total_current_workers_count</c>, that sample's own <c>max_workers_count</c>, and
-/// <c>total_work_queue_count</c>, the tasks waiting for a worker.
+/// <c>total_work_queue_count</c>, the tasks waiting for a worker, or null when the work queue was not collected for the sample.
 /// </summary>
-public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorkers, int MaxWorkers, int WorkQueueCount = 0);
+public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorkers, int MaxWorkers, int? WorkQueueCount = null);
 
 /// <summary>
 /// One database file's latest size from <c>database_size_stats</c>. <paramref name="MaxSizeMb"/> is null or below zero
