@@ -25,15 +25,16 @@ public sealed record PerfCastLimit(string Resource, double Value, string Unit, s
 /// <summary>
 /// How much growth fits before a limit is reached (#10523). <paramref name="ReachedAtMultiplier"/> is the growth at
 /// which the projection reaches the limit, null when it is not reached at any growth offered. A value at or below 1
-/// means the limit is reached by today's workload carried forward. <paramref name="ReachedAtUtc"/> is the first
-/// projected hour at or over the limit at the growth the projection applies (the requested multiplier when it is offered,
-/// else 1), for a resource that has a date, and null when no projected hour reaches the limit.
+/// means the limit is reached by today's workload carried forward. <paramref name="ReachedAtUtc"/> agrees with
+/// <paramref name="State"/>: on ReachedAtToday it is the first projected hour at or over the limit at today's workload,
+/// on ReachedWithGrowth the first such hour at the growth the projection applies (the requested growth clamped to the
+/// highest offered) and null while that growth stays under the limit, and null on every other state.
 /// </summary>
 /// <param name="State">The headroom as a state a reader can branch on without parsing the sentence.</param>
 /// <param name="GrowthUnit">What the multiplier multiplies, for example "queries" or "data".</param>
 /// <param name="ReachedAtMultiplier">The growth at which the limit is reached, or null.</param>
 /// <param name="HighestMultiplierOffered">The highest growth the projection supports. 1 when no growth is offered.</param>
-/// <param name="ReachedAtUtc">The first projected hour at or over the limit at the growth applied, or null.</param>
+/// <param name="ReachedAtUtc">The first projected hour at or over the limit, as the summary says, or null.</param>
 /// <param name="Sentence">The headroom in a plain sentence.</param>
 public sealed record PerfCastHeadroom(
     PerfCastHeadroomState State,

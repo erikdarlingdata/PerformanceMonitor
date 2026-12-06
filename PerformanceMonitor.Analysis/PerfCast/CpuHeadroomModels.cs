@@ -117,9 +117,12 @@ public sealed record QueriesMultiplierCheck(
 /// <summary>
 /// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty apart from
 /// <paramref name="Summary"/> (state NoData), when the history holds no hour to project from. The summary's today's use
-/// is the highest hourly 95th percentile in the lookback's last 24 hours, in percent of today's CPUs. <paramref name="Hours"/> is empty on a quiet answer, which carries only
-/// its sentence. <paramref name="ProjectedWeeklyPeak"/> is the highest projected hourly 95th percentile over the first
-/// week at <paramref name="QueriesMultiplierApplied"/>, the same multiplier as <paramref name="Hours"/>.
+/// is the highest hourly 95th percentile in the 24 hours before the request's as-of time, in percent of today's CPUs,
+/// null with a today_use assumption when those hours hold no counted hour. <paramref name="Hours"/> is empty on a quiet
+/// answer, which carries only its sentence. <paramref name="QueriesMultiplierApplied"/> is the requested multiplier
+/// clamped to the highest offered when the check passes, else 1. <paramref name="ProjectedWeeklyPeak"/> is the highest
+/// projected hourly 95th percentile over the first week at it, the same multiplier as <paramref name="Hours"/> and the
+/// peak in the headroom sentence.
 /// <paramref name="BandMeasured"/> is false when the history is too thin for a band (or there is no projection): the
 /// band fields of <paramref name="Hours"/> then equal the projection and carry no measured spread, so a consumer shows
 /// no band.
