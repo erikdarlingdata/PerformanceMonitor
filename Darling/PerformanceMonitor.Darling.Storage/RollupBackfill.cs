@@ -601,7 +601,7 @@ AND   ca.user_view_name = '{view}'";
         if (!string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
         {
             await RefreshAboveSourceFloorAsync(
-                connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+                connection, view, fromUtc, toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait, cancellationToken);
             return;
         }
 
@@ -667,8 +667,8 @@ AND   ca.user_view_name = '{view}'";
     /// </summary>
     private static async Task RefreshAboveSourceFloorAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
-        RefreshDisclosure disclosure, CancellationToken cancellationToken,
-        int concurrentRefreshAttempts, Func<TimeSpan>? budgetLeft, Action<TimeSpan>? concurrentWait)
+        RefreshDisclosure disclosure, int concurrentRefreshAttempts, Func<TimeSpan>? budgetLeft, Action<TimeSpan>? concurrentWait,
+        CancellationToken cancellationToken)
     {
         /* Nothing serializes this read with the interval hourly's retention job (#10720): a drop_chunks that lands between it and the
            forced refresh below can still empty the days it dropped. Retention runs about once a day, so the window is narrow, and no
