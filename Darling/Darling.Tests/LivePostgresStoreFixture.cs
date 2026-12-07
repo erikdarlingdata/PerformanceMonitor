@@ -99,6 +99,16 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
             return;
         }
 
+        await EstablishAsync(connectionString);
+    }
+
+    /// <summary>
+    /// Establishes the store at <paramref name="connectionString"/> and takes the residue baseline from it. <see cref="InitializeAsync"/>
+    /// runs it against <c>DARLING_TEST_PG</c>. A test that proves the end-of-run check runs it against a scratch database (#10593).
+    /// </summary>
+    internal async Task EstablishAsync(string connectionString)
+    {
+
         /* No cancellation token: a collection fixture initializes outside any test, so there is no
            TestContext.Current.CancellationToken to thread. A migration that hangs is a broken rig, and the
            runner's own timeout is the backstop. */
