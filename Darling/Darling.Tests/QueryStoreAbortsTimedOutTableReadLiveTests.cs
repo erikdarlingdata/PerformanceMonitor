@@ -218,6 +218,9 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
         Assert.True(cleared, "the read listed rows, so the probe never ran: " + text);
         Assert.False(answer.TryGetProperty("queries", out _), text);
         Assert.DoesNotContain("measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+        /* The raw probe ran and found no run, so the empty chain answers (never-collected server, no Query Store state stored): not an
+           error from a faulted probe. */
+        Assert.True(answer.GetProperty("status").GetString() == "empty", text);
 
         /* Non-vacuous: with the pending row gone, the table serves the window and lists its failed runs. */
         var served = await AbortsAsync(source, ct);
