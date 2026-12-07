@@ -604,6 +604,7 @@ SELECT EXISTS (
             try
             {
                 var probe = await RebuiltRollupRefillProbeAsync(connection, target, cancellationToken);
+                var stoppedShort = false;
                 var rawBytes = await RollupBackfill.RawBytesAsync(connection, target.RawTable, cancellationToken);
                 var plan = RollupBackfill.Plan(
                     target.View, probe.SourceOldestUtc, probe.CoverageOldestUtc, probe.MaterializedBuckets, probe.MaterializedBytes, rawBytes, target.BucketWidth);
@@ -772,6 +773,7 @@ SELECT EXISTS (
                         logger?.LogWarning(
                             "Rebuilt rollup refill: {View} stops at {Floor} after every slice down to its source's oldest row ({Oldest}); --backfill-rollups repairs the rest.",
                             target.View, floor, oldest);
+                        stoppedShort = true;
                     }
                 }
 
@@ -788,8 +790,10 @@ SELECT EXISTS (
                         "Rebuilt rollup refill: {View}'s source {Source} holds no rows, so there is nothing to refill and the marker is deleted.",
                         target.View, target.Source);
                 }
-                else
+                else if (!stoppedShort)
                 {
+                    /* #10809: said only when the measured floor reached the source's oldest row. A pass that ends short has already
+                       warned above with the floor and the row it did not reach. */
                     logger?.LogInformation("Rebuilt rollup refill: {View} holds its source's history again.", target.View);
                 }
             }
