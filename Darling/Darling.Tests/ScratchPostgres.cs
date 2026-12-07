@@ -727,6 +727,36 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// <c>CREATE EXTENSION IF NOT EXISTS pg_stat_statements</c> in a TimescaleDB scratch database, then
+    /// <c>_timescaledb_functions.stop_background_workers()</c>, in the one order that cannot hang the stop.
+    /// Creating the extension makes TimescaleDB's launcher start a scheduler for the database a moment later, even in a
+    /// clone made without one. A stop sent in the milliseconds before the launcher has started it is never read: the test
+    /// backend waits in <c>IPC/MessageQueueInternal</c>, the launcher sits idle, and the call ends only at the command timeout
+    /// (30 s), or when some other session's message wakes the launcher. A suite running other TimescaleDB tests at the same
+    /// time wakes it within milliseconds, so the hang showed only when the test ran last in its batch or alone. This waits for
+    /// the scheduler to show in <c>pg_stat_activity</c>, which is after the launcher has finished starting it, and then stops it.
+    /// The wait allows 120 seconds because the launcher starts schedulers one at a time (#7430).
+    /// </summary>
+    internal static async Task CreatePgStatStatementsAndStopSchedulerAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using (var create = new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS pg_stat_statements", connection))
+        {
+            await create.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await TestWait.UntilAsync(async () =>
+        {
+            await using var probe = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() " +
+                "AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", connection);
+            return Convert.ToInt64(await probe.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture) > 0;
+        }, "the TimescaleDB scheduler that CREATE EXTENSION pg_stat_statements makes the launcher start", TimeSpan.FromSeconds(120), cancellationToken);
+
+        await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
+        await stop.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>Total time <see cref="QuiesceTimescaleJobsAsync"/> may spend before it lets the drop go ahead.</summary>
     internal static readonly TimeSpan QuiesceCap = TimeSpan.FromSeconds(10);
 
