@@ -60,8 +60,7 @@ public sealed class TopQueriesGridParallelLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The live grid test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await Exec(connection, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements", ct);
-        await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.CreatePgStatStatementsAndStopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
@@ -139,12 +138,6 @@ VALUES ($1, $2, $3, $4, 'GridParallelDb', '0xGPAR1', '0xGPAR1H', 5000, 4500, 5, 
                 Assert.Equal(0L, Convert.ToInt64(await probe.ExecuteScalarAsync(cleanupCt), System.Globalization.CultureInfo.InvariantCulture));
             });
         }
-    }
-
-    private static async Task Exec(NpgsqlConnection connection, string sql, System.Threading.CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task<object?> Scalar(NpgsqlConnection connection, string sql, System.Threading.CancellationToken ct)
