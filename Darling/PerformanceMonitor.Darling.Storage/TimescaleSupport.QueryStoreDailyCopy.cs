@@ -1235,28 +1235,6 @@ LIMIT 1";
         var boundaryInHeal = marker.IsDone && healUpper > marker.Floor && boundaryDay >= marker.Floor;
         var oneTimeDay = boundaryDay;
         var cutRan = false;
-
-        /* #10637: the day the one-time rewrite repairs is the boundary day of the older build's last cut, and retention can move the
-           boundary between that pass and this first one (the daily copy runs hourly, source retention on its own schedule). A pending
-           invalidation for the corrected daily that overlaps [F, the current floor) is the drop that moved it, and the older build's
-           last cut cleared every invalidation below its own source floor, so the earliest such start is never above that floor. The day
-           before the first whole day the source holds from there is never above the older boundary day, whichever log the entry sits in
-           (a refresh of a sibling aggregate moves it, rounded down to the day's start, into the daily's own log, where a midnight floor
-           and a mid-day floor read alike, so the day is chosen to be safe for both). The rewrite is never aimed at a day above the
-           older boundary: an intact day there holds corrected sums that count a twice-seen interval once, and the legacy daily counts it
-           twice. A start below F, or a chunk start below the older floor's day, names a day that is left alone or already holds legacy
-           rows, so the damaged day stays unrepaired there and no intact day is touched. With none pending the boundary has not moved.
-           The read comes BEFORE the cut, which consumes the pending invalidations over its range, so a pass that also heals a missing
-           day aims at the same day. The target is written into the marker as the owed day before a cut (below), so a pass stopped
-           between the cut and the commit finds it again. An owed day is the target when it is set with no key, so a deferred rewrite of
-           the moved day (the long-batch step) is named by the commit that writes it, and no later pass rewrites a day again. */
-        if (boundaryInHeal && marker.BoundaryRewritten is null && marker.BoundaryRewrite is null && currentFloor is DateTime floorNow
-            && await ReadEarliestPendingCorrectedDailyInvalidationAsync(connection, marker.Floor, floorNow, cancellationToken) is DateTime movedFrom)
-        {
-            oneTimeDay = CeilDay(movedFrom).AddDays(-1);
-        }
-
-        var oneTimeOwed = oneTimeDay != boundaryDay;
         if (healMissingAboveFloor && legacyFirst is DateTime healFirst && healFirst < healUpper)
         {
             /* #10560 Day D guard for the heal cut: every day in the cut range below the boundary day lies wholly below the source floor,
@@ -1273,12 +1251,7 @@ LIMIT 1";
             var boundaryKept = correctedOnly.Contains(boundaryDay);
             string? beforeCut = null;
             var owing = marker;
-            if (oneTimeOwed)
-            {
-                /* #10637: the moved one-time day is owed in the marker before the cut consumes the invalidation that names it. */
-                owing = owing with { BoundaryRewrite = oneTimeDay, BoundaryDigest = null, BoundaryMaterialization = null };
-            }
-            else if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite != boundaryDay)
+            if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite != boundaryDay)
             {
                 /* The digest is kept with the owed day, so a pass stopped before the clear below (a cut cancelled while it waits on a
                    lock, a timeout, a shutdown) leaves the next pass the digest to compare against. */
@@ -1373,12 +1346,6 @@ LIMIT 1";
                 else
                 {
                     shortDay = owed;
-
-                    /* #10637: with no key the owed day is the one-time day (see the read above), so its commit names it. */
-                    if (marker.BoundaryRewritten is null)
-                    {
-                        oneTimeDay = owed;
-                    }
                 }
             }
             else
@@ -1391,6 +1358,18 @@ LIMIT 1";
         var legacyHoldsBoundary = false;
         if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
         {
+            /* #10637: the day the one-time rewrite repairs is the boundary day of the older build's last cut, and retention can move the
+               boundary between that pass and this first one (the daily copy runs hourly, source retention on its own schedule). A
+               pending invalidation for the corrected daily that starts in [F, the current floor) is the drop that moved it, and the
+               older build's last cut cleared every invalidation below its own source floor, so the earliest such start is never above
+               that boundary. The day before the first whole day the source holds from there is the day to repair. With none pending
+               the boundary has not moved. A pass that cut has consumed the invalidations, so it keeps the boundary day. */
+            if (!cutRan && currentFloor is DateTime floorNow
+                && await ReadEarliestPendingCorrectedDailyInvalidationAsync(connection, marker.Floor, floorNow, cancellationToken) is DateTime movedFrom)
+            {
+                oneTimeDay = CeilDay(movedFrom).AddDays(-1);
+            }
+
             /* The rewrite works on a day inside the heal's range only: a day outside it is named in the key with no rewrite. */
             legacyHoldsBoundary = oneTimeDay >= marker.Floor && oneTimeDay < healUpper
                 && await ScalarAsync(
@@ -2041,27 +2020,24 @@ LIMIT 1";
             cancellationToken) is true;
     }
 
-    /// <summary>The start of the earliest invalidation still pending for the corrected daily that overlaps [<paramref name="from"/>,
-    /// <paramref name="below"/>) (#10637), or null when none does. An entry overlaps when it ends at or after <paramref name="from"/>
-    /// and starts below <paramref name="below"/>, so a drop that starts below <paramref name="from"/> and runs into the range is found.
-    /// Its start is returned as it is, never raised to <paramref name="from"/>: the day of a start below F lies outside the heal's
-    /// range, and a raise could land above the older boundary day. Both logs are read, since a source drop stays in the hypertable
+    /// <summary>The start of the earliest invalidation still pending for the corrected daily that starts in [<paramref name="from"/>,
+    /// <paramref name="below"/>) (#10637), or null when none does. Both logs are read, since a source drop stays in the hypertable
     /// log until a refresh moves it to the materialization log, and a refresh over part of it leaves the rest in the second.</summary>
     private static async Task<DateTime?> ReadEarliestPendingCorrectedDailyInvalidationAsync(
         NpgsqlConnection connection, DateTime from, DateTime below, CancellationToken cancellationToken)
     {
         var micros = await ScalarAsync(connection, $@"
 SELECT min(i.lo)
-FROM (SELECT g.lowest_modified_value AS lo, g.greatest_modified_value AS hi
+FROM (SELECT g.lowest_modified_value AS lo
       FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g
       JOIN _timescaledb_catalog.continuous_agg AS k ON g.materialization_id = k.mat_hypertable_id
       WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{QueryStoreStatsCorrectedDailyView}'
       UNION ALL
-      SELECT g.lowest_modified_value, g.greatest_modified_value
+      SELECT g.lowest_modified_value
       FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g
       JOIN _timescaledb_catalog.continuous_agg AS k ON g.hypertable_id = k.raw_hypertable_id
       WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{QueryStoreStatsCorrectedDailyView}') AS i
-WHERE i.hi >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
+WHERE i.lo >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
   AND i.lo < (extract(epoch FROM $2::timestamp) * 1000000)::bigint", cancellationToken, from, below);
         return micros is long us ? new DateTime(DateTime.UnixEpoch.Ticks + (us * 10), DateTimeKind.Unspecified) : null;
     }
