@@ -201,6 +201,38 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEngineReadThatFails_AnswersMaintenanceFailed_NeverTheSqlServerPath(bool tagged)
+    {
+        /* #10750: only the job history engine read throws, and the tag read after it succeeds, so with no claim the section would answer
+           empty with a tagging hint (untagged) or project the tag as on a SQL Server target (tagged). The hook throws before the read is
+           sent, so nothing waits on a clock. */
+        await WithStoreAsync(tagged, null, async (postgres, ct) =>
+        {
+            DarlingEngineCapability.ReasonsReadSeam.Value = static (collector, _) =>
+                collector == "job_history" ? throw new InvalidOperationException("The registry read failed.") : Task.CompletedTask;
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+            }
+            finally
+            {
+                DarlingEngineCapability.ReasonsReadSeam.Value = null;
+            }
+
+            var root = Parse(json);
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("failed", root.GetProperty("maintenance_status").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("maintenance").ValueKind);
+            Assert.Equal("The maintenance windows are not shown: the store read failed (InvalidOperationException). The CPU, storage and limits sections are unaffected.",
+                root.GetProperty("maintenance_note").GetString());
+            Assert.Equal("quiet", root.GetProperty("cpu").GetProperty("state").GetString());
+        });
+    }
+
     [Fact]
     public async Task AMaintenanceReadThatStalls_FailsAtTheSectionsDeadline_AndTheCpuAnswerStillArrives()
     {

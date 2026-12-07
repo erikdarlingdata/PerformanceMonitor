@@ -445,7 +445,7 @@ public sealed class MaterializationHoleRepairTests
 
         /* Launched, not awaited; its own connection; the pass itself is called once, in the runner. */
         Assert.DoesNotContain("await RunMaterializationHoleRepairAsync(", worker, StringComparison.Ordinal);
-        Assert.Contains("await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken);", worker, StringComparison.Ordinal);
+        Assert.Contains("await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);", worker, StringComparison.Ordinal);
         Assert.Equal(1, CountOf(worker, "TimescaleSupport.RepairMaterializationHolesAsync("));
     }
 
@@ -469,7 +469,7 @@ public sealed class MaterializationHoleRepairTests
         Assert.True(runnerAt > 0, "the runner must still exist under its name");
         var runner = worker.Substring(runnerAt, worker.IndexOf("private void ReconcileSweepGate(", runnerAt, StringComparison.Ordinal) - runnerAt);
 
-        var callAt = runner.IndexOf("var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken);", StringComparison.Ordinal);
+        var callAt = runner.IndexOf("var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);", StringComparison.Ordinal);
         var lineAt = runner.IndexOf("_logger.LogInformation(", StringComparison.Ordinal);
         var templateAt = runner.IndexOf("\"TimescaleDB: materialization hole scan (#3653 Q10) — {Scanned} aggregate(s) walked", StringComparison.Ordinal);
         Assert.True(callAt > 0, "the runner must take the returned tally, not discard it");
