@@ -264,6 +264,31 @@ public sealed class StorageHeadroomProjectionTests
     }
 
     [Fact]
+    public void AnAzureFileWithNoPositiveMaxSize_GetsNoEngineCap_AndKeepsItsVolumeLimit()
+    {
+        /* The same file as below with max_size_mb -1 on an Azure SQL Database or managed instance: the 16 TB cap is boxed SQL
+           Server's, so the volume's free space is its first limit. */
+        var file = Series("ROWS", 1, 60, d => 16770000m + 100m * d, -1m, 104857600m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m, boxedSqlServer: false).Files);
+
+        Assert.Equal(StorageLimitKind.VolumeFree, p.FirstLimit.Kind);
+        Assert.DoesNotContain(p.Limits, l => l.Kind == StorageLimitKind.EngineCap);
+
+        /* With no volume free space collected either, no limit applies, and the file is left out and named, never given the cap. */
+        var bare = new StorageFileSeries("SalesDb", 2, "file2", "ROWS", "", Enumerable.Range(0, 20)
+            .Select(i => new StorageFileSample(AsOf.AddDays(i - 19), 1000m + i, 1000m + i, -1m, null, 64m, null)).ToList());
+        var result = StorageHeadroomProjection.Project(new[] { bare }, AsOf, 90, 1m, boxedSqlServer: false);
+        Assert.Empty(result.Files);
+        var left = Assert.Single(result.LeftOut);
+        Assert.Equal(StorageLeftOutKind.NoLimit, left.Kind);
+        Assert.Equal(1, left.Count);
+
+        /* Boxed SQL Server keeps the cap for the same bare file. */
+        Assert.Equal(StorageLimitKind.EngineCap, Assert.Single(StorageHeadroomProjection.Project(new[] { bare }, AsOf, 90, 1m).Files).FirstLimit.Kind);
+    }
+
+    [Fact]
     public void EngineCap_IsTheFirstLimit_WhenTheVolumeHasMoreRoom()
     {
         /* 16,770,000 MB used and 100 MB a day, 100 TB free on the volume: the 16 TB cap (16,777,216 MB) is 7,216 MB
