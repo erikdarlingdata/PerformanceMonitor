@@ -95,7 +95,7 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
         {
             var table = WeightTable.Load(weightsPath);
             var classes = classesByCollection();
-            var filters = ClassFilters(commandLine);
+            var filters = new List<string>(); /* REVERT PROOF */
             var weight = new Dictionary<T, double>(collections.Count);
             foreach (var c in collections)
             {
@@ -103,7 +103,7 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
                 var weightSum = classes.TryGetValue(name, out var names)
                     ? names.Where(n => filters.Count == 0 || filters.Any(f => MatchesClassFilter(f, n))).Sum(table.WeightOf)
                     : table.WeightOf(string.Empty);
-                weight[c] = weightSum / WeightPerSecond(name, isSerial?.Invoke(name) ?? false);
+                weight[c] = weightSum; /* REVERT PROOF */
             }
 
             // The default order first, so equal weights keep the order they have today. OrderByDescending is stable.
