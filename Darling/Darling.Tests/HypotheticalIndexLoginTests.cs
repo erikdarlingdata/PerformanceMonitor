@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -575,8 +577,18 @@ public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<PostgresKill
         {
             await ExecAsync(admin, $"CREATE ROLE \"{Check}\" LOGIN PASSWORD '{rightPassword}'", ct);
 
+            /* #10736: the sign-in runs through a relay that reads the server's reply as soon as it is sent. A Windows PostgreSQL server resets
+               the connection a few milliseconds after its FATAL reply (measured on a Windows test machine with a raw client that sends
+               nothing after its startup message: a reply read at once arrived 30 times in 30, and one read 50 ms later was lost 30 times
+               in 30 over TLS and 20 times in 30 without it). A client that is busy when the reply arrives, as the test client is on a loaded
+               machine, therefore fails with a transport error and never sees the 28P01 this test is about. No client change avoids that:
+               PostgresConnectionOpen opens a second time (#10242) and the second sign-in loses the reply in the same share of runs (with the
+               machine loaded, 33 of 60 bare opens and 18 of 60 product opens failed). The relay is a reader that is never busy, and it closes
+               its side to the client gracefully after forwarding, so the client reads the reply whenever it gets to it. */
+            using var relay = new PromptReplyRelay(cluster.Port);
             var monitoringConnectionString = new NpgsqlConnectionStringBuilder(cluster.ConnectionString(Check, rightPassword))
             {
+                Port = relay.Port,
                 SslMode = SslMode.Prefer,
                 Options = MonitoredServerConnection.PinnedSearchPathOption,
             }.ConnectionString;
@@ -587,11 +599,7 @@ public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<PostgresKill
             var ex = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
                 await using var connection = PostgresTargetProvider.CreatePinnedConnection(checkConnectionString!);
-                /* #10736: the product's own open (DarlingWorker.TestHypotheticalIndex opens the same way). A server that refuses a password
-                   sends its FATAL reply and closes, and on Windows the close can reset the connection before a busy client has read the
-                   reply, so a bare open fails with a transport error and not the PostgresException this test is about. The product's open
-                   signs in once more when that happens (#10242). Measured on a Windows test machine, 12 runs of this test alone failed 6
-                   times with a bare open and 2 times with this open: the second sign-in can lose the reply too. */
+                /* The product's own open (DarlingWorker.TestHypotheticalIndex opens the same way). */
                 await PostgresConnectionOpen.OpenAsync(connection, ct);
             });
 
@@ -654,5 +662,103 @@ public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<PostgresKill
         await connection.OpenAsync(ct);
         await using var command = new NpgsqlCommand(sql, connection);
         return Convert.ToInt64(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+}
+
+/// <summary>
+/// A loopback relay to a PostgreSQL server that reads the server's side on a thread of its own and forwards each read at once (#10736). A
+/// Windows PostgreSQL server resets the connection a few milliseconds after a FATAL reply, which discards a reply the client has not read
+/// yet. This relay reads it first, forwards it, then closes its side to the client with a FIN, so the client reads the reply at its own pace.
+/// The threads are not pool threads, so a loaded machine that starves the pool does not delay the relay.
+/// </summary>
+internal sealed class PromptReplyRelay : IDisposable
+{
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly int _target;
+
+    public PromptReplyRelay(int target)
+    {
+        _target = target;
+        _listener.Start();
+        new Thread(Accept) { IsBackground = true }.Start();
+    }
+
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    public void Dispose() => _listener.Stop();
+
+    private void Accept()
+    {
+        try
+        {
+            while (true)
+            {
+                var client = _listener.AcceptTcpClient();
+                new Thread(() => Serve(client)) { IsBackground = true }.Start();
+            }
+        }
+        catch (SocketException)
+        {
+            /* The listener is stopped when the relay is disposed. */
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void Serve(TcpClient client)
+    {
+        using (client)
+        using (var server = new TcpClient())
+        {
+            try
+            {
+                server.Connect(IPAddress.Loopback, _target);
+                var up = new Thread(() => Copy(client, server)) { IsBackground = true };
+                up.Start();
+                Copy(server, client);
+                /* The client's side stays open until the client closes it: closing it while the client's own close message is unread would reset it. */
+                up.Join(TimeSpan.FromSeconds(30));
+            }
+            catch (SocketException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    private static void Copy(TcpClient from, TcpClient to)
+    {
+        var buffer = new byte[16384];
+        try
+        {
+            var source = from.GetStream();
+            var sink = to.GetStream();
+            int read;
+            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                sink.Write(buffer, 0, read);
+        }
+        catch (IOException)
+        {
+            /* The server's reset after its reply: what it sent before was read and forwarded above. */
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            try
+            {
+                to.Client.Shutdown(SocketShutdown.Send);
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
     }
 }
