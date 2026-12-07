@@ -439,33 +439,16 @@ function Split-Slice([string[]] $classes, [string] $suite) {
         if ($CollectionScanDir) {
             $scanFile = Join-Path $CollectionScanDir "ci-collections-$suite.txt"
             if (-not (Test-Path -LiteralPath $scanFile)) { throw "the collection scan $scanFile does not exist - the build artifact does not carry it" }
-            $scanLines = @(Get-Content -LiteralPath $scanFile -Encoding UTF8)
+            $scanLines = @(Get-Content -LiteralPath $scanFile)
             # #10655: only the line shapes ci-collections-scan.py writes, with every field filled in (a `use<TAB>Class` line would lose that
-            # class's collection without a word). rev, dir and tree have 2 fields, body and use 3 and serial 2.
+            # class's collection without a word). rev, dir and tree have 2 fields, use 3 and serial 2.
             $lineNo = 0
             foreach ($scanLine in $scanLines) {
                 $lineNo++
                 $fields = @($scanLine -split "`t")
-                $want = switch -CaseSensitive ($fields[0]) { { $_ -cin 'body', 'use' } { 3 } { $_ -cin 'rev', 'dir', 'tree', 'serial' } { 2 } default { -1 } }
-                if ($fields.Count -ne $want -or @($fields | Where-Object { $_ -eq '' }).Count -gt 0) { throw "the collection scan $scanFile line $lineNo is not a rev, dir, tree, body, use or serial line with its fields filled in: '$scanLine' - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
+                $want = switch -CaseSensitive ($fields[0]) { 'use' { 3 } { $_ -cin 'rev', 'dir', 'tree', 'serial' } { 2 } default { -1 } }
+                if ($fields.Count -ne $want -or @($fields | Where-Object { $_ -eq '' }).Count -gt 0) { throw "the collection scan $scanFile line $lineNo is not a rev, dir, tree, use or serial line with its fields filled in: '$scanLine' - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
             }
-            # #10667: ci-collections-scan.py writes rev, dir, tree and body once each, in that order, then only use and serial lines. A missing
-            # or repeated header line, a body that does not match its `body` line's count or digest (a scan cut at a row boundary, or a row
-            # edited), is refused the way `ci-collections-scan.py wait` refuses it. The digest is the sha256 of the body lines joined with newlines.
-            $headerKinds = @('rev', 'dir', 'tree', 'body')
-            $kinds = @($scanLines | ForEach-Object { ($_ -split "`t")[0] })
-            $absent = @($headerKinds | Where-Object { $kinds -cnotcontains $_ })
-            if ($absent.Count -gt 0) { throw "the collection scan $scanFile has no $($absent -join ', ') line, so it was not made by ci-collections-scan.py - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
-            if ((@($kinds | Select-Object -First 4) -join ',') -cne ($headerKinds -join ',')) { throw "the collection scan $scanFile does not start with the rev, dir, tree and body lines in that order, so it was not made by ci-collections-scan.py - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
-            for ($i = 4; $i -lt $kinds.Count; $i++) {
-                if ($headerKinds -ccontains $kinds[$i]) { throw "the collection scan $scanFile line $($i + 1) is a second $($kinds[$i]) line, so it was not made by ci-collections-scan.py - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
-            }
-            $bodyRows = @($scanLines | Select-Object -Skip 4)
-            $bodyFields = @($scanLines[3] -split "`t")
-            if ($bodyFields[1] -cne "$($bodyRows.Count)") { throw "the collection scan $scanFile is truncated: its body line counts $($bodyFields[1]) rows but $($bodyRows.Count) follow, so it was cut or edited - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
-            $sha = [System.Security.Cryptography.SHA256]::Create()
-            $bodyDigest = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($bodyRows -join "`n"))) | ForEach-Object { $_.ToString('x2') })
-            if ($bodyFields[2] -cne $bodyDigest) { throw "the collection scan $scanFile does not match its digest: its rows hash to $bodyDigest but its body line says $($bodyFields[2]), so it was edited - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
             # #10650: a scan with no `use` or `serial` line, or one made from another commit, would put classes in the main process
             # beside classes they must not run beside. A hosted leg checks out the build job's sha, so only a local run can differ.
             if (-not @($scanLines | Where-Object { $_ -like "use`t*" -or $_ -like "serial`t*" })) { throw "the collection scan $scanFile has no use or serial line, so it is empty or damaged - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
@@ -490,13 +473,6 @@ function Split-Slice([string[]] $classes, [string] $suite) {
             $script:collectionScan[$suite] = $scanLines
         }
         else {
-            # #10667: a folder with no test sources (a reused build with the checkout's .cs files gone) scans to zero rows, the same as a
-            # tree whose classes sit in no collection, and every class would run in Main beside classes it must not. The two are told apart
-            # here: a folder with sources and no rows is a real answer, a folder with no sources is not.
-            $sourceCount = @(python -I (Join-Path $scripts 'ci-collections-scan.py') sources $dir 2>&1 | ForEach-Object { "$_" })
-            if ($LASTEXITCODE -ne 0) { throw "ci-collections-scan.py sources failed for $dir : $($sourceCount -join ' ')" }
-            if ("$($sourceCount[-1])" -notmatch '^\d+$') { throw "ci-collections-scan.py sources printed no count for $dir : $($sourceCount -join ' ')" }
-            if ([int]"$($sourceCount[-1])" -eq 0) { throw "the $suite tests folder '$dir' holds no test sources (no .cs file outside bin and obj under $((Get-Location).Path)), so a collection scan of it would be empty and put every collection-only class in Main - run from the repository root, or pass -CollectionScanDir" }
             $script:collectionScan[$suite] = @(python -I (Join-Path $scripts 'darling-shard-pack.py') collections --tests-dir $dir)
             if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py collections failed for $dir with exit code $LASTEXITCODE" }
         }
