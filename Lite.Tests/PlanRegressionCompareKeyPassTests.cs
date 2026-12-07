@@ -509,13 +509,15 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     /// statement starts, past what the first batch's pricing leaves room for, so it reads Db01 alone, and counts
     /// <paramref name="firstHold"/>, of which <paramref name="keyPass"/> was the key pass. A later hold counts
     /// <paramref name="laterFixed"/> and <paramref name="hostMicrosPerRow"/> a row. The remainder is never set inside the park tail,
-    /// or with <paramref name="configuredTail"/> it is set against the writers' configured park tail, as in the product. Returns the
-    /// holds, the time of each hold after the first and the lines the read logged, and asserts that each window's candidates are its
-    /// own statement's.
+    /// or with <paramref name="configuredTail"/> it is set against the writers' configured park tail, as in the product. With
+    /// <paramref name="microsPerRowAtHold"/> a later hold's rows cost what it gives for the hold's number in place of
+    /// <paramref name="hostMicrosPerRow"/>, and <paramref name="rowsAHold"/> gets the rows of each hold after the first by its number.
+    /// Returns the holds, the time of each hold after the first and the lines the read logged, and asserts that each window's
+    /// candidates are its own statement's.
     /// </summary>
     private async Task<(int Holds, List<TimeSpan> Later, List<string> Lines)> ReadTwelveAsync(
         TimeSpan firstHold, TimeSpan keyPass, TimeSpan firstSpent, TimeSpan holdFixedCost, TimeSpan laterFixed, double hostMicrosPerRow,
-        bool configuredTail = false)
+        bool configuredTail = false, Func<int, double>? microsPerRowAtHold = null, Dictionary<int, long>? rowsAHold = null)
     {
         var holds = 0;
         var later = new List<TimeSpan>();
@@ -530,10 +532,16 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         DuckDbFactCollector.SetHoldTimeForTests((rows, _) =>
         {
             /* Each hold's time is asked for when it is reported and again when the next hold is sized. Db01 is read by the first hold
-               alone, and every later hold reads databases of 16 rows. */
+               alone, and every later hold reads databases of 16 rows. A hold's statement has run, and counted the hold, before either
+               ask, so the count is the hold's number. */
             if (rows == TwelveSmallestRows) return firstHold;
-            var held = laterFixed + TimeSpan.FromMicroseconds(rows * hostMicrosPerRow);
-            lock (later) later.Add(held);
+            var hold = Volatile.Read(ref holds);
+            var held = laterFixed + TimeSpan.FromMicroseconds(rows * (microsPerRowAtHold?.Invoke(hold) ?? hostMicrosPerRow));
+            lock (later)
+            {
+                later.Add(held);
+                if (rowsAHold is not null) rowsAHold[hold] = rows;
+            }
             return held;
         });
 
@@ -642,6 +650,66 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         /* The second hold takes the two databases the first rate fits inside the one-sample limit, and the nine left go two a hold,
            the most the later rate fits inside the ceiling. */
         Assert.Equal(7, holds);
+    }
+
+    /// <summary>
+    /// #10689: a hold from the third on takes no more than the ceiling at the slower of the two holds before it fits, whatever sizes it.
+    /// Twelve databases, the derived path's fixed cost and a first hold whose key pass takes 1.64 s. Every hold's rows cost
+    /// <paramref name="slowMicrosPerRow"/> each but hold <paramref name="cheapHold"/>'s, which cost <paramref name="cheapMicrosPerRow"/>.
+    /// With 90 and 10 ms at hold 2 (the 9, 1 and 9 microseconds a row of the review, scaled to the test's rows) the rows the cheap rate
+    /// fits inside the target are six databases, 8.89 s at the slow rate. With 90 and 50 ms at hold 2 that rate sizes one database and
+    /// the ceiling at the cheap rate lifts the hold to four, 6.01 s at the slow rate. With 90 and 5 ms at hold 5 and the writers'
+    /// configured park tail, the four databases left after it are estimated inside the tail at the cheap rate, and folded into one hold
+    /// they take 6.01 s at the slow rate. Each hold after the cheap one takes the two databases the slow rate fits inside the ceiling.
+    /// </summary>
+    [Theory]
+    [InlineData(90_000d, 10_000d, 2, false)]
+    [InlineData(90_000d, 50_000d, 2, false)]
+    [InlineData(90_000d, 5_000d, 5, true)]
+    public async Task AHoldFromTheThird_TakesNoMoreThanTheCeilingAtTheSlowerOfTheTwoHoldsBeforeIt_WhenOneOfThemIsCheap(
+        double slowMicrosPerRow, double cheapMicrosPerRow, int cheapHold, bool configuredTail)
+    {
+        SeedTwelve();
+        var holdFixedCost = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
+        var keyPass = TimeSpan.FromMilliseconds(1_640);
+        var firstSpent = keyPass + holdFixedCost;
+        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * slowMicrosPerRow);
+        /* The shipped 1 s tail, which this host's initializers start past (HostWriteLockPark). */
+        if (configuredTail) _duckDb.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        double Rate(int hold) => hold == cheapHold ? cheapMicrosPerRow : slowMicrosPerRow;
+        var rowsAHold = new Dictionary<int, long>();
+
+        var (holds, _, _) = await ReadTwelveAsync(
+            firstHold, keyPass, firstSpent, holdFixedCost, holdFixedCost, slowMicrosPerRow, configuredTail, Rate, rowsAHold);
+
+        var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
+        Assert.Equal(holds - 1, rowsAHold.Count);
+        foreach (var (hold, rows) in rowsAHold.Where(h => h.Key >= 3))
+        {
+            var atTheSlower = holdFixedCost + TimeSpan.FromMicroseconds(rows * Math.Max(Rate(hold - 1), Rate(hold - 2)));
+            Assert.True(atTheSlower <= ceiling, $"hold {hold} read {rows} rows, {atTheSlower} at the slower rate of the two holds before it");
+        }
+        Assert.Equal(2 * TwelveRowsADatabase, rowsAHold[cheapHold + 1]);
+        Assert.Equal(7, holds);
+    }
+
+    /// <summary>
+    /// #10689: the remainder line names the key pass it left out of the hold's time only when the key pass is 1 ms or more, the unit
+    /// the line prints, so a key pass under 1 ms does not read "of 0 ms".
+    /// </summary>
+    [Theory]
+    [InlineData(0.6, false)]
+    [InlineData(1.0, true)]
+    public void TheRemainderLine_NamesTheKeyPassItLeftOut_OnlyWhenItIsAWholeMillisecondOrMore(double keyPassMilliseconds, bool named)
+    {
+        var line = DuckDbFactCollector.DescribeRemainder(
+            ServerName, ServerId, 1, TwelveSmallestRows, TimeSpan.FromMilliseconds(410), DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost,
+            20_000, 11 * TwelveRowsADatabase, 11, TimeSpan.FromSeconds(6), TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(keyPassMilliseconds));
+
+        const string Note = " (the hold less its key pass of ";
+        if (named) Assert.Contains(Note + "1 ms) at 250 ms a hold, ", line, StringComparison.Ordinal);
+        else Assert.DoesNotContain(Note, line, StringComparison.Ordinal);
+        Assert.DoesNotContain("of 0 ms", line, StringComparison.Ordinal);
     }
 
     /// <summary>

@@ -890,7 +890,9 @@ HAVING bool_or(two_plans)";
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
         var folds = RemainderTakesOneHold(estimate, ceiling);
         var verdict = folds ? "reads the rest in one hold" : databasesLeft == 1 ? "reads the one database left alone, as no hold splits a database," : "splits the rest";
-        var leftOut = keyPassLeftOut > TimeSpan.Zero
+        /* The note prints whole milliseconds, as the rest of the line does, so a key pass under 1 ms, which would read "of 0 ms", is
+           left out of it. */
+        var leftOut = Ms(keyPassLeftOut) >= 1
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" (the hold less its key pass of {Ms(keyPassLeftOut)} ms)")
             : "";
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -1052,7 +1054,8 @@ HAVING bool_or(two_plans)";
     /// database. The rows this lifts a hold to are never more than that rate fits inside the one-hold ceiling
     /// (<see cref="CeilingHoldRows(long, TimeSpan, TimeSpan)"/>), and one hold's rate never lifts a hold that far alone (#10689): the
     /// second hold is lifted no further than the first hold's rate fits inside <see cref="PlanRegressionOneSampleHoldCeiling"/>, and
-    /// each hold after it no further than the ceiling at the slower of the last two holds' rates. The rest is still set against the writers' configured park tail at the rate the hold measured
+    /// each hold after it takes no more than the ceiling at the slower of the last two holds' rates fits, its measured rate's rows and a
+    /// folded rest included. The rest is still set against the writers' configured park tail at the rate the hold measured
     /// (<see cref="RemainderCeilingEstimate"/>), and a database is never split.
     /// </summary>
     internal static long PricedHoldRows(TimeSpan target, TimeSpan holdFixedCost, double priceFactor, long listedRows = 0)
@@ -1127,6 +1130,8 @@ HAVING bool_or(two_plans)";
     /// later hold is never sized below the next database (#10330), and that floor raises the batch's budget, never the remainder's. A
     /// compare's remainder estimated inside the writers' configured park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>)
     /// has a fold budget of every row, so it is one final hold, and any other a fold budget of none, so it is never folded in past the tail.
+    /// From a keyed read's third hold on, a remainder past the ceiling at the slower of the last two holds' rates has a fold budget of
+    /// none however it is estimated (#10689).
     /// </summary>
     internal static (List<string> Databases, long Rows) TakeBatch(
         List<PlanRegressionDatabase> pending, long budget, bool foldRemainder, bool onlyWhatFits = false, long? foldBudget = null)
@@ -1324,9 +1329,10 @@ HAVING bool_or(two_plans)";
     /// With <paramref name="keyPass"/> (#9994, a compare's read) the first hold runs the key pass in place of the list
     /// (<see cref="PlanRegressionKeyPass"/>): it lists only the databases that hold a query with two plans, so a database with none
     /// takes no hold, and the statements read their queries from its keys. Each later hold takes the more rows of what the rate the
-    /// hold before it measured allows and of the row price (<see cref="PricedHoldRows"/>), never below the next database, and the row
-    /// price lifts the second hold no further than the first hold's rate fits inside <see cref="PlanRegressionOneSampleHoldCeiling"/>
-    /// (#10689). The key
+    /// hold before it measured allows and of the row price (<see cref="PricedHoldRows"/>), never below the next database (#10689): the
+    /// row price lifts the second hold no further than the first hold's rate fits inside <see cref="PlanRegressionOneSampleHoldCeiling"/>,
+    /// and each hold from the third on, its rest folded into one final hold included, takes no more than the ceiling at the slower of the
+    /// last two holds' rates fits (<see cref="CeilingHoldRows(long, TimeSpan, TimeSpan)"/>). The key
     /// pass is timed apart and taken out of the first hold's time before that rate is made from it (#10673). The first
     /// hold's pricing, the one-hold limit, and the rule that sets the rest against the writers' configured park tail are the same.
     /// </para>
@@ -1388,8 +1394,11 @@ HAVING bool_or(two_plans)";
                past the ceiling. A hold still takes at least the next database.
                #10689: one hold's rate never lifts a hold to the ceiling alone. The second hold, sized from the first hold's rate only,
                is lifted no further than that rate fits inside PlanRegressionOneSampleHoldCeiling, so a cheap first database cannot
-               size it past the ceiling at the slower rate of the databases after it. Each hold after that is lifted no further than
-               the ceiling at the slower of the last two holds' rates. */
+               size it past the ceiling at the slower rate of the databases after it. Each hold after that takes no more than the
+               ceiling at the slower of the last two holds' rates fits (capRows), whatever sizes it: the row price's lift, the rows the
+               last hold's rate fits inside the target, or the rest folded into one final hold. A cheap hold between two slow ones
+               therefore sizes the next hold at the slow rate. It still takes at least the next database. */
+            long? capRows = null;
             if (keyPass is not null)
             {
                 var ceilingRows = Math.Min(CeilingHoldRows(rowsRead, held, holdFixedCost), CeilingHoldRows(rowsRead, held, lowest));
@@ -1397,8 +1406,13 @@ HAVING bool_or(two_plans)";
                 var liftRows = previousCeilingRows is long previous
                     ? Math.Min(ceilingRows, previous)
                     : Math.Min(CeilingHoldRows(rowsRead, held, holdFixedCost, oneSample), CeilingHoldRows(rowsRead, held, lowest, oneSample));
-                previousCeilingRows = ceilingRows;
                 budget = Math.Max(budget, Math.Min(PricedHoldRows(target, holdFixedCost, firstPriceFactor, listedRows), liftRows));
+                if (previousCeilingRows is not null)
+                {
+                    capRows = liftRows;
+                    budget = Math.Max(Math.Min(budget, liftRows), pending.Count > 0 ? pending[0].Rows : 0);
+                }
+                previousCeilingRows = ceilingRows;
             }
             foldBudget = 0;
             if (pending.Count == 0) return;
@@ -1406,7 +1420,8 @@ HAVING bool_or(two_plans)";
             var remainder = pending.Sum(d => d.Rows);
             var ceiling = s_remainderCeiling.Value ?? RemainderCeiling(duckDb);
             var (estimate, estimateFixedCost, estimateRate) = RemainderEstimate(remainder, rowsRead, held, holdFixedCost, lowest);
-            var folds = RemainderTakesOneHold(estimate, ceiling);
+            /* #10689: a remainder past capRows is not folded, however cheap the last hold was: it splits at the capped budget. */
+            var folds = RemainderTakesOneHold(estimate, ceiling) && !(capRows is long cap && remainder > cap);
             if (folds) foldBudget = long.MaxValue;
             if (folds || holds == 1)
             {
