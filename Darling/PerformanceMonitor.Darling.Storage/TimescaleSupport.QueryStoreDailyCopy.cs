@@ -292,8 +292,9 @@ public sealed record QueryStoreDailyCopyMarker(
 /// the corrected daily. A busy lock skips the pass.</para>
 ///
 /// <para><b>Refusal.</b> A copy that cannot run (no materialization, a non-finalized aggregate, DML denied to the service role, a
-/// failed batch, a batch that outran the copy's budget) counts one failed pass in <see cref="QueryStoreDailyCopyFailuresKey"/>; from <see cref="QueryStoreDailyCopyAlertAfter"/>
-/// failed passes it logs an error naming the cause. The marker stays short of done, so the freeze waits.</para>
+/// failed batch, a batch that outran the copy's budget and can still be cut smaller) counts one failed pass in <see cref="QueryStoreDailyCopyFailuresKey"/>; from <see cref="QueryStoreDailyCopyAlertAfter"/>
+/// failed passes it logs an error naming the cause. A day or slice that outran the budget and cannot be cut smaller (#10580, #10649) counts none:
+/// it is left to the long-batch step, which counts its own failed runs. The marker stays short of done, so the freeze waits.</para>
 /// </summary>
 public static partial class TimescaleSupport
 {
@@ -363,10 +364,12 @@ public static partial class TimescaleSupport
 
     /// <summary>
     /// #10580: the budget of the long-batch step (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>), which copies the one batch the
-    /// hourly pass cannot: a day of one server cannot be cut into smaller slices (#10560), so when its DELETE and INSERT outrun
+    /// hourly pass cannot: a day of one server, or a slice of a several-server day that cannot be cut smaller (#10649: its range holds one
+    /// server, or the marker is at the most slices), cannot be cut into smaller slices (#10560), so when its DELETE and INSERT outrun
     /// <see cref="QueryStoreDailyCopyBudget"/> every hourly pass rolled it back and counted a failure, and the marker never moved. The
     /// hourly pass cannot give it more time, because its steps after the copy keep their reserve (#10609, #10610). So the batch runs
-    /// outside that pass, on its own 15 minutes, at most once per UTC day. Each statement of the copy still has its own 300 s command
+    /// outside that pass, on its own 15 minutes. A run that fails uses the day's one attempt on that UTC day, and the next UTC day tries
+    /// again. A run that copies uses no attempt (#10649), so the next heavy slice of the same day runs on the same UTC day. Each statement of the copy still has its own 300 s command
     /// timeout, so the DELETE and the INSERT of the day each get up to 5 of those minutes.
     /// </summary>
     public static readonly TimeSpan QueryStoreDailyCopyLongBatchBudget = TimeSpan.FromMinutes(15);
@@ -767,7 +770,14 @@ LIMIT $3";
             logger?.LogDebug("Could not read the Query Store corrected daily copy's marker after the long-batch step (#10580): {Message}", ex.Message);
         }
 
-        if (after is not null && after.LongDay != day && committed)
+        if (after is not null && after.LongDay != day && committed && after.SliceDay == day)
+        {
+            /* #10704: the cursor still names the day, so the commit was a slice that was not the day's last (the last slice clears it). */
+            logger?.LogInformation(
+                "The Query Store corrected daily copy's long-batch step (#10580) copied slice {Slice} of {Day:yyyy-MM-dd} in {Seconds:F1} s. The day's next slices are left to the hourly pass.",
+                after.SliceNext, day, clock.Elapsed.TotalSeconds);
+        }
+        else if (after is not null && after.LongDay != day && committed)
         {
             logger?.LogInformation(
                 "The Query Store corrected daily copy's long-batch step (#10580) copied {Day:yyyy-MM-dd} in {Seconds:F1} s.", day, clock.Elapsed.TotalSeconds);
@@ -1815,10 +1825,12 @@ LIMIT 1";
                    slices by the step-down the cancel reaches, as before, until a batch cannot be cut smaller (#10649): a slice whose
                    own server range holds one server, or any slice once the marker is at the most slices. That slice goes to the long-batch
                    step too, and the marker's cursor names it (the long day is the cursor's day, and the cursor's next slice is the long
-                   one), so no new field is needed. The in-memory marker goes back to what the rolled-back
+                   one), so no new field is needed. When the recovery's server read or its marker write fails, the cancel falls through to the
+                   step-down instead (the catch below). The in-memory marker goes back to what the rolled-back
                    transaction started from, so the work after the batches never writes the day's uncommitted low edge. */
                 marker = markerBeforeBatch;
                 var oneServer = false;
+                var severalServers = false;
                 var sliceCount = 1;
                 using (var shortWait = AfterCutTimeout(pass))
                 {
@@ -1827,6 +1839,7 @@ LIMIT 1";
                         var dayServers = await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token);
                         var inSlice = dayServers.Count(id => (range.From is not int lo || id >= lo) && (range.To is not int hi || id < hi));
                         sliceCount = QueryStoreDailyCopyServerRanges(dayServers, marker.Slices).Count;
+                        severalServers = dayServers.Count > 1;
                         oneServer = sliced ? inSlice <= 1 || marker.Slices >= QueryStoreDailyCopyMaxSlices : dayServers.Count <= 1;
                         if (oneServer)
                         {
@@ -1870,7 +1883,9 @@ LIMIT 1";
                     batchUnderWay.Value = 0;
                 }
 
-                if (sliced)
+                /* #10704: the cursor above is written only for a several-server day, so the slice sentence is too. A one-server day that
+                   carries slicing over has one slice, which is the whole day. */
+                if (sliced && severalServers)
                 {
                     logger?.LogInformation(
                         "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: its slice {Slice} of {SliceCount} cannot be cut smaller, and it outran the copy's budget. This pass counts no failure for it.",
