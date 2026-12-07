@@ -111,6 +111,9 @@ public enum StorageLeftOutKind
     NoRecentSample,
     /// <summary>Missing from its database's latest size collection at or before the as-of time.</summary>
     NotInLatestCollection,
+    /// <summary>No limit applies: an Azure SQL Database or managed instance file that can grow, with no max size and no volume
+    /// free space, since the 16 TB data file cap is boxed SQL Server's.</summary>
+    NoLimit,
 }
 
 /// <summary>One left-out file, named.</summary>
@@ -235,7 +238,7 @@ public static class StorageHeadroomProjection
     /// is older than its own <see cref="StorageFileSeries.DatabaseLatestUtc"/> is not in its database's latest size
     /// collection, so it is left out.</summary>
     public static StorageHeadroomResult Project(
-        IReadOnlyList<StorageFileSeries> files, DateTime asOfUtc, int lookaheadDays, decimal dataMultiplier)
+        IReadOnlyList<StorageFileSeries> files, DateTime asOfUtc, int lookaheadDays, decimal dataMultiplier, bool boxedSqlServer = true)
     {
         ArgumentNullException.ThrowIfNull(files);
         if (lookaheadDays < 1 || lookaheadDays > MaxLookaheadDays)
@@ -294,7 +297,14 @@ public static class StorageHeadroomProjection
                     "Not in its database's latest size collection, so the file may be dropped.", file));
                 continue;
             }
-            projected.Add(ProjectFile(file, samples, asOfUtc, lookaheadDays, dataMultiplier));
+            var limits = Limits(samples[^1], boxedSqlServer);
+            if (limits.Count == 0)
+            {
+                leftOut.Add((StorageLeftOutKind.NoLimit,
+                    "No limit applies: the file can grow, has no max size and no volume free space was collected, and the 16 TB data file cap is SQL Server's, not this platform's.", file));
+                continue;
+            }
+            projected.Add(ProjectFile(file, samples, asOfUtc, lookaheadDays, dataMultiplier, limits));
         }
 
         var assumptions = new List<PerfCastAssumption>
@@ -325,13 +335,13 @@ public static class StorageHeadroomProjection
     }
 
     private static StorageFileProjection ProjectFile(
-        StorageFileSeries file, List<StorageFileSample> samples, DateTime asOfUtc, int lookaheadDays, decimal multiplier)
+        StorageFileSeries file, List<StorageFileSample> samples, DateTime asOfUtc, int lookaheadDays, decimal multiplier,
+        List<StorageLimit> limits)
     {
         var latest = samples[^1];
         var currentUsed = latest.UsedSizeMb!.Value;
         var scaledUsed = currentUsed * multiplier;
 
-        var limits = Limits(latest);
         var first = limits.OrderBy(l => l.LimitUsedMb).ThenBy(l => (int)l.Kind).First();
         var headroom = first.LimitUsedMb - scaledUsed;
         decimal? headroomMultiplier = currentUsed > 0m ? decimal.Round(first.LimitUsedMb / currentUsed, 2) : null;
@@ -517,7 +527,9 @@ public static class StorageHeadroomProjection
     public static bool IsProjected(string fileTypeDesc) =>
         string.Equals(fileTypeDesc, "ROWS", StringComparison.OrdinalIgnoreCase);
 
-    private static List<StorageLimit> Limits(StorageFileSample latest)
+    /// <summary>A file's limits. The 16 TB data file cap is boxed SQL Server's, so an Azure SQL Database or managed instance file
+    /// (<paramref name="boxedSqlServer"/> false) never gets it, and keeps its allocated size, max size and volume limits.</summary>
+    private static List<StorageLimit> Limits(StorageFileSample latest, bool boxedSqlServer)
     {
         var limits = new List<StorageLimit>();
         var allocated = latest.TotalSizeMb ?? latest.UsedSizeMb!.Value;
@@ -529,7 +541,10 @@ public static class StorageHeadroomProjection
         {
             limits.Add(new StorageLimit(StorageLimitKind.MaxSize, latest.MaxSizeMb.Value, 0m));
         }
-        limits.Add(new StorageLimit(StorageLimitKind.EngineCap, EngineDataFileCapMb, 0m));
+        if (boxedSqlServer)
+        {
+            limits.Add(new StorageLimit(StorageLimitKind.EngineCap, EngineDataFileCapMb, 0m));
+        }
         if (latest.VolumeFreeMb.HasValue)
         {
             limits.Add(new StorageLimit(StorageLimitKind.VolumeFree, allocated + latest.VolumeFreeMb.Value, 0m));

@@ -28,7 +28,8 @@ public sealed record PerfCastLimit(string Resource, double Value, string Unit, s
 /// means the limit is reached by today's workload carried forward. <paramref name="ReachedAtUtc"/> agrees with
 /// <paramref name="State"/>: on ReachedAtToday it is the first projected hour at or over the limit at today's workload,
 /// on ReachedWithGrowth the first such hour at the growth the projection applies (the requested growth clamped to the
-/// highest offered) and null while that growth stays under the limit, and null on every other state.
+/// highest offered) and null while that growth stays under the limit, and null on every other state. A SQL Server limit
+/// carries its finding's own date on any state (#10526): an identity column's projected run-out date, and none for the rest.
 /// </summary>
 /// <param name="State">The headroom as a state a reader can branch on without parsing the sentence.</param>
 /// <param name="GrowthUnit">What the multiplier multiplies, for example "queries" or "data".</param>
@@ -75,7 +76,8 @@ public enum PerfCastHeadroomState
 }
 
 /// <summary>What a PerfCast summary is about (#10523).</summary>
-/// <param name="Kind">"server", "file" or "volume".</param>
+/// <param name="Kind">"server", "file", "volume", "database" (a database's size against its edition or tier cap) or "column" (an
+/// identity column against its type's range).</param>
 /// <param name="Name">The subject's name as the caller gives it, empty when the caller gives none.</param>
 public sealed record PerfCastSubject(string Kind, string Name);
 

@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
@@ -44,6 +45,12 @@ public sealed record SqlLimitsStoreFacts(
     DateTime? FilesCollectedAtUtc)
 {
     /// <summary>
+    /// True when <see cref="DatabaseCount"/> counts only the databases with file rows, because the store holds no recent
+    /// <c>database_states</c> snapshot of the instance's databases: an offline or excluded database is then missing from it.
+    /// </summary>
+    public bool DatabaseCountIsLowerBound { get; init; }
+
+    /// <summary>
     /// The engine's request from these facts and the CPU slice's figures (#10524): its projected peak cores at the multiplier and its
     /// per-server queries check. Null unless <see cref="Status"/> is <c>ok</c>.
     /// </summary>
@@ -51,6 +58,9 @@ public sealed record SqlLimitsStoreFacts(
         Status == DarlingSqlLimitsReader.StatusOk && Edition is not null
             ? new SqlLimitsRequest(Edition, CpuCount, queriesMultiplier, queriesCheckPassed, coresNeeded, BufferPoolMb, DatabaseCount,
                 WorkerSamples, Files, IdentityColumns, SocketCount, CoresPerSocket)
+            {
+                DatabaseCountIsLowerBound = DatabaseCountIsLowerBound,
+            }
             : null;
 }
 
@@ -59,7 +69,8 @@ public sealed record SqlLimitsStoreFacts(
 /// engine edition, product version, service objective, sockets and cores per socket, and the CPU count as
 /// <see cref="ServerHardwareScope.OwnCpuCount"/> gives it, which is the vcore_count on an Azure SQL Database and none for a DTU-model
 /// objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, the newest buffer pool size from
-/// <c>memory_stats</c>, each file of the newest <c>database_size_stats</c> snapshot and the database count from it, and the identity
+/// <c>memory_stats</c>, each file of each database's latest <c>database_size_stats</c> collection, the database count from those files
+/// and the newest <c>database_states</c> snapshot, and the identity
 /// columns of the newest scans as <see cref="DarlingIdentityCapacityReader"/> reads them for <c>get_identity_capacity</c>.
 /// Every window ends at the <c>asOf</c> the caller passes.
 /// </summary>
@@ -128,28 +139,38 @@ ORDER BY collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive). Volume-only rows carry no file and are left out. The growth
-    /// columns say whether a file can autogrow: auto_growth_mb is the increment in MB when is_percent_growth is false, and growth_pct
-    /// the percent when it is true. A NULL growth column is not read as growth disabled.
+    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive), $4 <see cref="StorageHeadroomProjection.RecentSampleDays"/>.
+    /// Each database's files come from that database's own latest
+    /// collection in the window, because an Azure SQL Database size run commits each database on its own under one shared stamp, so
+    /// during a run some databases hold the new stamp and the rest the one before. A database whose latest collection is more than
+    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days older than the newest collection of any database (a dropped
+    /// database, or one no longer collected) is left out, the recent-sample rule the storage projection applies. Volume-only rows carry
+    /// no file and are left out. The growth columns say whether a file can autogrow: auto_growth_mb is the increment in MB when
+    /// is_percent_growth is false, and growth_pct the percent when it is true. A NULL growth column is not read as growth disabled.
     /// </summary>
     public const string FilesSql = @"
-WITH snapshot AS (
-    SELECT collection_time
+WITH latest AS (
+    SELECT database_name, MAX(collection_time) AS collection_time
     FROM database_size_stats
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
     AND   database_name IS NOT NULL
     AND   file_name IS NOT NULL
-    ORDER BY collection_time DESC
-    LIMIT 1
+    GROUP BY database_name
+),
+fresh AS (
+    SELECT l.database_name, l.collection_time
+    FROM latest AS l
+    WHERE l.collection_time >= (SELECT MAX(n.collection_time) FROM latest AS n) - make_interval(days => $4)
 )
 SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb, d.collection_time,
        d.used_size_mb, d.auto_growth_mb, d.is_percent_growth, d.growth_pct
 FROM database_size_stats AS d
-JOIN snapshot AS s ON s.collection_time = d.collection_time
+JOIN fresh AS s ON s.database_name = d.database_name AND s.collection_time = d.collection_time
 WHERE d.server_id = $1
-AND   d.database_name IS NOT NULL
+AND   d.collection_time > $2
+AND   d.collection_time <= $3
 AND   d.file_name IS NOT NULL
 AND   d.total_size_mb IS NOT NULL
 ORDER BY d.database_name, d.file_name";
@@ -229,11 +250,14 @@ ORDER BY d.database_name, d.file_name";
     /// <summary>
     /// The facts for one server, with every window ending at <paramref name="asOf"/>: worker threads and memory over the
     /// <paramref name="hoursBack"/> hours before it, the newest file size snapshot in the <see cref="FileSizeDaysBack"/> days before it,
-    /// and the identity columns over the <see cref="IdentityHoursBack"/> hours before it.
+    /// and the identity columns over the <see cref="IdentityHoursBack"/> hours before it. <paramref name="logger"/> gets the WARNING when
+    /// a database_states lookup fails open: the inventory behind the databases per instance count (which falls back to a lower bound), and
+    /// the identity read's current and not-online database lookups.
     /// </summary>
     public static async Task<SqlLimitsStoreFacts> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime asOf, int hoursBack,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
@@ -339,6 +363,7 @@ ORDER BY d.database_name, d.file_name";
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
             command.Parameters.AddWithValue(end);
+            command.Parameters.AddWithValue(StorageHeadroomProjection.RecentSampleDays);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -355,15 +380,32 @@ ORDER BY d.database_name, d.file_name";
                     reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6), CultureInfo.InvariantCulture),
                     GrowthDisabled(growthMb, isPercent, growthPct),
                     string.Equals(type, "FILESTREAM", StringComparison.OrdinalIgnoreCase)));
-                filesAt = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc);
+                // Databases can hold different stamps, so the files' time is the newest of them.
+                var at = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc);
+                if (filesAt is null || at > filesAt)
+                {
+                    filesAt = at;
+                }
             }
         }
 
-        int? databaseCount = files.Count == 0 ? null : files.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).Count();
+        // The file rows hold only the databases the size collector read: ONLINE ones outside the exclusion list. The newest
+        // database_states snapshot (unfiltered sys.databases, every state) is the instance's whole inventory, so with one the count is
+        // complete. Without one the count from the file rows is a lower bound, and the engine gives no databases per instance verdict.
+        var names = new HashSet<string>(files.Select(f => f.DatabaseName), StringComparer.Ordinal);
+        var inventory = platform == PerfCastPlatform.AzureSqlDatabase
+            ? null
+            : await CurrentDatabaseScope.ReadSnapshotAsync(postgres, serverId, asOfUtc: end, logger: logger, cancellationToken: cancellationToken);
+        if (inventory is not null)
+        {
+            names.UnionWith(inventory.Databases);
+        }
+
+        int? databaseCount = names.Count == 0 ? null : names.Count;
 
         var identity = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
             postgres, serverId, DatabaseFilter.All, end.AddHours(-IdentityHoursBack), end, commandTimeoutSeconds,
-            cancellationToken: cancellationToken);
+            logger: logger, cancellationToken: cancellationToken);
 
         return new SqlLimitsStoreFacts(
             StatusOk,
@@ -380,7 +422,10 @@ ORDER BY d.database_name, d.file_name";
             platform == PerfCastPlatform.SqlServer ? coresPerSocket : null,
             propertiesAt,
             memoryAt,
-            filesAt);
+            filesAt)
+        {
+            DatabaseCountIsLowerBound = inventory is null,
+        };
     }
 
     /// <summary>

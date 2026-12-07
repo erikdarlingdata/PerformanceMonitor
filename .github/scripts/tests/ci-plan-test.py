@@ -1665,6 +1665,15 @@ with tempfile.TemporaryDirectory() as miss_root, tempfile.TemporaryDirectory() a
     finally:
         mr.ROOT = old_root
 
+# #10625: a nested class is keyed Outer+Inner in the weights table and named Inner by scan_classes, so load_weights keys it by
+# Inner and suite_minutes counts its own weight, not the fill weight.
+_wf = os.path.join(tmp, "nested-weights.json")
+with open(_wf, "w", encoding="utf-8") as _fh:
+    json.dump({"classes": {"Darling.Tests.Outer": 6.0, "Darling.Tests.Outer+Inner": 600.0, "Plain": 6.0}}, _fh)
+_nested = cp.load_weights(_wf)
+check("load_weights: a nested class is keyed by its own name", sorted(_nested), ["Inner", "Outer", "Plain"])
+check("suite_minutes: a nested class counts its table weight", cp.suite_minutes(["Inner"], _nested, 0.0), 10.0)
+
 if failures:
     print("\\n".join(failures))
     sys.exit(1)
