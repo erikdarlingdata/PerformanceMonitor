@@ -62,7 +62,7 @@ internal static class DarlingMcpHeadroomResize
             read.CpuCounts,
             projection.TodayCpuCount,
             projection.UnroundedPeakPercent,
-            passed ? projection.QueriesMultiplierApplied : asked,
+            asked,
             projection.Summary.Limit.Value,
             passed,
             projection.Multiplier?.P95FitHolds ?? false,
