@@ -347,7 +347,7 @@ public static class StorageHeadroomProjection
         }
         if (addedOnVolume is not null)
         {
-            assumptions.Add(new("added_databases", $"The added databases grow no existing file, so they lower each volume's free space by the {Mb(volumeTaken)} they hold by the lookahead's end ({Mb(Math.Max(0m, addedOnVolume.SizeMb))} now and {Math.Max(0, addedOnVolume.GrowthMbPerDay).ToString("0.#", CultureInfo.InvariantCulture)} MB a day), taken at as_of and as if they landed on each file's volume, so a date against volume free space comes no later than one with their growth spread over the days."));
+            assumptions.Add(new("added_databases", $"The added databases grow no existing file, so they lower each volume's free space by the {Mb(volumeTaken)} they hold by the lookahead's end ({Mb(Math.Max(0m, addedOnVolume.SizeMb))} now and {(double.IsFinite(addedOnVolume.GrowthMbPerDay) ? Math.Max(0, addedOnVolume.GrowthMbPerDay) : 0).ToString("0.#", CultureInfo.InvariantCulture)} MB a day), taken at as_of and as if they landed on each file's volume, so a date against volume free space comes no later than one with their growth spread over the days."));
         }
 
         var grouped = leftOut
