@@ -300,7 +300,7 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     {
         try
         {
-            var (states, reason) = await TryReadAsync(postgres, serverId, findings, commandTimeoutSeconds, logger: logger);
+            var (states, reason) = await TryReadAsync(postgres, serverId, findings, commandTimeoutSeconds, logger: logger, cancellationToken: passEnd);
             return states is null && passEnd.IsCancellationRequested
                 ? (null, LeftOutForTimeReason, true)
                 : (states, reason, false);

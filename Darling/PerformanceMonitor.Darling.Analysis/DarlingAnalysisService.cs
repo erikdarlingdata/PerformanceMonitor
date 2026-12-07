@@ -451,8 +451,13 @@ public sealed class DarlingAnalysisService
                         "only edit that cannot do that, and Lite's twin keeps the same order so the two stay transplantable.")]
     public async Task<List<AnalysisFinding>> AnalyzeAsync(
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
-        CancellationToken shutdownToken = default, DateTime? asOfUtc = null, bool persistCollectionCaveats = false)
+        CancellationToken shutdownToken = default, DateTime? asOfUtc = null, bool persistCollectionCaveats = false,
+        AnalysisPassClock? passClock = null)
     {
+        /* #10446: the stage instants count from this clock. The MCP tool starts it when its method is entered, so the work
+           before the pass (server resolution, the store route) and after it (ranking, the response fit) comes out of the
+           same time. A caller with no clock (the scheduled pass, a test) starts it here. */
+        passClock ??= AnalysisPassClock.Start();
         var timeRangeEnd = asOfUtc ?? DateTime.UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
 
@@ -463,23 +468,17 @@ public sealed class DarlingAnalysisService
            the pass starts, so it is fired here and now, not left to a timer that fires a moment later. */
         var familyBudget = persistCollectionCaveats ? null : OnDemandFamilyBudget;
         using var familyDeadline = new CancellationTokenSource();
-        if (familyBudget is { } budget)
-        {
-            if (budget <= TimeSpan.Zero)
-                familyDeadline.Cancel();
-            else
-                familyDeadline.CancelAfter(budget);
-        }
+        passClock.Arm(familyDeadline, familyBudget);
 
         /* #9879: the anomaly detectors and the drill-downs each get a stated time too, counted from the same start, so
            the three budgets are instants on one clock: the detectors run beside the family reads and end with them, and
            the drill-downs end a moment later. The scheduled pass has neither. */
         var detectorBudget = persistCollectionCaveats ? null : OnDemandDetectorBudget;
         using var detectorDeadline = new CancellationTokenSource();
-        ArmStageDeadline(detectorDeadline, detectorBudget);
+        passClock.Arm(detectorDeadline, detectorBudget);
         var drillDownBudget = persistCollectionCaveats ? null : OnDemandDrillDownBudget;
         using var drillDownDeadline = new CancellationTokenSource();
-        ArmStageDeadline(drillDownDeadline, drillDownBudget);
+        passClock.Arm(drillDownDeadline, drillDownBudget);
 
         /* #9879: the before and after compare of a configuration change is two whole fact collections, and it runs
            between the detectors and the drill-downs. Its instant is on the same clock, after the detectors' and ahead of
@@ -487,14 +486,14 @@ public sealed class DarlingAnalysisService
            and runs the whole compare. */
         var configCompareBudget = persistCollectionCaveats ? null : OnDemandConfigCompareBudget;
         using var configCompareDeadline = new CancellationTokenSource();
-        ArmStageDeadline(configCompareDeadline, configCompareBudget);
+        passClock.Arm(configCompareDeadline, configCompareBudget);
 
         /* #9879: the reads no stage owns (the opening reads, the configuration snapshots, the prior weeks' findings, the
            mute rules) stop at the pass's last instant, on the same clock and after every stage's. So nothing an on-demand
            pass waits for on the store runs past it. The scheduled pass has none. */
         var passEndBudget = persistCollectionCaveats ? null : OnDemandPassEndBudget;
         using var passEndDeadline = new CancellationTokenSource();
-        ArmStageDeadline(passEndDeadline, passEndBudget);
+        passClock.Arm(passEndDeadline, passEndBudget);
 
         var context = new AnalysisContext
         {

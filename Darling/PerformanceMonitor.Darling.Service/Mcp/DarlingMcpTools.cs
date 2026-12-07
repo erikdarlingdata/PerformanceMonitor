@@ -71,6 +71,11 @@ public sealed class DarlingMcpTools
            along, unlabelled, in a payload note (#4316). */
         ILogger? logger = null)
     {
+        /* #10446: the pass's stage instants count from here, the tool's entry, so the server resolution and the store route
+           ahead of the pass, and the force-plan state read, the ranking and the response fit after it, come out of the same
+           time as the stages. */
+        var passClock = AnalysisPassClock.Start();
+
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name);
         if (error != null) return error;
 
@@ -89,7 +94,7 @@ public sealed class DarlingMcpTools
                 await beforeThePass();
 
             var findings = await analysisService.AnalyzeAsync(
-                resolved.ServerId, resolved.ServerName, hours_back, asOfUtc: anchor);
+                resolved.ServerId, resolved.ServerName, hours_back, asOfUtc: anchor, passClock: passClock);
 
             if (analysisService.InsufficientDataMessage != null)
             {
@@ -259,8 +264,22 @@ public sealed class DarlingMcpTools
                verification in minutes, and the verdict has to describe the plan as it is when the reader
                acts. A failed read does not fail the tool: the reason lands on every target's state_note
                and eligible is then explicitly the finding-only verdict. */
-            var (forcePlanStates, forcePlanStateNote) =
-                await DarlingForcePlanTargetStateReader.TryReadAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, logger: logger);
+            /* #10446: the read runs after the drill-downs, so it ends at the pass's last instant like the reads no stage owns.
+               One it ends leaves each target's state_note saying the state was not read, and the reply names the read in
+               reads_left_out. The findings are whole, so the pass's stored-or-not answer above is unchanged. */
+            using var passEnd = new CancellationTokenSource();
+            passClock.Arm(passEnd, analysisService.OnDemandPassEndBudget);
+            var (forcePlanStates, forcePlanStateNote, forcePlanStateLeftOut) =
+                await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, passEnd.Token, logger: logger);
+            if (forcePlanStateLeftOut)
+            {
+                stageCuts = stageCuts with { Reads = [.. stageCuts.Reads, StageTimeBudget.ForcePlanState] };
+                timeBudgetCaveat = CollectionCaveats.Compose(
+                    CollectionCaveats.Compose(FamilyTimeBudget.Describe(familiesLeftOut, familyBudget), StageTimeBudget.Describe(stageCuts)),
+                    leftOutForTime ? StageTimeBudget.NotStored : null);
+                collectionCaveat = CollectionCaveats.Compose(collection.Describe(), timeBudgetCaveat);
+                ReadScope.NoteLeftOutForTime();
+            }
 
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */

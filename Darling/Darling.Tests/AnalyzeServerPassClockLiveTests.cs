@@ -222,3 +222,34 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
         }
     }
 }
+
+/// <summary>#10446: what a reply says when the pass's last instant ended the force-plan state read. No store is read.</summary>
+public sealed class AnalyzeServerPassClockReplyTests
+{
+    [Fact]
+    public void ALeftOutForcePlanStateRead_IsNamedInTheReply_WithoutSayingThePassStoredNothing()
+    {
+        var cuts = new StageTimeCuts([], null, [], null)
+        {
+            Reads = [StageTimeBudget.ForcePlanState],
+            ReadBudget = StageTimeBudget.OnDemandPassEnd
+        };
+
+        var reply = Assert.IsType<System.Text.Json.Nodes.JsonObject>(
+            StageTimeBudget.Attach(new { status = "findings" }, cuts, new JsonSerializerOptions()));
+        var entry = Assert.Single(reply["reads_left_out"]!.AsArray())!.AsObject();
+        Assert.Equal(StageTimeBudget.ForcePlanState, entry["read"]!.GetValue<string>());
+        Assert.Equal(StageTimeBudget.Reason, entry["reason"]!.GetValue<string>());
+        Assert.Equal(StageTimeBudget.OnDemandPassEnd.TotalSeconds, entry["budget_seconds"]!.GetValue<double>());
+        Assert.Equal(StageTimeBudget.ForcePlanStateReadItWith, entry["read_it_with"]!.GetValue<string>());
+
+        /* The findings are whole and were stored or not by the pass itself, so the read's sentence does not say they were not. */
+        var sentence = StageTimeBudget.Describe(cuts)!;
+        Assert.Contains("state read was left out for time", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("not stored", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("—", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain(";", sentence, StringComparison.Ordinal);
+        Assert.False(cuts.EndedWithoutAnAnswer);
+        Assert.True(cuts.Any);
+    }
+}
