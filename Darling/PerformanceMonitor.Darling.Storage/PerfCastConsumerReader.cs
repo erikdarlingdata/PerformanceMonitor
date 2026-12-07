@@ -92,11 +92,15 @@ ORDER BY how, rn";
     /// <summary>The whole window over the raw rows: collection_time in ($2, $3].</summary>
     private const string RawWindow = "collection_time > $2 AND collection_time <= $3";
 
+    /* The raw arms (QueryRaw, ProcedureRaw, DatabaseCpuRaw) count each row by the ceilings' rule (PerfCastRawCpu.SumMs, #10899): in an edge
+       hour, only the part of its interval inside the window and inside that hour, and in a whole hour the whole row. The rollup arms
+       (QueryRollup, ProcedureRollup, DatabaseCpuRollup) sum whole buckets, which hold no per-row interval, so they cannot be trimmed: a
+       rollup hour counts each row whole, the raw rule for a whole hour. */
     private static string QueryRaw(string time) => $@"
-SELECT {HowOf("collection_time")} AS how, query_hash AS name, sum(delta_worker_time)::double precision / 1000.0 AS v
+SELECT {HowOf("collection_time")} AS how, query_hash AS name, {PerfCastRawCpu.SumMs("")} AS v
 FROM collect.query_stats
 WHERE server_id = $1 AND {time} AND query_hash IS NOT NULL
-AND sample_interval_seconds IS DISTINCT FROM 0
+AND sample_interval_seconds IS DISTINCT FROM 0 AND {PerfCastRawCpu.Counts("")}
 GROUP BY 1, 2";
 
     private static readonly string QueryRollup = $@"
@@ -106,10 +110,10 @@ WHERE f.server_id = $1 AND {RollupBucketsPlaceholder} AND f.query_hash IS NOT NU
 GROUP BY 1, 2";
 
     private static string ProcedureRaw(string time) => $@"
-SELECT {HowOf("collection_time")} AS how, coalesce(database_name, '') || '.' || coalesce(schema_name, '') || '.' || object_name AS name, sum(delta_worker_time)::double precision / 1000.0 AS v
+SELECT {HowOf("collection_time")} AS how, coalesce(database_name, '') || '.' || coalesce(schema_name, '') || '.' || object_name AS name, {PerfCastRawCpu.SumMs("")} AS v
 FROM collect.procedure_stats
 WHERE server_id = $1 AND {time} AND object_name IS NOT NULL
-AND sample_interval_seconds IS DISTINCT FROM 0
+AND sample_interval_seconds IS DISTINCT FROM 0 AND {PerfCastRawCpu.Counts("")}
 GROUP BY 1, 2";
 
     private static readonly string ProcedureRollup = $@"
@@ -119,10 +123,10 @@ WHERE f.server_id = $1 AND {RollupBucketsPlaceholder} AND f.object_name IS NOT N
 GROUP BY 1, 2";
 
     private static string DatabaseCpuRaw(string time) => $@"
-SELECT {HowOf("collection_time")} AS how, coalesce(database_name, '') AS name, sum(delta_worker_time)::double precision / 1000.0 AS v
+SELECT {HowOf("collection_time")} AS how, coalesce(database_name, '') AS name, {PerfCastRawCpu.SumMs("")} AS v
 FROM collect.query_stats
 WHERE server_id = $1 AND {time}
-AND delta_worker_time IS NOT NULL AND sample_interval_seconds IS DISTINCT FROM 0
+AND delta_worker_time IS NOT NULL AND sample_interval_seconds IS DISTINCT FROM 0 AND {PerfCastRawCpu.Counts("")}
 GROUP BY 1, 2";
 
     private static readonly string DatabaseCpuRollup = $@"

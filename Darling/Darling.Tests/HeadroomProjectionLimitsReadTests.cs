@@ -193,6 +193,40 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
         });
     }
 
+    /* #10895: an Azure SQL Database read in app with GP_S_Gen5_40 (40 vCores) 22 days before as_of, its CPU flat at 60% for 21 days, and
+       app's newest files an hour before as_of naming GP_Gen5_40, so the database was scaled after the properties read. The cores needed
+       are counted from the old row's 40 vCores, so the served finding carries no use (used null), no verdict (state no_data, crossed
+       false) and the edition_cores_objective_unverified assumption. */
+    [Fact]
+    public async Task CoresNeededAgainstAnObjectiveTheFilesDoNotConfirm_AreServedWithNoUseAndNoData()
+    {
+        var from = AsOf.AddDays(-21);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_S_Gen5_40', 5, 40, 40, 'app')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-22)), BoxId, BoxServer);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb, service_objective) VALUES ($1, $2, $3, $4, 'app', 1, 'ROWS', 'app_data', 1024, -1, 'GP_Gen5_40')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+            var limits = root.GetProperty("limits");
+            var needed = Assert.Single(Findings(limits), f => f.GetProperty("kind").GetString() == "edition_cores" && f.GetProperty("subject").GetString() == "cores needed");
+            Assert.Equal(JsonValueKind.Null, needed.GetProperty("used").ValueKind);
+            Assert.Equal("no_data", needed.GetProperty("state").GetString());
+            Assert.False(needed.GetProperty("crossed").GetBoolean(), needed.ToString());
+            Assert.Equal(80.0, needed.GetProperty("limit").GetProperty("value").GetDouble());
+            Assert.StartsWith("At today's queries, the vCores CPU needs are not known: they are counted from the vCores of the service objective GP_S_Gen5_40, ",
+                needed.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            Assert.Single(limits.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "edition_cores_objective_unverified");
+        });
+    }
+
     /// <summary>
     /// #10653: the store of <see cref="AWorkerSampleAtTheMaxWithAQueue_IsReachedToday_AtAValidTwiceTheQueries"/> for
     /// <paramref name="serverId"/>, a registered server: the growth fit of <see cref="AnEditionCoreCapCrossedAtGrowthIsServedBesideTheCpuSection"/>

@@ -261,7 +261,9 @@ VALUES (978001, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0xF1', '0x
     {
         /* A Wednesday at 14:20 with a 20-day lookback, so the lookback starts on Thursday 11-05 at 14:20 and its first hour is the 40
            minutes [14:20, 15:00) of a Thursday 14:00 crossing hour (#10892), enough sampled minutes for the fit to take it. At a whole
-           number of weeks the first hour shares the last hour's hour of the week, and the fit takes the two as one sample at the last hour. */
+           number of weeks the first hour shares the last hour's hour of the week, and the fit takes the two edge halves as one sample at
+           the last hour only when both have the sampled minutes a fit hour needs: a 21-day window at 14:20 has a 20-minute last hour,
+           which is not a fit hour, so that window folds nothing. */
         var asOf = new DateTime(2026, 11, 25, 14, 20, 0, DateTimeKind.Utc);
         var start = asOf.AddDays(-20);
         var seedFrom = new DateTime(2026, 11, 4, 0, 0, 0, DateTimeKind.Utc);
