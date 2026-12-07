@@ -835,33 +835,43 @@ WHERE user_view_schema = 'collect' AND user_view_name = '{blocked}'", ct);
     /// </summary>
     private static async Task<NpgsqlConnection> BuildStoreAtV337WithNoSweepAsync(ScratchPostgres scratch, CancellationToken ct)
     {
+        /* #10634 review: a skip or a throw in the setup below returns no connection for the caller's await using to close, so the
+           setup closes it itself. */
         var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #10634 tests need TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-
-        /* A plain store's V337 made plain views. An upgraded store has none: V337 meets a hypertable and no relation by the aggregate's name. */
-        await ExecuteAsync(connection, $"DROP VIEW collect.{CpuHourlyRollup.SqlServerView}; DROP VIEW collect.{CpuHourlyRollup.PostgresView};", ct);
-
-        var newest = LiveClock.AnchoredEndNotAfterNow().AddDays(-2);
-        var sqlRows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
-        var pgRows = new List<(DateTime Collected, DateTime Sample, double Cpu)>();
-        foreach (var daysBack in new[] { 0, 12, 24, 36 })
+        try
         {
-            var sample = newest.AddDays(-daysBack);
-            sqlRows.Add((sample.AddSeconds(5), sample, 20 + daysBack, 3));
-            pgRows.Add((sample.AddSeconds(5), sample, 10.5 + daysBack));
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+            Assert.SkipWhen(!timescaleEnabled, "The live #10634 tests need TimescaleDB.");
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+
+            /* A plain store's V337 made plain views. An upgraded store has none: V337 meets a hypertable and no relation by the aggregate's name. */
+            await ExecuteAsync(connection, $"DROP VIEW collect.{CpuHourlyRollup.SqlServerView}; DROP VIEW collect.{CpuHourlyRollup.PostgresView};", ct);
+
+            var newest = LiveClock.AnchoredEndNotAfterNow().AddDays(-2);
+            var sqlRows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
+            var pgRows = new List<(DateTime Collected, DateTime Sample, double Cpu)>();
+            foreach (var daysBack in new[] { 0, 12, 24, 36 })
+            {
+                var sample = newest.AddDays(-daysBack);
+                sqlRows.Add((sample.AddSeconds(5), sample, 20 + daysBack, 3));
+                pgRows.Add((sample.AddSeconds(5), sample, 10.5 + daysBack));
+            }
+
+            await SeedSqlServerAsync(connection, sqlRows, ct);
+            await SeedPostgresAsync(connection, pgRows, ct);
+
+            await ExecuteAsync(connection, $"DELETE FROM darling_schema_version WHERE version >= {CpuHourlyRollup.Version}", ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            return connection;
         }
-
-        await SeedSqlServerAsync(connection, sqlRows, ct);
-        await SeedPostgresAsync(connection, pgRows, ct);
-
-        await ExecuteAsync(connection, $"DELETE FROM darling_schema_version WHERE version >= {CpuHourlyRollup.Version}", ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        return connection;
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task<(long Chunks, long NarrowestSeconds)> ChunkCountAndNarrowestSpanAsync(NpgsqlConnection connection, string view, CancellationToken ct)
@@ -1221,15 +1231,25 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
 
     private static async Task<NpgsqlConnection> BuildTimescaleStoreAsync(ScratchPostgres scratch, CancellationToken ct)
     {
+        /* #10634 review: a skip or a throw in the setup below returns no connection for the caller's await using to close, so the
+           setup closes it itself. */
         var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #10530 tests need TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-        return connection;
+        try
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+            Assert.SkipWhen(!timescaleEnabled, "The live #10530 tests need TimescaleDB.");
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
