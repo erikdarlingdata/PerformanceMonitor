@@ -1756,7 +1756,7 @@ LIMIT 1";
                rewrite follows is written here, or the next pass reads the same two held slots and drains again. */
             if (draining && shortDay is null)
             {
-                if (commits == 0 && marker != persisted)
+                if (false && commits == 0 && marker != persisted)
                 {
                     await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
                 }
