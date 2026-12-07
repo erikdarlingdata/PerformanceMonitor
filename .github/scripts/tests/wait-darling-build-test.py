@@ -14,7 +14,8 @@ run id of its own, and each case's artifacts and job state change on a timeline 
   origin     a build made for another workspace or commit fails the wait
   transient  a 5xx, a 429 or a rate-limit 403 from the API is logged and polled through (a Retry-After is waited, capped), the wait gives
              up after -MaxTransient in a row or -GiveUpSeconds of them with the last error in the message, and a 404 fails at once
-  download   a 500 on the download is tried again with a fresh file, a zip that never matches its digest fails after 3 tries
+  download   a 500 or a 404 on the download is tried again with a fresh file, a zip that never matches its digest and a download that
+             always answers 404 fail after 5 tries, and a 403 fails at once
 
 Each check fails on a script without it (the change's own proof was run by hand, with the check taken out of a copy of the script).
 WAIT_DARLING_SCRIPT points the test at such a copy.
@@ -351,14 +352,43 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     check("download 500: unpacked", unpacked(root) and read(root, REQUIRED[3]) == "new build", text[-300:])
     check("download 500: two download requests", [r for r in case.requests if r[0] == "download"] == [("download", 500), ("download", 200)], case.requests)
 
-    # download: the zip never matches its digest. Three tries, then the wait fails and nothing is unpacked.
+    # download: the zip never matches its digest. Five tries (the default), then the wait fails and nothing is unpacked.
     case = Case(114, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: bad_zip})
     root = os.path.join(tmp, "download-mismatch")
     os.makedirs(root)
     code, text = run(case, root)
     check("download mismatch: nonzero exit", code is not None and code != 0, f"exit {code}: {text[-300:]}")
-    check("download mismatch: three tries and the SHA-256 error", sum(1 for r in case.requests if r[0] == "download") == 3 and "SHA-256" in text and "3 download attempts" in text, text[-500:])
+    check("download mismatch: five tries and the SHA-256 error", sum(1 for r in case.requests if r[0] == "download") == 5 and "SHA-256" in text and "5 download attempts" in text, text[-500:])
     check("download mismatch: nothing unpacked", not unpacked(root), "files were unpacked")
+
+    # download: an artifact is listed a few seconds before its download works (#10889, run 47908557381), so a 404 twice, then the right zip.
+    case = Case(115, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["download"] = iter([404, 404])
+    root = os.path.join(tmp, "download-404-then-ok")
+    os.makedirs(root)
+    code, text = run(case, root)
+    check("download 404 twice: exit code", code == 0, f"exit {code}: {text[-500:]}")
+    check("download 404 twice: unpacked", unpacked(root) and read(root, REQUIRED[3]) == "new build", text[-300:])
+    check("download 404 twice: three download requests", [r for r in case.requests if r[0] == "download"] == [("download", 404), ("download", 404), ("download", 200)], case.requests)
+
+    # download: a 404 on every try fails after the attempts, and the message names the 404.
+    case = Case(116, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["download"] = itertools.repeat(404)
+    root = os.path.join(tmp, "download-404-always")
+    os.makedirs(root)
+    code, text = run(case, root)
+    check("download 404 always: nonzero exit and the 404", code is not None and code != 0 and "404" in text and "5 download attempts" in text, f"exit {code}: {text[-400:]}")
+    check("download 404 always: five download requests", sum(1 for r in case.requests if r[0] == "download") == 5, case.requests)
+    check("download 404 always: nothing unpacked", not unpacked(root), "files were unpacked")
+
+    # download: a 403 (or 401) is not tried again.
+    case = Case(117, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["download"] = itertools.repeat(403)
+    root = os.path.join(tmp, "download-403")
+    os.makedirs(root)
+    code, text = run(case, root)
+    check("download 403: nonzero exit", code is not None and code != 0, f"exit {code}: {text[-300:]}")
+    check("download 403: asked once", sum(1 for r in case.requests if r[0] == "download") == 1, case.requests)
 
 server.shutdown()
 if failures:

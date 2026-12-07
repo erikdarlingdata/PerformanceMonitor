@@ -24,7 +24,8 @@
   network exception are logged in one line and the call is made again after -PollSeconds, or after the Retry-After seconds (at most
   -MaxRetryAfterSeconds). The wait gives up, with the last error in the message, after -MaxTransient of them in a row or -GiveUpSeconds of
   nothing but them. Any other answer that is not 200 or 304 (a 404, a 401) fails the wait at once. The download is tried up to
-  -DownloadAttempts times, -DownloadPauseSeconds apart, again on a network exception, a 5xx or a SHA-256 mismatch (#10889). The count of
+  -DownloadAttempts times (5), -DownloadPauseSeconds apart (5), so the retries span 20 s, again on a network exception, a 404, a 5xx or
+  a SHA-256 mismatch (#10889). A 401 or 403 on the download fails at once. The count of
   transient errors is logged beside the count of calls.
 
   -OnPoll is a script block called once a poll: the leg uses it to print its Lite processes' output while it waits.
@@ -52,7 +53,7 @@ param(
     [double] $GiveUpSeconds = 180,
     [double] $MaxRetryAfterSeconds = 60,
     [double] $ApiTimeoutSeconds = 60,
-    [int] $DownloadAttempts = 3,
+    [int] $DownloadAttempts = 5,
     [double] $DownloadPauseSeconds = 5,
     [scriptblock] $OnPoll = $null
 )
@@ -194,7 +195,7 @@ try {
     $wantHash = $Matches[1]
     $downloadWatch = [System.Diagnostics.Stopwatch]::StartNew()
     # Up to -DownloadAttempts tries, each into a temp file of its own. A network exception, a 5xx and a SHA-256 mismatch are tried
-    # again, any other status (a 404 for an expired artifact) is not.
+    # again, and so is a 404 (the artifact is listed before it can be downloaded). Any other status is not.
     $attempt = 0
     $unpackedOk = $false
     while (-not $unpackedOk) {
@@ -212,7 +213,9 @@ try {
             catch {
                 $httpStatus = 0
                 if ($null -ne $_.Exception.Response) { $httpStatus = [int]$_.Exception.Response.StatusCode }
-                if ($httpStatus -gt 0 -and $httpStatus -lt 500) { throw }
+                # A 404 is tried again: an artifact is listed a few seconds before its download answers (#10889, seen 4 s early). A 401 or
+                # 403 and any other 4xx stay a hard failure.
+                if ($httpStatus -gt 0 -and $httpStatus -lt 500 -and $httpStatus -ne 404) { throw }
                 $retryReason = "the download failed: $($_.Exception.Message)"
             }
             if ($null -eq $retryReason) {
