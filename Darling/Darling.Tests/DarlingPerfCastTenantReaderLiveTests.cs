@@ -82,12 +82,13 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $8, '0x0b', $6, $6, 1, $7)",
 VALUES ($1, $2, $3, $4, $5, 'file_1', 10, 0, $6, 0, $7)",
             Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, database, readBytes, intervalSeconds);
 
-    /// <summary>One wait row: <paramref name="waitMs"/> ms of <paramref name="waitType"/> over <paramref name="intervalSeconds"/>.</summary>
-    private static Task WaitAsync(NpgsqlConnection c, CancellationToken ct, string waitType, DateTime at, long waitMs, int intervalSeconds) =>
+    /// <summary>One wait row: <paramref name="waitMs"/> ms of <paramref name="waitType"/> over <paramref name="intervalSeconds"/> (NULL for a
+    /// row collected before V127).</summary>
+    private static Task WaitAsync(NpgsqlConnection c, CancellationToken ct, string waitType, DateTime at, long waitMs, int? intervalSeconds) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, sample_interval_seconds)
 VALUES ($1, $2, $3, $4, $5, 3, $6, $7)",
-            Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, waitType, waitMs, intervalSeconds);
+            Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, waitType, waitMs, (object?)intervalSeconds ?? DBNull.Value);
 
     /// <summary>A coverage that measures nothing: the read probes for the io hourly and reads raw where the store has none.</summary>
     private static ValueTask<RollupCoverage> Unmeasured(NpgsqlDataSource _, CancellationToken __) =>
@@ -433,6 +434,25 @@ VALUES ($1, $2, $3, $4, $5, 3, $6, $7)",
             Assert.Equal(3000, At(rows, 0, "CXPACKET").Value, 6);
             Assert.Equal(6000, At(rows, 2, "SOS_SCHEDULER_YIELD").Value, 6);
             Assert.Equal(4000, At(rows, 5, "SOS_SCHEDULER_YIELD").Value, 6);
+        });
+    }
+
+    [Fact]
+    public async Task The_wait_read_leaves_out_a_row_with_a_zero_sample_interval_and_counts_a_row_with_no_interval_whole()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* Hour 02:00 is whole. SOS_SCHEDULER_YIELD's 5,000 ms row has a zero sample interval and adds nothing, as the database_io read
+               leaves such a row out. CXPACKET's 2,000 ms row has no interval, as a row collected before V127, and counts whole. */
+            await WaitAsync(c, ct, "SOS_SCHEDULER_YIELD", Day.AddHours(2).AddMinutes(10), 6000, 900);
+            await WaitAsync(c, ct, "SOS_SCHEDULER_YIELD", Day.AddHours(2).AddMinutes(20), 5000, 0);
+            await WaitAsync(c, ct, "CXPACKET", Day.AddHours(2).AddMinutes(30), 2000, null);
+        }, async (postgres, _, ct) =>
+        {
+            var rows = await ConsumersAsync(postgres, "wait", ct);
+            Assert.Equal(6000, At(rows, 2, "SOS_SCHEDULER_YIELD").Value, 6);
+            Assert.Equal(0.75, At(rows, 2, "SOS_SCHEDULER_YIELD").Share!.Value, 6);
+            Assert.Equal(2000, At(rows, 2, "CXPACKET").Value, 6);
         });
     }
 

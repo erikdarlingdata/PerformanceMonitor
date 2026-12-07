@@ -215,11 +215,13 @@ GROUP BY 1, 2");
     /// <summary>wait: wait ms by wait type (trailing spaces trimmed, as the wait stats reader groups them), from wait_stats, collection_time in
     /// ($2, $3]. The wait reader reads the raw rows: the hourly wait rollup keeps 5 days, shorter than a lookback. Each row counts by the CPU
     /// kinds' rule (<see cref="PerfCastRawCpu"/>, #10910) over its sample_interval_seconds: in an edge hour only the part of its interval
-    /// inside the window and inside that hour, and in a whole hour the whole row.</summary>
+    /// inside the window and inside that hour, and in a whole hour the whole row. A row with a zero sample interval is left out, as
+    /// <see cref="DatabaseIoSql"/> and the CPU kinds leave it, and a row with no interval (collected before V127) counts whole.</summary>
     public static readonly string WaitSql = Ranked($@"
 SELECT {HowOf("collection_time")} AS how, rtrim(wait_type) AS name, {PerfCastRawCpu.Sum("", "delta_wait_time_ms")}::double precision AS v
 FROM collect.wait_stats
-WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND delta_wait_time_ms > 0 AND {PerfCastRawCpu.Counts("")}
+WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND delta_wait_time_ms > 0
+AND sample_interval_seconds IS DISTINCT FROM 0 AND {PerfCastRawCpu.Counts("")}
 GROUP BY 1, 2");
 
     /// <summary>sqlserver_cpu and other_cpu: the mean SQL Server and other-process CPU percent per hour of the week from the V337 CPU hourly
