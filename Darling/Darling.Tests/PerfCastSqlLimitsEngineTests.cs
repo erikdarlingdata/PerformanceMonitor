@@ -2377,8 +2377,9 @@ public sealed class PerfCastSqlLimitsEngineTests
 
     /// <summary>
     /// #10888: an objective read before the files were sized, with the size over its cap, gives no verdict in the summary (not
-    /// NotReached), with the size kept. Under the cap it stays NotReached, and an objective read after the create date and after the
-    /// files maps to NotReached under the cap and a crossing over it.
+    /// NotReached), with the size kept. #10906: under the cap too, when the files name no objective of their own, and when they name
+    /// BC_DC_8 (768 GB) the summary is that objective's verdict, 1 TB reached today and 512 GB not reached. An objective read after the
+    /// create date and after the files maps to NotReached under the cap and a crossing over it.
     /// </summary>
     [Fact]
     public void ASizeOverAnOlderObjectivesCapGivesNoVerdictAndAFreshObjectiveMapsAsBefore()
@@ -2388,7 +2389,18 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.False(olderOver.Finding.Crossed);
         Assert.Equal(PerfCastHeadroomState.NoDate, olderOver.Summary.Headroom.State);
         Assert.Equal(3.5 * Tb, olderOver.Summary.TodayUse);
-        Assert.Equal(PerfCastHeadroomState.NotReached, SizeSummary(older, 1 * Tb).Summary.Headroom.State);
+        var olderUnder = SizeSummary(older, 1 * Tb);
+        Assert.Equal(PerfCastHeadroomState.NoDate, olderUnder.Summary.Headroom.State);
+        Assert.Equal(1 * Tb, olderUnder.Summary.TodayUse);
+
+        var scaled = older with { FilesObjective = "BC_DC_8" };
+        var scaledOver = SizeSummary(scaled, 1 * Tb);
+        Assert.True(scaledOver.Finding.Crossed);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, scaledOver.Summary.Headroom.State);
+        Assert.Equal(1 * Tb, scaledOver.Summary.TodayUse);
+        var scaledUnder = SizeSummary(scaled, 512 * Gb);
+        Assert.Equal(PerfCastHeadroomState.NotReached, scaledUnder.Summary.Headroom.State);
+        Assert.Equal(512 * Gb, scaledUnder.Summary.TodayUse);
 
         var fresh = AzureDb("Business Critical", "BC_DC_16", "app");
         var freshUnder = SizeSummary(fresh, 1 * Tb);
