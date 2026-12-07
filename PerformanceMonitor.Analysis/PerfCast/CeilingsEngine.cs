@@ -275,12 +275,16 @@ public static class CeilingsEngine
 
         // A week whose total is not finite is attribution unknown, so ranked can be empty with consumer CPU collected.
         string body = shown.Count > 0
-            ? " " + LeadConsumerSentence(shown[0], crossing, request.LookaheadDays) + (leftOff > 0 ? string.Create(CultureInfo.InvariantCulture, $" {leftOff} more were left off the list.") : "")
+            ? " " + LeadConsumerSentence(shown[0], crossing, request.LookaheadDays) + (leftOff > 0 ? LeftOffClause(leftOff) : "")
             : leftOff > 0
                 ? string.Create(CultureInfo.InvariantCulture, $" {leftOff} of the {ranked.Count} queries and procedures with a ceiling were left off the list, which shows {Math.Max(request.ConsumersShown, 0)}.")
                 : "";
         return new CeilingsResult(StateCeilings, false, crossing, crossingHours.Count, unknown, lead + body + unknownSentence + busier, splitNode, shown, leftOff);
     }
+
+    /// <summary>The sentence's count of the ranked consumers the display cap left off, after the lead consumer's sentence. A reply that
+    /// lists fewer consumers than the answer takes this clause out, so its own count is the only one (#10677).</summary>
+    public static string LeftOffClause(int leftOff) => string.Create(CultureInfo.InvariantCulture, $" {leftOff} more were left off the list.");
 
     /// <summary>The lookahead in words: whole weeks as weeks, else days.</summary>
     internal static string LookaheadWords(int days) => days % 7 == 0

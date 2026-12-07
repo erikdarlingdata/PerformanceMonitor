@@ -582,10 +582,28 @@ FROM generate_series($2::timestamp, $3::timestamp, interval '1 minute') AS t CRO
             await seed.ExecuteNonQueryAsync(ct);
         }
 
+        /* #10736: bring every relation to the state autovacuum would leave it in, before the first measurement. ANALYZE of the hypertable parent
+           gives the parent its statistics, and a chunk gets its own from autovacuum a minute or so after the insert. The plan the reads get depends
+           on whether that has happened: a failed run measured the new database-size read at 415 blocks against 372 for the full read, and the plan
+           printed for the same read moments later touched 79. VACUUM (ANALYZE) of the parent and of each chunk makes the statistics and the
+           visibility map final here, and leaves autovacuum nothing to do mid-test (no modified or inserted rows since). */
         foreach (var table in new[] { "file_io_stats", "perfmon_stats" })
         {
-            using var analyze = new NpgsqlCommand($"ANALYZE {table}", c);
-            await analyze.ExecuteNonQueryAsync(ct);
+            var relations = new List<string> { table };
+            using (var chunks = new NpgsqlCommand($"SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = '{table}'::regclass", c))
+            using (var reader = await chunks.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    relations.Add(reader.GetString(0));
+                }
+            }
+
+            foreach (var relation in relations)
+            {
+                using var vacuum = new NpgsqlCommand($"VACUUM (ANALYZE) {relation}", c);
+                await vacuum.ExecuteNonQueryAsync(ct);
+            }
         }
 
         var context = Context(serverId, end);

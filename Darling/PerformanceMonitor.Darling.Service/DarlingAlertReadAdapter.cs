@@ -2879,26 +2879,43 @@ GROUP BY r.collection_time, btrim(r.wait_type), r.database_name
 
     /// <summary>
     /// The Wait Pile-up card's requests (#10153): the rows of the one snapshot collection $2 (the one matched to the newest judged run)
-    /// whose trimmed wait type is in $3, longest elapsed first, at most $4 rows. The same session rules as <see cref="WaitPileupCountsSql"/>.
+    /// whose trimmed wait type is in $3, longest elapsed first, at most $4 rows for EACH wait type. The same session rules as
+    /// <see cref="WaitPileupCountsSql"/>. <see cref="ExcludedDatabasesToken"/> is replaced by the excluded-database predicate (operands $5 onward),
+    /// applied ahead of the per-wait-type rank so the cap counts only rows the card can show (#10752).
     /// </summary>
     public static readonly string WaitPileupRequestsSql = $"""
 SELECT
-    btrim(r.wait_type) AS wait_type,
-    r.database_name,
-    r.login_name,
-    r.program_name,
-    r.query_hash,
-    r.query_text,
-    r.total_elapsed_time_ms
-FROM query_snapshots AS r
-WHERE r.server_id = $1
-AND   r.collection_time = $2
-AND   r.session_id > 50
-AND   btrim(r.wait_type) = ANY($3)
-{MonitorSessionFilter}
-ORDER BY r.total_elapsed_time_ms DESC NULLS LAST, r.session_id
-LIMIT $4
+    ranked.wait_type,
+    ranked.database_name,
+    ranked.login_name,
+    ranked.program_name,
+    ranked.query_hash,
+    ranked.query_text,
+    ranked.total_elapsed_time_ms
+FROM (
+    SELECT
+        btrim(r.wait_type) AS wait_type,
+        r.database_name,
+        r.login_name,
+        r.program_name,
+        r.query_hash,
+        r.query_text,
+        r.total_elapsed_time_ms,
+        row_number() OVER (PARTITION BY btrim(r.wait_type) ORDER BY r.total_elapsed_time_ms DESC NULLS LAST, r.session_id) AS wait_rank
+    FROM query_snapshots AS r
+    WHERE r.server_id = $1
+    AND   r.collection_time = $2
+    AND   r.session_id > 50
+    AND   btrim(r.wait_type) = ANY($3)
+    {MonitorSessionFilter}
+    AND   NOT {ExcludedDatabasesToken}
+) AS ranked
+WHERE ranked.wait_rank <= $4
+ORDER BY ranked.wait_type, ranked.wait_rank
 """;
+
+    /// <summary>The place in <see cref="WaitPileupRequestsSql"/> the excluded-database predicate goes.</summary>
+    private const string ExcludedDatabasesToken = "/*excluded_databases*/";
 
     public Task<WaitPileupWindow> GetWaitPileupWindowAsync(
         string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)
@@ -2960,18 +2977,18 @@ LIMIT $4
     }
 
     public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
-        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows,
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
         CancellationToken cancellationToken = default)
     {
         return ExecuteWithOneRetryAsync(
-            ct => GetWaitPileupRequestsCoreAsync(serverKey, collectionTimeUtc, waitTypes, maxRows, ct),
+            ct => GetWaitPileupRequestsCoreAsync(serverKey, collectionTimeUtc, waitTypes, excludedDatabases, maxRows, ct),
             serverKey,
             "wait pile-up requests",
             cancellationToken);
     }
 
     private async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsCoreAsync(
-        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows,
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
         CancellationToken cancellationToken)
     {
         if (waitTypes.Count == 0)
@@ -2981,12 +2998,19 @@ LIMIT $4
 
         var serverId = ParseServerKey(serverKey);
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
-        using var command = new NpgsqlCommand(WaitPileupRequestsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
+        /* #10752: the excluded databases are left out in the query, ahead of the per-wait-type cap. The builder's database operands bind from $5. */
+        var exclusionSql = LongRunningQueryExclusions.None.BuildSqlPredicates("r.program_name", "r.login_name", "r.database_name", excludedDatabases, firstParameterOrdinal: 5);
+        var sql = WaitPileupRequestsSql.Replace(ExcludedDatabasesToken, exclusionSql.DatabasePredicate, StringComparison.Ordinal);
+        using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         /* The collection time came back from the store as naive UTC; Kind is pinned so Npgsql binds it as timestamp, never timestamptz. */
         command.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(waitTypes.Select(w => w.Trim()).ToArray());
         command.Parameters.AddWithValue(Math.Clamp(maxRows, 1, 1000));
+        foreach (var operand in exclusionSql.Operands)
+        {
+            command.Parameters.AddWithValue(operand);
+        }
 
         var requests = new List<WaitPileupRequest>();
         using var reader = await command.ExecuteReaderAsync(cancellationToken);

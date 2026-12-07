@@ -99,6 +99,16 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
             return;
         }
 
+        await EstablishAsync(connectionString);
+    }
+
+    /// <summary>
+    /// Establishes the store at <paramref name="connectionString"/> and takes the residue baseline from it. <see cref="InitializeAsync"/>
+    /// runs it against <c>DARLING_TEST_PG</c>. A test that proves the end-of-run check runs it against a scratch database (#10593).
+    /// </summary>
+    internal async Task EstablishAsync(string connectionString)
+    {
+
         /* No cancellation token: a collection fixture initializes outside any test, so there is no
            TestContext.Current.CancellationToken to thread. A migration that hangs is a broken rig, and the
            runner's own timeout is the backstop. */
@@ -142,6 +152,11 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
            migration plus the runtime setup above is what creates everything in it. */
         _baselineRelations = await RelationsAsync(connection, cancellationToken);
 
+        /* #10593: the plain views the store holds right now, with their definitions, for the cleanups that drop aggregates. The sweep a
+           test runs replaces such a view with an aggregate of the same name, and dropping that aggregate would otherwise remove a
+           relation the store had when the run began. */
+        LiveStoreBaselineViews.Record(connection, await PlainViewDefinitionsAsync(connection, cancellationToken));
+
         ConnectionString = connectionString;
         Established = true;
     }
@@ -178,15 +193,23 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
         }
 
         string[] leaked;
+        string[] removed;
         await using (var connection = new NpgsqlConnection(ConnectionString))
         {
             await connection.OpenAsync(CancellationToken.None);
-            leaked = [.. (await RelationsAsync(connection, CancellationToken.None))
+            var relations = await RelationsAsync(connection, CancellationToken.None);
+            leaked = [.. relations
                 .Except(_baselineRelations, StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)];
+
+            /* #10593: the reverse comparison, over the same schemas and relation kinds. A class that drops a relation it found and does
+               not put it back leaves every later class on the store without it, and the additions-only diff above never named it. */
+            removed = [.. _baselineRelations
+                .Except(relations, StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)];
         }
 
-        var report = BuildResidueReport(leaked, ledger);
+        var report = BuildResidueReport(leaked, ledger, removed);
         if (report is not null)
         {
             throw new LiveStoreResidueException(report);
@@ -203,9 +226,10 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
     /// failure: an armed retention policy that could not be removed leaves no relation behind and will drop
     /// another test's chunks on its own schedule.</para>
     /// </summary>
-    internal static string? BuildResidueReport(IReadOnlyList<string> leaked, IReadOnlyList<string> ledger)
+    internal static string? BuildResidueReport(IReadOnlyList<string> leaked, IReadOnlyList<string> ledger, IReadOnlyList<string>? removed = null)
     {
-        if (leaked.Count == 0 && ledger.Count == 0)
+        removed ??= [];
+        if (leaked.Count == 0 && ledger.Count == 0 && removed.Count == 0)
         {
             return null;
         }
@@ -226,6 +250,20 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
             {
                 report.AppendLine(CultureInfo.InvariantCulture, $"  - {relation}");
             }
+        }
+
+        if (removed.Count > 0)
+        {
+            report.AppendLine();
+            report.AppendLine(CultureInfo.InvariantCulture, $"Relations the store held when the run began and the run removed ({removed.Count}):");
+            foreach (var relation in removed)
+            {
+                report.AppendLine(CultureInfo.InvariantCulture, $"  - {relation}");
+            }
+
+            report.AppendLine(
+                "A class that drops a relation it found has to put it back, or run the drop on its own ScratchPostgres database (#10593). "
+                + "The next class on this store starts without it.");
         }
 
         if (ledger.Count > 0)
@@ -268,6 +306,45 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
         await create.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Every plain view in <c>collect</c> (continuous aggregates are views too, and are left out) with the SELECT that defines it. Read with
+    /// the search path reduced to <c>pg_catalog</c>, so each table name in a definition carries its schema and the CREATE VIEW that
+    /// replays it works on any connection.
+    /// </summary>
+    private static async Task<Dictionary<string, string>> PlainViewDefinitionsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        bool hasAggregateCatalog;
+        using (var probe = new NpgsqlCommand("SELECT to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL", connection))
+        {
+            hasAggregateCatalog = await probe.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        var notAggregate = hasAggregateCatalog
+            ? " AND NOT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates AS ca WHERE ca.view_schema = n.nspname AND ca.view_name = c.relname)"
+            : string.Empty;
+
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        using (var narrow = new NpgsqlCommand("SELECT set_config('search_path', 'pg_catalog', true)", connection, transaction))
+        {
+            await narrow.ExecuteScalarAsync(cancellationToken);
+        }
+
+        var views = new Dictionary<string, string>(StringComparer.Ordinal);
+        using (var command = new NpgsqlCommand(
+            "SELECT c.relname, pg_get_viewdef(c.oid) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+            + "WHERE n.nspname = 'collect' AND c.relkind = 'v'" + notAggregate, connection, transaction))
+        {
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                views[reader.GetString(0)] = reader.GetString(1);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return views;
+    }
+
     private static async Task<string[]> RelationsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         /* Ordinary relations, views and materialized views in the schemas a test can leave something in.
@@ -290,6 +367,90 @@ AND   c.relkind IN ('r', 'p', 'v', 'm', 'f')", connection);
         }
 
         return [.. names];
+    }
+}
+
+/// <summary>
+/// The plain views each live store held when its fixture established it, with their definitions (#10593), keyed by server, port and
+/// database so a scratch database never reads the shared store's views. <see cref="LiveCleanupBatch.DropContinuousAggregatesAsync"/>
+/// puts one back when it drops an aggregate that took the view's name.
+/// </summary>
+internal static class LiveStoreBaselineViews
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<string, string>> Stores = new(StringComparer.Ordinal);
+
+    private static string KeyOf(NpgsqlConnection connection) => $"{connection.Host}:{connection.Port}/{connection.Database}";
+
+    internal static void Record(NpgsqlConnection connection, Dictionary<string, string> views) => Stores[KeyOf(connection)] = views;
+
+    internal static IReadOnlyDictionary<string, string> For(NpgsqlConnection connection)
+        => Stores.TryGetValue(KeyOf(connection), out var views) ? views : new Dictionary<string, string>();
+
+    /// <summary>
+    /// Creates each named view the store held as a plain view when the run began and does not hold now. A view that exists, as a plain
+    /// view or as an aggregate, is left alone, and a name the store did not hold as a plain view is skipped. A view may be defined over
+    /// another one, so a pass that fails is repeated while any pass makes progress. Returns the views it could not create, each with the
+    /// statement and the error.
+    /// </summary>
+    internal static async Task<List<(string View, string Sql, Exception Error)>> RestoreMissingAsync(
+        NpgsqlConnection connection, IEnumerable<string> names, CancellationToken cancellationToken)
+    {
+        var baseline = For(connection);
+        var pending = names.Where(baseline.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
+        var failures = new Dictionary<string, (string Sql, Exception Error)>(StringComparer.Ordinal);
+
+        bool progress;
+        do
+        {
+            progress = false;
+            foreach (var view in pending.ToList())
+            {
+                var createSql = $"CREATE VIEW collect.{view} AS {baseline[view]}";
+                try
+                {
+                    using var probe = new NpgsqlCommand($"SELECT to_regclass('collect.{view}') IS NOT NULL", connection);
+                    if (await probe.ExecuteScalarAsync(cancellationToken) is not true)
+                    {
+                        using var create = new NpgsqlCommand(createSql, connection);
+                        await create.ExecuteNonQueryAsync(cancellationToken);
+                    }
+
+                    pending.Remove(view);
+                    failures.Remove(view);
+                    progress = true;
+                }
+                catch (PostgresException ex)
+                {
+                    failures[view] = (createSql, ex);
+                }
+            }
+        }
+        while (progress && pending.Count > 0);
+
+        return [.. pending.Select(v => (v, failures[v].Sql, failures[v].Error))];
+    }
+
+    /// <summary>
+    /// The cleanup of a live class that ran the baseline fallback sweep: drops the baseline views the class created, then puts back the
+    /// plain ones the store held when the run began (#10728). The drop covers every name in the baseline lists, including the views
+    /// the migrations create, so on a store whose <c>wait_stats</c> is not a hypertable it removed <c>wait_stats_cadence_baseline</c>
+    /// and every later class began without it. Throws when a view cannot be put back, so the cleanup reports it.
+    /// </summary>
+    internal static async Task DropBaselineFallbackViewsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        foreach (var (_, view) in TimescaleSupport.BaselineAggregates.Concat(TimescaleSupport.PlainBaselineViews))
+        {
+            using var drop = new NpgsqlCommand(TimescaleSupport.DropBaselineFallbackViewSql(view), connection);
+            await drop.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var failures = await RestoreMissingAsync(connection, For(connection).Keys.ToList(), cancellationToken);
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"could not put back plain view collect.{failures[0].View} after the baseline views were dropped: {failures[0].Error.Message}",
+                failures[0].Error);
+        }
     }
 }
 
