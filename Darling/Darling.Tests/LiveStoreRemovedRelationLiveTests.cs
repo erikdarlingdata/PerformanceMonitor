@@ -79,6 +79,63 @@ public sealed class LiveStoreRemovedRelationLiveTests
         }
     }
 
+    /// <summary>
+    /// #10728: a store migrated before TimescaleDB holds <c>wait_stats_hourly</c> and <c>wait_stats_daily</c> as plain views. A test that
+    /// converts <c>wait_stats</c> and runs the ensure sweep gets aggregates under those names, and dropping them through
+    /// <see cref="LiveCleanupBatch.DropContinuousAggregatesAsync"/> has to leave the store as it began, with the plain views back.
+    /// </summary>
+    [Fact]
+    public async Task DroppingTheAggregatesThatTookAPlainViewsName_PutsThePlainViewBack()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var fixture = new LivePostgresStoreFixture();
+            await fixture.EstablishAsync(scratch.ConnectionString);
+            Assert.SkipWhen(!fixture.TimescaleAvailable, "The live #10728 restore test needs TimescaleDB.");
+
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await ExecuteAsync(scratch.ConnectionString, "SELECT _timescaledb_functions.stop_background_workers()", tolerateFailure: true, ct);
+            Assert.False(await IsAggregateAsync(connection, "wait_stats_hourly", ct), "wait_stats is a plain table here, so the hourly rollup starts as a plain view");
+
+            await PerformanceMonitor.Darling.Storage.TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await PerformanceMonitor.Darling.Storage.TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.True(await IsAggregateAsync(connection, "wait_stats_hourly", ct), "the sweep replaced the plain view with an aggregate");
+
+            var batch = new LiveCleanupBatch(connection, publishResidue: false);
+            await batch.DropContinuousAggregatesAsync(["wait_stats_daily", "wait_stats_hourly"], ct);
+
+            Assert.Empty(batch.Residue);
+            foreach (var view in new[] { "wait_stats_hourly", "wait_stats_daily" })
+            {
+                await using var kind = new NpgsqlCommand(
+                    $"SELECT relkind::text FROM pg_class WHERE oid = to_regclass('collect.{view}')", connection);
+                Assert.Equal("v", (string?)await kind.ExecuteScalarAsync(ct));
+                Assert.False(await IsAggregateAsync(connection, view, ct), $"collect.{view} is the plain view again, not an aggregate");
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static async Task<bool> IsAggregateAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates "
+            + $"WHERE view_schema = 'collect' AND view_name = '{view}')", connection);
+        return (bool)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     private static async Task ExecuteAsync(string connectionString, string sql, bool tolerateFailure, CancellationToken ct)
     {
         await using var connection = new NpgsqlConnection(connectionString);

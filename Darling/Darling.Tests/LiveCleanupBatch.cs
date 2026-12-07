@@ -261,26 +261,16 @@ internal sealed class LiveCleanupBatch
     /// </summary>
     private async Task RestoreBaselinePlainViewsAsync(IEnumerable<string> dropped, CancellationToken ct)
     {
-        var baseline = LiveStoreBaselineViews.For(_connection);
-        foreach (var view in dropped)
+        try
         {
-            if (!baseline.TryGetValue(view, out var definition))
+            foreach (var (view, sql, error) in await LiveStoreBaselineViews.RestoreMissingAsync(_connection, dropped, ct))
             {
-                continue;
+                Record($"plain view collect.{view}", sql, error);
             }
-
-            var createSql = $"CREATE VIEW collect.{view} AS {definition}";
-            try
-            {
-                if (!await SurvivesAsync($"SELECT to_regclass('collect.{view}') IS NOT NULL", ct))
-                {
-                    await ExecuteAsync(createSql, ct);
-                }
-            }
-            catch (Exception ex)
-            {
-                Record($"plain view collect.{view}", createSql, ex);
-            }
+        }
+        catch (Exception ex)
+        {
+            Record("plain baseline views", "CREATE VIEW collect.<name> AS <baseline definition>", ex);
         }
     }
 

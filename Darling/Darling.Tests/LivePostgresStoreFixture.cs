@@ -385,6 +385,73 @@ internal static class LiveStoreBaselineViews
 
     internal static IReadOnlyDictionary<string, string> For(NpgsqlConnection connection)
         => Stores.TryGetValue(KeyOf(connection), out var views) ? views : new Dictionary<string, string>();
+
+    /// <summary>
+    /// Creates each named view the store held as a plain view when the run began and does not hold now. A view that exists, as a plain
+    /// view or as an aggregate, is left alone, and a name the store did not hold as a plain view is skipped. A view may be defined over
+    /// another one, so a pass that fails is repeated while any pass makes progress. Returns the views it could not create, each with the
+    /// statement and the error.
+    /// </summary>
+    internal static async Task<List<(string View, string Sql, Exception Error)>> RestoreMissingAsync(
+        NpgsqlConnection connection, IEnumerable<string> names, CancellationToken cancellationToken)
+    {
+        var baseline = For(connection);
+        var pending = names.Where(baseline.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
+        var failures = new Dictionary<string, (string Sql, Exception Error)>(StringComparer.Ordinal);
+
+        bool progress;
+        do
+        {
+            progress = false;
+            foreach (var view in pending.ToList())
+            {
+                var createSql = $"CREATE VIEW collect.{view} AS {baseline[view]}";
+                try
+                {
+                    using var probe = new NpgsqlCommand($"SELECT to_regclass('collect.{view}') IS NOT NULL", connection);
+                    if (await probe.ExecuteScalarAsync(cancellationToken) is not true)
+                    {
+                        using var create = new NpgsqlCommand(createSql, connection);
+                        await create.ExecuteNonQueryAsync(cancellationToken);
+                    }
+
+                    pending.Remove(view);
+                    failures.Remove(view);
+                    progress = true;
+                }
+                catch (PostgresException ex)
+                {
+                    failures[view] = (createSql, ex);
+                }
+            }
+        }
+        while (progress && pending.Count > 0);
+
+        return [.. pending.Select(v => (v, failures[v].Sql, failures[v].Error))];
+    }
+
+    /// <summary>
+    /// The cleanup of a live class that ran the baseline fallback sweep: drops the baseline views the class created, then puts back the
+    /// plain ones the store held when the run began (#10728). The drop covers every name in the baseline lists, including the views
+    /// the migrations create, so on a store whose <c>wait_stats</c> is not a hypertable it removed <c>wait_stats_cadence_baseline</c>
+    /// and every later class began without it. Throws when a view cannot be put back, so the cleanup reports it.
+    /// </summary>
+    internal static async Task DropBaselineFallbackViewsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        foreach (var (_, view) in TimescaleSupport.BaselineAggregates.Concat(TimescaleSupport.PlainBaselineViews))
+        {
+            using var drop = new NpgsqlCommand(TimescaleSupport.DropBaselineFallbackViewSql(view), connection);
+            await drop.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var failures = await RestoreMissingAsync(connection, For(connection).Keys.ToList(), cancellationToken);
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"could not put back plain view collect.{failures[0].View} after the baseline views were dropped: {failures[0].Error.Message}",
+                failures[0].Error);
+        }
+    }
 }
 
 /// <summary>
