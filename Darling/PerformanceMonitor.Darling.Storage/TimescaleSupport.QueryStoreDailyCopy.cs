@@ -312,8 +312,9 @@ public static partial class TimescaleSupport
     /// <summary>Days per batch.</summary>
     public const int QueryStoreDailyCopyBatchDays = 30;
 
-    /// <summary>The most slices a 1-day batch is cut into (#10560). A slice that still outruns the budget at this count fails the pass
-    /// as a 1-day batch did, and the slice under way is retried on the next pass.</summary>
+    /// <summary>The most slices a 1-day batch is cut into (#10560). A slice that still outruns the budget at this count cannot be cut
+    /// smaller, so the hourly pass leaves it to the long-batch step (#10649) and counts no failure, whatever number of servers its
+    /// range holds.</summary>
     public const int QueryStoreDailyCopyMaxSlices = 64;
 
     /// <summary>
@@ -575,7 +576,7 @@ LIMIT $3";
 
     /// <summary>
     /// #10580: the long-batch step, outside the hourly retention pass. When the marker owes a long day (<see cref="QueryStoreDailyCopyMarker.LongDay"/>:
-    /// one server's day whose 1-day batch outran the copy's budget, which the hourly pass then leaves alone), it runs that one batch on
+    /// a day, or one slice of it, that cannot be cut smaller and outran the copy's budget, which the hourly pass then leaves alone), it runs that one batch on
     /// <paramref name="budget"/> (<see cref="QueryStoreDailyCopyLongBatchBudget"/>), linked to <paramref name="stoppingToken"/>, and logs its
     /// start, its finish and the duration. It takes the copy's own lock through <see cref="CopyLegacyQueryStoreDailyAsync"/>, so it never
     /// runs beside the hourly pass's copy or the slice runner: a held lock answers <see cref="QueryStoreDailyCopyOutcome.Busy"/> and
@@ -612,7 +613,7 @@ LIMIT $3";
         }
 
         logger?.LogInformation(
-            "The Query Store corrected daily copy's long-batch step (#10580) starts on {Day:yyyy-MM-dd}: one server's day that outran the hourly pass's copy budget, on its own {Minutes:F0} minutes.",
+            "The Query Store corrected daily copy's long-batch step (#10580) starts on {Day:yyyy-MM-dd}: a day, or one slice of it, that cannot be cut smaller and outran the hourly pass's copy budget, on its own {Minutes:F0} minutes.",
             day, budget.TotalMinutes);
         using var longBudget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         // #10580: a budget of nothing cuts before any work. CancelAfter(0) only starts a timer, and a batch can commit before it fires.
@@ -752,12 +753,14 @@ LIMIT $3";
     /// <summary>
     /// The next smaller batch after one outran the copy's budget, written under the copy's lock: the batch size halves down to 1 day, and
     /// from 1 day the slice count doubles up to <see cref="QueryStoreDailyCopyMaxSlices"/> (#10560), so a day too large for the budget is
-    /// still copied, a slice at a time. A batch of one day (<paramref name="failedDays"/>) goes straight to slices, whatever the batch
+    /// still copied, a slice at a time (#10649: a slice that outruns the budget at the most slices, or one whose range holds one server, is
+    /// deferred to the long-batch step before this runs). A batch of one day (<paramref name="failedDays"/>) goes straight to slices, whatever the batch
     /// size: halving a day count cannot make it smaller, and each halving would cost one more failed pass. At 1 day with no batch under
     /// way (<paramref name="failedDays"/> 0: the heal's cut or a read before a batch outran the budget) the marker stays as it is, since
     /// more slices cannot make those shorter. A new slice count keeps the day
     /// under way and starts it again at slice 0 (a slice of one count is not a slice of another, and a heal lists only days with no row,
-    /// so a cursor dropped here would leave the day in part for good). At the most slices the cursor stays, so the slice that outran the
+    /// so a cursor dropped here would leave the day in part for good). At the most slices the cursor stays. The deferral to the long-batch step
+    /// takes that case first, so the step-down sees it only when the deferral's marker write failed, and then the slice that outran the
     /// budget is the next pass's first batch. Returns the new batch's description (<see cref="DescribeQueryStoreDailyCopyBatch"/>), or
     /// null when there is no marker or the lock or the write could not be had (the size then stays as it is), and whether the marker says
     /// the copy is whole (the batch was the heal's), read before the lock so a busy lock still names the heal.
@@ -1526,7 +1529,7 @@ LIMIT 1";
             if (isLongDay && !longBatch)
             {
                 logger?.LogInformation(
-                    "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it holds one server's rows and outran the copy's budget. This pass counts no failure for it.",
+                    "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it cannot be cut smaller and outran the copy's budget. This pass counts no failure for it.",
                     days[0]);
                 break;
             }
@@ -1718,12 +1721,14 @@ LIMIT 1";
                    transaction started from, so the work after the batches never writes the day's uncommitted low edge. */
                 marker = markerBeforeBatch;
                 var oneServer = false;
+                var sliceCount = 1;
                 using (var shortWait = AfterCutTimeout(pass))
                 {
                     try
                     {
                         var dayServers = await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token);
                         var inSlice = dayServers.Count(id => (range.From is not int lo || id >= lo) && (range.To is not int hi || id < hi));
+                        sliceCount = QueryStoreDailyCopyServerRanges(dayServers, marker.Slices).Count;
                         oneServer = sliced ? inSlice <= 1 || marker.Slices >= QueryStoreDailyCopyMaxSlices : dayServers.Count <= 1;
                         if (oneServer)
                         {
@@ -1767,9 +1772,18 @@ LIMIT 1";
                     batchUnderWay.Value = 0;
                 }
 
-                logger?.LogInformation(
-                    "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it holds one server's rows, so it cannot be cut into smaller slices, and it outran the copy's budget. This pass counts no failure for it.",
-                    days[0]);
+                if (sliced)
+                {
+                    logger?.LogInformation(
+                        "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: its slice {Slice} of {SliceCount} cannot be cut smaller, and it outran the copy's budget. This pass counts no failure for it.",
+                        days[0], slice + 1, sliceCount);
+                }
+                else
+                {
+                    logger?.LogInformation(
+                        "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it holds one server's rows, so it cannot be cut into smaller slices, and it outran the copy's budget. This pass counts no failure for it.",
+                        days[0]);
+                }
                 break;
             }
 
