@@ -183,9 +183,13 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
     {
         var input = Collections("small", "single", "big", "shared", "nested");
 
-        var ordered = WeightedCollectionOrderer.Order(
-            input, WriteTable(Table), c => c.TestCollectionDisplayName, Classes, _ => { }, commandLine);
+        var lines = new List<string>();
 
+        var ordered = WeightedCollectionOrderer.Order(
+            input, WriteTable(Table), c => c.TestCollectionDisplayName, Classes, lines.Add, commandLine);
+
+        // The table was used: a line that says the order is the default one would mean the weights were not read.
+        Assert.DoesNotContain("default order", Assert.Single(lines));
         return Names(ordered);
     }
 
