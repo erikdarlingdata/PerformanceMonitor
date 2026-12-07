@@ -254,7 +254,7 @@ ORDER BY 1, 2";
     internal static IReadOnlyList<string> RelationsOf(string relationSql) =>
         RelationName.Matches(relationSql).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToList();
 
-    private static async Task<CpuRead> ReadCpuAsync(
+    internal static async Task<CpuRead> ReadCpuAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken ct)
     {
@@ -428,10 +428,14 @@ ORDER BY 1, 2";
     /// <summary>The collector run facts <see cref="CollectorFactsSql"/> reads.</summary>
     internal sealed record RunFacts(IReadOnlyList<string>? ExcludedDatabases, long RunsCut, long RowsCut, long RunsAtCap, long RunsWithoutDrain);
 
-    private static async Task<RunFacts> ReadRunsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
+    private static Task<RunFacts> ReadRunsAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct) =>
+        ReadRunsAsync(postgres, CollectorFactsSql, serverId, start, end, timeoutSeconds, ct);
+
+    /// <summary>The collector run facts <paramref name="sql"/> reads, <see cref="CollectorFactsSql"/> or its procedure stats twin (#10539).</summary>
+    internal static async Task<RunFacts> ReadRunsAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
     {
-        await using var command = postgres.CreateCommand(CollectorFactsSql);
+        await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(start);
