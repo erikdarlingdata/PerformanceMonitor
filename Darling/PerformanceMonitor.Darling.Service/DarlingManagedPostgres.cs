@@ -7769,7 +7769,8 @@ FROM (
         }
         catch (AggregateException ex)
         {
-            /* The inner exceptions name what survived the kill. */
+            /* The inner exceptions say why a process in the tree outlived the kill. .NET puts their messages in
+               the aggregate's own, so the first is added only when it is missing there. */
             var inner = ex.InnerExceptions.Count > 0 ? ex.InnerExceptions[0].Message : null;
             return inner is null || ex.Message.Contains(inner, StringComparison.Ordinal)
                 ? ex.Message
