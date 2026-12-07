@@ -38,6 +38,10 @@ public sealed class DarlingMcpQueryStoreAbortsTools
     /// <summary>The query_text preview length, the one <c>get_query_store_top</c> uses.</summary>
     private const int QueryTextPreviewLength = 400;
 
+    /// <summary>Test-only hold: when set, the tool awaits it after an empty page is read and before the measured-zero probe runs, so a test
+    /// can change the store between the two. Never set by product code.</summary>
+    internal static readonly AsyncLocal<Func<Task>?> TestOnlyBeforeRowsProbe = new();
+
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_query_store_aborts"), Description(
         "Queries ranked by Query Store runs that ended aborted (a client timeout or cancel) or with an exception. A cheap query that times out often ranks low in get_query_store_top (ranked by cost) but first here. " +
@@ -149,9 +153,16 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                     history_source = read.Table is null ? "raw" : "interval_table"
                 };
 
+                if (TestOnlyBeforeRowsProbe.Value is { } beforeProbe)
+                {
+                    await beforeProbe();
+                }
+
                 /* A measured zero is an answer: the same window and scope without the outcome filter holds runs, and none ended aborted or failed.
-                   An existence probe answers that (the top read's tier, bounds and exclusions, no ranking). */
-                var anyRuns = await DarlingDataReader.QueryStoreWindowHasRowsAsync(postgres, resolved.ServerId, requestedStart, windowEnd, databases, cancellationToken);
+                   #10565: the existence probe reads the tier and bounds this read used (read.Table), not a fresh gate: a pending batch can send
+                   the read to raw, and a replay that clears it before the probe would let a fresh gate find interval rows, failed runs among
+                   them, that this read never counted. */
+                var anyRuns = await DarlingDataReader.QueryStoreWindowHasRowsOnTierAsync(postgres, resolved.ServerId, requestedStart, windowEnd, databases, read.Table, cancellationToken);
                 if (anyRuns)
                 {
                     return McpHelpers.StatusForDatabase(

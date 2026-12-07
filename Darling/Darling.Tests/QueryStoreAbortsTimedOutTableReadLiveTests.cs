@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// rows. The answer must not be a measured zero: the window held failed runs the read never counted. The timeout is forced, not raced:
 /// another session holds an ACCESS EXCLUSIVE lock on the wide table while the read runs under a 1 s <c>lock_timeout</c>, and the lock is
 /// released at the read scope's first warning (the fallback's), so the probe that follows reads the table.
-/// <para>#10565: the same window on a PostgreSQL target.</para>
+/// <para>#10565: the same window under a pending batch cleared before the probe, and on a PostgreSQL target.</para>
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Each fact works inside its own ScratchPostgres database. */
 public sealed class QueryStoreAbortsTimedOutTableReadLiveTests
@@ -154,6 +154,48 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
         Assert.False(hints.TryGetProperty("effective_start", out _), hints.GetRawText());
         Assert.False(hints.TryGetProperty("truncation_note", out _), hints.GetRawText());
     }
+
+    /// <summary>#10565: a pending batch sends the window to raw, which holds none of it. The test clears the pending row at the tool's held
+    /// hook, after the read and before the measured-zero probe (a replay landing there). The probe reads raw, the tier the read used, so the
+    /// interval table's rows, failed runs among them, never make the answer a measured zero.</summary>
+    [Fact]
+    public Task APendingBatchClearedBeforeTheProbe_IsNotAMeasuredZero() => RunLiveAsync(withFailures: true, async (scratch, source, ct) =>
+    {
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await ExecAsync(connection,
+                $"INSERT INTO collect.query_store_interval_wide_pending (server_id, collection_time, database_name, recorded_at, failure) VALUES ({ServerId}, TIMESTAMP '2026-01-12 00:00:00', 'db0', TIMESTAMP '2026-01-12 00:00:00', 'held by the test')", ct);
+        }
+
+        var cleared = false;
+        JsonElement answer;
+        DarlingMcpQueryStoreAbortsTools.TestOnlyBeforeRowsProbe.Value = async () =>
+        {
+            await using var replay = new NpgsqlConnection(scratch.ConnectionString);
+            await replay.OpenAsync(ct);
+            await ExecAsync(replay, $"DELETE FROM collect.query_store_interval_wide_pending WHERE server_id = {ServerId}", ct);
+            cleared = true;
+        };
+        try
+        {
+            answer = await AbortsAsync(source, ct);
+        }
+        finally
+        {
+            DarlingMcpQueryStoreAbortsTools.TestOnlyBeforeRowsProbe.Value = null;
+        }
+
+        var text = answer.GetRawText();
+        Assert.True(cleared, "the read listed rows, so the probe never ran: " + text);
+        Assert.False(answer.TryGetProperty("queries", out _), text);
+        Assert.DoesNotContain("measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        /* Non-vacuous: with the pending row gone, the table serves the window and lists its failed runs. */
+        var served = await AbortsAsync(source, ct);
+        Assert.Equal("interval_table", served.GetProperty("history_source").GetString());
+        Assert.Equal(1, served.GetProperty("queries").GetArrayLength());
+    });
 
     /// <summary>#10565: a PostgreSQL target answers not_collected even when the gate's coverage read times out. The coverage table is held under
     /// ACCESS EXCLUSIVE for the whole call and the read runs under a 1 s lock_timeout, so the gate fails by the held lock, not by a race.</summary>

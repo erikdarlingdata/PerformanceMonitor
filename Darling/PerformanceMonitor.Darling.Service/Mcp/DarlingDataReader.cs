@@ -4462,6 +4462,56 @@ internal static partial class DarlingDataReader
             return fromTable;
         }
 
+        return await QueryStoreWindowHasRowsFromRawAsync(postgres, serverId, startUtc, endUtc, databases, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10565: <see cref="QueryStoreWindowHasRowsAsync"/> over the tier a caller's own read already served, with no gate of its own:
+    /// raw when <paramref name="servedTable"/> is null, else the interval table alone from that plan's <c>ReadStart</c> with the
+    /// window's edge margin (the bounds of a table read that counts interval rows and never the daily summary). A fresh gate can
+    /// choose another tier than the read did (a pending batch cleared by its replay between the two), and then answers for rows the
+    /// read never counted. A fault surfaces to the caller: falling back to raw would be that other tier.
+    /// </summary>
+    public static async Task<bool> QueryStoreWindowHasRowsOnTierAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases,
+        QueryStoreIntervalWide.WideReadPlan? servedTable, CancellationToken cancellationToken = default)
+    {
+        if (servedTable is not { } plan)
+        {
+            return await QueryStoreWindowHasRowsFromRawAsync(postgres, serverId, startUtc, endUtc, databases, cancellationToken);
+        }
+
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        await using (var readOnly = new NpgsqlCommand(SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            await readOnly.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var rowsSql = QueryStoreWindowProbeTableRowsSql;
+        var edgeMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
+            connection, serverId, plan.ReadStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
+        {
+            rowsSql = QueryStoreIntervalWide.WithEdgeMargin(rowsSql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin));
+        }
+
+        var selfKeysReady = await QueryStoreSelfKeys.ReadyAsync(connection, transaction, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        await using var command = new NpgsqlCommand(QueryStoreWindowProbeSql(rowsSql, selfKeysReady), connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        AddInt(command, serverId);
+        AddTimestamp(command, plan.ReadStart);
+        AddTimestamp(command, endUtc);
+        AddInt(command, QueryStoreWindowProbeSampleRows);
+        AddDatabases(command, databases);
+        var any = await command.ExecuteScalarAsync(cancellationToken) is true;
+        ReadScope.NoteSource(ReadScope.SourceIntervalTable);
+        return any;
+    }
+
+    /// <summary>The raw tier of <see cref="QueryStoreWindowHasRowsAsync"/>, in one read-only REPEATABLE READ transaction.</summary>
+    private static async Task<bool> QueryStoreWindowHasRowsFromRawAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken)
+    {
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using (var readOnly = new NpgsqlCommand(SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
