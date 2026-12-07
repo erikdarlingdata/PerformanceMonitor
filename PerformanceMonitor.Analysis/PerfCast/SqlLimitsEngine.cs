@@ -62,6 +62,15 @@ public static class SqlLimitsEngine
         else if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
         {
             row = PlatformLimitReference.Find(e.Platform, null, e.Edition);
+            // #10905: a reading a classic General Purpose instance cannot hold proves the Next-gen option, so every limit of the instance is
+            // judged against the Next-gen row.
+            if (NextGenOption(row) is { } nextGen && NextGenProof(request, row!) is { } proof)
+            {
+                assumptions.Add(new("managed_instance_next_gen_proven",
+                    $"{proof}, so this instance uses the Next-gen General Purpose option, and its limits are the ones {nextGen.ProductName} allows."));
+                row = nextGen;
+            }
+
             if (row is null)
             {
                 assumptions.Add(new("edition_not_in_reference",
@@ -788,12 +797,24 @@ public static class SqlLimitsEngine
                 // family's cap may not be this database's: the need is kept and no verdict is given against it (Unverified).
                 var dropped = row.Platform == PerfCastPlatform.AzureSqlDatabase && r.Edition.ObjectivePredatesDatabase;
                 var over = !dropped && neededVcores > coreCap;
-                // #10891: over the classic General Purpose vCores and within Next-gen's is no crossing, as the option is not recorded.
+                // #10891: over the classic General Purpose vCores and within Next-gen's is no crossing, as the option is not recorded. The
+                // need was measured, so its row is kept with no verdict (Unverified, #10905).
                 var nextGen = NextGenOption(row);
                 if (over && nextGen?.MaxCores is { } nextGenCores && neededVcores <= nextGenCores)
                 {
-                    assumptions.Add(new("managed_instance_cores_between_caps",
-                        $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} {product} allows on scale-up and within the {N(nextGenCores)} {nextGen.ProductName} allows. {NextGenNotRecorded}"));
+                    var between = $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} {product} allows on scale-up and within the {N(nextGenCores)} {nextGen.ProductName} allows. {NextGenNotRecorded}";
+                    assumptions.Add(new("managed_instance_cores_between_caps", between));
+                    findings.Add(new(
+                        SqlLimitKind.EditionCores,
+                        CoresNeededSubject,
+                        neededVcores,
+                        new("cores", coreCap, "cores", $"the most vCores {product} allows on scale-up"),
+                        Crossed: false,
+                        Untested: false,
+                        between,
+                        row.SourceUrl,
+                        row.CheckedOn,
+                        null) { Unverified = true });
                     return;
                 }
 
@@ -1317,12 +1338,25 @@ public static class SqlLimitsEngine
             return;
         }
 
-        // #10891: at or over the classic General Purpose cap and under Next-gen's is no crossing, as the option is not recorded.
+        // #10891: at or over the classic General Purpose cap and under Next-gen's is no crossing, as the option is not recorded. The count
+        // was measured, so its row is kept with no verdict (Unverified, #10905). A full count over the cap proves Next-gen (NextGenProof),
+        // so only a count at the cap reaches this band.
         var nextGen = NextGenOption(row);
         if (count >= cap && nextGen?.MaxUserDatabases is { } nextGenCap && count < nextGenCap)
         {
-            assumptions.Add(new("managed_instance_databases_between_caps",
-                $"The instance has {(count == 1 ? "1 user database" : N(count) + " user databases")}, at or over the {N(cap)} {row.ProductName} allows and under the {N(nextGenCap)} {nextGen.ProductName} allows. System databases and tempdb are not counted. {NextGenNotRecorded}"));
+            var between = $"The instance has {(count == 1 ? "1 user database" : N(count) + " user databases")}, at or over the {N(cap)} {row.ProductName} allows and under the {N(nextGenCap)} {nextGen.ProductName} allows. System databases and tempdb are not counted. {NextGenNotRecorded}";
+            assumptions.Add(new("managed_instance_databases_between_caps", between));
+            findings.Add(new(
+                SqlLimitKind.DatabasesPerInstance,
+                "databases",
+                count,
+                new("user databases per instance", cap, "databases", $"the most user databases per instance {row.ProductName} allows"),
+                Crossed: false,
+                Untested: false,
+                between,
+                row.SourceUrl,
+                row.CheckedOn,
+                null) { Unverified = true });
             return;
         }
 
@@ -1344,8 +1378,9 @@ public static class SqlLimitsEngine
 
     /// <summary>
     /// #10891: the Next-gen General Purpose row for a classic General Purpose Managed Instance row, else null. sys.server_resource_stats
-    /// reports General Purpose for a Next-gen General Purpose instance too, and no collected value tells the two apart, so a General
-    /// Purpose instance between the two rows' caps gets no verdict, and one over both is a crossing.
+    /// reports General Purpose for a Next-gen General Purpose instance too, so a General Purpose instance between the two rows' caps keeps
+    /// its row with no verdict (Unverified, #10905), and one over both is a crossing. A reading a classic instance cannot hold proves the
+    /// option (<see cref="NextGenProof"/>), and the instance is then judged against the Next-gen row.
     /// </summary>
     private static PlatformLimitRow? NextGenOption(PlatformLimitRow? row) =>
         row is { Platform: PerfCastPlatform.AzureSqlManagedInstance, Edition: "General Purpose" }
@@ -1355,35 +1390,60 @@ public static class SqlLimitsEngine
     private const string NextGenNotRecorded =
         "The store does not record whether this instance uses the Next-gen General Purpose option, so no crossing is claimed.";
 
-    /// <summary>The system databases a Managed Instance's user database cap leaves out, as the store names them (#10566).</summary>
-    private static readonly HashSet<string> ManagedInstanceSystemDatabases = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
-
     /// <summary>
-    /// #10566: a Managed Instance's storage against the most its tier allows on scale-up. The resource limits page counts the data and log
-    /// files of the user and system databases in the instance storage size, so every collected data and log file is summed, tempdb's only
-    /// where the tier keeps it on the instance storage (<see cref="PlatformLimitRow.TempdbInInstanceStorage"/>). FILESTREAM containers are
-    /// left out, as a Managed Instance has no FILESTREAM. The files are the whole instance's (<see cref="SqlLimitsRequest.InstanceFiles"/>)
-    /// even when the request is narrowed to one database. When some databases have no collected size (the user database count is above the
-    /// user databases with files, or a system database the tier counts has no file rows, #10891), the sum is a floor: it can cross the cap
-    /// but never clears it, so under the cap it is stated as an assumption, not as a finding. When the user database count is unknown or a
-    /// lower bound, the coverage cannot be checked, and under the cap that is stated the same way. A size between two caps the store cannot
-    /// choose between (Business Critical's regional caps, General Purpose's and Next-gen General Purpose's) gets no verdict (#10891). With
-    /// no tier row, or no files, nothing is stated.
+    /// #10905: the readings that prove a classic General Purpose row's instance is Next-gen General Purpose, in a sentence, or null. A
+    /// classic General Purpose instance cannot hold more than its row's vCores, user databases or instance storage, so a recorded vCore
+    /// count (<see cref="SqlLimitsRequest.InstanceVcores"/>) over its vCores, a full user database count over its cap, or a whole instance
+    /// storage sum over its cap proves the option. A lower-bound count or a floor of the storage proves nothing. The one place the proof is
+    /// made: <see cref="Evaluate"/> swaps the row before any limit reads it.
     /// </summary>
-    private static void ManagedInstanceStorage(
-        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    private static string? NextGenProof(SqlLimitsRequest r, PlatformLimitRow row)
     {
-        var instanceFiles = r.InstanceFiles ?? r.Files;
-        if (row?.MaxInstanceStorageMb is not { } cap || instanceFiles.Count == 0)
+        var readings = new List<string>();
+        if (r.InstanceVcores is { } vcores && row.MaxCores is { } coreCap && vcores > coreCap)
         {
-            return;
+            readings.Add($"the instance records {N(vcores)} vCores, more than the {N(coreCap)} {row.ProductName} allows");
         }
 
+        if (r.DatabaseCount is { } count && !r.DatabaseCountIsLowerBound && row.MaxUserDatabases is { } databaseCap && count > databaseCap)
+        {
+            readings.Add($"the instance has {N(count)} user databases, more than the {N(databaseCap)} {row.ProductName} allows");
+        }
+
+        if (row.MaxInstanceStorageMb is { } storageCap && InstanceStorage(r, row) is { Partial: false } sum && sum.SizeMb > storageCap)
+        {
+            readings.Add($"the data and log files of every database the tier counts total {Mb(sum.SizeMb)}, more than the {Mb(storageCap)} {row.ProductName} allows on scale-up");
+        }
+
+        if (readings.Count == 0)
+        {
+            return null;
+        }
+
+        var joined = string.Join(", and ", readings);
+        return char.ToUpperInvariant(joined[0]) + joined[1..];
+    }
+
+    /// <summary>
+    /// A Managed Instance's storage as its tier counts it (#10566, #10891): every collected data and log file of the whole instance, less
+    /// FILESTREAM containers and, where the tier keeps tempdb off the instance storage, tempdb's. <see cref="Partial"/> is true when the
+    /// sum is a floor: a user database has no collected size, a system database the tier counts has no file rows, or the user database
+    /// count is unknown or a lower bound. Null when no file is counted.
+    /// </summary>
+    private sealed record InstanceStorageSum(
+        double SizeMb, int Databases, bool CountUnknown, bool UserMissing, IReadOnlyList<string> MissingSystem)
+    {
+        public bool Partial => CountUnknown || UserMissing || MissingSystem.Count > 0;
+    }
+
+    private static InstanceStorageSum? InstanceStorage(SqlLimitsRequest r, PlatformLimitRow row)
+    {
+        var instanceFiles = r.InstanceFiles ?? r.Files;
         var files = instanceFiles.Where(f => !f.IsFilestream
             && (row.TempdbInInstanceStorage || !string.Equals(f.DatabaseName, "tempdb", StringComparison.Ordinal))).ToList();
         if (files.Count == 0)
         {
-            return;
+            return null;
         }
 
         var size = Settled(files.Sum(f => f.SizeMb));
@@ -1398,25 +1458,70 @@ public static class SqlLimitsEngine
             .ToList();
         var countUnknown = r.DatabaseCount is null || r.DatabaseCountIsLowerBound;
         var userMissing = !countUnknown && userDatabasesWithFiles < r.DatabaseCount;
-        var partial = countUnknown || userMissing || missingSystem.Count > 0;
+        return new(size, databases, countUnknown, userMissing, missingSystem);
+    }
+
+    /// <summary>The system databases a Managed Instance's user database cap leaves out, as the store names them (#10566).</summary>
+    private static readonly HashSet<string> ManagedInstanceSystemDatabases = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
+
+    /// <summary>
+    /// #10566: a Managed Instance's storage against the most its tier allows on scale-up. The resource limits page counts the data and log
+    /// files of the user and system databases in the instance storage size, so every collected data and log file is summed, tempdb's only
+    /// where the tier keeps it on the instance storage (<see cref="PlatformLimitRow.TempdbInInstanceStorage"/>). FILESTREAM containers are
+    /// left out, as a Managed Instance has no FILESTREAM. The files are the whole instance's (<see cref="SqlLimitsRequest.InstanceFiles"/>)
+    /// even when the request is narrowed to one database. When some databases have no collected size (the user database count is above the
+    /// user databases with files, or a system database the tier counts has no file rows, #10891), the sum is a floor: it can cross the cap
+    /// but never clears it, so under the cap it is stated as an assumption, not as a finding. When the user database count is unknown or a
+    /// lower bound, the coverage cannot be checked, and under the cap that is stated the same way. A size between two caps the store cannot
+    /// choose between (Business Critical's regional caps, General Purpose's and Next-gen General Purpose's) keeps its row with no verdict
+    /// (#10891, #10905). With no tier row, or no files, nothing is stated.
+    /// </summary>
+    private static void ManagedInstanceStorage(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        if (row?.MaxInstanceStorageMb is not { } cap || InstanceStorage(r, row) is not { } sum)
+        {
+            return;
+        }
+
+        var size = sum.SizeMb;
+        var databases = sum.Databases;
+        var missingSystem = sum.MissingSystem;
+        var userMissing = sum.UserMissing;
+        var partial = sum.Partial;
         var (sizeShown, capShown) = MbShown(size, cap);
         var databasesShown = databases == 1 ? "1 database" : N(databases) + " databases";
         // #10891: storage between two caps the store cannot choose between gets no verdict. Business Critical's cap is 16 TB in the regions
         // that offer it and 5.5 TB in the others, and the region is not recorded. General Purpose's is 16 TB and Next-gen General
-        // Purpose's 32 TB, and the option is not recorded. A floor in that band is no verdict either.
+        // Purpose's 32 TB, and the option is not recorded. A floor in that band is no verdict either. The size was measured, so its row is
+        // kept with no verdict (Unverified, #10905). A whole sum over General Purpose's cap proves Next-gen (NextGenProof), so only a floor
+        // or a sum at the cap reaches the General Purpose band.
         var nextGen = NextGenOption(row);
+        string? between = null;
         if (row.LowerRegionInstanceStorageMb is { } lowerRegion && size >= lowerRegion && size < cap)
         {
-            assumptions.Add(new("managed_instance_storage_between_caps",
-                $"The data and log files of the {databasesShown} with collected sizes total {sizeShown}, at or over the {Mb(lowerRegion)} {row.ProductName} allows in the regions without {Tb(cap)} and under the {capShown} it allows on scale-up in the regions that offer it. The store does not record the instance's region, so no crossing is claimed."));
-            return;
+            between = $"The data and log files of the {databasesShown} with collected sizes total {sizeShown}, at or over the {Mb(lowerRegion)} {row.ProductName} allows in the regions without {Tb(cap)} and under the {capShown} it allows on scale-up in the regions that offer it. The store does not record the instance's region, so no crossing is claimed.";
         }
-
-        if (size >= cap && nextGen?.MaxInstanceStorageMb is { } nextGenCap && size < nextGenCap)
+        else if (size >= cap && nextGen?.MaxInstanceStorageMb is { } nextGenCap && size < nextGenCap)
         {
             var (nextGenSizeShown, nextGenCapShown) = MbShown(size, nextGenCap);
-            assumptions.Add(new("managed_instance_storage_between_caps",
-                $"The data and log files of the {databasesShown} with collected sizes total {nextGenSizeShown}, at or over the {Mb(cap)} {row.ProductName} allows on scale-up and under the {nextGenCapShown} {nextGen.ProductName} allows. {NextGenNotRecorded}"));
+            between = $"The data and log files of the {databasesShown} with collected sizes total {nextGenSizeShown}, at or over the {Mb(cap)} {row.ProductName} allows on scale-up and under the {nextGenCapShown} {nextGen.ProductName} allows. {NextGenNotRecorded}";
+        }
+
+        if (between is not null)
+        {
+            assumptions.Add(new("managed_instance_storage_between_caps", between));
+            findings.Add(new(
+                SqlLimitKind.DatabaseSize,
+                "instance",
+                size,
+                new("instance storage", cap, "MB", $"the most instance storage {row.ProductName} allows on scale-up"),
+                Crossed: false,
+                Untested: false,
+                between,
+                row.SourceUrl,
+                row.CheckedOn,
+                null) { Unverified = true });
             return;
         }
 

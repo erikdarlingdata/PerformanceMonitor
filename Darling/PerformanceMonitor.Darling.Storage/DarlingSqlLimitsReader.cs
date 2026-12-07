@@ -61,6 +61,12 @@ public sealed record SqlLimitsStoreFacts(
     public bool FilesLeftOutAsDropped { get; init; }
 
     /// <summary>
+    /// On an Azure SQL Managed Instance, the newest properties row's <c>vcore_count</c> (the instance's vCores), or null on every other
+    /// platform or when none above zero is recorded (#10905). <see cref="CpuCount"/> stays the instance's cpu_count.
+    /// </summary>
+    public int? InstanceVcores { get; init; }
+
+    /// <summary>
     /// The engine's request from these facts and the CPU slice's figures (#10524): its projected peak cores at the multiplier and its
     /// per-server queries check. Null unless <see cref="Status"/> is <c>ok</c>.
     /// </summary>
@@ -70,6 +76,7 @@ public sealed record SqlLimitsStoreFacts(
                 WorkerSamples, Files, IdentityColumns, SocketCount, CoresPerSocket, VirtualMachineType)
             {
                 DatabaseCountIsLowerBound = DatabaseCountIsLowerBound,
+                InstanceVcores = InstanceVcores,
             }
             : null;
 }
@@ -662,6 +669,7 @@ LIMIT 1";
         {
             DatabaseCountIsLowerBound = inventory is null,
             FilesLeftOutAsDropped = surviving.Count < read.Count,
+            InstanceVcores = platform == PerfCastPlatform.AzureSqlManagedInstance && vcoreCount is > 0 ? vcoreCount : null,
         };
     }
 

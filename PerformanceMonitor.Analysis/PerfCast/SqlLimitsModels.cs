@@ -168,6 +168,13 @@ public sealed record SqlLimitsRequest(
     /// storage is the instance's, so its check sums these and never one database's files (#10566).
     /// </summary>
     public IReadOnlyList<DatabaseFileSize>? InstanceFiles { get; init; }
+
+    /// <summary>
+    /// On an Azure SQL Managed Instance, the instance's vCores as <c>server_properties</c> records them (<c>vcore_count</c>, from
+    /// sys.server_resource_stats), or null on every other platform or when none was recorded. Over the classic General Purpose cap it
+    /// proves the Next-gen General Purpose option (#10905).
+    /// </summary>
+    public int? InstanceVcores { get; init; }
 }
 
 /// <summary>
@@ -209,8 +216,9 @@ public sealed record SqlLimitFinding(
     /// <summary>
     /// True when the use was measured but the limit it is read against is not known to be this database's or server's (#10888): an Azure
     /// SQL Database size against a service objective read before the database now under that name was created, at any size, or read
-    /// before the files were sized, at or over its cap, and the cores needed against the family of an objective read before that create
-    /// date. <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
+    /// before the files were sized, at or over its cap, the cores needed against the family of an objective read before that create
+    /// date, and a General Purpose Managed Instance's cores needed, user databases or instance storage between the classic and Next-gen
+    /// caps, or a Business Critical instance's storage between its regional caps (#10905). <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
     /// <see cref="PerfCastHeadroomState.NoDate"/>, no verdict, with the use kept as today's use.
     /// </summary>
     public bool Unverified { get; init; }

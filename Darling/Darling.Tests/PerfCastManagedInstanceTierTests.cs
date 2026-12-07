@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
@@ -119,6 +120,22 @@ public sealed class PerfCastManagedInstanceTierTests
         Assert.True(Assert.Single(over.Findings, f => f.Kind == SqlLimitKind.EditionCores).Crossed);
     }
 
+    /* #10905: the vcore_count the store records reaches the engine apart from the CPU count: 96 on a General Purpose instance proves the
+       Next-gen option, so a need of 100 vCores is judged against Next-gen's 128 with a verdict. */
+    [Fact]
+    public async Task AManagedInstancesRecordedVcores_ReachTheEngine_AndProveNextGen()
+    {
+        var facts = await ReadManagedInstanceAsync("perfcast-mi-vcores", "Azure SQL Managed Instance (General Purpose)", 96);
+        Assert.Equal((int?)96, facts.InstanceVcores);
+
+        var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: 100)!);
+        Assert.Contains(result.Assumptions, a => a.Key == "managed_instance_next_gen_proven");
+        var cores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(128d, cores.Limit.Value);
+        Assert.False(cores.Crossed);
+        Assert.False(cores.Unverified);
+    }
+
     [Fact]
     public async Task AManagedInstanceWithNoTierRecorded_KeepsTheAssumption_AndIsCheckedAgainstNoTierCap()
     {
@@ -227,29 +244,140 @@ public sealed class PerfCastManagedInstanceTierTests
         return SqlLimitsEngine.Evaluate(new SqlLimitsRequest(edition, 16, 1, true, coresNeeded, null, userDatabases, [], files, []));
     }
 
+    /* #10905: a Managed Instance of the given tier with master, model, msdb and tempdb at 25 MB each and userDatabasesWithFiles user
+       databases, Db1 sized so the files the tier counts total totalMb and the rest at 1 MB each. userDatabases is the user database count,
+       coresNeeded the CPU slice's need and instanceVcores the vCores server_properties records. */
+    private static SqlLimitsRequest InstanceRequest(
+        string tier, double? coresNeeded, int? userDatabases, double totalMb, int userDatabasesWithFiles, int? instanceVcores = null)
+    {
+        var edition = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlManagedInstance, null, tier, 8);
+        static DatabaseFileSize FileOf(string database, double mb) => new(database, database + "_data", false, mb, null);
+        var counted = (tier == "Business Critical" ? 100d : 75d) + (userDatabasesWithFiles - 1);
+        var files = new System.Collections.Generic.List<DatabaseFileSize>
+        {
+            FileOf("master", 25d), FileOf("model", 25d), FileOf("msdb", 25d), FileOf("tempdb", 25d), FileOf("Db1", totalMb - counted),
+        };
+        for (var i = 2; i <= userDatabasesWithFiles; i++)
+        {
+            files.Add(FileOf("Db" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), 1d));
+        }
+
+        return new SqlLimitsRequest(edition, 16, 1, true, coresNeeded, null, userDatabases, [], files, []) { InstanceVcores = instanceVcores };
+    }
+
+    /* A band row: the use kept, no verdict, the classic cap as its limit, its sentence the between-caps assumption's, and its summary no
+       date with the use as today's. */
+    private static void AssertBandRow(SqlLimitsResult result, SqlLimitFinding row, double used, double limit, string assumptionKey)
+    {
+        Assert.True(row.Unverified);
+        Assert.False(row.Crossed);
+        Assert.False(row.UseUnknown);
+        Assert.Equal(used, row.Used);
+        Assert.Equal(limit, row.Limit.Value);
+        Assert.Equal(Assert.Single(result.Assumptions, a => a.Key == assumptionKey).Sentence, row.Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "managed_instance_next_gen_proven");
+        var summary = Assert.Single(SqlLimitsSummaries.Map(result, 1, 1, true), s => s.Finding == row).Summary;
+        Assert.Equal(PerfCastHeadroomState.NoDate, summary.Headroom.State);
+        Assert.Equal(used, summary.TodayUse);
+    }
+
     /* sys.server_resource_stats reports General Purpose for a Next-gen General Purpose instance too, so a General Purpose instance over a
        classic cap (80 vCores, 100 user databases, 16 TB) and within Next-gen's (128, 500, 32 TB) is no confident crossing, and both caps
-       are named. */
+       are named. Its use was measured, so its row is kept with no verdict (#10905). 100 user databases and a whole 16 TB are at the
+       classic caps, not over them, so they prove nothing. */
     [Fact]
-    public void AGeneralPurposeInstanceOverAClassicCapAndUnderNextGens_GetsNoCrossing_AndNamesBothCaps()
+    public void AGeneralPurposeInstanceBetweenTheCaps_KeepsItsRowWithItsUseAndNoVerdict_AndNamesBothCaps()
     {
         var cores = EvaluateTier("General Purpose", 100, 1, MbPerTb);
-        Assert.DoesNotContain(cores.Findings, f => f.Kind == SqlLimitKind.EditionCores);
         Assert.Equal(
             "At today's queries, CPU needs 100 vCores, more than the 80 Azure SQL Managed Instance General Purpose allows on scale-up and within the 128 Azure SQL Managed Instance Next-gen General Purpose allows. " + NextGenNotRecorded,
             Assert.Single(cores.Assumptions, a => a.Key == "managed_instance_cores_between_caps").Sentence);
+        AssertBandRow(cores, Assert.Single(cores.Findings, f => f.Kind == SqlLimitKind.EditionCores), 100, 80, "managed_instance_cores_between_caps");
 
-        var databases = EvaluateTier("General Purpose", null, 150, MbPerTb);
-        Assert.DoesNotContain(databases.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        var databases = SqlLimitsEngine.Evaluate(InstanceRequest("General Purpose", null, 100, MbPerTb, 100));
         Assert.Equal(
-            "The instance has 150 user databases, at or over the 100 Azure SQL Managed Instance General Purpose allows and under the 500 Azure SQL Managed Instance Next-gen General Purpose allows. System databases and tempdb are not counted. " + NextGenNotRecorded,
+            "The instance has 100 user databases, at or over the 100 Azure SQL Managed Instance General Purpose allows and under the 500 Azure SQL Managed Instance Next-gen General Purpose allows. System databases and tempdb are not counted. " + NextGenNotRecorded,
             Assert.Single(databases.Assumptions, a => a.Key == "managed_instance_databases_between_caps").Sentence);
+        AssertBandRow(databases, Assert.Single(databases.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance), 100, 100, "managed_instance_databases_between_caps");
 
-        var storage = EvaluateTier("General Purpose", null, 1, 20 * MbPerTb);
-        Assert.DoesNotContain(storage.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        var storage = EvaluateTier("General Purpose", null, 1, 16 * MbPerTb);
         Assert.Equal(
-            "The data and log files of the 4 databases with collected sizes total 20,971,520 MB, at or over the 16,777,216 MB Azure SQL Managed Instance General Purpose allows on scale-up and under the 33,554,432 MB Azure SQL Managed Instance Next-gen General Purpose allows. " + NextGenNotRecorded,
+            "The data and log files of the 4 databases with collected sizes total 16,777,216 MB, at or over the 16,777,216 MB Azure SQL Managed Instance General Purpose allows on scale-up and under the 33,554,432 MB Azure SQL Managed Instance Next-gen General Purpose allows. " + NextGenNotRecorded,
             Assert.Single(storage.Assumptions, a => a.Key == "managed_instance_storage_between_caps").Sentence);
+        AssertBandRow(storage, Assert.Single(storage.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance"), 16 * MbPerTb, 16 * MbPerTb, "managed_instance_storage_between_caps");
+    }
+
+    /* #10905: a classic General Purpose instance cannot hold more than 100 user databases or 16 TB, so a full count of 150 and a whole 20 TB
+       prove the Next-gen option, and every limit is judged against the Next-gen row with a verdict. */
+    [Fact]
+    public void AGeneralPurposeInstanceWhoseReadingsProveNextGen_IsJudgedAgainstNextGensCaps()
+    {
+        var result = SqlLimitsEngine.Evaluate(InstanceRequest("General Purpose", 20, 150, 20 * MbPerTb, 150));
+        Assert.Equal("Next-gen General Purpose", result.EditionRow?.Edition);
+        Assert.Equal(
+            "The instance has 150 user databases, more than the 100 Azure SQL Managed Instance General Purpose allows, and the data and log files of every database the tier counts total 20,971,520 MB, more than the 16,777,216 MB Azure SQL Managed Instance General Purpose allows on scale-up, so this instance uses the Next-gen General Purpose option, and its limits are the ones Azure SQL Managed Instance Next-gen General Purpose allows.",
+            Assert.Single(result.Assumptions, a => a.Key == "managed_instance_next_gen_proven").Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key.EndsWith("_between_caps", StringComparison.Ordinal));
+
+        var storage = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Equal(20 * MbPerTb, storage.Used);
+        Assert.Equal(32 * MbPerTb, storage.Limit.Value);
+        Assert.False(storage.Crossed);
+        Assert.False(storage.Unverified);
+
+        var databases = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.Equal(150d, databases.Used);
+        Assert.Equal(500d, databases.Limit.Value);
+        Assert.False(databases.Crossed);
+        Assert.False(databases.Unverified);
+
+        Assert.Equal(128d, Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores).Limit.Value);
+        Assert.All(
+            SqlLimitsSummaries.Map(result, 1, 1, true).Where(s => s.Finding.Kind is SqlLimitKind.EditionCores or SqlLimitKind.DatabasesPerInstance
+                || s.Finding is { Kind: SqlLimitKind.DatabaseSize, Subject: "instance" }),
+            s => Assert.Equal(PerfCastHeadroomState.NotReached, s.Summary.Headroom.State));
+    }
+
+    /* #10905: 96 recorded vCores are more than a classic General Purpose instance has, so a need of 100 is not reached against Next-gen's
+       128 and a need of 130 crosses it. 80 recorded vCores prove nothing, and the need of 100 stays in the band. */
+    [Fact]
+    public void AGeneralPurposeInstanceWithMoreRecordedVcoresThanTheClassicCap_IsJudgedAgainstNextGensVcores()
+    {
+        var within = SqlLimitsEngine.Evaluate(InstanceRequest("General Purpose", 100, 1, MbPerTb, 1, instanceVcores: 96));
+        Assert.Equal(
+            "The instance records 96 vCores, more than the 80 Azure SQL Managed Instance General Purpose allows, so this instance uses the Next-gen General Purpose option, and its limits are the ones Azure SQL Managed Instance Next-gen General Purpose allows.",
+            Assert.Single(within.Assumptions, a => a.Key == "managed_instance_next_gen_proven").Sentence);
+        var withinCores = Assert.Single(within.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.False(withinCores.Crossed);
+        Assert.False(withinCores.Unverified);
+        Assert.Equal(128d, withinCores.Limit.Value);
+        Assert.Equal("At today's queries, CPU needs 100 vCores, within the 128 that is the most this tier allows on scale-up.", withinCores.Sentence);
+        Assert.DoesNotContain(within.Assumptions, a => a.Key == "managed_instance_cores_between_caps");
+
+        var over = Assert.Single(SqlLimitsEngine.Evaluate(InstanceRequest("General Purpose", 130, 1, MbPerTb, 1, instanceVcores: 96)).Findings,
+            f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.True(over.Crossed);
+        Assert.Equal(128d, over.Limit.Value);
+        Assert.Equal("At today's queries, CPU needs 130 vCores, more than the 128 that is the most this tier allows on scale-up.", over.Sentence);
+
+        var atCap = SqlLimitsEngine.Evaluate(InstanceRequest("General Purpose", 100, 1, MbPerTb, 1, instanceVcores: 80));
+        AssertBandRow(atCap, Assert.Single(atCap.Findings, f => f.Kind == SqlLimitKind.EditionCores), 100, 80, "managed_instance_cores_between_caps");
+    }
+
+    /* #10905: a floor of the storage over 16 TB (a user database with no collected size) and a lower-bound count of 150 prove nothing, so
+       the storage stays in the band with its row and no verdict. */
+    [Fact]
+    public void AStorageFloorOrALowerBoundCountOverTheClassicCaps_ProvesNothing_AndStaysInTheBand()
+    {
+        var floor = SqlLimitsEngine.Evaluate(InstanceRequest("General Purpose", null, 2, 20 * MbPerTb, 1));
+        Assert.Equal("General Purpose", floor.EditionRow?.Edition);
+        AssertBandRow(floor, Assert.Single(floor.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance"), 20 * MbPerTb, 16 * MbPerTb, "managed_instance_storage_between_caps");
+
+        var lowerBound = SqlLimitsEngine.Evaluate(InstanceRequest("General Purpose", null, 150, 20 * MbPerTb, 150) with { DatabaseCountIsLowerBound = true });
+        Assert.Equal("General Purpose", lowerBound.EditionRow?.Edition);
+        Assert.Contains(lowerBound.Assumptions, a => a.Key == "databases_count_lower_bound");
+        Assert.DoesNotContain(lowerBound.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        AssertBandRow(lowerBound, Assert.Single(lowerBound.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance"), 20 * MbPerTb, 16 * MbPerTb, "managed_instance_storage_between_caps");
     }
 
     [Fact]
@@ -282,12 +410,13 @@ public sealed class PerfCastManagedInstanceTierTests
     }
 
     /* Business Critical allows 16 TB of instance storage in the regions that offer it and 5.5 TB in the others, and the store does not
-       record the region: a size between the two is never stated as not reached, and the scale-up assumption names both. */
+       record the region: a size between the two is never stated as not reached, its row is kept with its size and no verdict (#10905),
+       and the scale-up assumption names both. */
     [Fact]
-    public void ABusinessCriticalInstanceBetweenItsRegionalStorageCaps_IsNotStatedAsNotReached()
+    public void ABusinessCriticalInstanceBetweenItsRegionalStorageCaps_KeepsItsRowWithNoVerdict()
     {
         var between = EvaluateTier("Business Critical", null, 1, 8 * MbPerTb);
-        Assert.DoesNotContain(between.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        AssertBandRow(between, Assert.Single(between.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance"), 8 * MbPerTb, 16 * MbPerTb, "managed_instance_storage_between_caps");
         Assert.Equal(
             "The data and log files of the 5 databases with collected sizes total 8,388,608 MB, at or over the 5,767,168 MB Azure SQL Managed Instance Business Critical allows in the regions without 16 TB and under the 16,777,216 MB it allows on scale-up in the regions that offer it. The store does not record the instance's region, so no crossing is claimed.",
             Assert.Single(between.Assumptions, a => a.Key == "managed_instance_storage_between_caps").Sentence);
