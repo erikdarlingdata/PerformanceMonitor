@@ -52,7 +52,8 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="ObjectiveOlderThanFiles">
 /// On Azure SQL Database, true when the service objective was read before the file sizes it is checked against, so the database may
-/// have been scaled to another objective in between. A size over the cap is then reported as an assumption, not a crossing.
+/// have been scaled to another objective in between. A size at or over the cap is then reported as an assumption, not a crossing, and
+/// its finding gives no verdict (<see cref="SqlLimitFinding.Unverified"/>).
 /// </param>
 /// <param name="FilesPredateDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after its newest file rows were
@@ -61,8 +62,9 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="ObjectivePredatesDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after the service objective was
-/// read (#10878), so the objective may be a dropped database's of the same name. The scale-up, elastic pool, sibling and database size
-/// sentences then say so and do not call it the database's, and the database size is not checked against its cap at any size.
+/// read (#10878), so the objective may be a dropped database's of the same name. The scale-up, elastic pool, sibling, database size and
+/// cores needed sentences then say so and do not call it the database's, and neither the database size, at any size, nor the cores
+/// needed is checked against its cap (<see cref="SqlLimitFinding.Unverified"/>, #10888).
 /// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
