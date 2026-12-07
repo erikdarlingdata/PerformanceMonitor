@@ -1921,4 +1921,108 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.NotNull(result.EditionRow);
         Assert.Empty(result.Findings);
     }
+
+    /// <summary>#10597: GP_DC_14 and GP_DC_16 have 1024 and 1536 GB on the page's part 2 of 2 table, not the 3 TB family row.</summary>
+    [Fact]
+    public void GeneralPurposeDcSeriesFourteenAndSixteenHaveTheirOwnSizes()
+    {
+        SqlLimitFinding Size(string objective, double sizeMb) => Assert.Single(
+            SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", objective, "app"),
+                files: [new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: sizeMb, MaxSizeMb: null)])).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize);
+
+        var fourteen = Size("GP_DC_14", 1 * Tb);
+        Assert.Equal(1_024 * Gb, fourteen.Limit.Value);
+        Assert.True(fourteen.Crossed);
+        var sixteen = Size("GP_DC_16", 1.5 * Tb);
+        Assert.Equal(1_536 * Gb, sixteen.Limit.Value);
+        Assert.True(sixteen.Crossed);
+        Assert.False(Size("GP_DC_16", 1.4 * Tb).Crossed);
+        Assert.Equal(3 * Tb, Size("GP_DC_18", 1 * Tb).Limit.Value);
+    }
+
+    private static SqlLimitsResult AzureOwn(params DatabaseFileSize[] files) =>
+        SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), files: files));
+
+    /// <summary>#10597: a database over its own max size but under its objective's row names MaxSizeInBytes, and the reverse names the objective.</summary>
+    [Fact]
+    public void AnAzureDatabaseIsCheckedAgainstTheLowerOfItsMaxSizeAndItsObjective_NamingTheBindingOne()
+    {
+        const long fiveHundredGb = 500L * 1024 * 1024 * 1024;
+        const long twoTb = 2L * 1024 * 1024 * 1024 * 1024;
+        var result = AzureOwn(
+            new DatabaseFileSize("capped", "capped_data", IsLog: false, SizeMb: 600 * Gb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_8", MaxSizeBytes: fiveHundredGb),
+            new DatabaseFileSize("small", "small_data", IsLog: false, SizeMb: 1.2 * Tb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_2", MaxSizeBytes: twoTb));
+
+        var capped = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "capped");
+        Assert.True(capped.Crossed);
+        Assert.Equal(500 * Gb, capped.Limit.Value);
+        Assert.Contains("MaxSizeInBytes", capped.Limit.Basis, StringComparison.Ordinal);
+        var small = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "small");
+        Assert.True(small.Crossed);
+        Assert.Equal(1 * Tb, small.Limit.Value);
+        Assert.Contains("service objective GP_Gen5_2", small.Limit.Basis, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10597: a NULL objective or max size is unknown, so the database keeps the assumption path and never passes.</summary>
+    [Fact]
+    public void AnAzureDatabaseWithANullObjectiveOrMaxSizeKeepsTheAssumptionAndGetsNoFinding()
+    {
+        var result = AzureOwn(
+            new DatabaseFileSize("noobjective", "a_data", IsLog: false, SizeMb: 5 * Tb, MaxSizeMb: null, ServiceObjective: null, MaxSizeBytes: 1L << 40),
+            new DatabaseFileSize("nomax", "b_data", IsLog: false, SizeMb: 5 * Tb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_2", MaxSizeBytes: null));
+
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        var sentence = Assert.Single(result.Assumptions, a => a.Key == "database_size_other_databases").Sentence;
+        Assert.Contains("noobjective", sentence, StringComparison.Ordinal);
+        Assert.Contains("nomax", sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10597 round two: a MaxSizeInBytes equal to the objective's maximum is the same as it, not lower.</summary>
+    [Fact]
+    public void AnAzureDatabaseWhoseMaxSizeEqualsItsObjectivesMaximumIsNotCalledLower()
+    {
+        const long twoTb = 2L * 1024 * 1024 * 1024 * 1024;
+        var result = AzureOwn(
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_8", MaxSizeBytes: twoTb));
+
+        var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(2 * Tb, db.Limit.Value);
+        Assert.DoesNotContain("lower", db.Sentence, StringComparison.Ordinal);
+        Assert.Contains("the same as the service objective GP_Gen5_8", db.Sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10597 round two: with every database on its own pair, the scale-up assumption does not state the tier row's data size as a limit.</summary>
+    [Fact]
+    public void TheScaleUpAssumptionNamesNoDataSizeWhenNoDatabaseIsCheckedAgainstTheTierRow()
+    {
+        const long fourTb = 4L * 1024 * 1024 * 1024 * 1024;
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_40", MaxSizeBytes: fourTb),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_40", "app"), files: files));
+
+        Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        var sentence = Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+        Assert.DoesNotContain("data size", sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10597 round two: a database with no tier row (DTU) still names the siblings that no check reaches.</summary>
+    [Fact]
+    public void ADtuDatabaseWithNoTierRowStillNamesItsUncheckedSiblings()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+            new DatabaseFileSize("sibling", "sibling_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("Standard", "S0", "app"), files: files));
+
+        Assert.Null(result.EditionRow);
+        var sentence = Assert.Single(result.Assumptions, a => a.Key == "database_size_other_databases").Sentence;
+        Assert.Contains("sibling", sentence, StringComparison.Ordinal);
+    }
 }

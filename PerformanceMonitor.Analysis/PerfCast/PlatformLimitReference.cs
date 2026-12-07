@@ -161,6 +161,14 @@ public static class PlatformLimitReference
                 && r.Edition == family);
     }
 
+    /// <summary>
+    /// The row that names this one Azure SQL Database service objective (<see cref="PlatformLimitRow.ObjectiveSizeCap"/>), or null when the
+    /// table holds no such row. A family row is the most its hardware allows on scale-up and is never one objective's limit, so it is not
+    /// returned (#10597).
+    /// </summary>
+    public static PlatformLimitRow? FindObjectiveRow(string? serviceObjective) =>
+        Rows.FirstOrDefault(r => r.Platform == PerfCastPlatform.AzureSqlDatabase && r.ObjectiveSizeCap && MatchesObjective(r, serviceObjective));
+
     /// <summary>True when the table holds rows for this Azure tier text, whatever the service objective.</summary>
     public static bool HasTier(PerfCastPlatform platform, string? tier) =>
         !string.IsNullOrWhiteSpace(tier) && Rows.Any(r => r.Platform == platform && Squash(r.Edition) == Squash(tier));
@@ -283,14 +291,18 @@ public static class PlatformLimitReference
         // scale-up. DC-series General Purpose and Business Critical objectives above 8 vCores are a preview offering (the resource limits
         // page, footnote 4). Where the page gives a smaller objective of a hardware generation less data than the generation's largest,
         // that objective has its own row, matched on the whole objective (#10597): every Business Critical DC-series objective under
-        // BC_DC_32 (768 GB for BC_DC_2 to BC_DC_8, 2048 GB for BC_DC_10, 3072 GB for BC_DC_12 to BC_DC_20), GP_DC_2 and GP_DC_4 under the
-        // 3 TB of GP_DC_6 and up (1024 GB and 1536 GB, from the page's part 1 of 2 table), and every standard-series (Gen5) objective under
-        // 24 vCores, provisioned and serverless, under the generation's 4 TB.
+        // BC_DC_32 (768 GB for BC_DC_2 to BC_DC_8, 2048 GB for BC_DC_10, 3072 GB for BC_DC_12 to BC_DC_20), GP_DC_2, GP_DC_4, GP_DC_14 and
+        // GP_DC_16 under the 3 TB of the other General Purpose DC-series objectives (1024, 1536, 1024 and 1536 GB: the page's part 1 of 2 table
+        // gives GP_DC_2 and GP_DC_4, and its part 2 of 2 table gives GP_DC_14 and GP_DC_16, then 3072 GB for GP_DC_18 to GP_DC_40), and every
+        // General Purpose and Business Critical standard-series (Gen5) objective under 24 vCores, provisioned and serverless, under the
+        // generation's 4 TB. Hyperscale keeps its family row.
         rows.Add(Azure("General Purpose", "GP_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
         rows.Add(Azure("General Purpose", "GP_S_", "serverless, standard-series (Gen5)", 80, 4 * MbPerTb));
         rows.Add(Azure("General Purpose", "GP_DC_", "DC-series", 40, 3 * MbPerTb) with { GenerallyAvailableCores = 8 });
         rows.Add(Objective("General Purpose", "GP_DC_2", "DC-series", 40, 1_024 * MbPerGb) with { GenerallyAvailableCores = 8 });
         rows.Add(Objective("General Purpose", "GP_DC_4", "DC-series", 40, 1_536 * MbPerGb) with { GenerallyAvailableCores = 8 });
+        rows.Add(Objective("General Purpose", "GP_DC_14", "DC-series", 40, 1_024 * MbPerGb) with { GenerallyAvailableCores = 8 });
+        rows.Add(Objective("General Purpose", "GP_DC_16", "DC-series", 40, 1_536 * MbPerGb) with { GenerallyAvailableCores = 8 });
         rows.Add(Azure("Business Critical", "BC_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
         rows.Add(Azure("Business Critical", "BC_DC_", "DC-series", 40, 4 * MbPerTb) with { GenerallyAvailableCores = 8 });
         foreach (var (objective, maxDataMb) in new[]
