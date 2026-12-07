@@ -66,7 +66,7 @@ public sealed class DarlingMcpPerfCastSaveTools
     public static Task<string> SavePerfCastProjection(
         NpgsqlDataSource postgres,
         [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
-        [Description("Database name, saved with the projection. CPU headroom is server-wide, so it does not narrow the CPU section.")] string? database_name = null,
+        [Description("Database name, saved with the projection, at most 128 characters. CPU headroom is server-wide, so it does not narrow the CPU section.")] string? database_name = null,
         [Description("Days of history ending now (default and most 28).")] int lookback_days = DarlingMcpHeadroomTools.MaxLookbackDays,
         [Description("Days to project ahead (default and most 28).")] int lookahead_days = DarlingMcpHeadroomTools.MaxLookaheadDays,
         [Description("Queries multiplier (default 1). Applied only on a server whose check passes, and at most the highest it offers. Anything but 1x applied is a what-if.")] double queries_multiplier = 1.0,
@@ -85,6 +85,14 @@ public sealed class DarlingMcpPerfCastSaveTools
     {
         try
         {
+            /* #10690: the label is repeated in every page's header of get_saved_perfcast_projections, so it is bounded on save. */
+            var database = string.IsNullOrWhiteSpace(database_name) ? null : database_name.Trim();
+            if (database is { Length: > DarlingMcpPerfCastSavedTools.MaxDatabaseLabelLength })
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", string.Create(CultureInfo.InvariantCulture,
+                    $"database_name is {database.Length} characters long. A database name is at most {DarlingMcpPerfCastSavedTools.MaxDatabaseLabelLength} characters. Nothing was saved."));
+            }
+
             var clock = PerfCastSavedProjectionStore.Utc(now);
             var asOf = clock.ToString("o", CultureInfo.InvariantCulture);
             var (computed, refusal) = await DarlingMcpHeadroomTools.ComputeProjectionAsync(
@@ -118,7 +126,6 @@ public sealed class DarlingMcpPerfCastSaveTools
                 queries_requested = queries_multiplier,
                 queries_applied = projection.QueriesMultiplierApplied,
             }, McpHelpers.JsonOptions);
-            var database = string.IsNullOrWhiteSpace(database_name) ? null : database_name.Trim();
             var inputs = new PerfCastProjectionInputs(
                 Model, lookback_days, lookahead_days, LevelShiftWord(level_shift), projection.QueriesMultiplierApplied, projection.TodayCpuCount, memoryMb,
                 database, multipliers, detail);

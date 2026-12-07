@@ -214,14 +214,14 @@ public static partial class TimescaleSupport
            not waited out for the backfill verb's fifty seconds. Plain, never forced: a forced refresh would re-batch
            every bucket in the range and this fill's contract is "the buckets the invalidation log owes". */
         var consumerRefresh = await RollupBackfill.RunSliceResultAsync(connection, consumer, from, to, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
-        if (consumerRefresh.SkippedBelowFloor is DateTime consumerSkippedAt)
+        if (consumerRefresh.Skipped)
         {
             /* #10720: the consumer's refresh floor left the whole gap out, so nothing was filled. The fill is neither reported as done
                nor chained on to the dailies above it, and the consumer stays short for the operator verb. */
             logger?.LogInformation(
                 "Floor-gap fill (#6081): {Consumer} was not refreshed over {From} to {To} because {Reason}, so the gap is not filled.",
                 consumer, from.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), to.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
-                RollupBackfill.FloorSkipReason(consumerSkippedAt));
+                consumerRefresh.SkipReason);
             return new FloorGapFill(consumer, FloorGapOutcome.BelowRefreshFloor, rows, from, to);
         }
 
@@ -247,13 +247,13 @@ public static partial class TimescaleSupport
         foreach (var daily in DependentDailiesOf(view))
         {
             var result = await RollupBackfill.RunSliceResultAsync(connection, daily, dayFrom, dayTo, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
-            if (result.SkippedBelowFloor is DateTime skippedAt)
+            if (result.Skipped)
             {
                 /* #10720: the daily's refresh floor left its days out, so it is not reported as refreshed and what reads it is not chased. */
                 logger?.LogInformation(
                     "Floor-gap fill (#6081): {Daily} was not refreshed over {From} to {To} because {Reason}.",
                     daily, dayFrom.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), dayTo.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    RollupBackfill.FloorSkipReason(skippedAt));
+                    result.SkipReason);
                 continue;
             }
 

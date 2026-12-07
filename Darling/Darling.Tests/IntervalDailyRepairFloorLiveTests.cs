@@ -647,6 +647,124 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         });
     }
 
+    /// <summary>#10775: the interval daily's repair builds the interval hourly's partial first day D from the hours the hourly held, and
+    /// the interval hourly's retention then moves past D. Its oldest bucket is no longer on D, so the day-grain daily's refresh cannot
+    /// find D from it, and a forced refresh of the day-grain daily over D would read the partial interval daily row as a whole day. The
+    /// day the interval daily built from part of a day is remembered, and the day-grain daily keeps what it holds for it.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverAPartialDayTheHourlyHasMovedPast_KeepsTheDayItHolds()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var childBefore = await SnapshotAsync(connection, Child, ct);
+            Assert.True(childBefore.ContainsKey(day));
+            Assert.False((await SnapshotAsync(connection, Parent, ct)).ContainsKey(day));
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            Assert.Equal(28L, (await SnapshotAsync(connection, Parent, ct))[day].Rows);   // the partial day, hours 10 to 23
+            Assert.Equal(new[] { day }, await TimescaleSupport.ReadIntervalDailyPartialDaysAsync(connection, ct, RetentionClock));
+
+            /* Retention moves the hourly's oldest bucket to the midnight of the next day: D is no longer the hourly's partial day. */
+            await RetainFromAsync(connection, D0.AddDays(6), ct);
+            Assert.Equal(D0.AddDays(6), await OldestAsync(connection, Hourly, ct));
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), PartialDayNotice(day), RetentionClock, ct)).Skipped);
+            AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "a repair of the day-grain daily over the day the interval daily built partial");
+        }, dropParentDayAfterChild: day);
+    }
+
+    /// <summary>#10775: a recorded day that the interval daily later rebuilds from an interval hourly that holds the whole day is whole
+    /// now. It leaves the record, so the next forced refresh of the day-grain daily takes the rebuilt day instead of skipping it forever.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverARecordedDayRebuiltWhole_RefreshesIt()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var dayBefore = (await SnapshotAsync(connection, Child, ct))[day];
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            Assert.Equal(new[] { day }, await TimescaleSupport.ReadIntervalDailyPartialDaysAsync(connection, ct, RetentionClock));
+
+            /* The hourly holds the whole day again (a restore of the raw rows), with one row changed so a rebuild shows. */
+            await using (var clear = new NpgsqlCommand(
+                "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3", connection))
+            {
+                clear.Parameters.AddWithValue(ServerId);
+                clear.Parameters.AddWithValue(day);
+                clear.Parameters.AddWithValue(day.AddDays(1));
+                await clear.ExecuteNonQueryAsync(ct);
+            }
+
+            await InsertDayAsync(connection, day, ct);
+            await ChangeRawRowAsync(connection, day, ct);
+            await RefreshAsync(connection, Hourly, day, day.AddDays(1), ct);
+            Assert.Equal(day, await OldestAsync(connection, Hourly, ct));
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            Assert.Equal(48L, (await SnapshotAsync(connection, Parent, ct))[day].Rows);
+            Assert.Empty(await TimescaleSupport.ReadIntervalDailyPartialDaysAsync(connection, ct, RetentionClock));
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            Assert.NotEqual(dayBefore, (await SnapshotAsync(connection, Child, ct))[day]);
+        }, dropParentDayAfterChild: day);
+    }
+
+    /// <summary>#10775: the record keeps only days the interval daily still holds. A day past the interval daily's retention span is kept
+    /// while a chunk still holds it (retention drops whole chunks), and leaves the record, and its row, once the interval daily holds
+    /// nothing at or below it.</summary>
+    [Fact]
+    public async Task PartialDayRecord_IsPrunedOnceItsDayLeavesTheIntervalDaily()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            Assert.Equal(new[] { day }, await TimescaleSupport.ReadIntervalDailyPartialDaysAsync(connection, ct, RetentionClock));
+
+            var pastRetention = day.AddDays(13);
+            Assert.Equal(new[] { day }, await TimescaleSupport.ReadIntervalDailyPartialDaysAsync(connection, ct, pastRetention));   // the interval daily still holds it
+
+            await DropChunksAsync(connection, Parent, D0.AddDays(6), ct);
+            Assert.True(await OldestAsync(connection, Parent, ct) > day);
+
+            Assert.Empty(await TimescaleSupport.ReadIntervalDailyPartialDaysAsync(connection, ct, pastRetention));
+            await using var rows = new NpgsqlCommand(
+                $"SELECT count(*) FROM collect.collector_state WHERE collector_name = '{TimescaleSupport.IntervalDailyPartialDaysOwner}'", connection);
+            Assert.Equal(0L, (long)(await rows.ExecuteScalarAsync(ct))!);
+        }, oneDayParentChunks: true, dropParentDayAfterChild: day);
+    }
+
+    /// <summary>#10804 review: a day-grain refresh that ran nothing because the range lay wholly inside a partial day gives the partial day as its
+    /// reason, not a refresh floor of the next day, so the heal, floor-gap and chase log lines that print <see cref="RefreshResult.SkipReason"/>
+    /// name the real cause. A range that runs around the day reports the day as left alone, which the chase's day count leaves out. The
+    /// day is the interval hourly's partial day, and then a recorded one after the hourly's retention moved past it (#10775).</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverOnlyAPartialDay_NamesTheDayAsTheReason_AndReportsTheDaysItLeftAlone()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var inside = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), PartialDayNotice(day), RetentionClock, ct);
+            Assert.True(inside.Skipped);
+            Assert.Contains(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), inside.SkipReason, StringComparison.Ordinal);
+            Assert.DoesNotContain("refresh floor", inside.SkipReason, StringComparison.Ordinal);
+            Assert.Equal(new[] { day }, inside.LeftAloneDays);
+
+            var around = await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), PartialDayNotice(day), RetentionClock, ct);
+            Assert.False(around.Skipped);
+            Assert.Equal(new[] { day }, around.LeftAloneDays);
+
+            /* The interval daily builds the day partial and records it, then the hourly's retention moves past it: nothing but the record finds it. */
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            await RetainFromAsync(connection, D0.AddDays(6), ct);
+            var recorded = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), PartialDayNotice(day), RetentionClock, ct);
+            Assert.True(recorded.Skipped);
+            Assert.Contains(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), recorded.SkipReason, StringComparison.Ordinal);
+            Assert.Equal(new[] { day }, recorded.LeftAloneDays);
+        }, dropParentDayAfterChild: day);
+    }
+
     private static RefreshDisclosure Silent() => new(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
 
     /// <summary>Silent except for the one notice a day-grain refresh over the partial day <paramref name="day"/> gives (#10720).</summary>

@@ -144,6 +144,30 @@ with tempfile.TemporaryDirectory() as root:
     if not (rc != 0 and "Gone.cs" in err):
         failures.append(f"FAIL a linked file that does not exist: exit {rc}, stderr {err[-300:]!r}")
 
+    # #10834: the project file is read as XML. A commented-out link to a file that is gone is not an item, so it does not fail the scan.
+    write(os.path.join(link_dir, "Fixture.Tests.csproj"),
+          '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n    <Compile Include="..\\Shared\\Plain.cs" Link="Plain.cs" />\n'
+          '    <!-- <Compile Include="..\\Shared\\Gone.cs" Link="Gone.cs" /> -->\n  </ItemGroup>\n</Project>\n')
+    rc, out, err = collections(link_dir)
+    if not (rc == 0 and "use\tLinkedPlainTests\tplain-one" in out):
+        failures.append(f"FAIL a commented-out link to a missing file: exit {rc}, stdout {out[-300:]!r}, stderr {err[-200:]!r}")
+    # An Include in single quotes is an item too, and so is one under an MSBuild namespace.
+    write(os.path.join(link_dir, "Fixture.Tests.csproj"),
+          "<Project Sdk='Microsoft.NET.Sdk'>\n  <ItemGroup>\n    <Compile Include='..\\Shared\\Timing.cs' Link='Timing.cs' />\n  </ItemGroup>\n</Project>\n")
+    rc, out, err = collections(link_dir)
+    if not (rc == 0 and "use\tLinkedTimingTests\ttiming" in out):
+        failures.append(f"FAIL a single-quoted link: exit {rc}, stdout {out[-300:]!r}, stderr {err[-200:]!r}")
+    write(os.path.join(link_dir, "Fixture.Tests.csproj"),
+          '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">\n  <ItemGroup>\n    <Compile Include="..\\Shared\\Plain.cs" />\n  </ItemGroup>\n</Project>\n')
+    rc, out, err = collections(link_dir)
+    if not (rc == 0 and "use\tLinkedPlainTests\tplain-one" in out):
+        failures.append(f"FAIL a link under the MSBuild namespace: exit {rc}, stdout {out[-300:]!r}, stderr {err[-200:]!r}")
+    # A project file that is not XML fails the scan and names the file.
+    write(os.path.join(link_dir, "Fixture.Tests.csproj"), '<Project>\n  <ItemGroup>\n    <Compile Include="..\\Shared\\Plain.cs" Link="Plain.cs" >\n</Project>\n')
+    rc, out, err = collections(link_dir)
+    if not (rc != 0 and "Fixture.Tests.csproj" in err):
+        failures.append(f"FAIL a project file that is not valid XML: exit {rc}, stderr {err[-300:]!r}")
+
     # Build output is left out: a .cs file under obj that declares a collection is not in the output, and a .cs path under bin
     # that open() cannot read (a folder) does not fail the scan.
     build_dir = os.path.join(root, "build")
