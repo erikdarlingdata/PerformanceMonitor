@@ -40,7 +40,7 @@ def write_scans(folder, rev, *body):
 
 def squash(text):
     """The error text with its colour codes, line wraps and error-view bars removed, so a phrase wrapped across lines still matches."""
-    return re.sub(r"[\s|]+", "", re.sub(r"\[[0-9;]*m", "", text))
+    return re.sub(r"[\s|]+", "", re.sub(r"\x1b\[[0-9;]*m", "", text))
 
 
 def dry_run(folder, *extra):
