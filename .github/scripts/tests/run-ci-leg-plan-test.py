@@ -49,7 +49,8 @@ def check(name, ok, detail=""):
 
 
 def run(areas, *extra, scan=True):
-    scan_args = ["-CollectionScanDir", scan_dir] if scan else []
+    """One dry run. scan=False is a run that does its own work: it scans the test sources and asks ci-select.py, as a leg does."""
+    scan_args = ["-CollectionScanDir", scan_dir, "-ReadsClassesDir", scan_dir] if scan else []
     began = time.monotonic()
     done = subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", str(LEGS), "-Areas", areas, "-DryRun", *scan_args, *extra],
                           cwd=repo, capture_output=True, text=True, timeout=900)
@@ -68,11 +69,21 @@ def run_together(jobs):
 
 
 def make_scan(folder):
-    """The scan each build job makes beside its compile: both suites at once, then waited for. Returns the folder holding the two files."""
+    """The scan each build job makes beside its compile: both suites at once, then waited for. The folder also gets the two lists a dry run
+    asks ci-select.py reads-classes for (reads-<suite>.txt), so no run reads the test sources for them again."""
+    reads = {}
+    for suite in ("darling", "lite"):
+        out = open(os.path.join(folder, f"reads-{suite}.txt"), "w", encoding="utf-8")
+        reads[suite] = (subprocess.Popen([sys.executable, "-I", os.path.join(scripts, "ci-select.py"), "reads-classes", "--suite", suite],
+                                         cwd=repo, stdout=out, stderr=subprocess.PIPE, text=True), out)
     for suite, tests in (("darling", "Darling/Darling.Tests"), ("lite", "Lite.Tests")):
         started = subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-collections-scan.py"), "start", suite, tests, "--out-dir", folder],
                                  cwd=repo, capture_output=True, text=True, timeout=300)
         check(f"the {suite} collection scan starts", started.returncode == 0, (started.stdout + started.stderr)[-300:])
+    for suite, (proc, out) in reads.items():
+        err = proc.communicate(timeout=300)[1]
+        out.close()
+        check(f"the {suite} reads-classes list is made", proc.returncode == 0, err[-300:])
     for suite in ("darling", "lite"):
         waited = subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-collections-scan.py"), "wait", suite, "--out-dir", folder, "--timeout", "300"],
                                 cwd=repo, capture_output=True, text=True, timeout=400)
@@ -189,12 +200,18 @@ def exercise(areas):
             check(f"[{areas}] the {suite} legs' own cuts together are the plan's classes", sorted(cut_all) == sorted(c for leg in plan[suite]["legs"] for c in leg),
                   f"{len(cut_all)} cut, {sum(len(leg) for leg in plan[suite]['legs'])} in the plan")
 
-        # The unknown-class, refused-plan and own-scan checks below do not depend on the areas, so only the `all` pass has them (their runs went above).
+        # The leg's own scan of the test sources and own reads-classes call (no scan folder, no reads folder) cut leg 1 as the files made
+        # up front do. The lite scope uses both, so it is the pass that has this check.
+        if areas == "lite":
+            direct = direct_run.result()
+            check(f"[{areas}] a leg that scans the test sources itself cuts the slice and parts the shared scan gives", direct.returncode == 0 and slice_and_parts(direct.stdout) == own[1],
+                  f"exit {direct.returncode}: {(direct.stdout + direct.stderr)[-300:]}")
+
+        # The unknown-class and refused-plan checks below do not depend on the areas, so only the `all` pass has them (their runs went above).
         if areas != "all":
             return
         later = results[len(jobs):]
         thin_runs, refused_runs, missing = later[:LEGS], later[LEGS:LEGS + 3], later[LEGS + 3]
-        direct = direct_run.result()
         seen = {"darling": [], "lite": []}
         for k, read in enumerate(thin_runs, 1):
             check(f"[{areas}] leg {k} reads a plan with a class missing", read.returncode == 0, f"exit {read.returncode}: {(read.stdout + read.stderr)[-400:]}")
@@ -210,14 +227,12 @@ def exercise(areas):
             check(f"[{areas}] a plan for another {what} fails the leg", refused.returncode != 0, f"exit {refused.returncode}: {(refused.stdout + refused.stderr)[-300:]}")
         check(f"[{areas}] a missing plan file cuts as before", missing.returncode == 0 and slice_and_parts(missing.stdout)[0] == own[1][0],
               f"exit {missing.returncode}: {(missing.stdout + missing.stderr)[-300:]}")
-        check(f"[{areas}] a leg's own scan of the test sources cuts the slice and parts the build job's scan gives", direct.returncode == 0 and slice_and_parts(direct.stdout) == own[1],
-              f"exit {direct.returncode}: {(direct.stdout + direct.stderr)[-300:]}")
 
 
 scan_holder = tempfile.TemporaryDirectory()
 scan_dir = scan_holder.name
-# The leg's own scan of the test sources (no scan folder) is the slowest single run, so it starts first and overlaps the scan below.
-direct_run = pool.submit(run, "all", "-Leg", "1", scan=False)
+# The leg's own scan of the test sources is the slowest single run, so it starts first and overlaps the scan below.
+direct_run = pool.submit(run, "lite", "-Leg", "1", scan=False)
 make_scan(scan_dir)
 with ThreadPoolExecutor(max_workers=3) as passes:
     for future in [passes.submit(exercise, areas) for areas in ("all", "lite", "darling")]:

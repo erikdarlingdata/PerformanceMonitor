@@ -101,6 +101,8 @@ param(
     # is the old cut. A file that is not for this run fails the leg.
     [string] $LegPlanFile = '',
     [string] $WriteLegPlan = '',
+    # #10859: test only, see Get-ReadsClasses. A dry run's reads-classes answers from files instead of reading the test sources again.
+    [string] $ReadsClassesDir = '',
     [switch] $DryRun,
     [switch] $AllLegs,
     [switch] $NoTreeGuards
@@ -225,6 +227,20 @@ if ($QuarantineJson) {
     Set-Content -LiteralPath $quarantineFile -Value $QuarantineJson -Encoding utf8
 }
 
+# The classes of one suite that read the other product's files (ci-select.py reads-classes reads every test source, about 10 s on
+# the Darling side). #10859: -ReadsClassesDir is for the leg plan's own test, which runs this script about thirty times on one tree:
+# it holds that command's output as reads-<suite>.txt. Empty, the script asks ci-select.py, as a leg does.
+function Get-ReadsClasses([string] $suite) {
+    if ($ReadsClassesDir) {
+        $file = Join-Path $ReadsClassesDir "reads-$suite.txt"
+        if (-not (Test-Path -LiteralPath $file)) { throw "-ReadsClassesDir $ReadsClassesDir holds no reads-$suite.txt" }
+        return @(Get-Content -LiteralPath $file | Where-Object { $_ })
+    }
+    $reads = @(python -I (Join-Path $scripts 'ci-select.py') reads-classes --suite $suite | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0) { throw 'ci-select.py reads-classes failed' }
+    return $reads
+}
+
 function Get-WeightedNames([string] $weightsFile, [string] $prefix) {
     # #10859: the keys of `classes` in file order, read with System.Text.Json. ConvertFrom-Json builds an object with one property per
     # class (about 4,400 for Darling), which took 2 s of every dry run that has no built assembly. Same names, same order.
@@ -332,8 +348,7 @@ function Get-DarlingClasses {
         # namespace too, and a 'Darling.Tests.' prefix left them out of a dry run's partition.
         $names = Get-WeightedNames $darlingWeights ''
         if ($Areas -eq 'lite') {
-            $reads = @(python -I (Join-Path $scripts 'ci-select.py') reads-classes --suite darling | Where-Object { $_ })
-            if ($LASTEXITCODE -ne 0) { throw 'ci-select.py reads-classes failed' }
+            $reads = Get-ReadsClasses 'darling'
             Write-Host "(dry run, lite scope: only the $($reads.Count) Lite-reads names; the Stage=Guard part needs the built assembly)"
             return @($names | Where-Object { $reads -contains $_ })
         }
@@ -342,8 +357,7 @@ function Get-DarlingClasses {
     if ($Areas -ne 'lite') { return @(Get-ListedClasses $darlingExe @()) }
     $every = @(Get-ListedClasses $darlingExe @())
     $guard = @(Get-ListedClasses $darlingExe @('-trait', 'Stage=Guard'))
-    $reads = @(python -I (Join-Path $scripts 'ci-select.py') reads-classes --suite darling | Where-Object { $_ })
-    if ($LASTEXITCODE -ne 0) { throw 'ci-select.py reads-classes failed' }
+    $reads = Get-ReadsClasses 'darling'
     return @($every | Where-Object { $reads -contains $_ -or $guard -contains $_ })
 }
 
@@ -351,8 +365,7 @@ function Get-LiteClasses {
     # Under -Areas darling only the Lite classes that read a Darling file run (ci-plan.py counts them as lite_scope reads).
     $reads = @()
     if ($Areas -eq 'darling') {
-        $reads = @(python -I (Join-Path $scripts 'ci-select.py') reads-classes --suite lite | Where-Object { $_ })
-        if ($LASTEXITCODE -ne 0) { throw 'ci-select.py reads-classes failed' }
+        $reads = Get-ReadsClasses 'lite'
     }
     if (-not (Test-Path -LiteralPath 'Lite.Tests/bin/Release')) {
         if (-not $DryRun) { throw 'no built Lite.Tests under Lite.Tests/bin/Release - the build artifact was not unpacked' }
