@@ -435,6 +435,103 @@ FROM generate_series(-27, -1) AS k",
         });
     }
 
+    /// <summary>A procedure name of 62 characters, 60 of them 2-byte characters the reply escapes to 6 bytes each, distinct by <paramref name="n"/>.</summary>
+    private static string LongEscapedProcedure(int n) => n.ToString("00", CultureInfo.InvariantCulture) + new string('ж', 60);
+
+    /* #10686: every section at its cap at once. The caps seed and 5 tagged jobs with 128-character non-ASCII names as above, and SQL
+       Server at 95% every Wednesday 14:00, over the 80% limit at today's queries, with 12 procedures of long escaped names holding CPU at
+       those hours, so the ceilings section lists consumers up to its 6,144 bytes. Storage and limits at 20,480 bytes beside maintenance,
+       ceilings and the CPU node would pass the reply budget, so they list fewer, and every page fits with the CPU node whole and the 28
+       days each read once. */
+    [Fact]
+    public async Task EverySectionAtItsCapWithCeilingsAtACrossingFitsTheReplyBudget()
+    {
+        const int jobs = DarlingMcpHeadroomMaintenance.JobsListed;
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAtCapsAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = 95 WHERE server_id = $1 AND extract(dow FROM collection_time) = 3 AND extract(hour FROM collection_time) = 14",
+                BoxId);
+            for (var n = 1; n <= 12; n++)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT 9100000000000 + extract(epoch FROM t)::bigint / 3600 * 100 + $1, t + interval '30 minutes', $2, $3, 'db', 'dbo', $4, '0x2' || $1::text, (100 - $1)::bigint * 10000000, (100 - $1)::bigint * 10000000, 4, 3600
+FROM generate_series($5::timestamp, $6::timestamp - interval '1 hour', interval '1 hour') AS t
+WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
+                    n, BoxId, BoxServer, LongEscapedProcedure(n), DarlingMcpTestData.Naive(AsOf.AddDays(-28)), DarlingMcpTestData.Naive(AsOf));
+            }
+
+            await DarlingMcpTestData.ExecAsync(c, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", BoxId, BoxServer);
+            for (var n = 1; n <= jobs; n++)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
+                                               job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
+                                               run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
+SELECT 7000000000 + $1::bigint * 100 + 50 + k, $2::timestamp, $3, $4, 7000000000 + $1::bigint * 100 + 50 + k,
+       $5, $6, true, 'Database Maintenance', 0, '(Job outcome)', 1, 'Succeeded', $7::timestamp + k * interval '1 day',
+       9000 + 60 * k + $1::integer, 0, 'The job succeeded.'
+FROM generate_series(-27, -1) AS k",
+                    n, DarlingMcpTestData.Naive(AsOf), BoxId, BoxServer, "job-" + n.ToString(CultureInfo.InvariantCulture), LongestNonAscii(n),
+                    DarlingMcpTestData.Naive(AsOf.AddHours(1)));
+            }
+        }, async (postgres, ct) =>
+        {
+            for (var n = 1; n <= jobs; n++)
+            {
+                await PerfCastMaintenanceJobStore.SetAsync(postgres, BoxId, LongestNonAscii(n), PerformanceMonitor.Analysis.PerfCast.MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0), "test", 30, ct);
+            }
+
+            var days = new List<string>();
+            string? ceilingsFirst = null;
+            int offset = 0;
+            int pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
+                var ceilings = root.GetProperty("ceilings");
+                var size = string.Create(CultureInfo.InvariantCulture,
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(ceilings)}, days {root.GetProperty("cpu").GetProperty("days").GetArrayLength()}");
+                TestContext.Current.TestOutputHelper?.WriteLine(size);
+                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+
+                Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+                Assert.InRange(Size(ceilings), 3072, DarlingMcpHeadroomCeilings.SectionBytes);
+                Assert.All(ceilings.GetProperty("consumers").EnumerateArray(), x => Assert.Equal("procedure", x.GetProperty("kind").GetString()));
+                ceilingsFirst ??= ceilings.GetRawText();
+                Assert.Equal(ceilingsFirst, ceilings.GetRawText());
+                Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
+                Assert.True(Size(root.GetProperty("maintenance")) > 2048, size);
+                Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+                Assert.InRange(root.GetProperty("storage").GetProperty("files").GetArrayLength(), 1, DarlingMcpHeadroomTools.StorageFilesShownMost - 1);
+                Assert.Contains("and fewer here, because the storage and limits sections together would pass", root.GetProperty("storage").GetProperty("files_note").GetString(), StringComparison.Ordinal);
+
+                var cpu = root.GetProperty("cpu");
+                Assert.Equal(28, cpu.GetProperty("days_total").GetInt32());
+                Assert.True(cpu.GetProperty("days").GetArrayLength() >= 1, size);
+                days.AddRange(cpu.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("day").GetString()!));
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    break;
+                }
+
+                Assert.True(root.GetProperty("next_offset").GetInt32() > offset);
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 30, "paging does not end");
+            }
+
+            Assert.Equal(28, days.Count);
+            Assert.Equal(28, days.Distinct(StringComparer.Ordinal).Count());
+        });
+    }
+
     [Fact]
     public async Task AllThreeSectionsAtTheirListingCapsWithTheLongestNamesFitTheReplyBudget()
     {
