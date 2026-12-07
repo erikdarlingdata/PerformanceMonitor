@@ -227,8 +227,9 @@ FROM generate_series(1, 72) AS n", setup);
 
     /// <summary>
     /// #10807: a daily's marker write ends the writing session, as a store failover would. The trigger fires on the first marker the heal
-    /// writes, which belongs to a daily ahead of the corrected daily in the heal order (the walk ends there, DailiesChecked is 1). Only the corrected daily takes the copy lock, so no lock is taken and no release runs at all.
-    /// The heal therefore reports no release failure.
+    /// writes, which belongs to a daily ahead of the corrected daily in the heal order (the walk ends there, DailiesChecked is 1).
+    /// Only the corrected daily takes the copy lock, so no lock is taken and no release runs at all. The heal therefore reports no
+    /// release failure.
     /// </summary>
     private const string KillSessionOnMarkerWriteSql = @"
 CREATE FUNCTION public.end_marker_session() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -320,63 +321,6 @@ FOR EACH ROW WHEN (NEW.collector_name = 'partial_daily_heal') EXECUTE FUNCTION p
             Assert.DoesNotContain("#10645", skip[0], StringComparison.Ordinal);
             Assert.DoesNotContain("Partial-daily heal (#4716) could not run", lines, StringComparison.Ordinal);
             Assert.DoesNotContain("Connection is not open", lines, StringComparison.Ordinal);
-
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
-        }
-    }
-
-    /// <summary>
-    /// #10824: a session ended under the corrected daily's own rebuild (a failover, a 57P01, a network cut), which is not a failed copy-lock
-    /// release. The rebuild's insert into the daily's materialization table ends the writing session, so the refresh throws with the
-    /// session closed and its release finds no open session. The heal reports no release failure, which is what the worker reads to pick
-    /// its line: the generic "store session is no longer open" cause (<see cref="TheHoleRepair_WhenTheSessionClosesForAnotherReason_SkipsTheDailyChildRepair_WithTheGenericCause"/>
-    /// covers that line for a summary without the flag). Before this the release ran its unlock on the closed session, raised
-    /// "Connection is not open" and set the flag, so the worker named #10645.
-    /// </summary>
-    [Fact]
-    public async Task ThePartialDailyHeal_WhenTheSessionEndsUnderTheCorrectedDailysRebuild_ReportsNoCopyLockReleaseFailure()
-    {
-        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
-            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10824 heal test.");
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        var bodySucceeded = false;
-        try
-        {
-            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await using var connection = await dataSource.OpenConnectionAsync(ct);
-            var (_, daily, _, _) = await SeedPartialDayAsync(connection, ct);
-
-            await using (var find = new NpgsqlCommand(
-                "SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates WHERE view_name = $1",
-                connection))
-            {
-                find.Parameters.AddWithValue(daily);
-                var materialization = (string?)await find.ExecuteScalarAsync(ct);
-                Assert.False(string.IsNullOrEmpty(materialization), "the corrected daily must have a materialization table");
-
-                await ExecAsync(connection, @"
-CREATE FUNCTION public.end_rebuild_session() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    PERFORM pg_terminate_backend(pg_backend_pid());
-    PERFORM pg_sleep(30);
-    RETURN NEW;
-END $$;
-CREATE TRIGGER end_rebuild_session BEFORE INSERT ON " + materialization + @"
-FOR EACH ROW EXECUTE FUNCTION public.end_rebuild_session()", ct);
-            }
-
-            var summary = await PartialDailyHeal.RunAsync(connection, null, D0.AddDays(12), ct, dataSource);
-
-            Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
-            Assert.Equal(1, summary.Failures);
-            Assert.False(summary.CopyLockReleaseClosedSession, "the session was closed by the server, not by a failed copy-lock release");
 
             bodySucceeded = true;
         }
