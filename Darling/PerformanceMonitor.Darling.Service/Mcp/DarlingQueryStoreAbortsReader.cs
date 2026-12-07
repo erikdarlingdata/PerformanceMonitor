@@ -115,8 +115,8 @@ internal static class DarlingQueryStoreAbortsReader
     /// <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExec"/>, so that index can serve it), and <c>deduped</c> reads the rows of those
     /// pairs only, the raw read's #10417 shape. The tail keeps a group only when it holds an Aborted or Exception run, and every such run is a
     /// non-Regular row of its pair inside the window, so a pair <c>failing</c> leaves out could not pass the tail. Each kept pair keeps all its
-    /// rows, the Regular ones too, because they are the denominator. Without this step the read fetched every row the server has in the window
-    /// to keep the few pairs with a failed run, which is the first call's cost on a larger store.</para>
+    /// rows, the Regular ones too, because they are the denominator. So the read does not fetch every row the server has in the window to keep
+    /// the few pairs with a failed run, which is what a first call pays in cold heap pages on a larger store.</para>
     /// <para>The pairs filter is an <c>IN</c>, which a NULL database name or query id never passes. The third arm keeps those rows: it reads
     /// the one-floor window (<see cref="TablePrefix"/>'s) for rows with a NULL key, and its <c>EXISTS</c> is a one-time test, so it reads
     /// nothing unless <c>failing</c> holds a NULL key. It may add NULL-key groups with no failed run, which the tail's HAVING drops.</para>
