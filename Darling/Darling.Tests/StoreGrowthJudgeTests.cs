@@ -845,6 +845,67 @@ public sealed class StoreGrowthJudgeTests
         }
     }
 
+    /// <summary>A table at a new high on its third day of 6 GB a day at <paramref name="pageHour"/>, so it pages there with a settled rate.</summary>
+    private static double SettledTable(int pageHour, int hour) =>
+        100.0 * Gb + (hour >= pageHour - 48 ? 6.0 * Gb * (hour - pageHour + 48) / 24.0 : 0);
+
+    /// <summary>Reads the store and <see cref="SettledTable"/> hourly from <paramref name="pageHour"/> to hour 72, with a 5 GB store floor and
+    /// 500 GB free, and returns the hour and the text of each page.</summary>
+    private static async Task<(List<int> Hours, List<string> Details)> PagesFromAsync(int pageHour, Func<int, double> storeBytes)
+    {
+        var h = new DarlingSelfAlertTests.Harness { StoreGrowth = new StoreGrowthSettings(true, 5, 2) };
+        var firedAt = await ApplyHourlyAsync(
+            h, h.Build(), 73 - pageHour, hour => ReadingAt(pageHour + hour, at => SettledTable(pageHour, at), storeBytes), 500 * Gb);
+        return (firedAt.Select(hour => pageHour + hour).ToList(), h.Deliverer.Outcomes.Select(o => o.DetailText ?? "").ToList());
+    }
+
+    [Fact]
+    public async Task AFinishedStoreStepUnderTheFloor_GivesNoDaysUntilFullOnAnObjectsPage_UntilTheStoreIsBackToItsUsualRate()
+    {
+        /* #10900: the store, with a 5 GB floor, takes one 24 GB step at hour 0 below its older high and goes on at its usual 0.5 GB a day.
+           From hour 43 the step's remainder in the last day's mean is under the floor, so the store's line is no longer stepped, while that
+           growth is still mostly the step to hour 46. A table at a new high on its third day of 6 GB a day pages with a settled rate at each
+           hour from 31 to 46, read hourly from there to hour 72. The store's last day is known not to climb, so no page gives a days-until-full
+           figure. From hour 47 the store's day means hold only its usual rate, its last day climbs, and the figure is back. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 24.0 * Gb : 0);
+        var figureAt = new List<string>();
+        for (var pageHour = 31; pageHour <= 46; pageHour++)
+        {
+            var (firedAt, details) = await PagesFromAsync(pageHour, Store);
+            Assert.True(firedAt.SequenceEqual(new[] { pageHour }), $"read from hour {pageHour}, paged at hours {string.Join(", ", firedAt)}");
+            var at = details[0].IndexOf("full in about ", StringComparison.Ordinal);
+            if (at >= 0)
+            {
+                figureAt.Add($"{pageHour} ({details[0][at..details[0].IndexOf(" days", at, StringComparison.Ordinal)]} days)");
+            }
+            else
+            {
+                Assert.Contains("The store volume has 500 GB free. The days until it is full are left out", details[0]);
+            }
+        }
+
+        Assert.True(figureAt.Count == 0, $"days until full on the page at hours {string.Join(", ", figureAt)}");
+        var (backAt, back) = await PagesFromAsync(47, Store);
+        Assert.Equal(new[] { 47 }, backAt);
+        Assert.Contains("The store volume has 500 GB free. At that rate it is full in about", back[0]);
+    }
+
+    [Fact]
+    public async Task AStoreThatClimbsSteadily_KeepsItsDaysUntilFullOnAnObjectsPage()
+    {
+        /* #10900: the forecast still counts days off a store that climbs. Below its older high at 2.5 GB a day, and at a new high at 2 GB a
+           day, each at its own typical day and under the 5 GB floor, the store's last day climbs. The table's settled page at hour 43, read
+           hourly to hour 72, counts the 500 GB free over the store's growth. */
+        static double BelowHigh(int hour) => BelowHighStore(hour) + 2.0 * Gb * hour / 24.0;
+        static double NewHigh(int hour) => 400.0 * Gb + 2.0 * Gb * hour / 24.0;
+        foreach (var (store, days) in new (Func<int, double>, string)[] { ((Func<int, double>)BelowHigh, "200"), ((Func<int, double>)NewHigh, "250") })
+        {
+            var (firedAt, details) = await PagesFromAsync(43, store);
+            Assert.Equal(new[] { 43 }, firedAt);
+            Assert.Contains($"The store volume has 500 GB free. At that rate it is full in about {days} days.", details[0]);
+        }
+    }
+
     /// <summary>An object on 0.2 GB a day that runs away at <paramref name="gbADay"/> GB a day from hour 0, at a new high every hour after.</summary>
     private static double RunawayObject(int hour, double gbADay) => 100.0 * Gb + 0.2 * Gb * hour / 24.0 + (hour >= 0 ? gbADay * Gb * hour / 24.0 : 0);
 
