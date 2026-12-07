@@ -193,6 +193,69 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
         });
     }
 
+    /// <summary>
+    /// #10653: the store of <see cref="AWorkerSampleAtTheMaxWithAQueue_IsReachedToday_AtAValidTwiceTheQueries"/> for
+    /// <paramref name="serverId"/>, a registered server: the growth fit of <see cref="AnEditionCoreCapCrossedAtGrowthIsServedBesideTheCpuSection"/>
+    /// over 21 days ending at <see cref="WorkersAtTheMaxAsOf"/>, offered up to 2x, and one cpu_scheduler_stats sample 30 minutes into the
+    /// last day at 960 of the 960 max worker threads with 3 tasks waiting for a worker. The Viewer's PerfCast tab test reads the same store.
+    /// </summary>
+    internal static async Task SeedWorkersAtTheMaxAtGrowthAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server)
+    {
+        var from = WorkersAtTheMaxAsOf.AddDays(-21);
+        var spike = from.AddDays(8).AddHours(3);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
+       CASE WHEN t >= $5 AND t < $5 + interval '1 hour' THEN 100 ELSE 20 + 2 * extract(hour FROM t)::int END, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(WorkersAtTheMaxAsOf), DarlingMcpTestData.Naive(spike));
+        await CountsAsync(c, ct, serverId, server, from, WorkersAtTheMaxAsOf, 24);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+VALUES ($1, $2, $3, $4, 960, 24, 24, 0, 3, 960, 0, 0)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(WorkersAtTheMaxAsOf.AddDays(-1).AddMinutes(30)), serverId, server);
+        for (DateTime hour = from; hour < WorkersAtTheMaxAsOf; hour = hour.AddHours(1))
+        {
+            long load = hour == spike ? 2500 : 100 + 50 * hour.Hour;
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.perfmon_stats
+    (collection_id, collection_time, server_id, server_name, object_name, counter_name, instance_name, cntr_value, delta_cntr_value, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5, $5, 60)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(hour.AddMinutes(10)), serverId, server, load * 60);
+        }
+
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, 'Standard Edition (64-bit)', '16.0.4135.4', 2, 24, 1, 24)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(WorkersAtTheMaxAsOf.AddDays(-1)), serverId, server);
+    }
+
+    /// <summary>The as-of of <see cref="SeedWorkersAtTheMaxAtGrowthAsync"/>'s store.</summary>
+    internal static readonly DateTime WorkersAtTheMaxAsOf = AsOf;
+
+    /* #10653: a worker sample already at the max with a task waiting crosses at today's queries, so at an accepted 2x on a valid fit it
+       is reached today, never reached with growth: the 1x judgement in SqlLimitsJudge.Judge is what makes it so. */
+    [Fact]
+    public async Task AWorkerSampleAtTheMaxWithAQueue_IsReachedToday_AtAValidTwiceTheQueries()
+    {
+        await WithStoreAsync((c, ct) => SeedWorkersAtTheMaxAtGrowthAsync(c, ct, BoxId, BoxServer), async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, queries_multiplier: 2, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var check = root.GetProperty("cpu").GetProperty("multiplier_check");
+            Assert.True(check.GetProperty("passed").GetBoolean(), check.ToString());
+            Assert.True(check.GetProperty("p95_fit_holds").GetBoolean(), check.ToString());
+            Assert.Equal(2.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+
+            Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+            var workers = Assert.Single(Findings(root.GetProperty("limits")), f => f.GetProperty("kind").GetString() == "worker_threads");
+            Assert.True(workers.GetProperty("crossed").GetBoolean(), workers.ToString());
+            Assert.Equal("reached_at_today", workers.GetProperty("state").GetString());
+            Assert.Equal(960.0, workers.GetProperty("used").GetDouble());
+        });
+    }
+
     [Fact]
     public async Task APostgreSqlTargetHasNoLimitsAndKeepsItsCpuSection()
     {
