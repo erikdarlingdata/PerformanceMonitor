@@ -180,6 +180,14 @@ public sealed class DarlingMcpFindQueriesByTextTools
         /// <summary>#10916: how long the one-server plan-cache source's first span waits for the match read, in milliseconds; null is the budget
         /// divided by <see cref="MatchHeadStartShare"/>. A test sets it to 0 so the spans start beside a match read it holds.</summary>
         public int? MatchHeadStartMilliseconds { get; init; }
+
+        /// <summary>#10916 test seam: awaited in the one-server match read after <see cref="MatchStarting"/>, before its statements, on the token that
+        /// cancels it, so a test holds the match read until a span it chose has started.</summary>
+        public Func<CancellationToken, Task>? MatchHeld { get; init; }
+
+        /// <summary>#10916 test seam: called with the one-server match read's task once it has started, so a test can wait for the match read to
+        /// have come back before the next span looks for it.</summary>
+        public Action<Task>? MatchReadStarted { get; init; }
     }
 
     /// <summary>Query Store text. $1 server_id, $2 database or null, $3 the escaped pattern, $4 row cap + 1. The whole text comes back so the judge
@@ -638,7 +646,8 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
     /// were joined to their own texts. <see cref="SampleReadPlain"/> (one server, #8570): more than <see cref="ProbeDigestCap"/> texts matched, or the
     /// match read ran out of its timeout, was refused, or was still running when the spans were done (#10916), so each span tested its texts
     /// against the pattern. One server's <see cref="SampleReadProbe"/> can follow spans that tested their texts while the match read ran: the spans
-    /// read after it came back were read by the digests.</summary>
+    /// read after it came back were read by the digests. A match read that came back when the budget had no time left for a span read by its
+    /// digests says <see cref="SampleReadPlain"/>, as every span read tested its texts.</summary>
     public const string SampleReadProbe = "probe";
 
     /// <inheritdoc cref="SampleReadProbe"/>
@@ -849,6 +858,7 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
     {
         using var matchCancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var matchAhead = ReadMatchAheadAsync(postgres, tracker, escaped, planCacheBudget, cancellationToken, matchCancel.Token);
+        planCacheBudget.MatchReadStarted?.Invoke(matchAhead);
         try
         {
             /* The raw window newest span first, one statement per span inside the one transaction and budget (see RawTierSpanParts): the rows
@@ -860,30 +870,20 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
             var judgedVerdicts = new List<bool>();
             var headStart = planCacheBudget.MatchHeadStartMilliseconds ?? planCacheBudget.Milliseconds / MatchHeadStartShare;
 
-            /* The match read's answer, once it is in: the probe under the cap, the span read past it or when the match read gave up. */
+            /* The match read's answer, once it is in: the digests under the cap, none past it or when the match read gave up. probeRead says a
+               span was read by the digests (its statement was bound, which happens only once the budget has time left for it), or that no text
+               matched and no span had to be read, so sample_read probe never names a reply whose every span tested its texts. */
             var settled = false;
             var probeWanted = false;
-            int? matchedTexts = null;
-            string? sampleRead = null;
+            var probeRead = false;
             byte[][]? digests = null;
             void Settle((bool Probe, List<byte[]>? Matched) answer)
             {
                 settled = true;
                 probeWanted = answer.Probe;
-                if (!answer.Probe)
+                if (answer.Probe && answer.Matched is { } matched && matched.Count <= ProbeDigestCap)
                 {
-                    return;
-                }
-
-                if (answer.Matched is null || answer.Matched.Count > ProbeDigestCap)
-                {
-                    sampleRead = SampleReadPlain;
-                }
-                else
-                {
-                    sampleRead = SampleReadProbe;
-                    matchedTexts = answer.Matched.Count;
-                    digests = answer.Matched.ToArray();
+                    digests = matched.ToArray();
                 }
             }
 
@@ -909,7 +909,13 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
                     }
 
                     /* No text matched, so no sample statement runs. */
-                    if (digests is { Length: 0 } || step >= spans.Count || collected.Count > limit)
+                    if (digests is { Length: 0 })
+                    {
+                        probeRead = true;
+                        return null;
+                    }
+
+                    if (step >= spans.Count || collected.Count > limit)
                     {
                         return null;
                     }
@@ -918,7 +924,11 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
                     var wanted = limit + 1 - collected.Count;
                     if (digests is { } probed)
                     {
-                        return new SourceStatement(PlanCacheProbeSql, p => BindPlanCacheProbeSpan(p, serverId, database, probed, wanted, span, collected));
+                        return new SourceStatement(PlanCacheProbeSql, p =>
+                        {
+                            probeRead = true;
+                            BindPlanCacheProbeSpan(p, serverId, database, probed, wanted, span, collected);
+                        });
                     }
 
                     return new SourceStatement(
@@ -960,9 +970,10 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
                    index was ready, which decides the fields the reply carries. No span read by digests, so the span read served it. */
                 await matchCancel.CancelAsync();
                 probeWanted = (await matchAhead).Probe;
-                sampleRead = probeWanted ? SampleReadPlain : null;
             }
 
+            var sampleRead = probeRead ? SampleReadProbe : SampleReadPlain;
+            int? matchedTexts = probeRead ? digests!.Length : null;
             return probeWanted
                 ? new
                 {
@@ -1694,6 +1705,11 @@ LIMIT 1";
                 }
 
                 budget.MatchStarting?.Invoke();
+                if (budget.MatchHeld is not null)
+                {
+                    await budget.MatchHeld(matchToken);
+                }
+
                 if (budget.MatchTestDelaySeconds > 0)
                 {
                     var delaySql = "SELECT pg_sleep(" + budget.MatchTestDelaySeconds.ToString(CultureInfo.InvariantCulture) + ")";

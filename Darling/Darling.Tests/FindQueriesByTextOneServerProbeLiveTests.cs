@@ -376,6 +376,76 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.Equal(["0xA001@Sales"], Keys(planCache));
     }
 
+    /// <summary>#10916: a budget whose match read is held until the first span's statement is bound, so that span tests its texts. Just before that
+    /// statement runs, the hold is let go and the span waits for the match read to have come back (30 s at most, so a match read that never does
+    /// fails the test rather than hanging it), then runs <paramref name="atFirstSpan"/>. Every span after the first therefore finds the match read's
+    /// answer in: no timing decides which read a span takes.</summary>
+    private static DarlingMcpFindQueriesByTextTools.SourceBudget HeldUntilTheFirstSpan(
+        DarlingMcpFindQueriesByTextTools.SourceBudget from, Action? atFirstSpan = null)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? matchRead = null;
+        var statements = 0;
+        return from with
+        {
+            MatchHeld = token => release.Task.WaitAsync(token),
+            MatchReadStarted = task => matchRead = task,
+            BeforeStatement = async (_, _, token) =>
+            {
+                if (statements++ > 0)
+                {
+                    return;
+                }
+
+                release.TrySetResult();
+                Assert.NotNull(matchRead);
+                await matchRead.WaitAsync(TimeSpan.FromSeconds(30), token);
+                atFirstSpan?.Invoke();
+            },
+        };
+    }
+
+    /// <summary>#10916: the newest-hour sample of 0xA001 (its fixture samples are older), and two statements of the same text in older spans, so the
+    /// rare pattern matches in more than one span and the newest span finds a row.</summary>
+    private static async Task SeedAcrossSpansAsync(NpgsqlDataSource data, CancellationToken ct)
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        async Task Stat(string database, string hash, DateTime at) =>
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+                  VALUES ($1,$2,1,'ix-a',$3,$4,sha256('77'::text::bytea))",
+                CollectionIdGenerator.Next(), at, database, hash);
+
+        await Stat("Sales", "0xA001", now - TimeSpan.FromMinutes(10));
+        await Stat("Sales", "0xA00F", now - TimeSpan.FromDays(2));
+        await Stat("Ops", "0xA00E", now - TimeSpan.FromDays(2.5));
+    }
+
+    /// <summary>#10916: the match read comes back with the matching text after the first span, and the budget is spent before the next span can
+    /// start (the clock is moved past it as the first span runs), so no span was read by the digests: the reply says plain with matched_texts
+    /// null, not probe with a count.</summary>
+    [Fact]
+    public async Task IndexReady_AMatchReadBackOnceTheBudgetIsSpent_SaysPlain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var clock = TimeSpan.Zero;
+        var budget = Recording(bound, HeldUntilTheFirstSpan(
+            Roomy with { MatchHeadStartMilliseconds = 0, ElapsedClock = () => clock },
+            () => clock = TimeSpan.FromMilliseconds(Roomy.Milliseconds + 1)));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+
+        Assert.Equal("stopped", planCache.GetProperty("status").GetString());
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadPlain, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(JsonValueKind.Null, planCache.GetProperty("matched_texts").ValueKind);
+        Assert.Equal(NpgsqlDbType.Text, Assert.Single(bound));
+    }
+
     [Fact]
     public async Task IndexReady_NothingMatches_IsEmptyAndRunsNoSampleStatement()
     {
