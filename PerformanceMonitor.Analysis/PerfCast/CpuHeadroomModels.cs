@@ -86,7 +86,22 @@ public sealed record CpuProjectionRequest(
     string SubjectName = "",
     int LookbackDays = CpuHeadroomEngine.MaxLookbackDays,
     IReadOnlyList<ServerClockCapture>? ClockCaptures = null,
-    bool AllowQuiet = true);
+    bool AllowQuiet = true,
+    CpuLoadLabel? LoadLabel = null);
+
+/// <summary>
+/// How the queries multiplier's sentences name the load in <see cref="CpuProjectionRequest.LoadHours"/> (#10528). <paramref name="Load"/>
+/// names it in a sentence ("batch requests"), <paramref name="Unit"/> names a value of it ("batch requests/sec") and
+/// <paramref name="PerUnit"/> one unit of it ("batch request/sec"). A request with no label is read as <see cref="BatchRequests"/>.
+/// </summary>
+public sealed record CpuLoadLabel(string Load, string Unit, string PerUnit)
+{
+    /// <summary>The hourly Batch Requests/sec, the load every request carries unless it says otherwise.</summary>
+    public static CpuLoadLabel BatchRequests { get; } = new("batch requests", "batch requests/sec", "batch request/sec");
+
+    /// <summary>The hourly CPU tied to databases, in percent of today's CPUs: the load the tenant unit passes (#10528).</summary>
+    public static CpuLoadLabel DatabaseCpu { get; } = new("the CPU tied to databases", "percent of today's CPUs tied to databases", "point of CPU tied to databases");
+}
 
 /// <summary>
 /// One projected hour (#10524), in percent of today's CPUs at the queries multiplier applied. The band is around the

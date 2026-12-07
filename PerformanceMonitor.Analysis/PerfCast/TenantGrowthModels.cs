@@ -26,7 +26,13 @@ public sealed record TenantDatabaseInput(
     bool IsSystemDatabase,
     IReadOnlyList<TenantDatabaseCpuHour> CpuHours,
     long? SizeBytesNow,
-    double? GrowthBytesPerDay);
+    double? GrowthBytesPerDay,
+    bool SizeIncludesLog = true);
+
+/// <summary>What the size read found for one server (#10528), so a request with no tenant database says why: <paramref name="FilesRead"/>
+/// is every file the size read holds, of any type, and <paramref name="DatabasesLeftOut"/> names the databases other than the system
+/// databases whose every file the storage projection left out (no recent sample, no used size, not in the latest collection).</summary>
+public sealed record TenantSizeInventory(int FilesRead, IReadOnlyList<string> DatabasesLeftOut);
 
 /// <summary>What the tenant unit is asked for, for one server (#10528). <paramref name="ServerCpuHours"/> and
 /// <paramref name="CpuCounts"/> are the server's hourly CPU and CPU counts as <see cref="CpuHeadroomEngine"/> reads them (the same
@@ -40,7 +46,8 @@ public sealed record TenantGrowthRequest(
     IReadOnlyList<CpuCountSample> CpuCounts,
     DateTime AsOfUtc,
     int TenantsToAdd,
-    string? TemplateDatabaseName = null);
+    string? TemplateDatabaseName = null,
+    TenantSizeInventory? SizeInventory = null);
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent
 /// of today's CPUs, and how many hours that is.</summary>
@@ -105,7 +112,15 @@ public sealed record TenantStorageGrowth(
     double? UpperAddedGrowthBytesPerDay,
     IReadOnlyList<string> DatabasesWithoutSize,
     IReadOnlyList<string> DatabasesWithoutGrowth,
-    string Sentence);
+    string Sentence)
+{
+    /// <summary>False when the database the added size is taken from has no log file in the size read, so the size is its data files'
+    /// alone.</summary>
+    public bool SizeIncludesLog { get; init; } = true;
+
+    /// <summary>The same for the band's upper edge.</summary>
+    public bool UpperSizeIncludesLog { get; init; } = true;
+}
 
 /// <summary>
 /// The tenant unit for one server (#10528). <paramref name="RefusalReason"/> is set, and every other field null, when the request
