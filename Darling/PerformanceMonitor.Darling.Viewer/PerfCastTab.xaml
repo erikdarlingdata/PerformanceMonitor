@@ -62,16 +62,23 @@
                 <TextBlock Grid.Row="1" x:Name="NoChartMessage" Visibility="Collapsed" TextWrapping="Wrap" Margin="4,12,4,6"
                            VerticalAlignment="Top" Foreground="{DynamicResource ForegroundMutedBrush}"/>
             </Grid>
-            <StackPanel Grid.Column="1" Margin="10,0,0,0">
-                <TextBlock Text="Assumptions" FontWeight="Bold" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
-                <ItemsControl x:Name="AssumptionsList">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock Text="{Binding Sentence}" TextWrapping="Wrap" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
+            <!-- #10653: a projection gives 7 to 12 assumptions, so the list scrolls in the height the chart row leaves. -->
+            <Grid Grid.Column="1" Margin="10,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Text="Assumptions" FontWeight="Bold" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+                <ScrollViewer Grid.Row="1" x:Name="AssumptionsScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl x:Name="AssumptionsList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Sentence}" TextWrapping="Wrap" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
         </Grid>
 
         <StackPanel Grid.Row="3" Margin="10,0,10,6">
@@ -80,7 +87,7 @@
                       GridLinesVisibility="Horizontal" HeadersVisibility="Column" ColumnHeaderHeight="30" MaxHeight="180">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="180"/>
-                    <DataGridTextColumn Header="Today's use" Binding="{Binding TodayUse}" Width="110"/>
+                    <DataGridTextColumn Header="Use" Binding="{Binding TodayUse}" Width="150"/>
                     <DataGridTextColumn Header="Limit" Binding="{Binding Limit}" Width="110"/>
                     <DataGridTextColumn Header="Basis" Binding="{Binding Basis}" Width="200"/>
                     <DataGridTextColumn Header="State" Binding="{Binding State}" Width="150"/>
