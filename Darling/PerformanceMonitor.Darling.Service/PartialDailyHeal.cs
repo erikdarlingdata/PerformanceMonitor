@@ -141,7 +141,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             {
                 failures++;
                 logger?.LogWarning(
-                    "Partial-daily heal (#4716): {Daily} was healed but its marker did not save ({ExceptionType}{SqlState}) — the next start walks it again.",
+                    "Partial-daily heal (#4716): {Daily} was healed but its marker write could not be confirmed ({ExceptionType}{SqlState}) — if the write did not commit, the next start walks it again.",
                     daily, ex.GetType().Name, ex is NpgsqlException { SqlState: { Length: > 0 } state } ? $", SQLSTATE {state}" : string.Empty);
 
                 /* #10807: a marker write that failed because the session closed (a failover, a dropped connection) would leave the next
