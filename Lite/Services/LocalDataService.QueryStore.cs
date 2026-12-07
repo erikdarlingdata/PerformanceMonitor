@@ -1183,6 +1183,76 @@ OPTION(RECOMPILE);',
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return result as string;
     }
+
+    /// <summary>
+    /// #10842: the plans of several Query Store plan_ids, for get_query_store_regressions: ONE connection and one query per database
+    /// (<c>plan_id IN (...)</c>, the ids as parameters), all inside <paramref name="budget"/>. Each command's timeout is what is left of
+    /// the budget, and <paramref name="cancellationToken"/> (the caller's deadline) cancels what is in flight. A database it could not
+    /// read (not found, no access, the budget spent before its turn) is named in Problems and the others are still read. Throws only
+    /// when it cannot connect. A plan Query Store does not hold (Query Store off, or purged) is simply absent from Plans.
+    /// </summary>
+    internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> FetchQueryStorePlansAsync(
+        string connectionString, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
+        CancellationToken cancellationToken)
+    {
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
+        var problems = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - started.Elapsed).TotalSeconds));
+
+        using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        foreach (var (databaseName, planIds) in planIdsByDatabase)
+        {
+            if (started.Elapsed >= budget)
+            {
+                problems[databaseName] = "the budget ran out before this database was read";
+                continue;
+            }
+
+            try
+            {
+                var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, cancellationToken, SecondsLeft());
+                if (quotedDbName == null)
+                {
+                    problems[databaseName] = "the database was not found on the monitored instance";
+                    continue;
+                }
+
+                var names = planIds.Select((_, i) => "@p" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+                var query = $@"
+EXECUTE {quotedDbName}.sys.sp_executesql
+    N'
+SELECT
+    qsp.plan_id,
+    query_plan = CONVERT(nvarchar(max), qsp.query_plan)
+FROM sys.query_store_plan AS qsp
+WHERE qsp.plan_id IN ({string.Join(", ", names)})
+AND   qsp.query_plan IS NOT NULL
+OPTION(RECOMPILE);',
+    N'{string.Join(", ", names.Select(n => n + " bigint"))}',
+    {string.Join(", ", names)};";
+
+                using var command = new SqlCommand(query, connection) { CommandTimeout = SecondsLeft() };
+                for (var i = 0; i < planIds.Count; i++)
+                    command.Parameters.Add(new SqlParameter(names[i], SqlDbType.BigInt) { Value = planIds[i] });
+                using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    if (!reader.IsDBNull(1))
+                        plans[(databaseName, reader.GetInt64(0))] = reader.GetString(1);
+                }
+            }
+            catch (SqlException ex)
+            {
+                problems[databaseName] = "the database could not be read (" + ex.Message.ReplaceLineEndings(" ") + ")";
+            }
+        }
+
+        return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems);
+    }
     /// <summary>
     /// Gets Query Store duration trend — each interval's work, placed at the time that work RAN.
     ///

@@ -7,9 +7,11 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -27,6 +29,11 @@ namespace PerformanceMonitorLite.Tests;
 /// window, with a tie going to the higher plan_id. The field is null when the plan has no parameter list or no plan text is stored,
 /// and mcp.dataDetail replaces the values (maskLiterals) or withholds them (metadataOnly) and keeps the names. Darling's twin is
 /// DarlingQueryStoreRegressionCompiledParametersTests.
+///
+/// Lite stores no Query Store plan text, so a row whose recent plan has none gets its values from the monitored instance, live, inside one
+/// 3 s budget for the call. The tests give the live fetch through its seam (no server is reached): a row with no stored text gets its
+/// values from it, a fetch that fails or runs out of budget leaves the field null and keeps the rows and the plan id with the reason, and
+/// metadataOnly makes no live call.
 /// </summary>
 public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
@@ -40,6 +47,7 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
     private DuckDBConnection? _seedConn;
     private long _nextId = 1;
     private long _nextInterval = 1;
+    private string _db = Db;
 
     public QueryStoreRegressionCompiledParametersTests(SharedDuckDbFixture fixture)
     {
@@ -104,21 +112,115 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
     }
 
     [Fact]
-    public async Task AQueryWithNoParameterList_OrNoStoredPlan_CarriesNone()
+    public async Task AQueryWithNoParameterList_OrADoubledParameter_CarriesNone()
     {
         await SeedRegressedAsync(13, (41, 1, PlanWith()));
-        await SeedRegressedAsync(14, (51, 1, null));
         /* One parameter listed twice with two values: the reader's rule gives no value. */
         await SeedRegressedAsync(15, (61, 1, PlanWith(("@p1", "(1)"), ("@p1", "(2)"))));
 
         var rows = await ReadRowsAsync();
 
-        foreach (var id in new long[] { 13, 14, 15 })
+        foreach (var id in new long[] { 13, 15 })
         {
             var row = Row(rows, id);
             Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters").ValueKind);
             Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters_plan_id").ValueKind);
         }
+    }
+
+    [Fact]
+    public async Task ARowWithNoStoredPlanText_GetsItsValuesFromTheLiveFetch_OneFetchForThePage()
+    {
+        await SeedRegressedAsync(14, (51, 1, null));
+        /* A second database, and a row whose plan text is stored: the stored one is not asked for. */
+        _db = "OtherDb";
+        await SeedRegressedAsync(17, (52, 1, null));
+        await SeedRegressedAsync(18, (53, 1, PlanWith(("@p1", "(5)"))));
+        var calls = new List<IReadOnlyDictionary<string, IReadOnlyList<long>>>();
+
+        var json = await ReadAsync(McpDataDetail.Full, (ids, budget, ct) =>
+        {
+            calls.Add(ids);
+            return Task.FromResult(new LiveQueryStorePlans(
+                new Dictionary<(string DatabaseName, long PlanId), string>
+                {
+                    [(Db, 51)] = PlanWith(("@p1", "(42)"), ("@name", "N'abc'")),
+                    [("OtherDb", 52)] = PlanWith(("@p1", "(7)")),
+                },
+                new Dictionary<string, string>()));
+        });
+
+        var call = Assert.Single(calls);
+        Assert.Equal(new[] { Db, "OtherDb" }, call.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        Assert.Equal(new long[] { 51 }, call[Db]);
+        Assert.Equal(new long[] { 52 }, call["OtherDb"]);
+
+        var rows = Rows(json);
+        var live = Row(rows, 14);
+        Assert.Equal(51, live.GetProperty("compiled_parameters_plan_id").GetInt64());
+        Assert.Equal("(42)", live.GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+        Assert.Equal("N'abc'", live.GetProperty("compiled_parameters").GetProperty("@name").GetString());
+        Assert.Equal("(7)", Row(rows, 17).GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+        Assert.Equal("(5)", Row(rows, 18).GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(json).RootElement.GetProperty("compiled_parameters_note").ValueKind);
+    }
+
+    [Fact]
+    public async Task AFetchThatThrows_ARunOfTheBudget_OrADatabaseItCouldNotRead_LeavesTheFieldNull_KeepsTheRowsAndGivesTheReason()
+    {
+        await SeedRegressedAsync(14, (51, 1, null));
+        await SeedRegressedAsync(19, (54, 1, null));
+
+        var failures = new (string Name, LiveQueryStorePlanFetch Fetch, TimeSpan Budget, string Reason)[]
+        {
+            ("throws", (_, _, _) => throw new InvalidOperationException("server unreachable"), TimeSpan.FromSeconds(3), "server unreachable"),
+            ("budget", async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); return null!; }, TimeSpan.FromMilliseconds(150), "150 ms budget ran out"),
+            ("database", (_, _, _) => Task.FromResult(new LiveQueryStorePlans(
+                new Dictionary<(string DatabaseName, long PlanId), string>(),
+                new Dictionary<string, string> { [Db] = "Query Store is off there" })), TimeSpan.FromSeconds(3), "Query Store is off there"),
+        };
+
+        foreach (var (name, fetch, budget, reason) in failures)
+        {
+            var json = await ReadAsync(McpDataDetail.Full, fetch, budget);
+
+            var rows = Rows(json);
+            Assert.Equal(2, rows.Length);
+            foreach (var (id, planId) in new[] { (14L, 51L), (19L, 54L) })
+            {
+                var row = Row(rows, id);
+                Assert.True(row.GetProperty("compiled_parameters").ValueKind == JsonValueKind.Null, name);
+                Assert.True(row.GetProperty("compiled_parameters_plan_id").GetInt64() == planId, name);
+            }
+
+            var note = JsonDocument.Parse(json).RootElement.GetProperty("compiled_parameters_note").GetString();
+            Assert.True(note is not null && note.Contains(reason, StringComparison.Ordinal), $"{name}: {note}");
+        }
+    }
+
+    [Fact]
+    public async Task MetadataOnly_MakesNoLiveCall_ButFullDoes()
+    {
+        await SeedRegressedAsync(14, (51, 1, null));
+        var calls = 0;
+        LiveQueryStorePlanFetch fetch = (_, _, _) =>
+        {
+            calls++;
+            return Task.FromResult(new LiveQueryStorePlans(
+                new Dictionary<(string DatabaseName, long PlanId), string> { [(Db, 51)] = PlanWith(("@p1", "(42)")) },
+                new Dictionary<string, string>()));
+        };
+
+        var withheld = await ReadAsync(McpDataDetail.MetadataOnly, fetch);
+
+        Assert.Equal(0, calls);
+        var row = Row(Rows(withheld), 14);
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters").ValueKind);
+        Assert.Equal(51, row.GetProperty("compiled_parameters_plan_id").GetInt64());
+        Assert.Contains("metadataOnly", JsonDocument.Parse(withheld).RootElement.GetProperty("compiled_parameters_note").GetString(), StringComparison.Ordinal);
+
+        await ReadAsync(McpDataDetail.Full, fetch);
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -149,6 +251,13 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
         Assert.Equal("(42)", full.GetProperty("compiled_parameters").GetProperty("@p1").GetString());
     }
 
+    private Task<string> ReadAsync(McpDataDetail mode, LiveQueryStorePlanFetch fetch, TimeSpan? budget = null) =>
+        McpQueryTools.GetQueryStoreRegressionsAsync(
+            new LocalDataService(_duckDb), _serverManager, ServerName, 24, null, 30, false, null, mode, fetch, budget ?? TimeSpan.FromSeconds(3));
+
+    private static JsonElement[] Rows(string json) =>
+        JsonDocument.Parse(json).RootElement.GetProperty("regressions").EnumerateArray().ToArray();
+
     private async Task<JsonElement[]> ReadRowsAsync()
     {
         var json = await McpQueryTools.GetQueryStoreRegressions(new LocalDataService(_duckDb), _serverManager, ServerName, 24);
@@ -176,7 +285,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, 100, $11, $12, $13, 
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
-        cmd.Parameters.Add(new DuckDBParameter { Value = Db });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _db });
         cmd.Parameters.Add(new DuckDBParameter { Value = queryId });
         cmd.Parameters.Add(new DuckDBParameter { Value = planId });
         cmd.Parameters.Add(new DuckDBParameter { Value = executions });
