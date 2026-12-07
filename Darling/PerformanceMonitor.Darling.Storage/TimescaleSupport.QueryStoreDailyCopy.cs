@@ -1176,6 +1176,7 @@ LIMIT 1";
         var legacyLastDay = frozenAndDone
             ? await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) as DateTime?
             : null;
+        DateTime? currentFloor = null;
         if (legacyLastDay is DateTime freezeDay)
         {
             var source = await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
@@ -1192,6 +1193,7 @@ LIMIT 1";
 
             if (rebuildable is DateTime bound)
             {
+                currentFloor = bound;
                 var top = CeilDay(bound) < freezeDay ? CeilDay(bound) : freezeDay;
                 healUpper = top > healUpper ? top : healUpper;
             }
@@ -1231,6 +1233,7 @@ LIMIT 1";
            stopped anywhere between the cut and that commit leaves the rewrite owed to the next pass, whether or not that pass cuts. */
         var boundaryDay = healUpper.AddDays(-1);
         var boundaryInHeal = marker.IsDone && healUpper > marker.Floor && boundaryDay >= marker.Floor;
+        var oneTimeDay = boundaryDay;
         var cutRan = false;
         if (healMissingAboveFloor && legacyFirst is DateTime healFirst && healFirst < healUpper)
         {
@@ -1355,20 +1358,34 @@ LIMIT 1";
         var legacyHoldsBoundary = false;
         if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
         {
-            legacyHoldsBoundary = await ScalarAsync(
-                connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, boundaryDay) is true;
+            /* #10637: the day the one-time rewrite repairs is the boundary day of the older build's last cut, and retention can move the
+               boundary between that pass and this first one (the daily copy runs hourly, source retention on its own schedule). A
+               pending invalidation for the corrected daily that starts in [F, the current floor) is the drop that moved it, and the
+               older build's last cut cleared every invalidation below its own source floor, so the earliest such start is never above
+               that boundary. The day before the first whole day the source holds from there is the day to repair. With none pending
+               the boundary has not moved. A pass that cut has consumed the invalidations, so it keeps the boundary day. */
+            if (!cutRan && currentFloor is DateTime floorNow
+                && await ReadEarliestPendingCorrectedDailyInvalidationAsync(connection, marker.Floor, floorNow, cancellationToken) is DateTime pendingFrom)
+            {
+                oneTimeDay = CeilDay(pendingFrom).AddDays(-1);
+            }
+
+            /* The rewrite works on a day inside the heal's range only: a day outside it is named in the key with no rewrite. */
+            legacyHoldsBoundary = oneTimeDay >= marker.Floor && oneTimeDay < healUpper
+                && await ScalarAsync(
+                    connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, oneTimeDay) is true;
 
             /* #10581: the one-time rewrite deletes the whole boundary day and puts back the legacy daily's rows, so a key the corrected
                daily holds on that day and the legacy daily lacks (a legacy refresh that missed a key the source captured) would be
                deleted with nothing to put back. One bounded read of that one day. A day that holds such a key is not rewritten, and the
                key is written as for a legacy gap below: the day keeps what it holds, as it did before the one-time rewrite existed. */
             if (legacyHoldsBoundary
-                && await QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync(connection, materialization, boundaryDay, cancellationToken))
+                && await QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync(connection, materialization, oneTimeDay, cancellationToken))
             {
                 legacyHoldsBoundary = false;
                 logger?.LogInformation(
                     "Query Store corrected daily copy (#10581) leaves the boundary day {Day:yyyy-MM-dd} as it is: it holds a key the legacy daily lacks, and rewriting it from the legacy daily would delete that key.",
-                    boundaryDay);
+                    oneTimeDay);
             }
 
             if (!legacyHoldsBoundary)
@@ -1379,7 +1396,7 @@ LIMIT 1";
                    and replace that day's corrected rows with the legacy sums, which count a twice-seen interval twice. The key names the
                    boundary day now. The heal stamp is cleared in the same write, so the shortcut waits for a check that reaches the end of
                    its range. The EXISTS above is the one this block already read. */
-                marker = marker with { BoundaryRewritten = boundaryDay, HealedDay = null };
+                marker = marker with { BoundaryRewritten = oneTimeDay, HealedDay = null };
                 await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
             }
         }
@@ -1397,7 +1414,7 @@ LIMIT 1";
                correction for the store's whole history. Since #10560 the digest of each cut finds new cut damage, and the owed-day path
                above and the short-day check below handle a moved boundary. A copy whose whole first run was on this build gets the key
                when it completes (the done commit below), so its first boundary day is not rewritten: no older-build cut ever ran on it. */
-            shortDay = boundaryDay;
+            shortDay = oneTimeDay;
         }
         else if (shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
         {
@@ -1653,8 +1670,10 @@ LIMIT 1";
                     var owedDone = lastSlice && marker.BoundaryRewrite is DateTime owedDay && days.Contains(owedDay);
 
                     /* #10581: the commit that writes the boundary day from the legacy daily names it in the marker, in the same transaction. */
-                    var boundaryNamed = boundaryInHeal && !firstCopy && lastSlice && days.Contains(boundaryDay);
-                    DateTime? rewritten = boundaryNamed ? boundaryDay : marker.BoundaryRewritten;
+                    /* #10637: the day named is the one-time day, which is not the boundary day when retention moved the boundary before
+                       the first heal pass. A deferred owed or long rewrite of that day is named by the commit that finally writes it. */
+                    var boundaryNamed = boundaryInHeal && !firstCopy && lastSlice && days.Contains(oneTimeDay);
+                    DateTime? rewritten = boundaryNamed ? oneTimeDay : marker.BoundaryRewritten;
 
                     /* #10581: a commit that sets the key from null also clears the heal stamp. On the day a store upgrades the stamp is the
                        older build's (HealedDay == today), and a pass stopped by the budget after this commit does not stamp, so the next
@@ -1999,6 +2018,28 @@ LIMIT 1";
             + $"WHERE l.bucket = '{at}'::timestamp AND l.server_id IS NOT DISTINCT FROM m.server_id AND l.server_name IS NOT DISTINCT FROM m.server_name "
             + "AND l.database_name IS NOT DISTINCT FROM m.database_name AND l.module_name IS NOT DISTINCT FROM m.module_name AND l.query_hash IS NOT DISTINCT FROM m.query_hash))",
             cancellationToken) is true;
+    }
+
+    /// <summary>The start of the earliest invalidation still pending for the corrected daily that starts in [<paramref name="from"/>,
+    /// <paramref name="below"/>) (#10637), or null when none does. Both logs are read, since a source drop stays in the hypertable
+    /// log until a refresh moves it to the materialization log, and a refresh over part of it leaves the rest in the second.</summary>
+    private static async Task<DateTime?> ReadEarliestPendingCorrectedDailyInvalidationAsync(
+        NpgsqlConnection connection, DateTime from, DateTime below, CancellationToken cancellationToken)
+    {
+        var micros = await ScalarAsync(connection, $@"
+SELECT min(i.lo)
+FROM (SELECT g.lowest_modified_value AS lo
+      FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g
+      JOIN _timescaledb_catalog.continuous_agg AS k ON g.materialization_id = k.mat_hypertable_id
+      WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{QueryStoreStatsCorrectedDailyView}'
+      UNION ALL
+      SELECT g.lowest_modified_value
+      FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g
+      JOIN _timescaledb_catalog.continuous_agg AS k ON g.hypertable_id = k.raw_hypertable_id
+      WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{QueryStoreStatsCorrectedDailyView}') AS i
+WHERE i.lo >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
+  AND i.lo < (extract(epoch FROM $2::timestamp) * 1000000)::bigint", cancellationToken, from, below);
+        return micros is long us ? new DateTime(DateTime.UnixEpoch.Ticks + (us * 10), DateTimeKind.Unspecified) : null;
     }
 
     /// <summary>The digest of the corrected daily's materialization on <paramref name="day"/> (#10560): its row count and the sum of a
