@@ -6438,8 +6438,10 @@ internal sealed class DarlingSelfAlertEvaluator
     /// its worsening test starts from the highest growth of that day. One step pages once.</summary>
     internal static readonly TimeSpan StoreGrowthSettleWindow = TimeSpan.FromHours(24);
 
-    /// <summary>What an alert reported for one line (#10871): the highest growth it counts as reported, and when an alert last named it.</summary>
-    private readonly record struct StoreGrowthMark(double GrowthBytes, DateTime ReportedAt);
+    /// <summary>What an alert reported for one line (#10871): the highest growth it counts as reported, and when an alert last named it.
+    /// <see cref="Crossed"/> is true once the line crossed while the alert stands: an open line, which the climb check does not uncross
+    /// (#10897). The store line is named by every alert, so a mark alone does not make it open.</summary>
+    private readonly record struct StoreGrowthMark(double GrowthBytes, DateTime ReportedAt, bool Crossed = false);
 
     private readonly Func<StoreGrowthSettings> _storeGrowthSettings;
     private readonly ConcurrentDictionary<string, bool> _activeStoreGrowth = new();
@@ -6449,7 +6451,7 @@ internal sealed class DarlingSelfAlertEvaluator
     /// alert's text, and each object that crossed. In memory like the other self-alert markers, so a restart starts the alert afresh.</summary>
     private readonly ConcurrentDictionary<string, StoreGrowthMark> _storeGrowthMarks = new();
 
-    private static string StoreGrowthMarkKey(StoreGrowthLine line) => line.IsStore ? "store" : "object:" + line.Name;
+    private static string StoreGrowthMarkKey(StoreGrowthLine line) => StoreGrowthJudge.LineKey(line.IsStore, line.Name);
 
     /// <summary>
     /// The entry point the worker's hourly check calls. Skips the read when the master alerts switch or the Store Growth switch is off, reads
@@ -6497,7 +6499,9 @@ internal sealed class DarlingSelfAlertEvaluator
     /// that crossed) keeps its own mark (#10871). An alert is sent when a crossed line is new (no mark) or, after its
     /// <see cref="StoreGrowthSettleWindow"/>, has grown to <see cref="StoreGrowthWorseningFactor"/> times its mark, and the shared cooldown has
     /// run out. Only the store line and the objects the text lists (<see cref="StoreGrowthVerdict.Listed"/>) can send it. Inside a line's
-    /// window its growth only raises its mark, so one step pages once while a listed object the alert did not name still pages. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
+    /// window its growth only raises its mark, so one step pages once while a listed object the alert did not name still pages. A line that
+    /// crossed while the alert stands is open, and the judge keeps it crossed while it grows two days running over its line (#10897), so the
+    /// last day's climb check starts a below-high alert and does not end one. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
     /// alert had fired, writes ONE "Store Growth Resolved" row. A null reading is a read that failed, a reading whose store line cannot be
     /// judged (the last 24 hours or the 24 hours before have too few hourly samples) is a missing day, a store line with no typical day is an
     /// unknown rate, and a line held for a day before with no growth value is an unknown rate: nothing changes. Internal so it pins directly
@@ -6512,7 +6516,10 @@ internal sealed class DarlingSelfAlertEvaluator
         }
 
         var now = _utcNow();
-        var verdict = StoreGrowthJudge.Judge(reading, growthSettings);
+        /* #10897: a line that crossed on the standing alert stays crossed while it grows two days running, so the alert ends when that
+           growth ends, not when the last day's climb check fails. */
+        var open = new HashSet<string>(_storeGrowthMarks.Where(m => m.Value.Crossed).Select(m => m.Key));
+        var verdict = StoreGrowthJudge.Judge(reading, growthSettings, open);
         if (verdict.Store is null)
         {
             /* The store line has no growth value for the last day: the last 24 hours or the 24 hours before have fewer than
@@ -6566,6 +6573,13 @@ internal sealed class DarlingSelfAlertEvaluator
                 continue;
             }
 
+            if (line.Crossed && !mark.Crossed)
+            {
+                /* A line named before it crossed (the store line, on an object's page) is open from the first reading it crosses. */
+                mark = mark with { Crossed = true };
+                _storeGrowthMarks[key] = mark;
+            }
+
             if (now >= mark.ReportedAt && now - mark.ReportedAt < StoreGrowthSettleWindow)
             {
                 /* The day mean is still taking in what the alert reported for this line: the same event, so its mark rises and it is not
@@ -6600,7 +6614,7 @@ internal sealed class DarlingSelfAlertEvaluator
             var key = StoreGrowthMarkKey(line);
             StoreGrowthMark? prior = _storeGrowthMarks.TryGetValue(key, out var mark) ? mark : null;
             priorMarks.Add((key, prior));
-            _storeGrowthMarks[key] = new StoreGrowthMark(Math.Max(prior?.GrowthBytes ?? line.GrowthBytes, line.GrowthBytes), now);
+            _storeGrowthMarks[key] = new StoreGrowthMark(Math.Max(prior?.GrowthBytes ?? line.GrowthBytes, line.GrowthBytes), now, line.Crossed || prior is { Crossed: true });
         }
 
         var floorGb = headline.IsStore ? growthSettings.StoreFloorGb : growthSettings.ObjectFloorGb;
