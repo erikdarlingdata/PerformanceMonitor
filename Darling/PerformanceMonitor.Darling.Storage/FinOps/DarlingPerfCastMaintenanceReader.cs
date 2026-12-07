@@ -28,7 +28,10 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// databases left out of every total because no collection in the size read (the lookback and the day before it) read
 /// their used size.
 /// <see cref="ClockCollected"/> is false when the server has no collected time zone or offset, so run starts were read as
-/// UTC.</summary>
+/// UTC. <see cref="JobHistoryCollectorSucceeded"/> is read only when <see cref="JobHistoryCollected"/> is false: whether
+/// the job history collector has a successful run recorded for the server from the floor to the as-of instant (#10632),
+/// so a server with no job history is told apart from one the collector has not reached yet. It is false whenever job
+/// history was collected.</summary>
 public sealed record PerfCastMaintenanceRead(
     int UtcOffsetMinutes,
     string? TimeZoneId,
@@ -38,7 +41,8 @@ public sealed record PerfCastMaintenanceRead(
     decimal? CurrentDataSizeMb,
     int UnreadDatabases,
     bool ClockCollected,
-    DateTime? StaleDataSizeAtUtc = null);
+    DateTime? StaleDataSizeAtUtc = null,
+    bool JobHistoryCollectorSucceeded = false);
 
 /// <summary>
 /// The store reads behind PerfCast's maintenance windows (#10527). It reads the job outcome rows of <c>job_history</c>
@@ -190,6 +194,22 @@ SELECT EXISTS (
     AND   c.collection_time >= $2
 )";
 
+    /// <summary>Whether the job history collector has a successful run recorded in <c>collection_log</c> for the server
+    /// (#10632), from the <c>collection_time</c> floor to the as-of instant. A SUCCESS that abandoned its work is not one,
+    /// by the shared #2926 predicate the collection health reads use. $1 server_id, $2 the floor, $3 the as-of instant,
+    /// naive UTC.</summary>
+    public const string JobHistoryCollectorSucceededSql = @"
+SELECT EXISTS (
+    SELECT 1
+    FROM collection_log
+    WHERE server_id = $1
+    AND   collector_name = 'job_history'
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    AND   status = 'SUCCESS'
+    AND   NOT COALESCE(" + global::PerformanceMonitor.Collectors.EnumeratedCollectorDriver.AbandonedByNotePredicateSql + @", false)
+)";
+
     /// <summary>
     /// The Agent backup jobs with a row in the widened window, one row per job. A job is a backup job when a step's
     /// collected text (the step message) holds <c>BACKUP DATABASE</c> or <c>BACKUP LOG</c>, whatever its names. Else its
@@ -198,8 +218,10 @@ SELECT EXISTS (
     /// holds "backup" or "back up" and none of the words, or when its job name or category holds "backup" or "back up" and
     /// no step's name holds "backup" or "back up" beside one of the words. A word counts only with no letter before it, so
     /// <c>DatabaseBackup - OrderHistory - FULL</c> is a backup job and <c>sp_delete_backuphistory</c> and
-    /// <c>Backup verification</c> are not. A word joined to a backup by and, then, &amp; or + (<c>Backup and verify</c>) is
-    /// the backup job's own later work, so it does not count. So a backup step keeps its job a backup job beside a sibling
+    /// <c>Backup verification</c> are not. A word joined to a backup by and, then, &amp; or + (<c>Backup and verify</c>,
+    /// <c>Backup and verify and cleanup</c>) is the backup job's own later work, so it does not count. The database segment
+    /// of a backup wrapper's name (the middle of <c>DatabaseBackup - HistoryArchive - FULL</c>, ending FULL, DIFF or LOG)
+    /// names the databases backed up, so it does not count either. So a backup step keeps its job a backup job beside a sibling
     /// retention step, and a job that restores or verifies backups (a job <c>Restore backup to QA</c> with a step
     /// <c>Download latest backup</c>, or a job in category Backups with a step <c>Verify backup files</c>) is not one
     /// unless its step text shows a backup. Agent writes a wrapper message for every step (a sqlcmd step with an output
@@ -242,16 +264,25 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
 
     private const string NotBackupWordPattern = "'(^|[^[:alpha:]])" + NotBackupStems + "'";
 
-    /* A backup joined to one of the words by and, then, & or + names a job that backs up and then does that word's work
-       (#10632), as "Backup and verify" does, so the joined phrase is read as a backup before the words are looked for. */
+    /* A backup joined to one or more of the words by and, then, & or + names a job that backs up and then does those
+       words' work (#10632), as "Backup and verify" and "Backup and Verify and Cleanup" do, so the joined phrase is read as
+       a backup before the words are looked for. */
     private const string JoinedToBackupPattern =
-        "'back ?ups?([^[:alpha:]]+(and|then)[^[:alpha:]]+|[^[:alpha:]]*[&+][^[:alpha:]]*)" + NotBackupStems + "[[:alpha:]]*'";
+        "'back ?ups?(([^[:alpha:]]+(and|then)[^[:alpha:]]+|[^[:alpha:]]*[&+][^[:alpha:]]*)" + NotBackupStems + "[[:alpha:]]*)+'";
+
+    /* A backup wrapper's name, DatabaseBackup - <databases> - FULL, DIFF or LOG, carries the databases it backs up in its
+       middle segment (#10632), and a database name such as HistoryArchive is no cleanup, so that segment is dropped
+       before the words are looked for. Applied with the 'i' flag only: the name is one wrapper at most. */
+    private const string WrapperDatabaseSegmentPattern =
+        "'^([[:space:]]*databasebackup[[:space:]]+-[[:space:]]).+([[:space:]]-[[:space:]]+(full|diff|log)[[:space:]]*)$'";
 
     private const string JobNameHoldsWord =
-        "regexp_replace(jh.job_name, " + JoinedToBackupPattern + ", 'backup', 'gi') ~* " + NotBackupWordPattern;
+        "regexp_replace(regexp_replace(jh.job_name, " + WrapperDatabaseSegmentPattern + ", '\\1\\2', 'i'), "
+        + JoinedToBackupPattern + ", 'backup', 'gi') ~* " + NotBackupWordPattern;
 
     private const string StepNameHoldsWord =
-        "regexp_replace(jh.step_name, " + JoinedToBackupPattern + ", 'backup', 'gi') ~* " + NotBackupWordPattern;
+        "regexp_replace(regexp_replace(jh.step_name, " + WrapperDatabaseSegmentPattern + ", '\\1\\2', 'i'), "
+        + JoinedToBackupPattern + ", 'backup', 'gi') ~* " + NotBackupWordPattern;
 
     /// <summary>Reads the tagged jobs' runs over the <paramref name="lookbackDays"/> days up to
     /// <paramref name="asOfUtc"/>, each with the server's total data size at its start, and what the server's job history
@@ -280,6 +311,9 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
             .ToList();
 
         var collected = await ReadJobHistoryCollectedAsync(dataSource, serverId, lookback.Floor, commandTimeoutSeconds, cancellationToken);
+        /* Only a server with no job history needs to know whether the collector has run on it (#10632). */
+        var collectorSucceeded = !collected
+            && await ReadJobHistoryCollectorSucceededAsync(dataSource, serverId, lookback.Floor, asOf, commandTimeoutSeconds, cancellationToken);
         var backupJobs = await ReadAgentBackupJobsAsync(
             dataSource, serverId, lookback.PadStart, lookback.PadEnd, lookback.Floor, lookback.LocalStart.AddHours(LocalBoundPadHours),
             lookback.LocalEnd.AddHours(-LocalBoundPadHours), commandTimeoutSeconds, cancellationToken);
@@ -299,7 +333,7 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
         var newest = clocks.Count == 0 ? null : clocks[^1];
         return new PerfCastMaintenanceRead(
             newest?.OffsetMinutes ?? 0, newest?.TimeZoneId, jobs, collected, hasBackup, currentMb,
-            unread, ClockCollected: clocks.Count > 0, StaleDataSizeAtUtc: staleAt);
+            unread, ClockCollected: clocks.Count > 0, StaleDataSizeAtUtc: staleAt, JobHistoryCollectorSucceeded: collectorSucceeded);
     }
 
     /// <summary>Test seam (#10527): runs before each store command this reader sends, handed the command's SQL, so a test
@@ -384,27 +418,30 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
         CommandSeam.Value is { } seam ? seam(sql, ct) : Task.CompletedTask;
 
     /// <summary>Reads and projects: the maintenance windows for one server's tagged jobs.
-    /// <paramref name="jobHistoryEngineCapable"/> is <see cref="MaintenanceServerFacts.JobHistoryEngineCapable"/>, the
-    /// caller's reading of the server's engine.</summary>
+    /// <paramref name="jobHistoryEngineCapable"/> answers <see cref="MaintenanceServerFacts.JobHistoryEngineCapable"/>, the
+    /// caller's reading of the server's engine. It is asked only when the server has no job history (#10632), and with
+    /// none given the server's engine counts as having no Agent job history.</summary>
     public static async Task<MaintenanceWindowResult> ProjectAsync(
         NpgsqlDataSource dataSource, int serverId, IReadOnlyList<MaintenanceJobTag> tags, DateTime asOfUtc, int lookbackDays,
-        decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken, bool jobHistoryEngineCapable = false)
+        decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<bool>>? jobHistoryEngineCapable = null)
     {
         ArgumentNullException.ThrowIfNull(tags);
         var read = await ReadAsync(dataSource, serverId, tags.Select(t => t.JobName).ToList(), asOfUtc, lookbackDays, commandTimeoutSeconds, cancellationToken);
+        var engineCapable = !read.JobHistoryCollected && jobHistoryEngineCapable is not null && await jobHistoryEngineCapable(cancellationToken);
         var facts = new MaintenanceServerFacts(
             read.JobHistoryCollected, read.HasAgentBackupJob, read.CurrentDataSizeMb, read.UnreadDatabases, read.ClockCollected, read.StaleDataSizeAtUtc,
-            jobHistoryEngineCapable);
+            engineCapable, read.JobHistoryCollectorSucceeded);
         return MaintenanceWindowProjection.Project(tags, read.Jobs, facts, AsOfUtc(asOfUtc, TimeZoneInfo.Local), dataMultiplier);
     }
 
     /// <summary>Reads the server's tags from <c>config.perfcast_maintenance_jobs</c> (V339) and projects them: the
     /// maintenance windows for every job tagged on the server, each with the kind and finish time its tag holds. Returns the
     /// tag rows beside the result. A server with no tag gets no job. <paramref name="jobHistoryEngineCapable"/> is
-    /// <see cref="MaintenanceServerFacts.JobHistoryEngineCapable"/>, the caller's reading of the server's engine.</summary>
+    /// <see cref="ProjectAsync"/>'s, asked only for a tagged server with no job history.</summary>
     public static async Task<(IReadOnlyList<PerfCastMaintenanceJob> Tags, MaintenanceWindowResult Result)> ProjectTaggedAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime asOfUtc, int lookbackDays, decimal dataMultiplier, int commandTimeoutSeconds,
-        CancellationToken cancellationToken, bool jobHistoryEngineCapable = false)
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? jobHistoryEngineCapable = null)
     {
         var rows = await PerfCastMaintenanceJobStore.ReadAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
         if (rows.Count == 0)
@@ -524,6 +561,19 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = floor });
         await BeforeCommandAsync(JobHistoryCollectedSql, ct);
+        var value = await command.ExecuteScalarAsync(ct);
+        return value is true;
+    }
+
+    private static async Task<bool> ReadJobHistoryCollectorSucceededAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime floor, DateTime asOfUtc, int timeout, CancellationToken ct)
+    {
+        await using var command = dataSource.CreateCommand(JobHistoryCollectorSucceededSql);
+        command.CommandTimeout = timeout;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = floor });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified) });
+        await BeforeCommandAsync(JobHistoryCollectorSucceededSql, ct);
         var value = await command.ExecuteScalarAsync(ct);
         return value is true;
     }

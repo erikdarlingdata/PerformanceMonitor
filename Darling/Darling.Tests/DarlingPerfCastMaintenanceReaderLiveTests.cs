@@ -279,6 +279,12 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         "Executed as user: X. Microsoft (R) SQL Server Execute Package Utility. Started: 1:00:00 AM. DTExec: The package execution returned DTSER_SUCCESS (0). The step succeeded.", true)]
     [InlineData("Backup verification", "Backup verification", "Executed as user: X. The step succeeded.", false)]
     [InlineData("Verify backup and cleanup", "Verify backup and cleanup", "Executed as user: X. The step succeeded.", false)]
+    /* #10632: the database segment of a backup wrapper's name names the databases backed up, so a database named for
+       history is no cleanup. A three-part name that is no backup wrapper keeps its words, so a history cleanup is not a
+       backup job. Every word joined to the backup in a row is the backup job's own work. */
+    [InlineData("DatabaseBackup - HistoryArchive - FULL", "DatabaseBackup - HistoryArchive - FULL", "Executed as user: X. The step succeeded.", true)]
+    [InlineData("Backup - HistoryCleanup - Weekly", "Backup - HistoryCleanup - Weekly", "Executed as user: X. The step succeeded.", false)]
+    [InlineData("Nightly Backup and Verify and Cleanup", "Nightly Backup and Verify and Cleanup", "Executed as user: X. The step succeeded.", true)]
     public async Task AgentBackupJob_IsFoundByStepTextOrByName_AndHistoryCleanupIsNot(
         string jobName, string stepName, string stepText, bool isBackup, string? secondStepName = null, string? secondStepText = null,
         string category = "Database Maintenance")

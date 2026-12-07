@@ -68,13 +68,14 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
                 return error;
             }
 
-            /* A server whose engine the registry does not rule out for the job history collector (a SQL Server target, or
-               one not yet connected) and that has no job history has none collected yet (#10632). */
-            var engineReasons = await DarlingEngineCapability.NotCollectedReasonsAsync(
-                postgres, [(resolved.ServerId, resolved.DisplayName)], "job_history", cancellationToken);
+            /* The registry is asked about the server's engine only for a tagged server with no job history (#10632). A
+               server whose engine it does not rule out for the job history collector (a SQL Server target, one not yet
+               connected, or one whose registry read fails, which NotCollectedReasonsAsync answers with no reason) gets
+               the sentence for how far the collector got, and one whose engine has no job history keeps its own. */
             var (rows, result) = await DarlingPerfCastMaintenanceReader.ProjectTaggedAsync(
                 postgres, resolved.ServerId, now, ProjectionLookbackDays, 1m, McpCommandDeadlines.ReadSeconds, cancellationToken,
-                jobHistoryEngineCapable: !engineReasons.ContainsKey(resolved.ServerId));
+                jobHistoryEngineCapable: async ct => !(await DarlingEngineCapability.NotCollectedReasonsAsync(
+                    postgres, [(resolved.ServerId, resolved.DisplayName)], "job_history", ct)).ContainsKey(resolved.ServerId));
             if (rows.Count == 0)
             {
                 return DarlingMcpAlertTools.Outcome("empty",
