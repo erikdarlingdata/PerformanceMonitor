@@ -382,13 +382,33 @@ jobs:
         shell: bash
         run: python -I .github/scripts/ci-collections-scan.py start darling Darling/Darling.Tests
 
+      # #10844: this job does not take setup-dotnet's NuGet cache. That cache is shared by every job, so its archive holds the
+      # packages of every project in the repo: 695 MB, about 4 s to download and 16 s to extract (22 s in all), measured on
+      # windows-latest in run 47826111581. The packages Darling.Tests restores are 872 MB on disk but a 301 MB archive that
+      # extracts in 3 s, and a cold restore of Darling.Tests from nuget.org took 12 s, so the cache below holds only those.
+      # Other jobs keep the shared cache.
       - name: Setup .NET 10.0
         if: steps.go.outputs.go == 'true'
         uses: ./.github/actions/setup-pinned-dotnet
         with:
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
+          cache: 'false'
           reuse-image-sdk: true
+
+      # #10844: the NuGet global packages folder (no NUGET_PACKAGES is set, so the restore below fills ~/.nuget/packages), keyed
+      # on Darling's own inputs. The key holds the SDK pin, the package versions, the feed config and the Darling lock files
+      # (Darling.Tests' lock file lists its whole transitive closure). restore-keys takes the newest save of an older set of
+      # inputs and the restore below fetches only what that one lacks. Only a dev push saves (the save step after the restore):
+      # a pull request never saves, because the repo's caches stand at about 9.8 of 10 GB. A pull request whose inputs match a
+      # dev save hits it, and one with other inputs takes the restore-keys fallback or restores cold.
+      - name: Restore the Darling NuGet packages
+        id: nuget-cache
+        if: steps.go.outputs.go == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-darling-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', 'nuget.config', 'Darling/**/packages.lock.json') }}
+          restore-keys: |
+            nuget-darling-v1-${{ runner.os }}-
 
       # #10710: the obj folders of the last dev push build, so a pull request recompiles only the projects its change reaches.
       # A fresh checkout gives every file a new time, and MSBuild compiles a project whose inputs are newer than its outputs, so
@@ -431,6 +451,15 @@ jobs:
           trap 'echo "::error title=A locked-mode restore failed::If the errors above are NU1004, a lock file is out of step with its package graph: regenerate with '"'"'dotnet restore PerformanceMonitor.sln --force-evaluate'"'"' and, on Windows, '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' (the WPF smoke harness is outside the solution, so the first command does not rewrite its lock file), and commit every packages.lock.json they rewrite. Do not remove --locked-mode: the lock files are the only pin on the transitive closure, and the props diff does not show it moving. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
 
           dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
+
+      # #10844: a dev push saves the packages the restore above left, when the restore step found no cache under the exact key.
+      # A hit under the exact key means the saved folder is already what this restore needs, and a cache key cannot be saved twice.
+      - name: Save the Darling NuGet packages
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-darling-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', 'nuget.config', 'Darling/**/packages.lock.json') }}
 
       # #10053: Darling.Tests builds in its own job, beside the Lite.Tests job, so the two builds no longer run one after the
       # other in one MSBuild process. Each job is its own runner, so a library the two share is built in both and no file is
