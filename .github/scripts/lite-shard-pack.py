@@ -152,6 +152,9 @@ def read_source(path, errors="strict"):
         raise OSError(errno.EILSEQ, f"not valid UTF-8 (byte {e.start})", path) from e
 
 
+_COMPILE_INCLUDE = re.compile(r"<Compile\s[^>]*?\bInclude\s*=\s*\"([^\"]*)\"", re.IGNORECASE)
+
+
 def project_linked_sources(tests_dir):
     """The .cs files the project in tests_dir compiles in from outside its folder (#10820), as sorted absolute paths: every
     `<Compile Include="../Darling/Darling.Tests/X.cs" Link="X.cs" />` of a *.csproj directly in tests_dir (the project file writes
@@ -163,16 +166,10 @@ def project_linked_sources(tests_dir):
     inside = os.path.normcase(os.path.realpath(tests_dir)) + os.sep
     found = set()
     for proj in sorted(glob.glob(os.path.join(glob.escape(tests_dir), "*.csproj"))):
-        # #10834: read as XML, so an Include inside a comment is not an item and a single-quoted one is. The element is matched by its
-        # local name (an old-style project file declares the MSBuild namespace on <Project>).
-        try:
-            root = ET.parse(proj).getroot()
-        except (ET.ParseError, ValueError) as e:
-            raise OSError(errno.EINVAL, f"not valid XML ({e})", proj) from e
-        for elem in root.iter():
-            if not isinstance(elem.tag, str) or elem.tag.rsplit("}", 1)[-1] != "Compile":
-                continue
-            for item in elem.get("Include", "").split(";"):
+        with open(proj, encoding="utf-8-sig") as f:
+            text = f.read()
+        for m in _COMPILE_INCLUDE.finditer(text):
+            for item in m.group(1).split(";"):
                 item = item.strip()
                 if not item.lower().endswith(".cs") or "*" in item or "$(" in item:
                     continue

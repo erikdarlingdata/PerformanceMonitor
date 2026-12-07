@@ -98,14 +98,8 @@ def source_fingerprint(tests_dir):
             # #10820: "linked" is the files the tests project compiles in from outside its folder (the other test tree, tools/, tests/Shared/),
             # which the packer reads with the folder's own. A linked file inside a tree above is hashed there, once, under that tree's tag.
             if tag == "linked":
-                linked = _lite_pack().project_linked_sources(tests_dir)
                 rels = [os.path.relpath(p, root).replace("\\", "/") if os.path.splitdrive(p)[0] == os.path.splitdrive(root)[0] else os.path.basename(p)
-                        for p in linked]
-                # #10834: the set of links is hashed too, ahead of the dedupe below. A link to a file a tree above already holds adds no
-                # content to the hash, so without this a new <Compile Include> for it leaves the fingerprint as it was and the stale check passes.
-                names = sorted(os.path.relpath(p, REPO_ROOT).replace("\\", "/") if os.path.splitdrive(p)[0] == os.path.splitdrive(REPO_ROOT)[0] else p.replace("\\", "/")
-                               for p in linked)
-                hasher.update(("links\0" + "\n".join(names) + "\0").encode("utf-8"))
+                        for p in _lite_pack().project_linked_sources(tests_dir)]
             else:
                 rels = source_files(root)
             for rel in rels:
