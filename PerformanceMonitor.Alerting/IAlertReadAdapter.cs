@@ -337,4 +337,31 @@ public interface IAlertReadAdapter
     /// </summary>
     Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
         string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The Wait Pile-up alert's read (#10153) over <c>query_snapshots</c> and the collection log: (1) every SUCCESSFUL <c>query_snapshots</c> collector
+    /// run that started in the last <paramref name="lookbackMinutes"/> minutes before <paramref name="now"/>, from the collection log (a run that found no
+    /// active request writes no snapshot row, so the log is the only proof it ran); (2) the snapshot rows that were waiting, counted per
+    /// (collection_time, trimmed wait_type, database_name), with the monitor's own sessions left out, from <see cref="WaitPileupEvaluator.CountsFloor"/>
+    /// on, and none when it is null.
+    /// <para>
+    /// <b>Dumb by contract.</b> No bar, no wait or database exclusion is applied here: the engine grades with <see cref="WaitPileupEvaluator.Read"/>,
+    /// so the two hosts cannot disagree. A server with no runs and no rows comes back as <see cref="WaitPileupWindow.Empty"/>, never null.
+    /// <paramref name="lookbackMinutes"/> is passed so the read's floor and the evaluator's fallback are one number
+    /// (<see cref="WaitPileupEvaluator.ReadLookbackMinutes"/>). <paramref name="now"/> and <paramref name="windowMinutes"/> are the engine's evaluation
+    /// time and window, so the counts floor and the runs <see cref="WaitPileupEvaluator.Read"/> judges are worked out on one clock.
+    /// </para>
+    /// </summary>
+    Task<WaitPileupWindow> GetWaitPileupWindowAsync(
+        string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The Wait Pile-up card's requests (#10153): the rows of the one snapshot collection stamped <paramref name="collectionTimeUtc"/> (naive UTC, as the
+    /// window read returned it) whose trimmed wait type is one of <paramref name="waitTypes"/>, with the window read's session rules, longest elapsed first,
+    /// at most <paramref name="maxRows"/>. Read only when the alert fires; the counts on the card come from the window read, so a cap only shortens the
+    /// lists. The statement text is the alert's preview length.
+    /// </summary>
+    Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows,
+        CancellationToken cancellationToken = default);
 }

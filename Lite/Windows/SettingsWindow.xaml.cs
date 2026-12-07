@@ -962,6 +962,10 @@ public partial class SettingsWindow : Window
         AlertInstanceRestartedCheckBox.IsChecked = App.AlertInstanceRestartedEnabled;
         AlertMemoryDumpsCheckBox.IsChecked = App.AlertMemoryDumpsEnabled;
         AlertSevereErrorCheckBox.IsChecked = App.AlertSevereErrorEnabled;
+        AlertWaitPileupCheckBox.IsChecked = App.AlertWaitPileupEnabled;
+        AlertWaitPileupWarningBox.Text = App.AlertWaitPileupWarningRequests.ToString();
+        AlertWaitPileupCriticalBox.Text = App.AlertWaitPileupCriticalRequests.ToString();
+        AlertWaitPileupWindowBox.Text = App.AlertWaitPileupWindowMinutes.ToString();
         AlertLowDiskCheckBox.IsChecked = App.AlertLowDiskEnabled;
         AlertLowDiskThresholdPercentBox.Text = App.AlertLowDiskThresholdPercent.ToString();
         AlertLowDiskThresholdGbBox.Text = App.AlertLowDiskThresholdGb.ToString();
@@ -1135,6 +1139,31 @@ public partial class SettingsWindow : Window
         App.AlertInstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true;
         App.AlertMemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true;
         App.AlertSevereErrorEnabled = AlertSevereErrorCheckBox.IsChecked == true;
+        /* #10153: the Wait Pile-up pair is checked together (WaitPileupSettingsInput), both-or-neither like the Runnable Queue pair, and the window
+           on its own; whatever the switch says. */
+        App.AlertWaitPileupEnabled = AlertWaitPileupCheckBox.IsChecked == true;
+        var pileupErrors = new List<string>();
+        var (pileupWarning, pileupCritical) = WaitPileupSettingsInput.ValidateBars(
+            AlertWaitPileupWarningBox.Text, AlertWaitPileupCriticalBox.Text, pileupErrors);
+        if (pileupErrors.Count == 0)
+        {
+            App.AlertWaitPileupWarningRequests = pileupWarning;
+            App.AlertWaitPileupCriticalRequests = pileupCritical;
+        }
+        else
+        {
+            validationErrors.AddRange(pileupErrors, AlertWaitPileupWarningBox);
+        }
+        var pileupWindowErrors = new List<string>();
+        var pileupWindow = WaitPileupSettingsInput.ValidateWindow(AlertWaitPileupWindowBox.Text, pileupWindowErrors);
+        if (pileupWindowErrors.Count == 0)
+        {
+            App.AlertWaitPileupWindowMinutes = pileupWindow;
+        }
+        else
+        {
+            validationErrors.AddRange(pileupWindowErrors, AlertWaitPileupWindowBox);
+        }
         App.AlertLowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true;
         if (int.TryParse(AlertLowDiskThresholdPercentBox.Text, out var lowDiskPct) && lowDiskPct >= 0 && lowDiskPct <= 100)
             App.AlertLowDiskThresholdPercent = lowDiskPct;
@@ -1272,6 +1301,10 @@ public partial class SettingsWindow : Window
         root["alert_instance_restarted_enabled"] = App.AlertInstanceRestartedEnabled;
         root["alert_memory_dumps_enabled"] = App.AlertMemoryDumpsEnabled;
         root["alert_severe_error_enabled"] = App.AlertSevereErrorEnabled;
+        root["alert_wait_pileup_enabled"] = App.AlertWaitPileupEnabled;
+        root["alert_wait_pileup_warning_requests"] = App.AlertWaitPileupWarningRequests;
+        root["alert_wait_pileup_critical_requests"] = App.AlertWaitPileupCriticalRequests;
+        root["alert_wait_pileup_window_minutes"] = App.AlertWaitPileupWindowMinutes;
         root["alert_low_disk_enabled"] = App.AlertLowDiskEnabled;
         root["alert_low_disk_threshold_percent"] = App.AlertLowDiskThresholdPercent;
         root["alert_low_disk_threshold_gb"] = App.AlertLowDiskThresholdGb;
@@ -1318,6 +1351,9 @@ public partial class SettingsWindow : Window
         AlertDeadlockThresholdBox.Text = "1";
         AlertRunnableQueueWarningBox.Text = RunnableQueueEvaluator.DefaultWarningPerScheduler.ToString(CultureInfo.InvariantCulture);
         AlertRunnableQueueCriticalBox.Text = RunnableQueueEvaluator.DefaultCriticalPerScheduler.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWarningBox.Text = WaitPileupEvaluator.DefaultWarningRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupCriticalBox.Text = WaitPileupEvaluator.DefaultCriticalRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWindowBox.Text = WaitPileupEvaluator.DefaultWindowMinutes.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningBox.Text = AttentionEvaluator.DefaultWarningPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsCriticalBox.Text = AttentionEvaluator.DefaultCriticalPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningMultipleBox.Text = AttentionBaselineMath.DefaultWarningMultiple.ToString(CultureInfo.InvariantCulture);
@@ -1419,6 +1455,8 @@ public partial class SettingsWindow : Window
             parts.Add("memory dumps");
         if (AlertSevereErrorCheckBox.IsChecked == true)
             parts.Add("severe errors");
+        if (AlertWaitPileupCheckBox.IsChecked == true)
+            parts.Add($"wait pile-up >= {AlertWaitPileupWarningBox.Text}/{AlertWaitPileupCriticalBox.Text} requests for {AlertWaitPileupWindowBox.Text}min");
         if (AlertLowDiskCheckBox.IsChecked == true)
             parts.Add($"disk free < {AlertLowDiskThresholdPercentBox.Text}% or {AlertLowDiskThresholdGbBox.Text}GB");
         if (AlertPvsCheckBox.IsChecked == true)
@@ -1473,6 +1511,10 @@ public partial class SettingsWindow : Window
         AlertInstanceRestartedCheckBox.IsEnabled = enabled;
         AlertMemoryDumpsCheckBox.IsEnabled = enabled;
         AlertSevereErrorCheckBox.IsEnabled = enabled;
+        AlertWaitPileupCheckBox.IsEnabled = enabled;
+        AlertWaitPileupWarningBox.IsEnabled = enabled;
+        AlertWaitPileupCriticalBox.IsEnabled = enabled;
+        AlertWaitPileupWindowBox.IsEnabled = enabled;
         AlertLowDiskCheckBox.IsEnabled = enabled;
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertLowDiskThresholdGbBox.IsEnabled = enabled;

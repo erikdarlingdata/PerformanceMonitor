@@ -485,6 +485,9 @@ public sealed class DarlingMcpThresholdOverrideTools
         "runnable_queue.critical_per_scheduler" => RunnableQueueEvaluator.ClampBars(read("runnable_queue.warning_per_scheduler"), read(wire)).Critical,
         "client_timeouts.warning_per_minute" => AttentionEvaluator.ClampBars(read(wire), read("client_timeouts.critical_per_minute")).Warning,
         "client_timeouts.critical_per_minute" => AttentionEvaluator.ClampBars(read("client_timeouts.warning_per_minute"), read(wire)).Critical,
+        "wait_pileup.warning_requests" => WaitPileupEvaluator.ClampBars(read(wire), read("wait_pileup.critical_requests")).Warning,
+        "wait_pileup.critical_requests" => WaitPileupEvaluator.ClampBars(read("wait_pileup.warning_requests"), read(wire)).Critical,
+        "wait_pileup.window_minutes" => WaitPileupEvaluator.ClampWindow(read(wire)),
         _ => read(wire),
     };
 
@@ -497,6 +500,9 @@ public sealed class DarlingMcpThresholdOverrideTools
         "deadlocks.count_threshold" => s.DeadlockCountThreshold,
         "runnable_queue.warning_per_scheduler" => s.RunnableQueueWarningPerScheduler,
         "runnable_queue.critical_per_scheduler" => s.RunnableQueueCriticalPerScheduler,
+        "wait_pileup.warning_requests" => s.WaitPileupWarningRequests,
+        "wait_pileup.critical_requests" => s.WaitPileupCriticalRequests,
+        "wait_pileup.window_minutes" => s.WaitPileupWindowMinutes,
         "client_timeouts.warning_per_minute" => s.ClientTimeoutsWarningPerMinute,
         "client_timeouts.critical_per_minute" => s.ClientTimeoutsCriticalPerMinute,
         "long_running_query.threshold_minutes" => s.LongRunningQueryThresholdMinutes,

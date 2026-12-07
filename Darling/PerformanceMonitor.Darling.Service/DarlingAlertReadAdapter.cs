@@ -2826,6 +2826,186 @@ ORDER BY first_copy.collection_time";
             : 2;
     }
 
+    /* ---------------- wait pile-up (#10153) ---------------- */
+
+    /// <summary>
+    /// The Wait Pile-up alert's collector runs (#10153): every SUCCESSFUL <c>query_snapshots</c> run that started in the lookback, from the collection log.
+    /// A run that found no active request writes no snapshot row, so this is the only proof it ran. $1 server_id, $2 the naive-UTC floor.
+    /// <para><b>The run's start, not its log time.</b> Darling stamps the log row when the run ends (<c>DarlingObservability.LogCollectionAsync</c>) and the
+    /// snapshot rows when it starts (<c>DarlingCollectorRunner.RunCoreAsync</c>), so the log time minus <c>duration_ms</c> is returned: Lite's log row already
+    /// carries the start. <c>duration_ms</c> is the SQL fetch plus the storage phase, not the whole run, so the result lands near the run's start, a moment
+    /// after its rows' stamp, and <see cref="WaitPileupEvaluator.Read"/> matches the two within <see cref="WaitPileupEvaluator.MatchTolerance"/>. Without it,
+    /// a run slower than half the cadence would sit nearer the NEXT run's rows than its own, and the newest run would match nothing.</para>
+    /// <para><b>Floors.</b> The log time floor finds the runs that ended in the lookback, and the start floor keeps those that also started in it, so a run
+    /// that straddles the floor is not handed to the evaluator without its rows.</para>
+    /// </summary>
+    public static readonly string WaitPileupRunsSql = $"""
+SELECT DISTINCT runs.run_start
+FROM
+(
+    SELECT collection_time - make_interval(secs => COALESCE(duration_ms, 0) / 1000.0) AS run_start
+    FROM collection_log
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collector_name = '{WaitPileupEvaluator.CollectorName}'
+    AND   status = '{PerformanceMonitor.Common.AttentionWindowSql.SuccessStatus}'
+) AS runs
+WHERE runs.run_start >= $2
+ORDER BY runs.run_start DESC
+""";
+
+    /// <summary>
+    /// The Wait Pile-up alert's counts (#10153): the snapshot rows in the lookback that were waiting, per (collection_time, trimmed wait_type, database_name).
+    /// The monitor's own sessions are left out (<see cref="MonitorSessionFilter"/>), and so are system sessions (<c>session_id &gt; 50</c>, the Long-Running Query
+    /// read's rule). No other filter: the excluded waits and databases are the engine's (<see cref="WaitPileupEvaluator.Read"/>). $1 server_id, $2 the floor.
+    /// <para><b>Cost.</b> One server, from <see cref="WaitPileupEvaluator.CountsFloor"/>: the oldest judged run less the match tolerance, so at the
+    /// 5-minute default about 5 minutes of <c>query_snapshots</c>, grouped to a few rows per collection, not the 60-minute lookback of the runs.</para>
+    /// </summary>
+    public static readonly string WaitPileupCountsSql = $"""
+SELECT
+    r.collection_time,
+    btrim(r.wait_type) AS wait_type,
+    r.database_name,
+    CAST(COUNT(*) AS integer) AS requests
+FROM query_snapshots AS r
+WHERE r.server_id = $1
+AND   r.collection_time >= $2
+AND   r.session_id > 50
+AND   r.wait_type IS NOT NULL
+AND   btrim(r.wait_type) <> ''
+{MonitorSessionFilter}
+GROUP BY r.collection_time, btrim(r.wait_type), r.database_name
+""";
+
+    /// <summary>
+    /// The Wait Pile-up card's requests (#10153): the rows of the one snapshot collection $2 (the one matched to the newest judged run)
+    /// whose trimmed wait type is in $3, longest elapsed first, at most $4 rows. The same session rules as <see cref="WaitPileupCountsSql"/>.
+    /// </summary>
+    public static readonly string WaitPileupRequestsSql = $"""
+SELECT
+    btrim(r.wait_type) AS wait_type,
+    r.database_name,
+    r.login_name,
+    r.program_name,
+    r.query_hash,
+    r.query_text,
+    r.total_elapsed_time_ms
+FROM query_snapshots AS r
+WHERE r.server_id = $1
+AND   r.collection_time = $2
+AND   r.session_id > 50
+AND   btrim(r.wait_type) = ANY($3)
+{MonitorSessionFilter}
+ORDER BY r.total_elapsed_time_ms DESC NULLS LAST, r.session_id
+LIMIT $4
+""";
+
+    public Task<WaitPileupWindow> GetWaitPileupWindowAsync(
+        string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)
+    {
+        /* The one retry seam (#3848), under the name the engine's catch arm records a failure under. */
+        return ExecuteWithOneRetryAsync(
+            ct => GetWaitPileupWindowCoreAsync(serverKey, lookbackMinutes, now, windowMinutes, ct),
+            serverKey,
+            "wait pile-up",
+            cancellationToken);
+    }
+
+    private async Task<WaitPileupWindow> GetWaitPileupWindowCoreAsync(
+        string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken)
+    {
+        var serverId = ParseServerKey(serverKey);
+        /* The engine's evaluation time, naive UTC, so the floors here and the runs the evaluator judges are on one clock. */
+        var evaluatedAt = DateTime.SpecifyKind(now, DateTimeKind.Unspecified);
+        var floor = FloorToMicrosecond(evaluatedAt.AddMinutes(-lookbackMinutes));
+
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
+
+        var runs = new List<DateTime>();
+        using (var command = new NpgsqlCommand(WaitPileupRunsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(floor);
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                runs.Add(reader.GetDateTime(0));
+            }
+        }
+
+        /* Only the collections the rule can match: from the oldest judged run less the match tolerance. No evaluation, no counts read. */
+        var countsFloor = WaitPileupEvaluator.CountsFloor(runs, evaluatedAt, windowMinutes);
+        if (countsFloor is null)
+        {
+            return runs.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, Array.Empty<WaitPileupCount>());
+        }
+
+        var counts = new List<WaitPileupCount>();
+        using (var command = new NpgsqlCommand(WaitPileupCountsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(FloorToMicrosecond(countsFloor.Value));
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                counts.Add(new WaitPileupCount(
+                    reader.GetDateTime(0),
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.GetInt32(3)));
+            }
+        }
+
+        return runs.Count == 0 && counts.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, counts);
+    }
+
+    public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows,
+        CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            ct => GetWaitPileupRequestsCoreAsync(serverKey, collectionTimeUtc, waitTypes, maxRows, ct),
+            serverKey,
+            "wait pile-up requests",
+            cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsCoreAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows,
+        CancellationToken cancellationToken)
+    {
+        if (waitTypes.Count == 0)
+        {
+            return Array.Empty<WaitPileupRequest>();
+        }
+
+        var serverId = ParseServerKey(serverKey);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
+        using var command = new NpgsqlCommand(WaitPileupRequestsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
+        command.Parameters.AddWithValue(serverId);
+        /* The collection time came back from the store as naive UTC; Kind is pinned so Npgsql binds it as timestamp, never timestamptz. */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(waitTypes.Select(w => w.Trim()).ToArray());
+        command.Parameters.AddWithValue(Math.Clamp(maxRows, 1, 1000));
+
+        var requests = new List<WaitPileupRequest>();
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            requests.Add(new WaitPileupRequest(
+                reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                /* The whole statement is judged, then cut to the alert's preview length (#5320). */
+                reader.IsDBNull(5) ? null : McpHelpers.StatementPreview(reader.GetString(5), AlertStatementPreviewLength),
+                reader.IsDBNull(6) ? 0 : reader.GetInt64(6)));
+        }
+
+        return requests;
+    }
+
     /* ---------------- helpers ---------------- */
 
     /// <summary>#4659: the value truncated to whole microseconds (10 ticks), the precision a Postgres timestamp holds.</summary>

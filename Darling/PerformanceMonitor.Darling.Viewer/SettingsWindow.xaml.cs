@@ -963,6 +963,10 @@ public partial class SettingsWindow : Window
         AlertInstanceRestartedCheckBox.IsChecked = r.InstanceRestartedEnabled;
         AlertMemoryDumpsCheckBox.IsChecked = r.MemoryDumpsEnabled;
         AlertSevereErrorCheckBox.IsChecked = r.SevereErrorEnabled;
+        AlertWaitPileupCheckBox.IsChecked = r.WaitPileupEnabled;
+        AlertWaitPileupWarningBox.Text = r.WaitPileupWarningRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupCriticalBox.Text = r.WaitPileupCriticalRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWindowBox.Text = r.WaitPileupWindowMinutes.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskCheckBox.IsChecked = r.LowDiskEnabled;
         AlertLowDiskThresholdPercentBox.Text = r.LowDiskThresholdPercent.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskThresholdGbBox.Text = r.LowDiskThresholdGb.ToString(CultureInfo.InvariantCulture);
@@ -1125,6 +1129,7 @@ public partial class SettingsWindow : Window
             InstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true,
             MemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true,
             SevereErrorEnabled = AlertSevereErrorCheckBox.IsChecked == true,
+            WaitPileupEnabled = AlertWaitPileupCheckBox.IsChecked == true,
             LowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true,
             PvsEnabled = AlertPvsCheckBox.IsChecked == true,
             FileGrowthEnabled = AlertFileGrowthCheckBox.IsChecked == true,
@@ -1193,6 +1198,33 @@ public partial class SettingsWindow : Window
                 ? "Runnable queue Warning must be a whole number of at least 1 runnable task per scheduler."
                 : "Runnable queue Critical must be a whole number no lower than the Warning bar.",
                 AlertRunnableQueueWarningBox);
+        }
+        /* #10153: the Wait Pile-up bars and window, the engine's own rules (WaitPileupEvaluator.ClampBars and ClampWindow), refused rather than
+           clamped and whatever the checkbox says, for the reason above (the row is built fresh with the 10/20/5 defaults). */
+        var wpWarningOk = int.TryParse(AlertWaitPileupWarningBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpWarning) && wpWarning >= 1;
+        var wpCriticalOk = int.TryParse(AlertWaitPileupCriticalBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpCritical) && wpCritical >= 1;
+        if (wpWarningOk && wpCriticalOk && wpCritical >= wpWarning)
+        {
+            row.WaitPileupWarningRequests = wpWarning;
+            row.WaitPileupCriticalRequests = wpCritical;
+        }
+        else
+        {
+            errors.Add(!wpWarningOk
+                ? "Wait pile-up Warning must be a whole number of at least 1 request."
+                : "Wait pile-up Critical must be a whole number no lower than the Warning bar.",
+                AlertWaitPileupWarningBox);
+        }
+        if (int.TryParse(AlertWaitPileupWindowBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpWindow)
+            && wpWindow >= WaitPileupEvaluator.MinWindowMinutes && wpWindow <= WaitPileupEvaluator.MaxWindowMinutes)
+        {
+            row.WaitPileupWindowMinutes = wpWindow;
+        }
+        else
+        {
+            errors.Add(string.Create(CultureInfo.InvariantCulture,
+                $"Wait pile-up window must be a whole number of minutes from {WaitPileupEvaluator.MinWindowMinutes} to {WaitPileupEvaluator.MaxWindowMinutes}."),
+                AlertWaitPileupWindowBox);
         }
         /* #5640: the Client Timeouts bars, the engine's own rule (AttentionEvaluator.ClampBars: Warning at least 1, Critical never
            below Warning), refused rather than clamped, and whatever the checkbox says, for the reason above (the row is built fresh
@@ -1459,6 +1491,9 @@ public partial class SettingsWindow : Window
         AlertPoisonWaitThresholdBox.Text = "500";
         AlertRunnableQueueWarningBox.Text = RunnableQueueEvaluator.DefaultWarningPerScheduler.ToString(CultureInfo.InvariantCulture);
         AlertRunnableQueueCriticalBox.Text = RunnableQueueEvaluator.DefaultCriticalPerScheduler.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWarningBox.Text = WaitPileupEvaluator.DefaultWarningRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupCriticalBox.Text = WaitPileupEvaluator.DefaultCriticalRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWindowBox.Text = WaitPileupEvaluator.DefaultWindowMinutes.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningBox.Text = AttentionEvaluator.DefaultWarningPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsCriticalBox.Text = AttentionEvaluator.DefaultCriticalPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningMultipleBox.Text = AttentionBaselineMath.DefaultWarningMultiple.ToString(CultureInfo.InvariantCulture);
@@ -1671,6 +1706,8 @@ public partial class SettingsWindow : Window
             parts.Add("memory dumps");
         if (AlertSevereErrorCheckBox.IsChecked == true)
             parts.Add("severe errors");
+        if (AlertWaitPileupCheckBox.IsChecked == true)
+            parts.Add($"wait pile-up >= {AlertWaitPileupWarningBox.Text}/{AlertWaitPileupCriticalBox.Text} requests for {AlertWaitPileupWindowBox.Text}min");
         if (AlertAgentAlertGapsCheckBox.IsChecked == true)
             parts.Add("Agent alert setup gaps");
         if (AlertBackupOverdueCheckBox.IsChecked == true)
@@ -1777,6 +1814,10 @@ public partial class SettingsWindow : Window
         AlertInstanceRestartedCheckBox.IsEnabled = enabled;
         AlertMemoryDumpsCheckBox.IsEnabled = enabled;
         AlertSevereErrorCheckBox.IsEnabled = enabled;
+        AlertWaitPileupCheckBox.IsEnabled = enabled;
+        AlertWaitPileupWarningBox.IsEnabled = enabled;
+        AlertWaitPileupCriticalBox.IsEnabled = enabled;
+        AlertWaitPileupWindowBox.IsEnabled = enabled;
         AlertLowDiskCheckBox.IsEnabled = enabled;
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertPvsCheckBox.IsEnabled = enabled;
