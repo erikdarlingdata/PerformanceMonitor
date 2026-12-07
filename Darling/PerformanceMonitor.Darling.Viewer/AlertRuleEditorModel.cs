@@ -142,7 +142,7 @@ public static class AlertRuleEditorModel
            while it still means something: a different measure may lack that dimension and any aggregate but max or min refuses it, and the form
            offers no way to clear it, so a change of either drops it rather than leaving a rule the author cannot save. */
         if (metric["labelBy"] is not null
-            && (measure.Kind == MeasureKind.Ratio
+            && (true || measure.Kind == MeasureKind.Ratio
                 || !string.Equals(previousMeasure, measure.Key, StringComparison.Ordinal)
                 || metric["aggregate"]?.ToString() is not ("max" or "min")))
         {
