@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using PerformanceMonitor.Analysis.PerfCast;
 using Xunit;
@@ -287,7 +288,7 @@ public sealed class PerfCastSqlLimitsEngineTests
             new DatabaseFileSize("app", "app_log", IsLog: true, SizeMb: 1 * Tb, MaxSizeMb: null),
         };
 
-        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), databases: 40_000, files: files));
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_40", "app"), databases: 40_000, files: files));
 
         var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
         Assert.Equal(4.5 * Tb, db.Used);
@@ -1044,14 +1045,14 @@ public sealed class PerfCastSqlLimitsEngineTests
     public void AnAzureTiersLimitsAreStatedAsTheMostItAllowsOnScaleUp()
     {
         var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 200 * Gb, MaxSizeMb: null) };
-        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_S_Gen5_2", "app"), coresNeeded: 4, files: files));
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_S_Gen5_40", "app"), coresNeeded: 4, files: files));
 
         var cores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
         Assert.False(cores.Crossed);
         Assert.Equal("At today's queries, CPU needs 4 vCores, within the 80 that is the most this tier allows on scale-up.", cores.Sentence);
         var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
         Assert.Equal("The data files of app total 204,800 MB, and 4,194,304 MB is the most this tier, Azure SQL Database General Purpose serverless, standard-series (Gen5), allows on scale-up.", db.Sentence);
-        Assert.Equal("The vCore and data size limits are the most Azure SQL Database General Purpose serverless, standard-series (Gen5) allows on scale-up, not the limits of the service objective GP_S_Gen5_2 today, which are lower on a smaller objective.",
+        Assert.Equal("The vCore and data size limits are the most Azure SQL Database General Purpose serverless, standard-series (Gen5) allows on scale-up, not the limits of the service objective GP_S_Gen5_40 today, which are lower on a smaller objective.",
             Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "dc_series_preview");
     }
@@ -1395,6 +1396,83 @@ public sealed class PerfCastSqlLimitsEngineTests
         var top = Size("GP_DC_40");
         Assert.Equal(3 * Tb, top.Limit.Value);
         Assert.False(top.Crossed);
+    }
+
+    /// <summary>
+    /// #10597: each objective's database size limit in a standard-series (Gen5) family, and a database at the smallest objective's own max,
+    /// which crosses there and fits the family's largest objective.
+    /// </summary>
+    private static void AssertGen5ObjectiveSizes(string tier, string family, (int Vcores, double MaxDataMb)[] expected)
+    {
+        SqlLimitFinding Size(string objective, double sizeMb) => Assert.Single(
+            SqlLimitsEngine.Evaluate(Request(AzureDb(tier, objective, "app"),
+                files: [new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: sizeMb, MaxSizeMb: null)])).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize);
+
+        foreach (var (vcores, maxDataMb) in expected)
+        {
+            var objective = $"{family}{vcores}";
+            Assert.True(maxDataMb == Size(objective, 1 * Gb).Limit.Value, $"{objective}: expected a {maxDataMb} MB database size limit");
+        }
+
+        var (smallestVcores, smallestMb) = expected[0];
+        var smallest = $"{family}{smallestVcores}";
+        var crossed = Size(smallest, smallestMb);
+        Assert.True(crossed.Crossed);
+        Assert.Equal($"the largest database the service objective {smallest} allows", crossed.Limit.Basis);
+        var shown = smallestMb.ToString("N0", CultureInfo.InvariantCulture);
+        Assert.Equal($"The data files of app total {shown} MB of the {shown} MB the service objective {smallest} allows.", crossed.Sentence);
+        Assert.Equal("https://learn.microsoft.com/en-us/azure/azure-sql/database/resource-limits-vcore-single-databases", crossed.SourceUrl);
+        Assert.Equal((DateOnly?)new DateOnly(2026, 12, 7), crossed.CheckedOn);
+
+        var large = Size($"{family}24", smallestMb);
+        Assert.Equal(4 * Tb, large.Limit.Value);
+        Assert.False(large.Crossed);
+    }
+
+    [Fact]
+    public void GeneralPurposeGen5ObjectivesUnderTwentyFourVcoresHaveTheirOwnSizes() =>
+        AssertGen5ObjectiveSizes("General Purpose", "GP_Gen5_",
+        [
+            (2, 1_024 * Gb), (4, 1_024 * Gb), (6, 1_536 * Gb), (8, 2_048 * Gb), (10, 2_048 * Gb),
+            (12, 3 * Tb), (14, 3 * Tb), (16, 3 * Tb), (18, 3 * Tb), (20, 3 * Tb),
+            (24, 4 * Tb), (32, 4 * Tb), (40, 4 * Tb), (80, 4 * Tb), (128, 4 * Tb),
+        ]);
+
+    [Fact]
+    public void GeneralPurposeServerlessGen5ObjectivesUnderTwentyFourVcoresHaveTheirOwnSizes() =>
+        // GP_S_Gen5_10 to GP_S_Gen5_18 start with GP_S_Gen5_1 and take their own rows, not its 512 GB.
+        AssertGen5ObjectiveSizes("General Purpose", "GP_S_Gen5_",
+        [
+            (1, 512 * Gb), (2, 1_024 * Gb), (4, 1_024 * Gb), (6, 1_024 * Gb), (8, 2_048 * Gb), (10, 2_048 * Gb),
+            (12, 3 * Tb), (14, 3 * Tb), (16, 3 * Tb), (18, 3 * Tb), (20, 3 * Tb),
+            (24, 4 * Tb), (32, 4 * Tb), (40, 4 * Tb), (80, 4 * Tb),
+        ]);
+
+    [Fact]
+    public void BusinessCriticalGen5ObjectivesUnderTwentyFourVcoresHaveTheirOwnSizes() =>
+        AssertGen5ObjectiveSizes("Business Critical", "BC_Gen5_",
+        [
+            (2, 1_024 * Gb), (4, 1_024 * Gb), (6, 1_536 * Gb), (8, 2_048 * Gb), (10, 2_048 * Gb),
+            (12, 3 * Tb), (14, 3 * Tb), (16, 3 * Tb), (18, 3 * Tb), (20, 3 * Tb),
+            (24, 4 * Tb), (32, 4 * Tb), (40, 4 * Tb), (80, 4 * Tb), (128, 4 * Tb),
+        ]);
+
+    [Fact]
+    public void AnAzureDataFileWhoseOwnMaxSizeIsUnderItsObjectivesSizeIsCheckedAgainstItsOwnMax()
+    {
+        // #10597: GP_Gen5_8 allows 2048 GB, and the database's one data file has a max size of 250 GB.
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 250 * Gb, MaxSizeMb: 250 * Gb) };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Equal(250 * Gb, file.Limit.Value);
+        Assert.True(file.Crossed);
+        Assert.Equal("The data file app_data in app is 256,000 MB of the file's max size of 256,000 MB.", file.Sentence);
+        var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(2_048 * Gb, db.Limit.Value);
+        Assert.False(db.Crossed);
     }
 
     [Fact]
