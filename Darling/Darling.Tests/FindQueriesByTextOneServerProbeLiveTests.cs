@@ -580,9 +580,123 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
             CollectionIdGenerator.Next(), at, hash, key);
     };
 
+    /// <summary>#10933: the match read is not held, and the head start waits for it, so the newest span is read by the digests. Once the match read is
+    /// back (30 s fail-safe), and before the newest span's statement runs, <paramref name="atFirstSpan"/> runs.</summary>
+    private static DarlingMcpFindQueriesByTextTools.SourceBudget BackBeforeTheFirstSpan(Func<Task> atFirstSpan)
+    {
+        Task? matchRead = null;
+        var statements = 0;
+        return Roomy with
+        {
+            MatchHeadStartMilliseconds = 60_000,
+            MatchReadStarted = task => matchRead = task,
+            BeforeStatement = async (_, _, token) =>
+            {
+                if (statements++ > 0)
+                {
+                    return;
+                }
+
+                Assert.NotNull(matchRead);
+                await matchRead.WaitAsync(TimeSpan.FromSeconds(30), token);
+                await atFirstSpan();
+            },
+        };
+    }
+
+    /// <summary>#10933: the store's clock a second before the search starts, so before the match read begins.</summary>
+    private static async Task<DateTime> BeforeTheSearchAsync(NpgsqlDataSource data, CancellationToken ct)
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        await using var clock = new NpgsqlCommand("SELECT timezone('UTC', now()) - interval '1 second'", c);
+        return (DateTime)(await clock.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>#10933: the shape the collector writes for a batch in flight as the match read runs: the text row and its sample carry the one
+    /// collection time the batch took, <paramref name="collected"/>, before the match read began, and the batch commits once the match read is back.</summary>
+    private static Func<Task> ABatchInFlight(
+        NpgsqlDataSource data, DateTime collected, string key, string text, string hash, CancellationToken ct) => async () =>
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        await using var batch = await c.BeginTransactionAsync(ct);
+        await using (var dim = new NpgsqlCommand(
+            "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES (sha256($1::text::bytea), $2, $3)", c, batch))
+        {
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = key });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = text });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collected });
+            await dim.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var sample = new NpgsqlCommand(
+            @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+              VALUES ($1,$2,1,'ix-a','Sales',$3,sha256($4::text::bytea))", c, batch))
+        {
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = CollectionIdGenerator.Next() });
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collected });
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = hash });
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = key });
+            await sample.ExecuteNonQueryAsync(ct);
+        }
+
+        await batch.CommitAsync(ct);
+    };
+
+    /// <summary>#10933, the collector's shape: a matching text whose batch was collected before the match read began commits after the match read,
+    /// so its text and its stamp are older than the match read and only its commit is later. The newest span is read by the digests and lists it,
+    /// because each probe span matches the pattern again in its own statement, and the reply equals the index-off read.</summary>
+    [Fact]
+    public async Task IndexReady_AMatchingTextCollectedBeforeTheMatchReadAndStoredAfterIt_TheNewestSpanListsIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var collected = await BeforeTheSearchAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, BackBeforeTheFirstSpan(
+            ABatchInFlight(data, collected, "in-flight-77", "SELECT * FROM dbo.Orders_77 WHERE InFlight = @p", "0xE177", ct)));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Contains("0xE177@Sales", Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(1, planCache.GetProperty("matched_texts").GetInt32());
+        Assert.NotEmpty(bound);
+        Assert.All(bound, type => Assert.Equal(Digests, type));
+    }
+
+    /// <summary>#10933: the same batch in flight with a text the pattern does not match. The probe spans match the pattern again, so they do not
+    /// list it, and the reply equals the index-off read.</summary>
+    [Fact]
+    public async Task IndexReady_ANonMatchingTextStoredAfterTheMatchRead_IsNotListed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var collected = await BeforeTheSearchAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, BackBeforeTheFirstSpan(
+            ABatchInFlight(data, collected, "in-flight-other", "SELECT * FROM dbo.Invoices_9 WHERE InFlight = @p", "0xE178", ct)));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(["0xA001@Sales"], Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.NotEmpty(bound);
+        Assert.All(bound, type => Assert.Equal(Digests, type));
+    }
+
     /// <summary>#10933: the match read finds the rare pattern's text, and a second matching text is stored once it is back, its samples in an older
-    /// span. The spans after the newest are read by the digests, which do not hold the second text, and by the matching texts stored since the
-    /// match read began, so the reply lists the second text's row and equals the index-off read.</summary>
+    /// span. The spans after the newest are read by the digests, which do not hold the second text, and by the matching texts each span's statement
+    /// matches again, so the reply lists the second text's row and equals the index-off read.</summary>
     [Fact]
     public async Task IndexReady_AMatchingTextStoredAfterTheMatchRead_TheProbeSpansListIt()
     {
