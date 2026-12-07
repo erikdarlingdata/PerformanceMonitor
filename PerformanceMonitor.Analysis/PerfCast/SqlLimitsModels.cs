@@ -184,8 +184,8 @@ public sealed record SqlLimitsRequest(
     /// <summary>
     /// On an Azure SQL Managed Instance, the user databases the newest <c>database_states</c> snapshot lists, or null with no snapshot.
     /// They coexisted at the snapshot's time, so over the classic General Purpose cap they prove the Next-gen General Purpose option
-    /// (#10905). <see cref="DatabaseCount"/> adds the databases whose file rows are newer than the snapshot, so a database dropped and
-    /// another created after it reads one more than the instance ever held at once, and that count never proves the option.
+    /// (#10905). <see cref="DatabaseCount"/> adds the databases whose file rows are newer than the snapshot, so with a database dropped and
+    /// another created after it, it reads more than the instance held at once, and it never proves the option.
     /// </summary>
     public int? SnapshotUserDatabaseCount { get; init; }
 
