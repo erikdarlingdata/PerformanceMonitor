@@ -723,24 +723,41 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
-        /* #10597: the V343 sentinel (the database_size_stats max size column) is the last parameter, so a store that has every sentinel but that one is a
-           V342 store and maps to 342, not 343. Every sentinel below shifts one more place from the end. */
+        /* #10935: the V346 sentinel (the database_size_stats database guid column) is the last parameter, so a store that has every sentinel but that one is a
+           V343 store and maps to 343, not 346. Every sentinel below shifts one more place from the end. */
+        var allButV346 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        allButV346[^1] = false;
+        Assert.Equal("hasDatabaseGuidFacts", map.GetParameters()[^1].Name);
+        Assert.Equal(343, (int)map.Invoke(null, allButV346)!);
+
+        /* #10935: the V346 arm needs V343's mark too, so a store that has the guid columns but not the size objective columns maps to 342. */
+        var v346WithoutV343 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        v346WithoutV343[^2] = false;
+        Assert.Equal("hasDatabaseSizeStatsObjective", map.GetParameters()[^2].Name);
+        Assert.Equal(342, (int)map.Invoke(null, v346WithoutV343)!);
+
+        /* #10597: the V343 sentinel (the database_size_stats max size column) is one place from the end, so a store that has every sentinel up to V342 but not
+           that one is a V342 store and maps to 342, not 343. */
         var allButV343 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         allButV343[^1] = false;
-        Assert.Equal("hasDatabaseSizeStatsObjective", map.GetParameters()[^1].Name);
+        allButV343[^2] = false;
+        Assert.Equal("hasDatabaseSizeStatsObjective", map.GetParameters()[^2].Name);
         Assert.Equal(342, (int)map.Invoke(null, allButV343)!);
 
         /* #10597: the V343 arm needs V342's mark too, so a store that has the size columns but not the Wait Pile-up column maps to 341. */
         var v343WithoutV342 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
-        v343WithoutV342[^2] = false;
-        Assert.Equal("hasWaitPileupAlertSettings", map.GetParameters()[^2].Name);
+        v343WithoutV342[^1] = false;
+        v343WithoutV342[^3] = false;
+        Assert.Equal("hasWaitPileupAlertSettings", map.GetParameters()[^3].Name);
         Assert.Equal(341, (int)map.Invoke(null, v343WithoutV342)!);
 
-        /* #10153: the V342 sentinel (the Wait Pile-up switch column on the alert settings) is the last parameter, so a store that has every sentinel but that one is a
-           V341 store and maps to 341, not 342. Every sentinel below shifts one more place from the end. */
+        /* #10153: the V342 sentinel (the Wait Pile-up switch column on the alert settings) is two places from the end, so a store that has every sentinel up to
+           V341 but not that one is a V341 store and maps to 341, not 342. */
         var allButV342 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        allButV342[^1] = false;
         allButV342[^2] = false;
-        Assert.Equal("hasWaitPileupAlertSettings", map.GetParameters()[^2].Name);
+        allButV342[^3] = false;
+        Assert.Equal("hasWaitPileupAlertSettings", map.GetParameters()[^3].Name);
         Assert.Equal(341, (int)map.Invoke(null, allButV342)!);
 
         /* #10153: the V342 arm needs V341's mark too, so a store that has the Wait Pile-up column but not the server_properties columns maps to 340. */

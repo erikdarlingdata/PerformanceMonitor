@@ -1138,6 +1138,12 @@ DO $$ BEGIN IF to_regclass('config.perfcast_saved_projections') IS NOT NULL THEN
         new(343, "hasDatabaseSizeStatsObjective", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
 ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS max_size_bytes, DROP COLUMN IF EXISTS service_objective;
 CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
+        // V346 (#10935): the server_properties and database_size_stats database guid columns, the probe's sentinel. The rewind drops the view, both
+        // columns and re-creates the view (V270's shape), so a re-run of V346 adds them again, NULL on every row.
+        new(346, "hasDatabaseGuidFacts", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
+ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS database_guid;
+ALTER TABLE IF EXISTS collect.server_properties DROP COLUMN IF EXISTS database_guid;
+CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
     ];
 
     /// <summary>

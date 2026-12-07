@@ -84,7 +84,11 @@ public sealed class ServerPropertiesCollector : CollectorDefinitionBase<ServerPr
            is read in. Neither is a payload column: PayloadColumns is shared with Lite's DuckDB schema, which has neither, so WritePayload
            leaves them out and Darling stamps them onto the stored row after its COPY (ServerPropertiesHostFacts). */
         string? VirtualMachineType = null,
-        string? DatabaseName = null);
+        string? DatabaseName = null,
+        /* #10935: on Azure SQL Database, sys.dm_user_db_resource_governance.logical_database_guid of the database the row is read in,
+           the same for the database's life (a rename or a service objective change keeps it). NULL on every other engine and where the
+           read is refused. Not a payload column, for the reason above: Darling stamps it after its COPY (DatabaseGuidFacts). */
+        Guid? DatabaseGuid = null);
 
     private const string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -211,6 +215,26 @@ END CATCH;
    same shape QueryStatsCollector's gate notes for its DMV. The dynamic batch compiles at EXEC time, one
    level down, so a compile error there IS catchable by this TRY/CATCH — belt and braces for an edition the
    gate admits that still refuses the call. NULL means the engine cannot say, never a guessed zone. */
+/* #10935: the database's logical_database_guid, which Microsoft documents as unchanged for the life of a user database, a rename and a
+   service objective change included, so the PerfCast limits can tell a scale from another database under the name. Azure SQL Database
+   only (EngineEdition 5), filtered to the current database because the view can hold the rows of an elastic pool's other databases. The
+   view needs VIEW DATABASE STATE (on Basic, S0, S1 and elastic pool databases the server admin or ##MS_ServerStateReader##), so the read
+   runs in its own sp_executesql batch inside its own TRY/CATCH: a refused read leaves NULL, which the limits read as unknown, and the
+   rest of the row is still collected. */
+DECLARE @database_guid uniqueidentifier = NULL;
+
+IF CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 5
+BEGIN
+    BEGIN TRY
+        EXEC sys.sp_executesql
+            N'SELECT TOP (1) /* PerformanceMonitorLite */ @g = rg.logical_database_guid FROM sys.dm_user_db_resource_governance AS rg WHERE rg.database_id = DB_ID();',
+            N'@g uniqueidentifier OUTPUT', @g = @database_guid OUTPUT;
+    END TRY
+    BEGIN CATCH
+        SET @database_guid = NULL;
+    END CATCH;
+END;
+
 DECLARE @time_zone_id nvarchar(128) = NULL;
 
 IF CONVERT(integer, SERVERPROPERTY(N'ProductMajorVersion')) >= 16
@@ -300,7 +324,10 @@ SELECT /* PerformanceMonitorLite */
         CONVERT(nvarchar(128), DB_NAME()),
     /* #10566: read by ReadAsync into vcore_count on a Managed Instance, after every payload column. */
     mi_vcore_count =
-        @mi_vcores
+        @mi_vcores,
+    /* #10935: read by Darling only, after every payload column. */
+    database_guid =
+        @database_guid
 OPTION(RECOMPILE);";
 
     private const string ServerHealthQueryText = @"
@@ -498,7 +525,9 @@ SELECT /* PerformanceMonitorLite */
             UtcOffsetMinutes: utcOffsetMinutes,
             TimeZoneId: timeZoneId,
             VirtualMachineType: virtualMachineType,
-            DatabaseName: databaseName));
+            DatabaseName: databaseName,
+            /* #10935: database_guid (22), NULL off Azure SQL Database and where the read was refused. */
+            DatabaseGuid: reader.FieldCount > 22 && !reader.IsDBNull(22) ? reader.GetGuid(22) : null));
 
         return rows;
     }

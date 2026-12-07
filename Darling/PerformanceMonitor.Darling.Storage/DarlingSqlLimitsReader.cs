@@ -259,7 +259,7 @@ WHERE server_id = $1";
     /// <summary>$1 server_id, $2 as_of.</summary>
     public const string PropertiesSql = @"
 SELECT edition, product_version, engine_edition, cpu_count, vcore_count, service_objective, socket_count, cores_per_socket, collection_time,
-       virtual_machine_type, database_name
+       virtual_machine_type, database_name, database_guid
 FROM server_properties
 WHERE server_id = $1
 AND   collection_time <= $2
@@ -303,7 +303,8 @@ LIMIT 1";
     /// NULL growth column is not read as growth disabled.
     /// service_objective and max_size_bytes (V343, #10597) are the database's own, stamped on the file rows of the same collection run, so
     /// they come off the very rows of that latest run and are never taken from an older run: a run whose rows carry NULL (a build before V343,
-    /// or a stamp that failed) reads as unknown, not as the older run's objective.
+    /// or a stamp that failed) reads as unknown, not as the older run's objective. database_guid (V346, #10935) is the database's
+    /// logical_database_guid from the same run, read the same way.
     /// </summary>
     public const string FilesSql = @"
 WITH latest AS (
@@ -317,7 +318,7 @@ WITH latest AS (
     GROUP BY database_name
 )
 SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb, d.collection_time,
-       d.used_size_mb, d.auto_growth_mb, d.is_percent_growth, d.growth_pct, d.service_objective, d.max_size_bytes
+       d.used_size_mb, d.auto_growth_mb, d.is_percent_growth, d.growth_pct, d.service_objective, d.max_size_bytes, d.database_guid
 FROM database_size_stats AS d
 JOIN latest AS s ON s.database_name = d.database_name AND s.collection_time = d.collection_time
 WHERE d.server_id = $1
@@ -352,10 +353,32 @@ LIMIT 1";
         createdAt is { } created && created > filesCollectedAt;
 
     /// <summary>
+    /// #10935: true only when both reads carry a <c>logical_database_guid</c> and the two are equal. A missing guid on either read (a row
+    /// collected before V346, another engine, or a refused read) is never the same database.
+    /// </summary>
+    public static bool SameDatabase(Guid? objectiveGuid, Guid? filesGuid) =>
+        objectiveGuid is { } objective && filesGuid is { } files && objective == files;
+
+    /// <summary>#10935: the one guid every row carries, or null when any row carries none or two rows differ.</summary>
+    public static Guid? SingleGuid(IEnumerable<Guid?> guids)
+    {
+        ArgumentNullException.ThrowIfNull(guids);
+        Guid? single = null;
+        foreach (var guid in guids)
+        {
+            if (guid is not { } value || (single is { } seen && seen != value))
+                return null;
+            single = value;
+        }
+
+        return single;
+    }
+
+    /// <summary>
     /// #10895: true when an Azure SQL Database's service objective read at <paramref name="objectiveReadAt"/> may not be the one its newest
     /// files, collected at <paramref name="filesCollectedAt"/>, were sized under. An objective read at or after the files is never stale.
     /// One read before them is confirmed when every file row of that run names it (trimmed, case-insensitive), and then it is not stale.
-    /// File rows that all name another objective say the database was scaled in between, or another database now has that name
+    /// File rows that all name another objective say the database was scaled in between, or the reads may describe different databases under that name
     /// (#10928), and rows with no objective on some row (a build
     /// before V343, or a stamp that failed) or with different objectives settle nothing, so in both cases the older objective is stale.
     /// </summary>
@@ -493,6 +516,7 @@ LIMIT 1";
         string? edition = null, productVersion = null, serviceObjective = null, virtualMachineType = null, databaseName = null;
         int? engineEdition = null, cpuCount = null, vcoreCount = null, socketCount = null, coresPerSocket = null;
         DateTime? propertiesAt = null;
+        Guid? propertiesGuid = null;
         var hasProperties = false;
         await using (var command = postgres.CreateCommand(PropertiesSql))
         {
@@ -515,6 +539,8 @@ LIMIT 1";
                 // V341 (#10573): both NULL on a row collected before the rung.
                 virtualMachineType = reader.IsDBNull(9) ? null : reader.GetString(9);
                 databaseName = reader.IsDBNull(10) ? null : reader.GetString(10);
+                // V346 (#10935): NULL on a row collected before the rung, on every other engine, and where the read was refused.
+                propertiesGuid = reader.IsDBNull(11) ? null : reader.GetGuid(11);
             }
         }
 
@@ -537,7 +563,8 @@ LIMIT 1";
             EditionTextFor(platform, edition),
             engineEdition,
             platform == PerfCastPlatform.AzureSqlDatabase ? serviceObjective : null,
-            DatabaseName: platform == PerfCastPlatform.AzureSqlDatabase ? databaseName : null);
+            DatabaseName: platform == PerfCastPlatform.AzureSqlDatabase ? databaseName : null,
+            ObjectiveDatabaseGuid: platform == PerfCastPlatform.AzureSqlDatabase ? propertiesGuid : null);
 
         var workers = new List<WorkerThreadSample>();
         await using (var command = postgres.CreateCommand(WorkersSql))
@@ -574,6 +601,7 @@ LIMIT 1";
         }
 
         var read = new List<(DatabaseFileSize File, DateTime CollectedAt)>();
+        var fileGuids = new List<(string DatabaseName, DateTime CollectedAt, Guid? Guid)>();
         await using (var command = postgres.CreateCommand(FilesSql))
         {
             command.CommandTimeout = commandTimeoutSeconds;
@@ -599,6 +627,8 @@ LIMIT 1";
                     reader.IsDBNull(10) ? null : reader.GetString(10),
                     reader.IsDBNull(11) ? null : reader.GetInt64(11)),
                     reader.GetDateTime(5)));
+                // V346 (#10935): NULL on a row collected before the rung, on every other engine, and where the read was refused.
+                fileGuids.Add((reader.GetString(0), reader.GetDateTime(5), reader.IsDBNull(12) ? null : reader.GetGuid(12)));
             }
         }
 
@@ -630,8 +660,9 @@ LIMIT 1";
         // snapshot re-read daily and the files are read hourly, so the objective row is older than the files on most reads. The objective
         // describes one database, so it is checked against that database's own newest files, which carry the database's service objective
         // stamped in their own run (V343, #10597). Files that all name the properties row's objective (trimmed, case-insensitive) confirm it,
-        // so it is not stale. Files that all name another objective say the database was scaled after the properties read, or another
-        // database now has that name (the create date below tells a scale from a drop and create, #10928), so it is stale.
+        // so it is not stale. Files that all name another objective say the database was scaled after the properties read, or the reads
+        // may describe different databases under that name (the create date and the database guids below tell a scale from another
+        // database under the name, #10928, #10935), so it is stale.
         // Files with no objective on some row (a build before V343, or a stamp that failed), or whose rows name different objectives, settle
         // nothing, and then an objective row older than them is taken as stale (#10895). Another database's newer files say nothing about
         // this objective. A stale row carries the one objective the files name, if any, and the engine judges the size against that
@@ -640,6 +671,18 @@ LIMIT 1";
             ? files.Where(r => string.Equals(r.File.DatabaseName, objectiveDb, StringComparison.Ordinal)).ToList()
             : new List<(DatabaseFileSize File, DateTime CollectedAt)>();
         DateTime? objectiveDbAt = objectiveDbFiles.Count == 0 ? null : objectiveDbFiles.Max(r => r.CollectedAt);
+
+        // #10935: the guid on that database's newest file rows, when every row of the run carries the same one.
+        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } guidDb && objectiveDbAt is { } guidAt)
+        {
+            info = info with
+            {
+                FilesDatabaseGuid = SingleGuid(fileGuids
+                    .Where(g => string.Equals(g.DatabaseName, guidDb, StringComparison.Ordinal) && g.CollectedAt == guidAt)
+                    .Select(g => g.Guid)),
+            };
+        }
+
         if (platform == PerfCastPlatform.AzureSqlDatabase && objectiveDbAt is { } sizedAt && propertiesAt is { } objectiveAt
             && ObjectiveStale(serviceObjective, objectiveDbFiles.Select(r => r.File.ServiceObjective), objectiveAt, DateTime.SpecifyKind(sizedAt, DateTimeKind.Utc)))
         {
@@ -690,11 +733,15 @@ LIMIT 1";
             // database now under that name, so files that name another objective say it was scaled. The protection row is collected on
             // its own schedule, so one collected before either read holds the create date of whatever database had the name then, and a
             // drop and a create after it read the same as a scale. With no create date, one after either read, or one from a row
-            // collected before either read, the engine says the database was scaled or another database now has that name.
+            // collected before either read, the engine says the database was scaled or the reads may describe different databases under that name.
+            // #10935: the times alone cannot tell a rename from a scale. A database renamed into the name keeps its own create date, and each
+            // snapshot's time is when its collector run started, not when it read the database, so a properties run that starts first can
+            // read a replacement after the files read the old one. Both reads must also carry the same logical_database_guid.
             if (createdAt is { } createdOn && createdReadAt is { } createdCollected && objectiveDbAt is { } filesSized
                 && propertiesAt is { } objectiveRead
                 && !FilesPredate(createdOn, filesSized) && !FilesPredate(createdOn, objectiveRead)
-                && createdCollected >= filesSized && createdCollected >= objectiveRead)
+                && createdCollected >= filesSized && createdCollected >= objectiveRead
+                && SameDatabase(info.ObjectiveDatabaseGuid, info.FilesDatabaseGuid))
             {
                 info = info with { CreateDateBeforeReads = true };
             }

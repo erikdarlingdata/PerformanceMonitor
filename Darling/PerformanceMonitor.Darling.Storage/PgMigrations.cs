@@ -4247,6 +4247,10 @@ END $$;";
         /* V343 (#10597): collect.database_size_stats.service_objective and max_size_bytes, an Azure SQL Database's own objective and max size on
            its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there and reads nothing different, so no rollback line. */
         new Migration(DatabaseSizeStatsObjective.Version, "database-size-stats-objective", DatabaseSizeStatsObjective.MigrationSql),
+        /* V346 (#10935): collect.server_properties.database_guid and collect.database_size_stats.database_guid, an Azure SQL Database's
+           logical_database_guid on the objective read and on its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there
+           and reads nothing different, so no rollback line. */
+        new Migration(DatabaseGuidFacts.Version, "database-guid-facts", DatabaseGuidFacts.MigrationSql),
     };
 
     /// <summary>

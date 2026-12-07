@@ -1,0 +1,272 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// Darling rung V346 (#10935): <c>collect.server_properties.database_guid</c> and <c>collect.database_size_stats.database_guid</c>, two nullable
+/// columns with no DEFAULT, the collectors' reads of them, and the stamps that write them onto the rows the COPY stores. A refused read
+/// leaves the guid NULL and the run still stores its rows.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class DatabaseGuidFactsRungTests
+{
+    private const int RungVersion = 346;
+    private static readonly DateTime AsOf = new(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+    private static readonly Guid AppGuid = new("3c9d2e71-5a84-4b0f-a6c2-8e1f47b9d033");
+
+    [Fact]
+    public void TheRungIsRegisteredAtItsVersion()
+    {
+        var rung = PgMigrations.Scripts.Single(m => m.Version == RungVersion);
+        Assert.Equal("database-guid-facts", rung.Name);
+        Assert.Equal(DatabaseGuidFacts.MigrationSql, rung.Sql);
+    }
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, string, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live V346 test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await body(connection, scratch.ConnectionString, ct);
+    }
+
+    [Fact]
+    public Task BothColumnsExistAsNullableUuidsWithNoDefault() => WithStoreAsync(async (c, _, ct) =>
+    {
+        foreach (var table in new[] { "server_properties", "database_size_stats" })
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = $1 AND column_name = 'database_guid'",
+                c);
+            command.Parameters.AddWithValue(table);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct), $"{table}.database_guid is missing");
+            Assert.Equal("uuid", reader.GetString(0));
+            Assert.Equal("YES", reader.GetString(1));
+            Assert.True(reader.IsDBNull(2), $"{table}.database_guid has a default");
+        }
+    });
+
+    /// <summary>The store one rung short, holding a row on each table: the rung applies again and both old rows read NULL.</summary>
+    [Fact]
+    public Task TheRungReappliesOverPreRungRows_AndTheOldRowsReadNull() => WithStoreAsync(async (c, _, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(c, ct, "DROP VIEW IF EXISTS collect.v_database_size_stats");
+        await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.database_size_stats DROP COLUMN IF EXISTS database_guid");
+        await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS database_guid");
+        await DarlingMcpTestData.ExecAsync(c, ct, "CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats");
+        await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM darling_schema_version WHERE version >= 346");
+
+        const string name = "database-guid-pre-rung";
+        var id = ServerIdHelper.GetDeterministicHashCode(name);
+        await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+        var at = DarlingMcpTestData.Naive(AsOf.AddDays(-1));
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb) VALUES ($1, $2, $3, $4, 'old', 1, 'ROWS', 'old_data', 100, -1)",
+            CollectionIdGenerator.Next(), at, id, name);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 5)",
+            CollectionIdGenerator.Next(), at, id, name);
+
+        Assert.Equal(1, await PgMigrations.MigrateAsync(c, ct));
+
+        foreach (var table in new[] { "server_properties", "database_size_stats" })
+        {
+            await using var read = new NpgsqlCommand($"SELECT database_guid FROM collect.{table} WHERE server_id = $1", c);
+            read.Parameters.AddWithValue(id);
+            await using var rows = await read.ExecuteReaderAsync(ct);
+            Assert.True(await rows.ReadAsync(ct), $"the pre-rung {table} row is gone");
+            Assert.True(rows.IsDBNull(0), $"the pre-rung {table} row has a guid");
+        }
+
+        await using var view = new NpgsqlCommand("SELECT database_guid FROM collect.v_database_size_stats WHERE server_id = $1", c);
+        view.Parameters.AddWithValue(id);
+        Assert.IsType<DBNull>(await view.ExecuteScalarAsync(ct));
+    });
+
+    private static DataTable SizeTable(object? guid)
+    {
+        var types = new[]
+        {
+            typeof(string), typeof(int), typeof(int), typeof(string), typeof(string), typeof(string), typeof(decimal), typeof(decimal),
+            typeof(decimal), typeof(decimal), typeof(string), typeof(int), typeof(string), typeof(string), typeof(decimal), typeof(decimal),
+            typeof(bool), typeof(int), typeof(int), typeof(bool), typeof(string), typeof(long), typeof(Guid),
+        };
+        var values = new object?[]
+        {
+            "app", 5, 1, "ROWS", "app_data", "p", 100m, 50m, 1m, -1m, "FULL", null, "ONLINE", null, null, null, false, null, null, null, "GP_Gen5_2", 1024L, guid,
+        };
+        var table = new DataTable();
+        for (var i = 0; i < types.Length; i++)
+        {
+            table.Columns.Add("c" + i.ToString(CultureInfo.InvariantCulture), types[i]);
+        }
+
+        table.Rows.Add(values.Select(static v => v ?? DBNull.Value).ToArray());
+        return table;
+    }
+
+    private static DataTable PropertiesTable(object? guid)
+    {
+        var types = new[]
+        {
+            typeof(string), typeof(string), typeof(string), typeof(string), typeof(string), typeof(int), typeof(int), typeof(int),
+            typeof(long), typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(string), typeof(DateTime), typeof(string),
+            typeof(string), typeof(int), typeof(string), typeof(string), typeof(string), typeof(int), typeof(Guid),
+        };
+        var values = new object?[]
+        {
+            "srv", "Azure SQL Database (General Purpose)", "12.0.2000.8", "RTM", null, 5, 8, 1, 1024L, 1, 8, false, false, "GP_Gen5_8", null,
+            null, "Standalone", 0, null, null, "app", null, guid,
+        };
+        var table = new DataTable();
+        for (var i = 0; i < types.Length; i++)
+        {
+            table.Columns.Add("c" + i.ToString(CultureInfo.InvariantCulture), types[i]);
+        }
+
+        table.Rows.Add(values.Select(static v => v ?? DBNull.Value).ToArray());
+        return table;
+    }
+
+    private static CollectorContext AzureContext(int id, string name, DateTime at) => new()
+    {
+        ServerId = id, ServerName = name, CollectionTime = at, Deltas = new CollectorDeltaCalculator(),
+        Target = new CollectorTargetInfo { IsAzureSqlDb = true },
+    };
+
+    /// <summary>
+    /// The collectors' reads: ordinal 22 is the guid. A refused read leaves the T-SQL variable NULL, so the column comes back NULL and the row
+    /// is still read with the guid null. A result from an older query shape (22 columns) leaves it null too.
+    /// </summary>
+    [Fact]
+    public async Task BothCollectorsRead_TheGuidFromOrdinal22_AndARefusedReadIsNull()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var context = AzureContext(1, "database-guid-read", AsOf);
+
+        using (var reader = SizeTable(AppGuid).CreateDataReader())
+        {
+            Assert.Equal(AppGuid, Assert.Single(await DatabaseSizeStatsCollector.Instance.ReadAsync(reader, context, ct)).DatabaseGuid);
+        }
+
+        using (var reader = SizeTable(null).CreateDataReader())
+        {
+            var row = Assert.Single(await DatabaseSizeStatsCollector.Instance.ReadAsync(reader, context, ct));
+            Assert.Null(row.DatabaseGuid);
+            Assert.Equal("GP_Gen5_2", row.ServiceObjective);
+        }
+
+        using (var reader = PropertiesTable(AppGuid).CreateDataReader())
+        {
+            Assert.Equal(AppGuid, Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(reader, context, ct)).DatabaseGuid);
+        }
+
+        using (var reader = PropertiesTable(null).CreateDataReader())
+        {
+            var row = Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(reader, context, ct));
+            Assert.Null(row.DatabaseGuid);
+            Assert.Equal("app", row.DatabaseName);
+        }
+    }
+
+    private static readonly MethodInfo WriteBatchMethod = typeof(DarlingCollectorRunner)
+        .GetMethod("WriteBatchAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    private static async Task<int> WriteAsync<TRow>(string cs, ICollectorDefinition<TRow> definition, List<TRow> rows, int id, string name, DateTime at, CancellationToken ct)
+    {
+        var deltas = new CollectorDeltaCalculator();
+        await using var dataSource = NpgsqlDataSource.Create(cs);
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        var runner = new DarlingCollectorRunner(dataSource, deltas);
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = name, Host = name },
+            ConnectionString = "Server=" + name,
+            Target = new CollectorTargetInfo { IsAzureSqlDb = true },
+            StorageName = name,
+            ServerId = id,
+            EngineEdition = 5,
+        };
+        var context = new CollectorContext { ServerId = id, ServerName = name, CollectionTime = at, Deltas = deltas, Target = server.Target };
+        var task = (Task)WriteBatchMethod.MakeGenericMethod(typeof(TRow)).Invoke(
+            runner, new object?[] { c, definition, rows, server, at, context, ct })!;
+        await task;
+        return (int)task.GetType().GetProperty("Result")!.GetValue(task)!;
+    }
+
+    private static async Task<(long Rows, long WithGuid, long NullGuid)> CountAsync(NpgsqlConnection c, string table, int id, DateTime at, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT count(*), count(*) FILTER (WHERE database_guid = $3), count(*) FILTER (WHERE database_guid IS NULL) FROM collect.{table} WHERE server_id = $1 AND collection_time = $2", c);
+        command.Parameters.AddWithValue(id);
+        command.Parameters.AddWithValue(at);
+        command.Parameters.AddWithValue(AppGuid);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
+    }
+
+    /// <summary>
+    /// The runner's store write, from the collectors' read to the stored rows: a refused guid read (the column NULL) stores every row with the
+    /// guid NULL and the write succeeds, and a guid that was read is stamped onto every row of its run.
+    /// </summary>
+    [Fact]
+    public Task TheRunnersStoreWrite_StampsAReadGuid_AndARefusedReadStoresTheRowsWithTheGuidNull() => WithStoreAsync(async (c, cs, ct) =>
+    {
+        var ctx = TestContext.Current.CancellationToken;
+        foreach (var (name, guid) in new (string, Guid?)[] { ("database-guid-refused", null), ("database-guid-read", AppGuid) })
+        {
+            var id = ServerIdHelper.GetDeterministicHashCode(name);
+            var at = DarlingMcpTestData.Naive(AsOf.AddHours(-1));
+            await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+            var context = AzureContext(id, name, at);
+
+            List<DatabaseSizeStatsCollector.Row> sizes;
+            using (var reader = SizeTable((object?)guid).CreateDataReader())
+            {
+                sizes = await DatabaseSizeStatsCollector.Instance.ReadAsync(reader, context, ctx);
+            }
+
+            sizes.Add(sizes[0] with { FileId = 2, FileTypeDesc = "LOG", FileName = "app_log" });
+            List<ServerPropertiesCollector.Row> properties;
+            using (var reader = PropertiesTable((object?)guid).CreateDataReader())
+            {
+                properties = await ServerPropertiesCollector.Instance.ReadAsync(reader, context, ctx);
+            }
+
+            Assert.Equal(2, await WriteAsync(cs, DatabaseSizeStatsCollector.Instance, sizes, id, name, at, ct));
+            Assert.Equal(1, await WriteAsync(cs, ServerPropertiesCollector.Instance, properties, id, name, at, ct));
+
+            var expectSize = guid is null ? (2L, 0L, 2L) : (2L, 2L, 0L);
+            var expectProperties = guid is null ? (1L, 0L, 1L) : (1L, 1L, 0L);
+            Assert.Equal(expectSize, await CountAsync(c, "database_size_stats", id, at, ct));
+            Assert.Equal(expectProperties, await CountAsync(c, "server_properties", id, at, ct));
+        }
+    });
+}

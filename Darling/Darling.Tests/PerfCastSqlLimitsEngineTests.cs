@@ -1123,12 +1123,12 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.Equal(sizeMb, size.Used);
             Assert.Equal(1 * Tb, size.Limit.Value);
             Assert.Equal("the largest database the service objective GP_Gen5_4 its files name allows", size.Limit.Basis);
-            Assert.Contains(" the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database was scaled since, or another database now has that name.", size.Sentence, StringComparison.Ordinal);
+            Assert.Contains(" the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database was scaled since, or the reads may describe different databases under that name.", size.Sentence, StringComparison.Ordinal);
             Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_objective_unverified");
             // The size is held to GP_Gen5_4's cap, not the family row's data size, so the scale-up assumption names the vCore limit only.
             // No create date was read, so it says what the files say, as the finding does (#10928).
             Assert.Equal(
-                "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name.",
+                "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.",
                 Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         }
 
@@ -1174,7 +1174,7 @@ public sealed class PerfCastSqlLimitsEngineTests
     /// <summary>
     /// #10928: GP_Gen5_40 read before files that all name GP_Gen5_4. With no create date at or before both reads, a database dropped and
     /// created again under that name with GP_Gen5_4 reads the same as a scaled one, so neither the size finding nor the scale-up
-    /// assumption says it was scaled: both say it was scaled or another database now has that name. With that create date both say it was scaled.
+    /// assumption says it was scaled: both say it was scaled or the reads may describe different databases under that name. With that create date both say it was scaled.
     /// The size is judged against GP_Gen5_4's cap either way.
     /// </summary>
     [Fact]
@@ -1187,7 +1187,7 @@ public sealed class PerfCastSqlLimitsEngineTests
 
         foreach (var (sameDatabase, sizeEnd, scaleUpEnd) in new[]
         {
-            (false, "was scaled since, or another database now has that name.", " The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name."),
+            (false, "was scaled since, or the reads may describe different databases under that name.", " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name."),
             (true, "was scaled since.", " The database's files were sized after that read, so it was scaled since."),
         })
         {
@@ -1205,7 +1205,7 @@ public sealed class PerfCastSqlLimitsEngineTests
     /// <summary>
     /// #10928: at the family's top objective, GP_Gen5_128 read before files that all name gp_gen5_4 with no own size pair, the scale-up
     /// sentence speaks of the objective as it was read and says the database was scaled only with a create date at or before both reads,
-    /// else that it was scaled or another database now has that name.
+    /// else that it was scaled or the reads may describe different databases under that name.
     /// </summary>
     [Fact]
     public void TheTopObjectiveTheFilesReplaceSaysScaledOnlyWithACreateDateBeforeBothReads()
@@ -1219,7 +1219,7 @@ public sealed class PerfCastSqlLimitsEngineTests
 
         Assert.Equal(1 * Tb, Assert.Single(recreated.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Limit.Value);
         Assert.Equal(
-            read + " The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name.",
+            read + " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.",
             Assert.Single(recreated.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         Assert.Equal(
             read + " The database's files were sized after that read, so it was scaled since.",

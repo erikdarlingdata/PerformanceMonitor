@@ -138,8 +138,9 @@ public static class SqlLimitsEngine
         if (noneHeldToRowSize || rescaledSizes > 0)
         {
             // A size judged against the objective its files name says the database was scaled since the read when a create date at or
-            // before both reads, from a protection row collected at or after both, is known, and that it was scaled or another database
-            // now has that name when not (#10906, #10928), so the scale-up assumption says the same.
+            // before both reads, from a protection row collected at or after both, is known and both reads carry the same database guid,
+            // and that it was scaled or the reads may describe different databases under that name when not (#10906, #10928, #10935), so
+            // the scale-up assumption says the same.
             var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
             if (at >= 0)
             {
@@ -174,7 +175,7 @@ public static class SqlLimitsEngine
     /// <paramref name="scaledKnown"/> says the database's size was judged against another objective its files name (#10906). With
     /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.CreateDateBeforeReads"/>, a create date at or before both reads,
     /// from a protection row collected at or after both) the sentence says it was scaled since, and without it that it was scaled since,
-    /// or another database now has that name (one dropped and created again under it, or one renamed into it), as that size finding does
+    /// or the reads may describe different databases under that name (one dropped and created again under it, or one renamed into it), as that size finding does
     /// (#10928). An objective
     /// read before the database now under that name was created (<paramref name="objectivePredates"/>,
     /// <see cref="SqlServerEditionInfo.ObjectivePredatesDatabase"/>) may be a dropped database's, so it is never credited to the database
@@ -188,7 +189,7 @@ public static class SqlLimitsEngine
             ? " The database's files were sized after that read, so it may have been scaled since."
             : sameDatabase
                 ? " The database's files were sized after that read, so it was scaled since."
-                : " The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name.";
+                : " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.";
         var objective = serviceObjective.Trim();
         var product = row.ProductName;
         var dropped = $"The service objective {objective} was read before the database now under that name was created, so it may be a dropped database's.";
@@ -740,7 +741,7 @@ public static class SqlLimitsEngine
             : $"the size cap that is the most {product} allows on scale-up";
 
         // #10906: an objective read before these files that they do not confirm (ObjectiveOlderThanFiles) is not the size cap when the files
-        // all name one other objective: the database was scaled after the read, or another database now has that name (#10928), and
+        // all name one other objective: the database was scaled after the read, or the reads may describe different databases under that name (#10928), and
         // the files were sized under theirs either way, so the size is judged
         // against that objective's row, a verdict at every size. A scale-down lowers the cap, a scale-up raises it. A dropped database's
         // objective (#10878) keeps its own rule below.
@@ -781,7 +782,7 @@ public static class SqlLimitsEngine
                 // created again under it, or one renamed into it) reads the same as a scaled one.
                 var read = r.Edition.CreateDateBeforeReads
                     ? $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since"
-                    : $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since, or another database now has that name";
+                    : $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since, or the reads may describe different databases under that name";
                 findings.Add(new(
                     SqlLimitKind.DatabaseSize,
                     db.Key,

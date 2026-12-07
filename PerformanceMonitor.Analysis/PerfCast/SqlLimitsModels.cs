@@ -53,7 +53,7 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="ObjectiveOlderThanFiles">
 /// On Azure SQL Database, true when the service objective was read before the database's newest file rows and those rows do not confirm
-/// it (#10895): they name another objective, so the database was scaled after the read, or another database now has that name
+/// it (#10895): they name another objective, so the database was scaled after the read, or the reads may describe different databases under that name
 /// (<paramref name="CreateDateBeforeReads"/> tells a scale from a drop and create, #10928), or they settle nothing (no objective on
 /// some row, a build before V343 or a stamp that failed, or different objectives on different rows). File rows that all name the same
 /// objective, trimmed and case-insensitive, confirm it, and the flag is false. With the flag set the database size is judged against the
@@ -82,18 +82,29 @@ public enum SqlLimitKind
 /// <param name="CreateDateBeforeReads">
 /// On Azure SQL Database, true when a create date was read for the database now under <paramref name="DatabaseName"/>, it is at or
 /// before both the service objective's read and that database's newest file rows, and the <c>database_protection</c> row it came from
-/// was collected at or after both (a tie counts as at or after), so neither read predates the database (#10928). Files that name
-/// another objective than the one read then say the database was scaled since. The protection row is collected on its own schedule,
-/// so one collected before either read holds the create date of whatever database had the name then, and a drop and a create after it
-/// read the same as a scale. False when no create date was read, when either read is missing, when the create date is after either
-/// read, or when its row was collected before either read: another database under that name with another objective reads the same as
-/// a scaled one, so the sentences say it was scaled since, or another database now has that name. A database renamed into the name
-/// keeps its create date, so the flag does not tell a rename apart from a scale.
+/// was collected at or after both (a tie counts as at or after), so neither read predates the database (#10928), and both reads carry
+/// the same <paramref name="ObjectiveDatabaseGuid"/> and <paramref name="FilesDatabaseGuid"/> (#10935). Files that name another objective
+/// than the one read then say the database was scaled since. The protection row is collected on its own schedule, so one collected
+/// before either read holds the create date of whatever database had the name then, and a drop and a create after it read the same as
+/// a scale. A database renamed into the name keeps its own create date, and a snapshot's time is when its collector run started, not
+/// when it read the database, so the times alone cannot tell a rename from a scale, and the guids can. False when no create date was
+/// read, when either read is missing, when the create date is after either read, when its row was collected before either read, or
+/// when either guid is missing or the two differ: the sentences then say it was scaled since, or the reads may describe different
+/// databases under that name.
+/// </param>
+/// <param name="ObjectiveDatabaseGuid">
+/// On Azure SQL Database, the service objective read's <c>logical_database_guid</c> (#10935). Null on a row collected before V346, on
+/// every other engine, and where the read was refused.
+/// </param>
+/// <param name="FilesDatabaseGuid">
+/// On Azure SQL Database, the <c>logical_database_guid</c> on the newest file rows of <paramref name="DatabaseName"/> (#10935), when every
+/// row of that run carries the same one. Null when any row carries none.
 /// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
     string? DatabaseName = null, bool ObjectiveOlderThanFiles = false, bool FilesPredateDatabase = false,
-    bool ObjectivePredatesDatabase = false, string? FilesObjective = null, bool CreateDateBeforeReads = false)
+    bool ObjectivePredatesDatabase = false, string? FilesObjective = null, bool CreateDateBeforeReads = false,
+    Guid? ObjectiveDatabaseGuid = null, Guid? FilesDatabaseGuid = null)
 {
     /// <summary>
     /// The one service objective these file rows all name, trimmed and compared case-insensitive, or null when some row names none or the
