@@ -54,6 +54,45 @@ public sealed class PerfCastCeilingsEngineTests
         int shown = CeilingsEngine.DefaultConsumersShown) =>
         CeilingsEngine.Compute(new CeilingsRequest(hours, Limit, split, consumers.ToList(), multiplier, 28, ConsumersShown: shown));
 
+    /// <summary>#10686: on sparse collection one small query can be all of the captured query CPU. With the CPU count known, its removal
+    /// is of SQL Server's CPU time in the hour, not of the captured CPU alone, so it does not clear a crossing it barely explains. With the
+    /// same rows and enough captured CPU to cover SQL Server's, it clears.</summary>
+    [Fact]
+    public void ASmallQueryOnSparseCoverageDoesNotClearTheCrossing()
+    {
+        var hours = Lookahead(h => IsWednesday14(h) ? 95.0 : 40.0);
+        var split = Split(h => (IsWednesday14(h) ? 95.0 : 40.0, 5.0));
+
+        /* 95% of 4 CPUs for an hour is 13,680,000 ms of SQL Server CPU: 1 s of captured query CPU explains under 0.01% of it. */
+        var sparse = CeilingsEngine.Compute(new CeilingsRequest(
+            hours, Limit, split, Samples("query", "0x01", IsWednesday14, 1000.0).ToList(), 1.0, 28, CpuCount: 4));
+        var small = Assert.Single(sparse.Consumers);
+        Assert.Equal(100.0, small.ShareOfConsumerCpuPercent);
+        Assert.False(small.Clears);
+        Assert.Equal(Utc(12, 2, 14), small.CrossingUtc);
+
+        var covering = CeilingsEngine.Compute(new CeilingsRequest(
+            hours, Limit, split, Samples("query", "0x01", IsWednesday14, 13_680_000.0).ToList(), 1.0, 28, CpuCount: 4));
+        Assert.True(Assert.Single(covering.Consumers).Clears);
+    }
+
+    /// <summary>#10686: on an Azure SQL Database the split is of the database's CPU quota and the collector's placeholder 0 for other
+    /// processes is not shown as a measured 0.</summary>
+    [Fact]
+    public void AnAzureSqlDatabaseSplitIsOfItsQuotaWithNoOtherProcessCpu()
+    {
+        var hours = Lookahead(h => IsWednesday14(h) ? 95.0 : 40.0);
+        var split = Split(h => (IsWednesday14(h) ? 95.0 : 40.0, 0.0));
+
+        var result = CeilingsEngine.Compute(new CeilingsRequest(
+            hours, Limit, split, Samples("query", "0x01", IsWednesday14, 1000.0).ToList(), 1.0, 28, DatabaseQuota: true));
+
+        var node = Assert.IsType<CeilingSplit>(result.Split);
+        Assert.True(node.DatabaseQuota);
+        Assert.Null(node.OtherProcessSharePercent);
+        Assert.Equal("In the matched crossing hours the database uses 95.0% of its CPU quota. An Azure SQL Database reports no box or other-process CPU.", node.Sentence);
+    }
+
     [Fact]
     public void CeilingNeverMovesACrossingEarlier()
     {

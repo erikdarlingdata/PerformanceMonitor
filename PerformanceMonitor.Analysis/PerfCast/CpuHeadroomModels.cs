@@ -182,6 +182,10 @@ public sealed record CpuProjection(
     /// else UTC.</summary>
     public Func<DateTime, int> HourOfWeek { get; init; } = CpuHeadroomEngine.HourOfWeek;
 
+    /// <summary>The lookback's UTC hours the fit used (#10686): with level_shift since_step the hours from the step, with exclude every hour
+    /// outside the step's window, else every counted hour. Null when the projection did not say, which reads as every hour.</summary>
+    public IReadOnlySet<DateTime>? FitHoursUtc { get; init; }
+
     /// <summary>The CPU count changes inside the lookback that <see cref="CpuCountChanges"/> leaves out, between its first and its newest
     /// (#10640). 0 when every change is listed.</summary>
     public int CpuCountChangesLeftOut { get; init; }

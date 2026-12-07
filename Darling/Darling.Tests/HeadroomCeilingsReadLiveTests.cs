@@ -115,6 +115,9 @@ WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
             BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), scale);
     }
 
+    /// <summary>The <see cref="ConsumersAsync"/> scale at which the crossing hour's consumer CPU covers SQL Server's CPU in that hour.</summary>
+    private const long CoveringScale = 274;
+
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
     private static async Task<JsonElement> ProjectAsync(NpgsqlDataSource postgres, string server, CancellationToken ct)
@@ -129,8 +132,10 @@ WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
     {
         await WithStoreAsync(async (c, ct) =>
         {
+            /* Each kind's CPU at the crossing hour, 100 s x 274 = 27,400 s, is a little over SQL Server's 95% of 8 CPUs for an hour
+               (27,360 s), so the captured consumers explain all of SQL Server's CPU there and a removal takes its full share (#10686). */
             await CpuAsync(c, ct, BoxId, BoxServer, 95);
-            await ConsumersAsync(c, ct, 1);
+            await ConsumersAsync(c, ct, CoveringScale);
         }, async (postgres, ct) =>
         {
             var root = await ProjectAsync(postgres, BoxServer, ct);
@@ -149,7 +154,7 @@ WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
             var big = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x02");
             Assert.Equal(70.0, big.GetProperty("share_of_kind_cpu_percent").GetDouble());
             Assert.True(big.GetProperty("clears").GetBoolean());
-            Assert.Equal(3 * 70_000.0, big.GetProperty("cpu_ms").GetDouble());
+            Assert.Equal(3 * 70_000.0 * CoveringScale, big.GetProperty("cpu_ms").GetDouble());
             var procedure = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "db.dbo.p_small");
             Assert.Equal("procedure", procedure.GetProperty("kind").GetString());
             Assert.Equal(30.0, procedure.GetProperty("share_of_kind_cpu_percent").GetDouble());
@@ -341,6 +346,31 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
                 },
                 listed);
         });
+    }
+
+    /// <summary>#10686: ten procedures with long escaped labels are cut to the section's byte share, one fewer at a time, and the cut is
+    /// counted and said. A short list is not cut.</summary>
+    [Fact]
+    public void LongEscapedLabelsAreCutToTheSectionsShareWithANote()
+    {
+        var label = new string('\u00e9', DarlingHeadroomReader.CeilingsLabelLength);
+        var consumers = Enumerable.Range(0, 10)
+            .Select(i => new PerformanceMonitor.Analysis.PerfCast.ConsumerCeiling(
+                "procedure", "db.dbo." + label + i.ToString(CultureInfo.InvariantCulture), label, 1000.0 - i, 10.0, null, true,
+                "If this procedure cost nothing and the rest of the hour kept its shape, the limit is not reached within 4 weeks, from 12-02 14:00 UTC."))
+            .ToList();
+        var result = new PerformanceMonitor.Analysis.PerfCast.CeilingsResult("ceilings", false, Crossing, 3, 0, "The limit is first reached at 12-02 14:00 UTC.", null, consumers, 2);
+
+        var cut = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(result, DarlingMcpHeadroomCeilings.SectionBytes), McpHelpers.JsonOptions);
+        Assert.True(JsonSerializer.SerializeToUtf8Bytes(cut, McpHelpers.JsonOptions).Length <= DarlingMcpHeadroomCeilings.SectionBytes);
+        int shown = cut.GetProperty("consumers").GetArrayLength();
+        Assert.InRange(shown, 1, 9);
+        Assert.Equal(2 + 10 - shown, cut.GetProperty("consumers_left_off").GetInt32());
+        Assert.Contains(FormattableString.Invariant($"listed {shown} of the 10 consumers"), cut.GetProperty("consumers_note").GetString(), StringComparison.Ordinal);
+
+        var whole = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(result with { Consumers = consumers.Take(2).ToList() }, DarlingMcpHeadroomCeilings.SectionBytes), McpHelpers.JsonOptions);
+        Assert.Equal(2, whole.GetProperty("consumers").GetArrayLength());
+        Assert.Equal(JsonValueKind.Null, whole.GetProperty("consumers_note").ValueKind);
     }
 
     [Fact]

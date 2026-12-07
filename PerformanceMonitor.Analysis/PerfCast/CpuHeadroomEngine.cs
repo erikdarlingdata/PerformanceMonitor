@@ -601,6 +601,8 @@ public static class CpuHeadroomEngine
             HeadroomHours = peakHours.Select(h => new CeilingHour(h, p95Model.Predict(h) + P95Shift(h, headroomMultiplier))).ToList(),
             HourOfWeek = h => HourOfWeek(clock.Local(h)),
             CpuCountChangesLeftOut = changesLeftOut,
+            // #10686: the hours the fit used, so the ceilings attribute a crossing over the hours the projection was fit on.
+            FitHoursUtc = used.Select(h => h.HourUtc).ToHashSet(),
         };
     }
 

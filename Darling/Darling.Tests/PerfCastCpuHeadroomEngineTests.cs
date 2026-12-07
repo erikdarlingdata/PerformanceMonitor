@@ -320,6 +320,26 @@ public sealed class PerfCastCpuHeadroomEngineTests
         }
     }
 
+    /// <summary>#10686: with exclude the fit's hours leave out the step's window, so the ceilings read attributes a crossing over the hours
+    /// the projection was fit on and an incident the fit left out cannot lead it. Without a step choice every counted hour is a fit hour.</summary>
+    [Fact]
+    public void ExcludeLeavesTheStepWindowOutOfTheFitHours()
+    {
+        DateTime from = LookbackStart.AddDays(14);
+        DateTime to = LookbackStart.AddDays(21);
+        var cpu = Cpu((h, i) => Pattern(h) + Noise(i) + (h >= from && h < to ? 30.0 : 0.0));
+
+        var exclude = Project(cpu, choice: LevelShiftChoice.Exclude);
+        var unresolved = Project(cpu);
+
+        var fit = Assert.IsAssignableFrom<IReadOnlySet<DateTime>>(exclude.FitHoursUtc);
+        Assert.DoesNotContain(fit, h => h >= from && h < to);
+        Assert.Contains(from.AddHours(-1), fit);
+        Assert.Contains(to, fit);
+        Assert.Contains(from, unresolved.FitHoursUtc!);
+        Assert.Contains(to.AddHours(-1), unresolved.FitHoursUtc!);
+    }
+
     [Fact]
     public void SinceStepOnAnEndedEventRefitsFromItsEnd()
     {
@@ -353,6 +373,27 @@ public sealed class PerfCastCpuHeadroomEngineTests
 
     private static List<LoadHourSample> LoadHours() =>
         LookbackHours().Select(h => new LoadHourSample(h.Hour, LoadWithSpike(h.Hour))).ToList();
+
+    /// <summary>#10686: a passing server under the limit at the queries multiplier applied, with no date, judges its headroom hours at that
+    /// multiplier, so the ceilings say no change is needed for the queries asked for, not for today's.</summary>
+    [Fact]
+    public void ANotReachedAnswerJudgesItsHeadroomHoursAtTheMultiplierApplied()
+    {
+        var cpu = Cpu((h, i) => 5.0 + 0.4 * LoadWithSpike(h) + Noise(i));
+
+        var result = Project(cpu, load: LoadHours(), multiplier: 1.2);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.True(result.Multiplier.P95FitHolds);
+        Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary!.Headroom.State);
+        Assert.Null(result.Summary.Headroom.ReachedAtUtc);
+        Assert.Equal(1.2, result.HeadroomMultiplier);
+
+        var ceilings = CeilingsEngine.Compute(new CeilingsRequest(
+            result.HeadroomHours, result.Summary.Limit.Value, [], [], result.HeadroomMultiplier, 28, result.HourOfWeek));
+        Assert.True(ceilings.NothingToRecommend);
+        Assert.Contains("for 1.2x queries", ceilings.Sentence, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void LinearServerPassesAndTheMultiplierStopsAtTheHighestLoadShown()

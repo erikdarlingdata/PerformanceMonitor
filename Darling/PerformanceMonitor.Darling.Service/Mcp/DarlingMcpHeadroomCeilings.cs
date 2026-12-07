@@ -9,12 +9,14 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -50,7 +52,7 @@ internal static class DarlingMcpHeadroomCeilings
     /// </summary>
     internal static async Task<object> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int lookaheadDays,
-        CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
+        CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, int? engineEdition = null)
     {
         ArgumentNullException.ThrowIfNull(projection);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -80,23 +82,27 @@ internal static class DarlingMcpHeadroomCeilings
             }
 
             double limit = projection.Summary.Limit.Value;
-            var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek);
+            // Edition 5 is an Azure SQL Database: its CPU percent is of the database's quota, and its other-process CPU is a placeholder.
+            var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek,
+                CpuCount: projection.TodayCpuCount, DatabaseQuota: engineEdition == 5);
             var weekHours = hours.Where(h => h.CpuPercent >= limit).Select(h => projection.HourOfWeek(h.HourUtc)).ToHashSet();
             if (weekHours.Count > 0)
             {
-                // The lookback's UTC hours at the crossing hours of the week, keyed on the projection's clock.
+                // The lookback's UTC hours at the crossing hours of the week, keyed on the projection's clock, and only the hours the fit
+                // used (#10686): with level_shift exclude an incident the fit left out does not lead the attribution.
                 var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
                 var start = end.AddDays(-lookbackDays);
+                var fit = projection.FitHoursUtc;
                 var lookbackHours = Enumerable.Range(0, lookbackDays * 24 + 1)
                     .Select(i => CpuHeadroomEngine.HourOf(start).AddHours(i))
-                    .Where(h => h < end && weekHours.Contains(projection.HourOfWeek(h)))
+                    .Where(h => h < end && weekHours.Contains(projection.HourOfWeek(h)) && (fit is null || fit.Contains(h)))
                     .ToList();
                 var read = await DarlingHeadroomReader.ReadCeilingsAsync(
                     postgres, serverId, start, end, lookbackHours, DarlingHeadroomReader.CeilingsConsumersPerKind, commandTimeoutSeconds, token);
                 request = request with { Split = read.Split, Consumers = read.Consumers };
             }
 
-            return Node(CeilingsEngine.Compute(request));
+            return Fitted(CeilingsEngine.Compute(request), SectionBytes);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -120,10 +126,34 @@ internal static class DarlingMcpHeadroomCeilings
         split = (object?)null,
         consumers = Array.Empty<object>(),
         consumers_left_off = 0,
+        consumers_note = (string?)null,
     };
 
+    /// <summary>The most the ceilings section takes in the reply, in bytes (#10686). It is inside the reply's sections budget with storage
+    /// and limits, so with long escaped labels it lists fewer consumers instead of crowding out the CPU days.</summary>
+    internal const int SectionBytes = 6 * 1024;
+
+    /// <summary><paramref name="result"/>'s node cut to <paramref name="maxBytes"/>: while it passes them it lists one fewer consumer (the
+    /// last listed, the smallest ceiling), down to one, and consumers_left_off and consumers_note count the ones the cut left off.</summary>
+    internal static object Fitted(CeilingsResult result, int maxBytes)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        int shown = result.Consumers.Count;
+        var node = Node(result, shown);
+        while (shown > 1 && JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length > maxBytes)
+        {
+            shown--;
+            node = Node(result, shown);
+        }
+
+        return node;
+    }
+
     /// <summary>The engine's answer as the reply carries it.</summary>
-    internal static object Node(CeilingsResult result) => new
+    internal static object Node(CeilingsResult result) => Node(result, result.Consumers.Count);
+
+    /// <summary>The engine's answer with its first <paramref name="shown"/> consumers listed.</summary>
+    private static object Node(CeilingsResult result, int shown) => new
     {
         state = result.State,
         nothing_to_recommend = result.NothingToRecommend,
@@ -133,13 +163,14 @@ internal static class DarlingMcpHeadroomCeilings
         sentence = result.Sentence,
         split = result.Split is not { } s ? null : new
         {
+            cpu_scope = s.DatabaseQuota ? "database_quota" : "box",
             sqlserver_percent_of_box = s.SqlServerSharePercent,
             other_process_percent_of_box = s.OtherProcessSharePercent,
             hours = s.MatchedHours,
             box_busier = s.BoxBusier,
             sentence = s.Sentence,
         },
-        consumers = result.Consumers.Select(c => new
+        consumers = result.Consumers.Take(shown).Select(c => new
         {
             kind = c.Kind,
             key = c.Key,
@@ -150,6 +181,9 @@ internal static class DarlingMcpHeadroomCeilings
             clears = c.Clears,
             sentence = c.Sentence,
         }).ToList(),
-        consumers_left_off = result.ConsumersLeftOff,
+        consumers_left_off = result.ConsumersLeftOff + result.Consumers.Count - shown,
+        consumers_note = shown < result.Consumers.Count
+            ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Consumers.Count} consumers the section shows, so {result.Consumers.Count - shown} more are counted in consumers_left_off.")
+            : null,
     };
 }
