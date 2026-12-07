@@ -66,10 +66,6 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// </summary>
     public bool TimescaleEnabled { get; private set; }
 
-    /// <summary>True for a clone of the store template whose scheduler was never started (#10745): no job worker can run in it, so
-    /// the drop skips <see cref="QuiesceTimescaleJobsAsync"/>.</summary>
-    private bool _noScheduler;
-
     private ScratchPostgres(string adminConnectionString, string databaseName, string connectionString, string unpinnedConnectionString)
     {
         UnpinnedConnectionString = unpinnedConnectionString;
@@ -123,11 +119,12 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// this process migrated once (see <see cref="GetTemplateAsync"/>), so the test's own <c>MigrateAsync</c> is a no-op:
     /// the same schema, journal and jobs at about half the cost. Pass this when the test applies part of the ladder,
     /// stages a store shape before migrating, asserts what <c>MigrateAsync</c> applied or never migrates at all.</param>
-    /// <param name="scheduler">Start TimescaleDB's scheduler in a clone of the template (#10745). Off by default: a clone's scheduler
-    /// ran the store's policy jobs against the test's own seeded rows (the interference <c>stop_background_workers()</c> exists
-    /// to end), and starting it and quiescing it at the drop cost about 240 ms of a store's measured 1.9 s. Pass this when the test needs
-    /// a job to run on its own: a job the scheduler must launch, a worker it must see, a run the scheduler must write to
-    /// <c>job_stats</c>. A store made with <paramref name="emptyStore"/> always has a scheduler, because its <c>CREATE EXTENSION</c> starts one.</param>
+    /// <param name="scheduler">Start TimescaleDB's scheduler in a clone of the template at once (#10745). TimescaleDB's launcher starts
+    /// a scheduler in every database that allows connections whenever it next wakes (each <c>CREATE DATABASE</c> and <c>DROP DATABASE</c>
+    /// on the cluster wakes it), so every clone gets one and its policy jobs run whatever this says. Off by default, which skips the wait
+    /// on the launcher at create (#7430). Pass this when the test needs a job to run promptly: a job the scheduler must launch, a worker
+    /// it must see, a run the scheduler must write to <c>job_stats</c>. Every drop of a TimescaleDB clone quiesces its jobs first (#5480),
+    /// whatever this says. A store made with <paramref name="emptyStore"/> always has a scheduler, because its <c>CREATE EXTENSION</c> starts one.</param>
     /// <param name="cCollation">Create the database with <c>LC_COLLATE</c> and <c>LC_CTYPE</c> <c>C</c>, the collation a managed store is
     /// initialised with (<c>--locale=C</c>), so a test of text order sees byte order wherever the cluster's own default is a
     /// locale (#7550). The database is unmigrated, as with <paramref name="emptyStore"/>.</param>
@@ -160,13 +157,12 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         }
 
         clone.TimescaleEnabled = template.TimescaleEnabled;
-        clone._noScheduler = template.TimescaleEnabled && !scheduler;
         if (template.TimescaleEnabled && scheduler)
         {
             try
             {
-                /* CREATE EXTENSION is what tells TimescaleDB's launcher to start a database's scheduler, and a clone never
-                   runs it: its scheduler would otherwise not start, so its jobs would never run. */
+                /* The launcher starts a scheduler in every clone when it next wakes (#10745). This starts it now, for a test that
+                   needs a job to run promptly instead of after the launcher's next poll. */
                 await using var connection = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(Unpooled(clone.ConnectionString));
                 await connection.OpenAsync(cancellationToken);
                 await using var start = new NpgsqlCommand("SELECT _timescaledb_functions.start_background_workers()", connection);
@@ -654,7 +650,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         {
             try
             {
-                await DropAsync(_adminConnectionString, DatabaseName, quiesce: !_noScheduler);
+                await DropAsync(_adminConnectionString, DatabaseName);
                 return;
             }
             catch (Exception ex) when (attempt < DropAttempts)
@@ -725,6 +721,36 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                 Remembered.TryRemove(name, out _);
             }
         }
+    }
+
+    /// <summary>
+    /// <c>CREATE EXTENSION IF NOT EXISTS pg_stat_statements</c> in a TimescaleDB scratch database, then
+    /// <c>_timescaledb_functions.stop_background_workers()</c>, in the one order that cannot hang the stop.
+    /// Creating the extension makes TimescaleDB's launcher start a scheduler for the database a moment later, even in a
+    /// clone made without one. A stop sent in the milliseconds before the launcher has started it is never read: the test
+    /// backend waits in <c>IPC/MessageQueueInternal</c>, the launcher sits idle, and the call ends only at the command timeout
+    /// (30 s), or when some other session's message wakes the launcher. A suite running other TimescaleDB tests at the same
+    /// time wakes it within milliseconds, so the hang showed only when the test ran last in its batch or alone. This waits for
+    /// the scheduler to show in <c>pg_stat_activity</c>, which is after the launcher has finished starting it, and then stops it.
+    /// The wait allows 120 seconds because the launcher starts schedulers one at a time (#7430).
+    /// </summary>
+    internal static async Task CreatePgStatStatementsAndStopSchedulerAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using (var create = new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS pg_stat_statements", connection))
+        {
+            await create.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await TestWait.UntilAsync(async () =>
+        {
+            await using var probe = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() " +
+                "AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", connection);
+            return Convert.ToInt64(await probe.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture) > 0;
+        }, "the TimescaleDB scheduler that CREATE EXTENSION pg_stat_statements makes the launcher start", TimeSpan.FromSeconds(120), cancellationToken);
+
+        await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
+        await stop.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Total time <see cref="QuiesceTimescaleJobsAsync"/> may spend before it lets the drop go ahead.</summary>

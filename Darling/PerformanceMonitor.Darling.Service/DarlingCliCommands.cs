@@ -6634,6 +6634,7 @@ public static partial class DarlingCliCommands
         var disclosure = new RefreshDisclosure(message => output.WriteLine($"  [NOTE] {message}"));
 
         var refreshed = 0;
+        var floorSkipped = 0;
         foreach (var target in affected)
         {
             var from = Floor(survey.OldestUtc!.Value, target.BucketWidth);
@@ -6641,9 +6642,18 @@ public static partial class DarlingCliCommands
 
             try
             {
-                await RollupBackfill.RepairAsync(connection, target.View, from, to, disclosure, cancellationToken);
+                var repair = await RollupBackfill.RepairResultAsync(connection, target.View, from, to, disclosure, cancellationToken);
+                if (repair.SkippedBelowFloor is DateTime skippedFloor)
+                {
+                    /* #10692: the rollup's refresh floor left the whole range out, so nothing was re-materialized. It is not a failure to
+                       retry: a re-run clamps the same way. */
+                    floorSkipped++;
+                    output.WriteLine(RepairSkipLine(target.View, from, to, skippedFloor));
+                    continue;
+                }
+
                 refreshed++;
-                output.WriteLine($"  [OK]   {target.View}: re-materialized {from:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC");
+                output.WriteLine(RepairOkLine(target.View, from, to, repair.RefreshedFrom));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -6652,12 +6662,50 @@ public static partial class DarlingCliCommands
         }
 
         output.WriteLine();
-        output.WriteLine(refreshed == affected.Count
-            ? $"  DONE — {CountText.Plural(removed, "row")} collapsed, {CountText.Plural(refreshed, "rollup")} re-materialized."
-            : $"  PARTIAL — {CountText.Plural(removed, "row")} collapsed, {refreshed} of {CountText.Plural(affected.Count, "rollup")} re-materialized. The collapse itself is committed; re-run to retry the rollups.");
+        output.WriteLine(refreshed + floorSkipped == affected.Count
+            ? $"  DONE — {CountText.Plural(removed, "row")} collapsed, {CountText.Plural(refreshed, "rollup")} re-materialized" + (floorSkipped > 0 ? $", {CountText.Plural(floorSkipped, "rollup")} skipped below the refresh floor." : ".")
+            : $"  PARTIAL — {CountText.Plural(removed, "row")} collapsed, {refreshed} of {CountText.Plural(affected.Count, "rollup")} re-materialized" + (floorSkipped > 0 ? $", {CountText.Plural(floorSkipped, "rollup")} skipped below the refresh floor" : "") + ". The collapse itself is committed; re-run to retry the rollups.");
 
         return 0;
     }
+
+    /// <summary>The slice repair's line for a rollup the refresh floor left out entirely (#10692). The reason names what the view holds
+    /// below its floor: the corrected daily holds days copied from the legacy daily, and the interval daily and the day-grain daily hold days
+    /// their source's retention has dropped or is about to drop. A floor of <see cref="DateTime.MaxValue"/> is a source that holds no
+    /// row, which is said as that and not as a date.</summary>
+    internal static string RepairSkipLine(string view, DateTime from, DateTime to, DateTime floor)
+    {
+        var span = $"{from:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC";
+        if (floor == DateTime.MaxValue)
+        {
+            return $"  [SKIP] {view}: not re-materialized. {span}: its source holds no rows, so a refresh would delete the rows it holds.";
+        }
+
+        var holds = string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal)
+            ? "it holds the days copied from the legacy daily and the days its source's retention drops, and a refresh would delete them"
+            : "its source's retention has dropped or is about to drop the hours behind its days, and a refresh would delete them";
+        return $"  [SKIP] {view}: not re-materialized. {span} lies below this rollup's refresh floor of {floor:yyyy-MM-dd}, where {holds}.";
+    }
+
+    /// <summary>The slice repair's line for a rollup that was re-materialized (#10692): the bounds the refresh ran over. When the refresh
+    /// floor moved the start up, <paramref name="refreshedFrom"/> is that start and the line says the part below it was left as it is.</summary>
+    internal static string RepairOkLine(string view, DateTime from, DateTime to, DateTime? refreshedFrom)
+    {
+        var start = refreshedFrom is DateTime clamped && clamped > from ? clamped : from;
+        var line = $"  [OK]   {view}: re-materialized {start:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC";
+        return start > from ? line + $" ({from:yyyy-MM-dd HH:mm} .. {start:yyyy-MM-dd HH:mm} UTC lies below its refresh floor and was left as it is)" : line;
+    }
+
+    /// <summary>The <c>--backfill-rollups</c> slice line's skip text (#10692), with no date for a source that holds no rows.</summary>
+    internal static string SliceSkipText(DateTime floor)
+        => floor == DateTime.MaxValue
+            ? ", skipped: its source holds no rows"
+            : $", skipped: below this rollup's refresh floor of {floor:yyyy-MM-dd}";
+
+    /// <summary>The <c>--backfill-rollups</c> line for the forced whole-range refresh the floor left out entirely (#10720): it says the
+    /// refresh was skipped and why, so the shortfall that follows is not read as a refresh that ran and reached nothing.</summary>
+    internal static string EscalationSkipLine(string view, DateTime floor)
+        => $"    {view}: the forced refresh did not run, {RollupBackfill.FloorSkipReason(floor)}.";
 
     /// <summary>The rollups the Query Store slice repair re-materializes after its collapse: those fed by query_store_stats, in
     /// <see cref="RollupBackfill.Targets"/>' dependency order, without the frozen legacy hourly on a frozen store
@@ -10467,6 +10515,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
 
             var completed = 0L;
             var sliceFailed = false;
+            string? sliceFailure = null;
             var forceUnavailable = false;
             foreach (var (from, to, forced) in slices)
             {
@@ -10474,10 +10523,10 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                 var force = forced && !forceUnavailable;
                 try
                 {
-                    DateTime? floor;
+                    RefreshResult slice;
                     try
                     {
-                        floor = await RollupBackfill.RunSliceAsync(connection, plan.View, from, to, disclosure, cancellationToken, force: force);
+                        slice = await RollupBackfill.RunSliceResultAsync(connection, plan.View, from, to, disclosure, cancellationToken, force: force);
                     }
                     catch (PostgresException ex) when (force && ex.SqlState == RollupBackfill.UndefinedFunctionSqlState)
                     {
@@ -10486,20 +10535,30 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                         forceUnavailable = true;
                         force = false;
                         error.WriteLine($"    forced refresh unavailable on this store ({FirstLineOf(ex.Message)}); the slices run plain.");
-                        floor = await RollupBackfill.RunSliceAsync(connection, plan.View, from, to, disclosure, cancellationToken);
+                        slice = await RollupBackfill.RunSliceResultAsync(connection, plan.View, from, to, disclosure, cancellationToken);
                     }
 
+                    var floor = slice.CoverageFloor;
                     completed++;
                     output.WriteLine(string.Create(
                         CultureInfo.InvariantCulture,
-                        $"    [{completed:N0}/{plan.Slices:N0}] {from:yyyy-MM-dd} -> {to:yyyy-MM-dd}{(force ? ", forced" : "")}; coverage now starts {floor:yyyy-MM-dd HH:mm}"));
+                        $"    [{completed:N0}/{plan.Slices:N0}] {from:yyyy-MM-dd} -> {to:yyyy-MM-dd}{(force ? ", forced" : "")}{(slice.SkippedBelowFloor is DateTime skippedAt ? SliceSkipText(skippedAt) : "")}; coverage now starts {floor:yyyy-MM-dd HH:mm}"));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     error.WriteLine($"    FAILED at {from:yyyy-MM-dd}: {ex.Message}");
                     sliceFailed = true;
+                    sliceFailure = ex.Message;
                     break;
                 }
+            }
+
+            /* #10645: a slice that completed and then could not release the corrected daily copy's lock closed the session, so the floor
+               read and the probe below would end the verb in "Connection is not open" instead of this report. Nothing more runs on it. */
+            if (connection.State != System.Data.ConnectionState.Open)
+            {
+                shortfalls.Add($"{plan.View} and the rollups after it were not finished: the session closed after a failed slice ({FirstLineOf(sliceFailure ?? "the connection is no longer open")})");
+                break;
             }
 
             /* CONVERGENCE IS MEASURED, NEVER INFERRED. A refresh that stops on its internal batch cap logs
@@ -10520,8 +10579,15 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                 output.WriteLine($"    {plan.View} is still short after every slice; escalating to a forced refresh over the range.");
                 try
                 {
-                    finalFloor = await RollupBackfill.RepairAsync(connection, plan.View, plan.FromUtc, plan.ToUtc, disclosure, cancellationToken);
+                    var escalation = await RollupBackfill.RepairResultAsync(connection, plan.View, plan.FromUtc, plan.ToUtc, disclosure, cancellationToken);
+                    finalFloor = escalation.CoverageFloor;
                     reached = finalFloor is not null && finalFloor <= after.SourceOldestUtc;
+                    if (escalation.SkippedBelowFloor is DateTime escalationSkippedAt)
+                    {
+                        /* #10720: the rollup's refresh floor left the whole range out, so the forced refresh ran nothing and the floor below is
+                           the one the slices left, not one it reached. Said as skipped, with the floor. */
+                        output.WriteLine(EscalationSkipLine(plan.View, escalationSkippedAt));
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
