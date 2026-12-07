@@ -1128,9 +1128,11 @@ END $$;"),
         // column drop is guarded on it: safe on a store that never had it and on a second rewind after V338's entry ran.
         new(340, "hasPerfCastProjectionChecks", @"DROP TABLE IF EXISTS config.perfcast_projection_checks;
 DO $$ BEGIN IF to_regclass('config.perfcast_saved_projections') IS NOT NULL THEN ALTER TABLE config.perfcast_saved_projections DROP COLUMN IF EXISTS outcome_called_right, DROP COLUMN IF EXISTS outcome_at; END IF; END $$;"),
-        // V341 (#10573): the server_properties host type and database name columns, the probe's newest sentinel. The rewind drops both, so a re-run of
+        // V341 (#10573): the server_properties host type and database name columns, the probe's sentinel. The rewind drops both, so a re-run of
         // V341 adds them again, NULL on every row.
         new(341, "hasServerPropertiesHostFacts", "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS database_name; ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS virtual_machine_type;"),
+        // V342 (#10153): the Wait Pile-up settings on the alert settings. The switch column is the probe's newest sentinel. The rewind drops the four columns, so a re-run of V342 adds them again, off, at 10 / 20 / 5.
+        new(342, "hasWaitPileupAlertSettings", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS wait_pileup_enabled, DROP COLUMN IF EXISTS wait_pileup_warning_requests, DROP COLUMN IF EXISTS wait_pileup_critical_requests, DROP COLUMN IF EXISTS wait_pileup_window_minutes;"),
     ];
 
     /// <summary>

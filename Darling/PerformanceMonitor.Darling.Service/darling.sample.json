@@ -262,6 +262,12 @@
     "memoryDumpsEnabled": true,
     // Severe Error: alert on a new error_reported event of severity 20 or higher, or error 823 / 824, from the system_health session. Default false. The file seeds a new store only.
     "severeErrorEnabled": false,
+    // Wait Pile-up: alert when one wait type holds at least waitPileupWarningRequests active requests (Critical at waitPileupCriticalRequests) in every
+    // active query snapshot of the last waitPileupWindowMinutes (3 to 60). Lock waits are left to the Blocking alert. Default false, 10, 20, 5. The file seeds a new store only.
+    "waitPileupEnabled": false,
+    "waitPileupWarningRequests": 10,
+    "waitPileupCriticalRequests": 20,
+    "waitPileupWindowMinutes": 5,
     "cpuThresholdPercent": 80,
     "cpuMode": "total", // "total" (SQL + other processes) or "sql" (SQL process only)
     // Blocking pages on blocked WAIT TIME, not on one event. "blockingCountThreshold" (default 3) pages when

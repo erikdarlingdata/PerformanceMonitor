@@ -26,7 +26,8 @@ public static class PerfCastProblemKinds
     /// <summary>CPU reaching its ceiling, from the CPU headroom engine (#10524). Detail: <c>crossed</c>.</summary>
     public const string Cpu = "cpu";
 
-    /// <summary>A data or log volume filling, from the storage projection (#10525). Detail: <c>data</c> or <c>log</c>.</summary>
+    /// <summary>A data file at or projected to reach its limit, from the storage projection (#10525). Detail: the database, then the file's
+    /// logical name.</summary>
     public const string Storage = "storage";
 
     /// <summary>The worker thread limit, from the SQL Server limits engine (#10526, <c>SqlLimitKind.WorkerThreads</c>). Detail: <c>instance</c>.</summary>
