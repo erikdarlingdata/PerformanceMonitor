@@ -902,7 +902,8 @@ AND   ca.user_view_name = '{view}'";
             {
                 /* The newer part can run for minutes, and the retention can move the interval hourly's oldest bucket under it, so the
                    partial day and the floor are read again before the older part. A partial day that moved (or is gone) is no longer D:
-                   the older part is planned again, through D, and the floor and the day it finds are the ones it uses. */
+                   the older part is planned again up to D (#10813), and the floor and the day it finds are the ones it uses. Up to D and not
+                   through it: D is left as it is, and a plan that reached it would rebuild it from a source that holds part of it or none. */
                 var current = await readPartialDay(cancellationToken);
                 (bool Ran, DateTime From) older;
                 if (current == partialDay)
@@ -913,7 +914,7 @@ AND   ca.user_view_name = '{view}'";
                 else
                 {
                     var replanned = await RefreshAboveSourceFloorAsync(
-                        connection, view, fromUtc, after < toUtc ? after : toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft,
+                        connection, view, fromUtc, partialDay, force, disclosure, concurrentRefreshAttempts, budgetLeft,
                         concurrentWait, cancellationToken, utcNow);
                     older = replanned.SkippedBelowFloor is DateTime replannedFloor ? (false, replannedFloor) : (true, replanned.RefreshedFrom);
                 }
