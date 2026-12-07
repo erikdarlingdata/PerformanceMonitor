@@ -79,7 +79,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <see cref="FamiliesWithoutAnEpochCarrier"/>).</description></item>
 /// <item><description><b>Every delta family persists the interval its deltas accrued over.</b> COMPLETE
 /// and <b>PINNED</b> by <see cref="DeltaFamilyIntervalColumnTests"/> (Darling V127/V128, Lite v60/v61):
-/// all ten members of <see cref="CollectorDeltaCalculator.DeltaFamilyCollectors"/> carry
+/// all eleven members of <see cref="CollectorDeltaCalculator.DeltaFamilyCollectors"/> carry
 /// <c>sample_interval_seconds</c>, the still-naked list is empty and asserted empty. Left alone here.</description></item>
 /// <item><description><b>Rollups aggregate interval &gt; 0 only.</b> A continuous aggregate or rollup that
 /// <c>sum()</c>s / <c>min()</c>s / <c>count()</c>s a delta family's rows carries

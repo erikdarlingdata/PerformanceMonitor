@@ -555,13 +555,11 @@ public class BaselineSupplyTests
            band has 11 positions with its two unbounded members at 3 and 7, so the bounded members take 0, 1, 2, 4 and
            on, the baseline pair takes 2 and 4, the heaviest starts at :14 with a 21-minute window and the watch line
            is 1,050 s. */
-        /* #10539: collect.resource_governor_stats is a hypertable, so the compression band takes a minute more and the
-           heaviest window is 20 minutes, a 1,000 s watch line. */
         Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
         Assert.Equal(2, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.PerfmonIntervalBaselineView));
         Assert.Equal(4, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.WaitStatsCadenceBaselineView));
         Assert.Equal(14, TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(1000, TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(1050, TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>

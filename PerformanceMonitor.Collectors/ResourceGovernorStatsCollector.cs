@@ -183,6 +183,13 @@ OPTION(RECOMPILE);";
     public override bool IsDarlingOnly => true;
 
     /// <summary>
+    /// A plain table on every store: one row per workload group per run, a few hundred rows a day per server, so it stays off the
+    /// hypertable grid and the grid's compression band and refresh watch lines do not move. The retention purge deletes it one day at a
+    /// time through its <c>(server_id, collection_time)</c> index (<c>DarlingRetention.DeleteSqlFor</c>).
+    /// </summary>
+    public override bool StaysPlainTable => true;
+
+    /// <summary>
     /// Azure SQL Database has no user-configured workload groups or pools (MS Learn), so the engine gap reads as not_collected there.
     /// Managed Instance, RDS for SQL Server and boxed SQL Server run it: every edition exposes the DMVs, and an edition without user groups
     /// returns only internal and default.

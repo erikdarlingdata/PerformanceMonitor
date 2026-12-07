@@ -22,8 +22,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// The resource_governor_stats table on a migrated store (#10539): the rung creates it in collect, and the retention purge keeps it to the
-/// configured retention and to the schedule's 30-day default when none is configured. The purge takes its cutoff from the real clock, so the
-/// rows are seeded from it.
+/// configured retention and to the schedule's 30-day default when none is configured. On a TimescaleDB store it stays a plain table, and the
+/// daily pass and purge_now both delete its expired rows. The purge takes its cutoff from the real clock, so the rows are seeded from it.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ResourceGovernorStatsStoreLiveTests
@@ -126,6 +126,41 @@ VALUES ($1, $2, $3, $4, 2, 'default', 2, $5, 1000, 10, 'default', $5, 5000, 0, 0
 
         Assert.Equal(0L, await CountOlderThanAsync(connection, now.AddDays(-30), ct));
         Assert.Equal(2L, await CountAsync(connection, ct));
+    });
+
+    private static async Task<long> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    [Fact]
+    public Task OnATimescaleStoreItStaysAPlainTableAndTheDailyPassAndPurgeNowDeleteOnlyRowsPastRetention() => RunAsync(async (connection, dataSource, ct) =>
+    {
+        /* The conversion the service runs at start: every catalog table that does not stay plain becomes a hypertable. */
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, NullLogger.Instance, ct);
+        const string IsHypertable = "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_schema = 'collect' AND hypertable_name = ";
+        Assert.Equal(1L, await ScalarAsync(connection, IsHypertable + "'wait_stats'", ct));
+        Assert.Equal(0L, await ScalarAsync(connection, IsHypertable + "'resource_governor_stats'", ct));
+
+        /* timestamp without time zone: Npgsql writes only an Unspecified DateTime there. */
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await SeedAsync(connection, now.AddDays(-40), ct);
+        await SeedAsync(connection, now.AddDays(-10), ct);
+        await SeedAsync(connection, now.AddHours(-1), ct);
+
+        /* The daily pass with no configured retention: the schedule's 30 days, by the time-sliced DELETE. */
+        await DarlingRetention.PurgeAsync(dataSource, timescaleAvailable: true, NullLogger.Instance, ct);
+
+        Assert.Equal(0L, await CountOlderThanAsync(connection, now.AddDays(-30), ct));
+        Assert.Equal(2L, await CountAsync(connection, ct));
+
+        /* purge_now with a horizon, called as RunPurgeNowBackgroundAsync calls it: that horizon for every table. */
+        await DarlingRetention.PurgeAsync(dataSource, timescaleAvailable: true, NullLogger.Instance, ct, _ => 5,
+            runLabel: DarlingRetention.BuildManualPurgeLabel(5));
+
+        Assert.Equal(0L, await CountOlderThanAsync(connection, now.AddDays(-5), ct));
+        Assert.Equal(1L, await CountAsync(connection, ct));
     });
 
     [Fact]
