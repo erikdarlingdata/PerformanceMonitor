@@ -613,13 +613,15 @@ public sealed class PerfCastResizeEngineTests
     {
         /* #10836: 8 CPUs, then 16 from 11-03 00:00, so the 23:00 hour holds the change. Each hour after it has query stats that reach back
            to 0001-01-01, as the reader gives an hour with a collection that carries no interval. The 00:00 hour collected 60 query
-           minutes, so a side would read them, and it is left out. The 01:00 and 02:00 hours collected none (null, then 0 minutes), so a side
-           reads only their CPU: they count on 16 CPUs and the resize is measured from them. */
+           minutes, so a side would read them, and it is left out. The 01:00 and 02:00 hours collected no minutes (null, then 0), and the
+           03:00 hour 60 minutes with no query CPU and a negative execution count, so a side reads only their CPU: they count on 16 CPUs and
+           the resize is measured from them. */
         var hours = Run(Start, 23, 40.0, 50.0, 1000.0, 10000.0)
             .Append(new ResizeLookbackHour(Start.AddHours(23), 60, 99.0, 99.0, 9999.0, 99999.0, 60))
             .Append(new ResizeLookbackHour(Start.AddHours(24), 60, 99.0, 99.0, 9999.0, 99999.0, 60, DateTime.MinValue))
             .Append(new ResizeLookbackHour(Start.AddHours(25), 60, 20.0, 25.0, 9999.0, 99999.0, null, DateTime.MinValue))
-            .Append(new ResizeLookbackHour(Start.AddHours(26), 60, 30.0, 35.0, 9999.0, 99999.0, 0, DateTime.MinValue));
+            .Append(new ResizeLookbackHour(Start.AddHours(26), 60, 30.0, 35.0, 9999.0, 99999.0, 0, DateTime.MinValue))
+            .Append(new ResizeLookbackHour(Start.AddHours(27), 60, 25.0, 30.0, null, -5.0, 60, DateTime.MinValue));
 
         var result = Compute(hours, Readings(8, (Start.AddHours(24), 16)), today: 16);
 
@@ -627,9 +629,9 @@ public sealed class PerfCastResizeEngineTests
         var resize = Present(result.Resize);
         Assert.Equal(Start.AddHours(25), resize.ChangedAtUtc);
         Assert.Equal(new ResizeSide(8, Start, Start.AddHours(22), 23, 50.0, 40.0, 23, 1380, 1000.0, 10000.0, 100.0, 0, null, 0, null), resize.Before);
-        Assert.Equal(new ResizeSide(16, Start.AddHours(25), Start.AddHours(26), 2, 34.5, 25.0, 0, 0, null, null, null, 0, null, 0, null), resize.After);
+        Assert.Equal(new ResizeSide(16, Start.AddHours(25), Start.AddHours(27), 3, 34.5, 25.0, 0, 0, null, null, null, 0, null, 0, null), resize.After);
         Assert.Equal(new ResizeHoursLeftOut(0, 0, 1, 1), result.HoursLeftOut);
-        Assert.Equal(25, result.CountedHours);
+        Assert.Equal(26, result.CountedHours);
     }
 
     [Fact]
