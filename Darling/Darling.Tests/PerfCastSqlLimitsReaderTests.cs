@@ -954,6 +954,69 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     });
 
     [Fact]
+    public Task FilesThatNameAnotherObjective_SayTheDatabaseWasScaled_OnlyWithACreateDateAtOrBeforeBothReads() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10928: AppDb's objective row reads GP_Gen5_40 3 h before as_of and its newest files, 1 h before, name GP_Gen5_4 (900 GB of
+           GP_Gen5_4's 1 TB). A create date at or before both reads (4 h, or 3 h at the read itself) says the database is the one the
+           objective was read for, so it was scaled. With no create date read, a drop and a create in between read the same, so the
+           sentences say either. A create date between the reads (2 h) or after the files (45 min) sets the predates flags as before. */
+        var shapes = new (string Server, int? CreatedAgoMinutes, bool SameDatabase, bool FilesPredate, bool ObjectivePredates)[]
+        {
+            ("sqllimits-scaled-created-before", 240, true, false, false),
+            ("sqllimits-scaled-created-at-read", 180, true, false, false),
+            ("sqllimits-scaled-no-create-date", null, false, false, false),
+            ("sqllimits-scaled-created-between", 120, false, false, true),
+            ("sqllimits-scaled-created-after-files", 45, false, true, true),
+        };
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            foreach (var (server, createdAgo, _, _, _) in shapes)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_Gen5_40', 5, 40, 40, 'AppDb')",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server);
+                await DarlingMcpTestData.ExecAsync(c, ct, StampedFileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 900d * 1024d, -1d, "GP_Gen5_4");
+                if (createdAgo is { } minutes)
+                {
+                    await DarlingMcpTestData.ExecAsync(c, ct,
+                        "INSERT INTO database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1, $2, $3, $4, 'AppDb', $5)",
+                        CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), IdOf(server), server, At(TimeSpan.FromMinutes(minutes)));
+                }
+            }
+        }
+
+        foreach (var (server, _, sameDatabase, filesPredate, objectivePredates) in shapes)
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+            Assert.True(facts.Edition?.ObjectiveOlderThanFiles, server);
+            Assert.Equal("GP_Gen5_4", facts.Edition?.FilesObjective);
+            Assert.True(sameDatabase == facts.Edition?.CreateDateBeforeReads, server);
+            Assert.True(filesPredate == facts.Edition?.FilesPredateDatabase, server);
+            Assert.True(objectivePredates == facts.Edition?.ObjectivePredatesDatabase, server);
+        }
+
+        async Task<(string Size, string ScaleUp)> SentencesAsync(string server)
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+            var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!);
+            return (Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Sentence,
+                Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+        }
+
+        const string size = "The data files of AppDb total 921,600 MB of the 1,048,576 MB the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database ";
+        var scaled = await SentencesAsync(shapes[0].Server);
+        Assert.Equal(size + "was scaled since.", scaled.Size);
+        Assert.EndsWith(" the database had when it was read. The database's files were sized after that read, so it was scaled since.", scaled.ScaleUp, StringComparison.Ordinal);
+
+        var unknown = await SentencesAsync(shapes[2].Server);
+        Assert.Equal(size + "was scaled since or was dropped and created again under that name.", unknown.Size);
+        Assert.EndsWith(" the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since or was dropped and created again under that name.",
+            unknown.ScaleUp, StringComparison.Ordinal);
+    });
+
+    [Fact]
     public Task AnAzureDatabaseCountsItsVcores_AManagedInstanceIsNotCheckedYet_APostgresTargetIsNotCollected_AndAServerWithNoPropertiesIsUnavailable() => WithStoreAsync(async (ds, ct) =>
     {
         var azure = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(AzureServerName), AzureServerName, AsOf, HoursBack, cancellationToken: ct);

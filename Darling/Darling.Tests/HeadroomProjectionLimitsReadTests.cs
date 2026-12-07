@@ -256,7 +256,8 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
             Assert.Equal(1572864.0, size.GetProperty("used").GetDouble());
             Assert.Equal(1048576.0, size.GetProperty("limit").GetProperty("value").GetDouble());
             Assert.Equal("the largest database the service objective GP_Gen5_4 its files name allows", size.GetProperty("limit").GetProperty("basis").GetString());
-            Assert.Contains("the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized",
+            // No create date was collected, so the files' other objective says the database was scaled or created again (#10928).
+            Assert.EndsWith("the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database was scaled since or was dropped and created again under that name.",
                 size.GetProperty("sentence").GetString(), StringComparison.Ordinal);
             Assert.Equal(Findings(limits).Count, limits.GetProperty("findings_total").GetInt32());
             Assert.Equal(Findings(limits).Count(f => f.GetProperty("crossed").GetBoolean()), limits.GetProperty("findings_crossed").GetInt32());

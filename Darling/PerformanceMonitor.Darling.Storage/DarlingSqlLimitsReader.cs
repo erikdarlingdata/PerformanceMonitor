@@ -354,7 +354,8 @@ LIMIT 1";
     /// #10895: true when an Azure SQL Database's service objective read at <paramref name="objectiveReadAt"/> may not be the one its newest
     /// files, collected at <paramref name="filesCollectedAt"/>, were sized under. An objective read at or after the files is never stale.
     /// One read before them is confirmed when every file row of that run names it (trimmed, case-insensitive), and then it is not stale.
-    /// File rows that all name another objective say the database was scaled in between, and rows with no objective on some row (a build
+    /// File rows that all name another objective say the database was scaled in between or was dropped and created again under that name
+    /// (#10928), and rows with no objective on some row (a build
     /// before V343, or a stamp that failed) or with different objectives settle nothing, so in both cases the older objective is stale.
     /// </summary>
     public static bool ObjectiveStale(string? propertiesObjective, IEnumerable<string?> fileObjectives, DateTime objectiveReadAt, DateTime filesCollectedAt)
@@ -628,7 +629,8 @@ LIMIT 1";
         // snapshot re-read daily and the files are read hourly, so the objective row is older than the files on most reads. The objective
         // describes one database, so it is checked against that database's own newest files, which carry the database's service objective
         // stamped in their own run (V343, #10597). Files that all name the properties row's objective (trimmed, case-insensitive) confirm it,
-        // so it is not stale. Files that all name another objective say the database was scaled after the properties read, so it is stale.
+        // so it is not stale. Files that all name another objective say the database was scaled after the properties read, or was dropped
+        // and created again under that name (the create date below tells the two apart, #10928), so it is stale.
         // Files with no objective on some row (a build before V343, or a stamp that failed), or whose rows name different objectives, settle
         // nothing, and then an objective row older than them is taken as stale (#10895). Another database's newer files say nothing about
         // this objective. A stale row carries the one objective the files name, if any, and the engine judges the size against that
@@ -672,6 +674,15 @@ LIMIT 1";
             if (propertiesAt is { } objectiveReadAt && FilesPredate(createdAt, objectiveReadAt))
             {
                 info = info with { ObjectivePredatesDatabase = true };
+            }
+
+            // #10928: a create date at or before both reads says neither predates the database now under that name, so files that name
+            // another objective say it was scaled. With no create date, or one after either read, a drop and a create in between reads
+            // the same, and the engine says either may have happened.
+            if (createdAt is { } createdOn && objectiveDbAt is { } filesSized && propertiesAt is { } objectiveRead
+                && !FilesPredate(createdOn, filesSized) && !FilesPredate(createdOn, objectiveRead))
+            {
+                info = info with { CreateDateBeforeReads = true };
             }
         }
 
