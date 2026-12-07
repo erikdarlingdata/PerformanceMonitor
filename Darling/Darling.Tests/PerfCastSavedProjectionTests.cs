@@ -597,7 +597,7 @@ public sealed class PerfCastSavedProjectionLiveTests
 
             /* The stored marks keep the data's confirmations apart from marks the data has not confirmed. A mark no rule has checked is not
                confirmed however old it is, a check before day 7 does not confirm it, and a check at or after day 7 with no sighting does.
-               No rule checks marks yet, so the read answers every mark as not confirmed yet. */
+               The read answers the stored rule and counts the confirmed mark apart (#10531). */
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "storage:data", "fixed", T0, NullLogger.Instance, ct);
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "storage:log", "fixed", T0, NullLogger.Instance, ct);
             async Task<(int Confirmed, int NotYet)> StoredAsync()
@@ -618,8 +618,8 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal<DateTime?>(T0.AddDays(8), (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "storage:data", 30, ct))!.LastCheckedAt);
             Assert.Equal((1, 2), await StoredAsync());
             var summary = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct)).GetProperty("marks_summary");
-            Assert.Equal(JsonValueKind.Null, summary.GetProperty("confirmed_by_data").ValueKind);
-            Assert.Equal(3, summary.GetProperty("not_confirmed_yet").GetInt32());
+            Assert.Equal(1, summary.GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(2, summary.GetProperty("not_confirmed_yet").GetInt32());
         });
     }
 
@@ -651,30 +651,37 @@ public sealed class PerfCastSavedProjectionLiveTests
     }
 
     [Fact]
-    public async Task AMarkOfAnyAge_AnswersConfirmedByDataNull_WithTheSentenceThatNoRuleChecksMarksYet()
+    public async Task ConfirmedByData_AnswersTheStoredRule_TrueAfterACheckOnDay7OrLater_FalseAfterASighting_NullBefore_AndTheSummaryCountsThemApart()
     {
         await WithStoreAsync(async (postgres, ct) =>
         {
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:never-checked", "fixed", T0, NullLogger.Instance, ct);
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:checked", "fixed", T0, NullLogger.Instance, ct);
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:early", "fixed", T0, NullLogger.Instance, ct);
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:seen", "fixed", T0, NullLogger.Instance, ct);
 
-            /* A check past day 7 with no sighting is what the stored rule confirms, so the null below is the answer's, not the rule's. */
+            /* A check on day 8 with no sighting confirms. A check on day 3 does not. A sighting on day 9 after a check on day 8 is the data
+               saying the problem is still there. */
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:checked", T0.AddDays(8), 30, ct);
-            Assert.True((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "cpu:checked", 30, ct))!.ConfirmedByDataAt(T0.AddDays(30)));
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:early", T0.AddDays(3), 30, ct);
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:seen", T0.AddDays(8), 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:seen", T0.AddDays(9), 30, ct);
 
-            foreach (var days in new[] { 0, 1, 8, 30, 360, 400 })
-            {
-                var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(days), ct));
-                Assert.Equal(DarlingMcpPerfCastSavedTools.NotCheckedSentence, root.GetProperty("confirmation").GetString());
-                Assert.Equal(2, root.GetProperty("marks").GetArrayLength());
-                foreach (var mark in root.GetProperty("marks").EnumerateArray())
-                {
-                    Assert.Equal(JsonValueKind.Null, mark.GetProperty("confirmed_by_data").ValueKind);
-                }
+            var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct));
+            Assert.Equal(DarlingMcpPerfCastSavedTools.ConfirmationSentence, root.GetProperty("confirmation").GetString());
+            JsonElement Confirmed(string key) => root.GetProperty("marks").EnumerateArray()
+                .Single(m => m.GetProperty("problem_key").GetString() == key).GetProperty("confirmed_by_data");
+            Assert.True(Confirmed("cpu:checked").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, Confirmed("cpu:never-checked").ValueKind);
+            Assert.Equal(JsonValueKind.Null, Confirmed("cpu:early").ValueKind);
+            Assert.False(Confirmed("cpu:seen").GetBoolean());
+            Assert.Equal(1, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(3, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
 
-                Assert.Equal(JsonValueKind.Null, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").ValueKind);
-                Assert.Equal(2, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
-            }
+            /* Read on day 7, before the day-8 check, nothing is confirmed yet. */
+            var early = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(7), ct));
+            Assert.Equal(0, early.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(4, early.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
         });
     }
 
