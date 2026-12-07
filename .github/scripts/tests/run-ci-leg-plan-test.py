@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +38,8 @@ if not pwsh:
 LEGS = 3
 WORKERS = 4  # the CI runner has 4 cores
 failures = []
+timings = []  # (seconds, what) of every pwsh run, so a slow run shows in the log
+started = time.monotonic()
 scan_dir = None  # the build jobs' scan of both suites, made once in the main block below
 
 
@@ -47,8 +50,11 @@ def check(name, ok, detail=""):
 
 def run(areas, *extra, scan=True):
     scan_args = ["-CollectionScanDir", scan_dir] if scan else []
-    return subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", str(LEGS), "-Areas", areas, "-DryRun", *scan_args, *extra],
+    began = time.monotonic()
+    done = subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", str(LEGS), "-Areas", areas, "-DryRun", *scan_args, *extra],
                           cwd=repo, capture_output=True, text=True, timeout=900)
+    timings.append((time.monotonic() - began, f"{areas} {' '.join(os.path.basename(a) for a in extra)}{'' if scan else ' (no scan folder)'}"))
+    return done
 
 
 # One pool for the whole script, so the three -Areas passes below overlap and at most WORKERS pwsh processes run at once.
