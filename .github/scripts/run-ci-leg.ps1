@@ -191,7 +191,9 @@ function Select-ByKey([string[]] $names, [string] $csv) {
     return $picked
 }
 
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) 'ci-leg'
+# #10636: a folder of its own for each run, so two runs on one machine at once (two dry runs from different worktrees) do not
+# overwrite each other's class, parts and quarantine files. Nothing removes it: the files stay for reading after the run.
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) "ci-leg-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
 function Get-WeightedNames([string] $weightsFile, [string] $prefix) {
@@ -298,8 +300,15 @@ function Get-LiteClasses {
 # the part (P or M) Split-Slice gives them, so every leg derives the same partition from the same lists. Returns Darling and Lite,
 # each the header line and this shard's classes ($null for a suite the leg does not run). A packer failure stops the leg:
 # guessing a cut here could run a class twice or never.
+#
+# #10636: with -DryRun -AllLegs the cut is made once for every leg (pack-legs --all-shards) and not once a leg. Each cut reads both
+# test trees and packs every class, and it is the same on every leg, so a dry run of 62 legs took minutes. The first call cuts, and
+# each later call hands its leg that shard of the one cut.
+$script:allShardSlices = $null
 function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [string] $label) {
-    $packArgs = @('pack-legs', '--shards', $LegCount, '--shard', $shard)
+    if ($script:allShardSlices) { return $script:allShardSlices[$shard] }
+    $packArgs = @('pack-legs', '--shards', $LegCount)
+    $packArgs += if ($AllLegs) { @('--all-shards') } else { @('--shard', $shard) }
     foreach ($spec in @(@('darling', $darling, $darlingWeights, $runDarling), @('lite', $lite, $liteWeights, $runLite))) {
         $suite, $classes, $weightsFile, $runs = $spec
         if (-not $runs) { continue }
@@ -313,18 +322,37 @@ function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [str
     }
     $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') @packArgs)
     if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $label with exit code $LASTEXITCODE" }
-    $slices = @{}
+    # `<suite><TAB><class>` for the one shard, `<suite><TAB><shard><TAB><class>` for every shard.
+    $shardCount = if ($AllLegs) { $LegCount } else { 1 }
+    $headers = @{}
+    $lists = @{}
     foreach ($suite in 'darling', 'lite') {
-        $slices[$suite] = $null
-        $header = @($packed | Where-Object { $_ -like "# $suite *" })
-        if ($header.Count -eq 0) { continue }
-        $prefix = "$suite`t"
-        $slices[$suite] = [pscustomobject]@{
-            Header  = ($header -join ' ').Substring(2)
-            Classes = @($packed | Where-Object { $_ -like "$prefix*" } | ForEach-Object { $_.Substring($prefix.Length) })
-        }
+        $headers[$suite] = (@($packed | Where-Object { $_ -like "# $suite *" }) -join ' ')
+        $lists[$suite] = @(foreach ($k in 1..$shardCount) { , [System.Collections.Generic.List[string]]::new() })
     }
-    return [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
+    foreach ($line in $packed) {
+        if ($line.StartsWith('#')) { continue }
+        $f = $line.Split("`t")
+        if ($AllLegs) { $lists[$f[0]][[int]$f[1]].Add($f[2]) } else { $lists[$f[0]][0].Add($f[1]) }
+    }
+    $perShard = @(foreach ($k in 0..($shardCount - 1)) {
+        $slices = @{}
+        foreach ($suite in 'darling', 'lite') {
+            $slices[$suite] = $null
+            if ($headers[$suite]) { $slices[$suite] = [pscustomobject]@{ Header = $headers[$suite].Substring(2); Classes = @($lists[$suite][$k]) } }
+        }
+        , [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
+    })
+    if ($AllLegs) { $script:allShardSlices = $perShard; return $perShard[$shard] }
+    return $perShard[0]
+}
+
+# #10636: a suite's slice that is empty on one leg runs nothing and does not fail the leg, in every plan. The packer places a class
+# where the leg's modelled time grows least and proves every class is in exactly one leg, and Lite runs beside Darling main, so
+# while the Lite load stays under a leg's Darling main time every Lite class goes to the same light leg. Forcing a class onto
+# each leg would undo that placement. A suite with no class at all still throws in Get-LegSlices.
+function Write-EmptySlice([string] $suite, [int] $shard) {
+    Write-Host "$suite shard ${shard}: no class in this slice, so it runs no test. The other legs run them."
 }
 
 function Write-Slice([string] $title, $slice, [int] $total) {
@@ -492,6 +520,7 @@ if ($DryRun) {
         if ($runDarling) {
             $s = $legSlices.Darling
             Write-Slice "Darling.Tests slice, leg $i" $s $darlingClasses.Count
+            if ($s.Classes.Count -eq 0) { Write-EmptySlice 'darling' ($i - 1) }
             foreach ($c in $s.Classes) { $seen["D:$c"] = 1 + [int]$seen["D:$c"] }
             if ($s.Classes.Count -gt 0) {
                 $split = Split-Slice $s.Classes 'darling'
@@ -502,6 +531,7 @@ if ($DryRun) {
         if ($runLite) {
             $s = $legSlices.Lite
             Write-Slice "Lite.Tests slice, leg $i" $s $liteClasses.Count
+            if ($s.Classes.Count -eq 0) { Write-EmptySlice 'lite' ($i - 1) }
             foreach ($c in $s.Classes) { $seen["L:$c"] = 1 + [int]$seen["L:$c"] }
             if ($s.Classes.Count -gt 0) {
                 $split = Split-Slice $s.Classes 'lite'
@@ -763,9 +793,8 @@ foreach ($suite in @('darling', 'lite')) {
     $label = if ($suite -eq 'darling') { "Darling.Tests slice $Leg of $LegCount" } else { "Lite.Tests slice $Leg of $LegCount" }
     if ($null -eq $slice) { continue }
     if ($slice.Classes.Count -eq 0) {
-        # Only the classes plan may hand a leg none of its few classes: the other legs run them all (the packer proves it).
-        if ($Areas -ne 'classes') { $failed.Add("$label (shard $shard has no class to run)") }
-        else { Write-Host "$suite shard ${shard}: no named class in this slice, so it runs no test. The other legs run them." }
+        # Any plan may hand a leg none of a suite's classes: the other legs run them all (the packer proves it, #10636).
+        Write-EmptySlice $suite $shard
         continue
     }
     if ($suite -eq 'darling') {
