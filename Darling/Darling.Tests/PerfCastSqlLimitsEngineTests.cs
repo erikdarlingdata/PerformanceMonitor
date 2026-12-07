@@ -871,7 +871,7 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.False(needed.Crossed);
             Assert.Equal(16, needed.Limit.Value);
             Assert.Equal(
-                $"At today's queries, CPU needs {need:0} logical CPUs. This edition can use 16 cores on a physical host or 24 logical CPUs in a virtual machine. The store has no logical CPU count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed.",
+                $"At today's queries, CPU needs {need:0} logical CPUs. This edition can use 16 cores on a physical host or at most 24 logical CPUs in a virtual machine. The store has no logical CPU count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed.",
                 needed.Sentence);
             Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
         }
@@ -880,7 +880,8 @@ public sealed class PerfCastSqlLimitsEngineTests
             f => f.Subject == "cores needed");
         Assert.False(within.Crossed);
         Assert.False(within.UseUnknown);
-        Assert.Equal("At today's queries, CPU needs 12 logical CPUs, within the 16 cores on a physical host and the 24 logical CPUs in a virtual machine this edition can use.", within.Sentence);
+        // With no logical CPU count the socket cap in a virtual machine is not known, so 24 is only an upper bound there.
+        Assert.Equal("At today's queries, CPU needs 12 logical CPUs, within the 16 cores this edition can use on a physical host. In a virtual machine it can use at most 24 logical CPUs.", within.Sentence);
     }
 
     [Fact]
@@ -936,6 +937,45 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
+    public void FewerLogicalCpusThanSockets_GiveNoPerSocketReading_NeverACapOfZero()
+    {
+        /* #10651: 8 sockets of 4 cores showing 4 logical CPUs on Standard (24 cores, 4 sockets). 4 logical CPUs over 8 sockets has no
+           per-socket size in logical CPUs, so the socket cap is not read, never 4 sockets of 0. */
+        void NoZero(SqlLimitsResult result)
+        {
+            Assert.All(result.Findings, f =>
+            {
+                Assert.NotEqual(0d, f.Limit.Value);
+                Assert.DoesNotContain(" 0 logical CPUs", f.Sentence, StringComparison.Ordinal);
+                Assert.DoesNotContain(" 0 logical CPUs", f.Limit.Basis, StringComparison.Ordinal);
+            });
+        }
+
+        var vm = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 4, coresNeeded: 3, sockets: 8, coresPerSocket: 4,
+            virtualMachineType: "HYPERVISOR"));
+        NoZero(vm);
+        var vmNeeded = Assert.Single(vm.Findings, f => f.Subject == "cores needed");
+        Assert.False(vmNeeded.Crossed);
+        Assert.Equal(3, vmNeeded.Used);
+        Assert.Equal(24, vmNeeded.Limit.Value);
+        var vmSockets = Assert.Single(vm.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        Assert.True(vmSockets.Crossed);
+        Assert.EndsWith("This virtual machine shows 4 logical CPUs for its 8 sockets, so its socket size in logical CPUs is not known.", vmSockets.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("no logical CPU count", vmSockets.Sentence, StringComparison.Ordinal);
+
+        // With no host type the physical reading's cap is 16 cores (4 sockets of 4) and the virtual machine reading's the core cap.
+        foreach (var (need, unknownUse) in new[] { (3d, false), (20d, true) })
+        {
+            var unknown = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 4, coresNeeded: need, sockets: 8, coresPerSocket: 4));
+            NoZero(unknown);
+            var needed = Assert.Single(unknown.Findings, f => f.Subject == "cores needed");
+            Assert.False(needed.Crossed);
+            Assert.Equal(unknownUse, needed.UseUnknown);
+            Assert.DoesNotContain("within the 16 cores", unknownUse ? needed.Sentence : "", StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void ANeedOfOneLogicalCpuIsSingular()
     {
         /* #10651: a need of 1 within the physical cap, on a physical host and on a host with no host type, each with no logical CPU count. */
@@ -944,7 +984,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Equal("At today's queries, CPU needs 1 logical CPU on this physical host, within the 16 cores this edition can use.", physical.Sentence);
         var unknown = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, coresNeeded: 0.4, sockets: 8,
             coresPerSocket: 4)).Findings, f => f.Subject == "cores needed");
-        Assert.Equal("At today's queries, CPU needs 1 logical CPU, within the 16 cores on a physical host and the 24 logical CPUs in a virtual machine this edition can use.", unknown.Sentence);
+        Assert.Equal("At today's queries, CPU needs 1 logical CPU, within the 16 cores this edition can use on a physical host. In a virtual machine it can use at most 24 logical CPUs.", unknown.Sentence);
     }
 
     [Fact]
@@ -1629,7 +1669,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var cores = Assert.Single(physical.Findings, f => f.Subject == "cores needed");
         Assert.False(cores.Crossed);
         Assert.Equal(24, cores.Used);
-        Assert.Equal("At 2.5x queries, CPU needs 24 cores, within the 24 this edition can use.", cores.Sentence);
+        Assert.Equal("At 2.5x queries, CPU needs 24 logical CPUs, within the 24 this edition can use.", cores.Sentence);
 
         // 12 cores and 24 logical CPUs: the need splits to 12.000000000000002 cores.
         var split = SqlLimitsEngine.Evaluate(Request(
@@ -1646,7 +1686,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var logical = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 24, multiplier: 2.5, coresNeeded: need));
         var cpus = Assert.Single(logical.Findings, f => f.Subject == "cores needed");
         Assert.Equal(24, cpus.Used);
-        Assert.Equal("At 2.5x queries, CPU needs 24 cores, within the 24 this edition can use.", cpus.Sentence);
+        Assert.Equal("At 2.5x queries, CPU needs 24 logical CPUs, within the 24 this edition can use.", cpus.Sentence);
         Assert.DoesNotContain(logical.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
     }
 

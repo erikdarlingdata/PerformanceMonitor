@@ -699,4 +699,49 @@ FROM generate_series(-27, -1) AS k",
             Assert.DoesNotContain("files_not_collected", keys);
         });
     }
+
+    /* #10651: one answer after a routine drop. droppeddb's full data file was collected an hour before as_of, and the database states
+       snapshot 5 minutes before as_of lists only keptdb, so droppeddb was dropped and neither section lists it. newdb's files were collected
+       a minute before as_of, after that snapshot, so it may have been created since and both sections keep it. */
+    [Fact]
+    public async Task ADatabaseTheNewerInventoryOmits_IsInNeitherTheStorageNorTheLimitsSection()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await StandardPropertiesAsync(c, ct, 8, 1, 8);
+            foreach (var (database, fileId, collectedAt) in new[] { ("droppeddb", 1, AsOf.AddHours(-1)), ("keptdb", 2, AsOf.AddHours(-1)), ("newdb", 3, AsOf.AddMinutes(-1)) })
+            {
+                /* Full with growth disabled: used 100 of 100 MB. */
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb,
+     used_size_mb, auto_growth_mb, is_percent_growth, growth_pct)
+VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', $5 || '_data', 100, -1, 100, 0, false, 0)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectedAt), BoxId, BoxServer, database, fileId);
+            }
+
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, 'keptdb', 'ONLINE')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddMinutes(-5)), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            // A file of one day's sample is listed or named in left_out, either way in the section's text.
+            var storage = root.GetProperty("storage").ToString();
+            Assert.Contains("keptdb", storage, StringComparison.Ordinal);
+            Assert.Contains("newdb", storage, StringComparison.Ordinal);
+            Assert.DoesNotContain("droppeddb", storage, StringComparison.Ordinal);
+
+            var limits = root.GetProperty("limits");
+            var fileSubjects = Findings(limits).Where(f => f.GetProperty("kind").GetString() == "file_size").Select(f => f.GetProperty("subject").GetString()).ToList();
+            Assert.Contains("keptdb keptdb_data", fileSubjects);
+            Assert.Contains("newdb newdb_data", fileSubjects);
+            Assert.DoesNotContain("droppeddb", limits.ToString(), StringComparison.Ordinal);
+            // Nor any problem key or other section of the answer.
+            Assert.DoesNotContain("droppeddb", root.ToString(), StringComparison.Ordinal);
+        });
+    }
 }

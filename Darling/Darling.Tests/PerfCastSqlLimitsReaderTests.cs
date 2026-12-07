@@ -625,6 +625,68 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     });
 
     [Fact]
+    public Task FilesCollectedBeforeTheDatabaseNowUnderTheirNameWasCreated_ClaimNoSizeCrossing() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10651: AppDb's files total 3.5 TB against BC_DC_16's 3 TB on four Azure SQL Database servers, each with a database_protection row
+           30 minutes before as_of carrying the create date of the database now named AppDb. Replaced: files 3 h, created 2 h, objective 1 h
+           before as_of, so the files are a dropped AppDb's. Same: created 3 h, files 2 h, objective 1 h, so the crossing stands. At the
+           files: created at the files' own time, which is not after them. Scaled: created 3 h, objective 2 h, files 1 h, the objective read
+           before its files (#10624's rule). */
+        var shapes = new (string Server, int CreatedAgo, int FilesAgo, int ObjectiveAgo)[]
+        {
+            ("sqllimits-azure-replaced", 2, 3, 1),
+            ("sqllimits-azure-same", 3, 2, 1),
+            ("sqllimits-azure-created-at-files", 2, 2, 1),
+            ("sqllimits-azure-scaled", 3, 1, 2),
+        };
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            foreach (var (server, createdAgo, filesAgo, objectiveAgo) in shapes)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (Business Critical)', 'BC_DC_16', 5, 16, 16, 'AppDb')",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(objectiveAgo)), IdOf(server), server);
+                await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(filesAgo)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 3.5 * 1024d * 1024d, -1d);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1, $2, $3, $4, 'AppDb', $5)",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), IdOf(server), server, At(TimeSpan.FromHours(createdAgo)));
+            }
+        }
+
+        async Task<(SqlLimitsStoreFacts Facts, SqlLimitsResult Result)> ReadAsync(string server)
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+            return (facts, SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!));
+        }
+
+        var replaced = await ReadAsync(shapes[0].Server);
+        Assert.True(replaced.Facts.Edition?.FilesPredateDatabase);
+        var replacedSize = Assert.Single(replaced.Result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.False(replacedSize.Crossed);
+        Assert.Equal(
+            "The data files of AppDb were collected before the database now under that name was created, so they may be a dropped database's, and no crossing of the size cap of its service objective BC_DC_16 is claimed.",
+            Assert.Single(replaced.Result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+
+        foreach (var server in new[] { shapes[1].Server, shapes[2].Server })
+        {
+            var kept = await ReadAsync(server);
+            Assert.False(kept.Facts.Edition?.FilesPredateDatabase, server);
+            Assert.False(kept.Facts.Edition?.ObjectiveOlderThanFiles, server);
+            Assert.True(Assert.Single(kept.Result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed, server);
+            Assert.DoesNotContain(kept.Result.Assumptions, a => a.Key == "database_size_objective_unverified");
+        }
+
+        var scaled = await ReadAsync(shapes[3].Server);
+        Assert.False(scaled.Facts.Edition?.FilesPredateDatabase);
+        Assert.True(scaled.Facts.Edition?.ObjectiveOlderThanFiles);
+        Assert.False(Assert.Single(scaled.Result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+        Assert.StartsWith("The data files of AppDb were sized after the service objective BC_DC_16 was read",
+            Assert.Single(scaled.Result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence, StringComparison.Ordinal);
+    });
+
+    [Fact]
     public Task AnAzureDatabaseCountsItsVcores_AManagedInstanceIsNotCheckedYet_APostgresTargetIsNotCollected_AndAServerWithNoPropertiesIsUnavailable() => WithStoreAsync(async (ds, ct) =>
     {
         var azure = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(AzureServerName), AzureServerName, AsOf, HoursBack, cancellationToken: ct);
