@@ -42,7 +42,7 @@ public sealed class DarlingMcpHeadroomTools
     internal const int MaxLookaheadDays = CpuHeadroomEngine.MaxLookaheadDays;
 
     /// <summary>The highest queries multiplier a caller may ask for. The engine applies at most what the server offers.</summary>
-    internal const double MaxQueriesMultiplier = 10.0;
+    internal const double MaxQueriesMultiplier = CpuHeadroomEngine.MaxQueriesMultiplier;
 
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;
@@ -508,19 +508,11 @@ public sealed class DarlingMcpHeadroomTools
     }
 
     /// <summary>The assumptions a computation states: the engine's, then the store read's (the CPU count source, load collections with no
-    /// interval, no load source).</summary>
+    /// interval, no load source) through <see cref="HeadroomCpuRead.ReadAssumptions"/>, the same list the Viewer's PerfCast tab shows
+    /// (#10529).</summary>
     internal static List<PerfCastAssumption> AssumptionsOf(HeadroomComputation computed)
     {
         var (_, _, read, projection) = computed;
-        var assumptions = projection.Summary.Assumptions.ToList();
-        if (read.CpuCountSource == "vcore_count")
-            assumptions.Add(new("cpu_count_source", "On an Azure SQL Database the CPU count is the vcore_count its service objective gives it, not the schedulers it can see."));
-        else if (read.CpuCountSource is null && ServerHardwareScope.HardwareIsTheHosts(read.EngineEdition))
-            assumptions.Add(new("cpu_count_source", "The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies."));
-        if (read.LoadCollectionsWithoutInterval > 0)
-            assumptions.Add(new("load_without_interval", string.Create(CultureInfo.InvariantCulture, $"{read.LoadCollectionsWithoutInterval} load collections carry no sample interval and are left out of Batch Requests/sec.")));
-        if (read.LoadSourceMissing)
-            assumptions.Add(new("load_source_missing", "The store has no hourly Batch Requests/sec, so the queries multiplier is not offered."));
-        return assumptions;
+        return projection.Summary.Assumptions.Concat(read.ReadAssumptions()).ToList();
     }
 }
