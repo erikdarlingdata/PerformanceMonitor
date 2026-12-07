@@ -279,7 +279,7 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
             Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
             Assert.Equal(28L, (await SnapshotAsync(connection, Parent, ct))[day].Rows);   // the partial day, hours 10 to 23
 
-            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), PartialDayNotice(day), RetentionClock, ct)).Skipped);
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "a repair of the day-grain daily over the partial day");
         }, dropParentDayAfterChild: day);
     }
@@ -297,12 +297,12 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
             var childBefore = await SnapshotAsync(connection, Child, ct);
             Assert.True(childBefore.ContainsKey(day));
 
-            var inside = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), Silent(), RetentionClock, ct);
+            var inside = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), PartialDayNotice(day), RetentionClock, ct);
             Assert.True(inside.Skipped, "a range wholly inside the partial day runs nothing");
             Assert.Equal(day.AddDays(1), inside.SkippedBelowFloor);
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "a repair over only the partial day");
 
-            var past = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(3), Silent(), RetentionClock, ct);
+            var past = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(3), PartialDayNotice(day), RetentionClock, ct);
             Assert.False(past.Skipped);
             Assert.Equal(day.AddDays(1), past.RefreshedFrom);
         }, dropParentDayAfterChild: day);
@@ -510,6 +510,15 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
     }
 
     private static RefreshDisclosure Silent() => new(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
+
+    /// <summary>Silent except for the one notice a day-grain refresh over the partial day <paramref name="day"/> gives (#10720).</summary>
+    private static RefreshDisclosure PartialDayNotice(DateTime day) => new(message =>
+    {
+        if (!message.Contains(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal))
+        {
+            Assert.Fail($"the refresh degraded unexpectedly: {message}");
+        }
+    });
 
     private static void AssertSame(IReadOnlyDictionary<DateTime, (long Rows, string Hash)> before, IReadOnlyDictionary<DateTime, (long Rows, string Hash)> after, string what)
     {
