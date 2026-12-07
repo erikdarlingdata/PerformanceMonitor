@@ -239,7 +239,7 @@ public static class TenantGrowthEngine
             : string.Create(CultureInfo.InvariantCulture, $" At the busiest tenth, {upper.DatabaseName} at {upper.MeanCpuPercent:0.###}%, it is {upperMultiplier:0.00}x.");
         string sentence = string.Create(
             CultureInfo.InvariantCulture,
-            $"{tenants} tenant{(tenants == 1 ? "" : "s")} like {like} ({tenant.MeanCpuPercent:0.###}% of today's CPUs each, over {tenant.CountedHours} counted hours) add {tenants * tenant.MeanCpuPercent:0.##}% to the {attributedMean:0.##}% tied to databases, {multiplier:0.00}x the CPU tied to databases.{upperWords} The CPU projection takes it as its queries multiplier with the CPU tied to databases as the load, so CPU moves along the checked line, the CPU not tied to a database in proportion, up to the highest CPU tied to databases the server has shown.");
+            $"{tenants} tenant{(tenants == 1 ? "" : "s")} like {like} ({tenant.MeanCpuPercent:0.###}% of today's CPUs each, over {tenant.CountedHours} counted hours) add {tenants * tenant.MeanCpuPercent:0.##}% to the {attributedMean:0.##}% tied to databases, {multiplier:0.00}x the CPU tied to databases.{upperWords} The CPU projection takes it as its queries multiplier with the CPU tied to databases as the load, so CPU moves along the checked line, the CPU not tied to a database with it, up to the highest CPU tied to databases the server has shown.");
         return new TenantCpuGrowth(Math.Round(attributedMean, 4), multiplier, upperMultiplier, loadHours, sentence);
     }
 
@@ -279,7 +279,7 @@ public static class TenantGrowthEngine
         long? addedSize = size is long a ? TenantBytes(a, tenants) : null;
         long? upperAddedSize = upperSize is long u ? TenantBytes(u, tenants) : null;
 
-        // A database that is shrinking adds no growth: a new tenant like it starts empty and has nothing to give back.
+        // A shrinking database's negative slope is not growth a new tenant brings, so it counts as 0 and never offsets the size added.
         double? addedGrowth = growth is double tg ? Math.Max(tg, 0) * tenants : null;
         double? upperAddedGrowth = upperGrowth is double ug ? Math.Max(ug, 0) * tenants : null;
         string who = tenants == 1 ? "1 tenant" : string.Create(CultureInfo.InvariantCulture, $"{tenants} tenants");
