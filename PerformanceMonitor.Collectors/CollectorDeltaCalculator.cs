@@ -95,6 +95,7 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
         "perfmon_stats",
         "pg_wait_stats",
         "pg_statement_stats",
+        "resource_governor_stats",
     };
 
     /// <summary>True when the named collector stores deltas of cumulative counters and so must stay
