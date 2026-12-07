@@ -300,7 +300,7 @@ GROUP BY 1, 2, 3, 6";
             sizes[k] = StoreGrowthJudge.DaySize(reader.GetDouble(3), reader.GetInt64(4));
             if (k <= 1)
             {
-                ends[(key.Item1, key.Item2, key.Item3, k)] =(reader.IsDBNull(6) ? null : reader.GetDouble(6), reader.GetInt64(7));
+                ends[(key.Item1, key.Item2, key.Item3, k)] = (reader.IsDBNull(6) ? (double?)null : reader.GetDouble(6), reader.GetInt64(7));
             }
         }
 

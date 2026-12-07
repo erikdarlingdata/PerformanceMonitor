@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
@@ -672,7 +673,7 @@ public sealed class StoreGrowthJudgeTests
             var p = phase;
             double Climb(int hour) => BelowHighStore(hour) + DailyTooth(hour, p, 6) + (hour >= 0 ? 6.0 * Gb * hour / 24.0 : 0);
             double Burst(int hour) => BelowHighStore(hour) + (hour < p ? 0 : 20.0 * Gb * ((hour - p) / 24 + Math.Min(1.0, (hour - p) % 24 / 2.0)));
-            foreach (var (shape, bytes) in new (string, Func<int, double>)[] { ("climb", Climb), ("burst", Burst) })
+            foreach (var (shape, bytes) in new (string, Func<int, double>)[] { ("climb", (Func<int, double>)Climb), ("burst", (Func<int, double>)Burst) })
             {
                 var crossed = Enumerable.Range(0, 97).Select(hour => StoreGrowthJudge.Judge(SeriesAt("store", true, hour, bytes), floorGb: 5)?.Crossed == true).ToList();
                 var first = crossed.IndexOf(true);
@@ -695,9 +696,10 @@ public sealed class StoreGrowthJudgeTests
             new StoreGrowthReading(new List<StoreGrowthSeries> { SeriesAt("store", true, 31, Store), SeriesAt("query_stats", false, 31, Table) }),
             new StoreGrowthSettings(true, 5, 2));
 
-        Assert.NotNull(verdict.Store);
-        Assert.False(verdict.Store.Crossed);
-        Assert.True(verdict.Store.Stepped);
+        var store = verdict.Store;
+        Assert.NotNull(store);
+        Assert.False(store.Crossed);
+        Assert.True(store.Stepped);
         var table = Assert.Single(verdict.Objects);
         Assert.False(table.TakingIn);
         var detail = DarlingSelfAlertEvaluator.BuildStoreGrowthDetail(verdict, 500 * Gb);
