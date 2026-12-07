@@ -13,6 +13,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
@@ -39,7 +40,9 @@ public sealed record ViewerPerfCastQuery(
 /// <c>get_headroom_projection</c> takes, null when there is no projection: tripped, the projection was made with the quiet answer off,
 /// and the tab shows it low confidence with the 95% band only, as the tool's reply does. It is null beside a projection too when the
 /// guardrail read failed or timed out: that projection was made with the quiet answer off, and <see cref="ReadAssumptions"/> ends with
-/// the assumption that says so.
+/// the assumption that says so. <see cref="Clock"/> is the read server's own clock (#10653), its collected clock else the viewer
+/// machine's offset, which the tab draws the chart and the level step's dates on in Server Time mode, never the active server tab's.
+/// It is null when there is no projection, and the tab then draws on the viewer machine's clock.
 /// </summary>
 public sealed record ViewerPerfCastRead(
     string Status,
@@ -47,7 +50,8 @@ public sealed record ViewerPerfCastRead(
     CpuProjection? Projection,
     IReadOnlyList<PerfCastAssumption>? ReadAssumptions = null,
     ViewerPerfCastLimits? Limits = null,
-    PerfCastGuardrailResult? Guardrail = null)
+    PerfCastGuardrailResult? Guardrail = null,
+    ServerClock? Clock = null)
 {
     public const string Data = "data";
     public const string NotCollected = "not_collected";
@@ -147,7 +151,23 @@ public sealed partial class ViewerDataService
         IReadOnlyList<PerfCastAssumption> readAssumptions = guardrailGap is null
             ? read.ReadAssumptions()
             : read.ReadAssumptions().Append(guardrailGap).ToList();
-        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, readAssumptions, limits, guardrail);
+
+        /* #10653: the chart and the level step's dates are this server's, so they are drawn on its own clock, read with the projection,
+           never on the active server tab's. A clock read that fails or times out logs one warning line and draws on the viewer machine's
+           clock, the clock a server with no collected one is drawn on, and the projection still shows. */
+        ServerClock clock;
+        var clockTimer = Stopwatch.StartNew();
+        try
+        {
+            clock = await GetServerClockOrMachineAsync(server.ServerId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            ViewerLogger.Warn(ViewerRefreshFailure.LogSource, ViewerRefreshFailure.LogLine($"{server.DisplayName}: PerfCast", "server clock read", clockTimer.ElapsedMilliseconds, ex));
+            clock = ViewerTimeHelper.MachineClock();
+        }
+
+        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, readAssumptions, limits, guardrail, clock);
     }
 
     /// <summary>The saved projection guardrail read in place of the store's (the tests' seam): server id, as-of and the token.</summary>

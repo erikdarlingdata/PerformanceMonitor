@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -29,7 +30,7 @@ public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Li
 /// reader and engine <c>get_headroom_projection</c> calls. The chart draws the projected hourly 95th percentile, its inner 80% and outer
 /// 95% bands when the band is measured (the 95% band only when the saved projection guardrail tripped, #10653, which also marks the
 /// answer low confidence with the guardrail's sentence and never quiet, as the tool's reply does), the limit line and a level step's window, with the X axis held to <see cref="StepAxisSpan"/> when
-/// there is a step, and draws the last result again on a theme change. The assumptions are the engine's own sentences, then the
+/// there is a step, its times and the step's dates on the read server's clock (<see cref="ChartZone"/>), and draws the last result again on a theme change. The assumptions are the engine's own sentences, then the
 /// read's (<see cref="ViewerPerfCastRead.ReadAssumptions"/>), the list <c>get_headroom_projection</c> gives, then the SQL Server and
 /// edition limits' own (<see cref="SqlLimitsAssumptions"/>), in a list that scrolls. The limits table has the
 /// CPU row and then one row per SQL Server and edition limit (<see cref="SqlLimitRows"/>), in the MCP section's order and uncapped (the
@@ -63,6 +64,10 @@ public partial class PerfCastTab : UserControl
     /// <summary>Whether the shown read's saved projection guardrail tripped (#10653): the chart then draws the 95% band only, the band
     /// get_headroom_projection's reply shows (guardrail.band_shown), and a theme change redraws it so.</summary>
     private bool _guardrailTripped;
+
+    /// <summary>The shown read's server clock (<see cref="ViewerPerfCastRead.Clock"/>, #10653), the clock the chart's axis and the level
+    /// step's dates are drawn on in Server Time mode, so a theme change redraws on it too. Null with no read or a read with no clock.</summary>
+    private ServerClock? _chartClock;
 
     /// <summary>The theme the chart was last drawn under.</summary>
     private string _drawnTheme = ThemeManager.CurrentTheme;
@@ -237,6 +242,7 @@ public partial class PerfCastTab : UserControl
         var projection = read?.Projection;
         var guardrail = projection is null ? null : read?.Guardrail;
         _guardrailTripped = guardrail?.Tripped == true;
+        _chartClock = read?.Clock;
         if (read is null || projection is null)
         {
             StateLine.Text = "";
@@ -451,6 +457,33 @@ public partial class PerfCastTab : UserControl
         return (step.StartUtc > earliest ? step.StartUtc : earliest, end);
     }
 
+    /// <summary>
+    /// The zone the chart's axis and the level step's dates are drawn in (#10653): the display mode's zone on the shown read's server
+    /// clock, so in Server Time mode they are the PerfCast server's times, never the active server tab's. A read with no clock draws on
+    /// the viewer machine's, the clock a view with none of its own is shown in.
+    /// </summary>
+    internal TimeZoneInfo ChartZone() =>
+        ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, _chartClock ?? ViewerTimeHelper.MachineClock());
+
+    /// <summary>The share of the drawn Y range the chart leaves under its lowest value (#10653), so the legend, drawn along the chart's
+    /// bottom, sits under a low CPU band and not over it.</summary>
+    internal const double LegendBottomMargin = 0.3;
+
+    /// <summary>The share of the drawn Y range the chart leaves over its highest value.</summary>
+    private const double TopMargin = 0.1;
+
+    /// <summary>The lowest and highest values a chart of <paramref name="projection"/> draws: its outer band when the band is measured,
+    /// else its projected line, and its limit line. A value that is not finite draws nothing, so it is left out.</summary>
+    internal static (double Low, double High) DrawnYRange(CpuProjection projection)
+    {
+        double limit = projection.Summary.Limit.Value;
+        var values = projection.BandMeasured
+            ? projection.Hours.SelectMany(h => new[] { h.Lower95, h.Upper95 })
+            : projection.Hours.Select(h => h.ProjectedP95);
+        var drawn = values.Append(limit).Where(double.IsFinite).ToList();
+        return drawn.Count == 0 ? (0d, 0d) : (drawn.Min(), drawn.Max());
+    }
+
     private void ShowChart(CpuProjection? projection, string? message)
     {
         _chartProjection = projection;
@@ -501,36 +534,52 @@ public partial class PerfCastTab : UserControl
         if (projection.LevelStep is { } step && xs.Length > 0)
         {
             /* The engine's result carries no measured lookback hours, so the part left of now holds only the step. A step that starts
-               before the axis start is drawn from the left edge, marked there, and its label gives its start date. */
+               before the axis start is drawn from the left edge, marked there, and its label gives its start date. An ended step's label
+               gives its end date too, and one that ended before the axis start has no width on the axis, so it is marked at the left
+               edge only, its label giving both dates (#10653). The dates are on the PerfCast server's clock (ChartZone). */
             var span = StepAxisSpan(step, hours);
             axis = span;
+            var zone = ChartZone();
+            string Day(DateTime utc) => ViewerTimeHelper.FormatForDisplay(utc, zone, "yyyy-MM-dd");
+            bool clipped = step.StartUtc < span.Start;
             DateTime stepEnd = step.EndUtc ?? hours[0].HourUtc;
-            DateTime from = step.StartUtc < span.Start ? span.Start : step.StartUtc;
-            DateTime to = stepEnd < from ? from : stepEnd;
+            DateTime from = clipped ? span.Start : step.StartUtc;
+            string label = (clipped ? "Level step, started " + Day(step.StartUtc) : "Level step")
+                + (step.EndUtc is { } endedUtc ? ", ended " + Day(endedUtc) : "");
             string stepColor = ChartPalette.SeriesColor("Threshold");
-            var stepSpan = plot.Add.HorizontalSpan(from.ToOADate(), to.ToOADate());
-            stepSpan.FillStyle.Color = ScottPlot.Color.FromHex(stepColor).WithAlpha(0.15);
-            if (step.StartUtc < span.Start)
+            if (stepEnd > from)
             {
-                string started = ViewerTimeHelper.FormatForDisplay(step.StartUtc, ViewerTimeHelper.CurrentDisplayZone(), "yyyy-MM-dd");
-                stepSpan.LegendText = "Level step, started " + started;
-                var edge = plot.Add.VerticalLine(span.Start.ToOADate());
-                edge.Color = ScottPlot.Color.FromHex(stepColor);
-                edge.LinePattern = ScottPlot.LinePattern.Dotted;
+                var stepSpan = plot.Add.HorizontalSpan(from.ToOADate(), stepEnd.ToOADate());
+                stepSpan.FillStyle.Color = ScottPlot.Color.FromHex(stepColor).WithAlpha(0.15);
+                stepSpan.LegendText = label;
+                if (clipped)
+                {
+                    var edge = plot.Add.VerticalLine(span.Start.ToOADate());
+                    edge.Color = ScottPlot.Color.FromHex(stepColor);
+                    edge.LinePattern = ScottPlot.LinePattern.Dotted;
+                }
             }
             else
             {
-                stepSpan.LegendText = "Level step";
+                var edge = plot.Add.VerticalLine(from.ToOADate());
+                edge.Color = ScottPlot.Color.FromHex(stepColor);
+                edge.LinePattern = ScottPlot.LinePattern.Dotted;
+                edge.LegendText = label;
             }
         }
 
         plot.Title("CPU projection, percent of today's CPUs");
-        plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
+        plot.Axes.DateTimeTicksBottomUtc(() => ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, _chartClock ?? ViewerTimeHelper.MachineClock()));
         plot.ShowLegend();
         ChartStyle.ApplyThemeToChart(ProjectionChart);
 
-        /* Every draw scales to its own plottables, so a step axis from an earlier draw never stays on a draw without a step. */
+        /* Every draw scales to its own plottables, so a step axis from an earlier draw never stays on a draw without a step. The Y axis
+           holds the drawn values (the outer band when measured, else the projected line, and the limit line) with LegendBottomMargin of
+           their range under the lowest, so the legend along the bottom never covers a low band (#10653). */
         plot.Axes.AutoScale();
+        var (low, high) = DrawnYRange(projection);
+        double rangeY = high > low ? high - low : 1d;
+        plot.Axes.SetLimitsY(low - rangeY * LegendBottomMargin, high + rangeY * TopMargin);
         if (axis is { } x)
         {
             plot.Axes.SetLimitsX(x.Start.ToOADate(), x.End.ToOADate());
