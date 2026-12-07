@@ -134,7 +134,7 @@ def source_files(root, top_only=False):
         return []
     found = []
     for here, dirs, files in os.walk(root, onerror=_raise_walk_error):
-        found.extend(os.path.join(here, n) for n in files + dirs if n.endswith(".cs"))
+        found.extend(os.path.join(here, n) for n in files + dirs if n.lower().endswith(".cs"))
         if top_only:
             break
         dirs[:] = [d for d in dirs if d not in ("bin", "obj")]

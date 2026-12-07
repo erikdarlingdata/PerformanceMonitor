@@ -170,6 +170,20 @@ with tempfile.TemporaryDirectory() as root:
     if not (rc == 0 and "serial\treal-serial" in out and "from-obj" not in out and "from-bin" not in out):
         failures.append(f"FAIL the command reads a serial declaration under obj or bin: exit {rc}, stdout {out[-200:]!r}, stderr {err[-200:]!r}")
 
+    # #10667: MSBuild compiles a source named with an uppercase .CS extension on Windows, so both packers read it, as
+    # glob did and as ci-collections-scan.py does: its class keeps its use row and its serial declaration its serial row.
+    case_dir = os.path.join(root, "upper")
+    write(os.path.join(case_dir, "Good.cs"), GOOD)
+    write(os.path.join(case_dir, "UpperTests.CS"),
+          '[Collection("upper-one")]\npublic sealed class UpperTests {}\n'
+          '[CollectionDefinition("upper-serial", DisableParallelization = true)]\npublic sealed class UpperDef {}\n')
+    rc, out, err = collections(case_dir)
+    if not (rc == 0 and "use\tUpperTests\tupper-one" in out and "serial\tupper-serial" in out):
+        failures.append(f"FAIL a source with an uppercase .CS extension: exit {rc}, stdout {out[-200:]!r}, stderr {err[-200:]!r}")
+    names, _ = M._lite_pack().serial_collection_names(case_dir)
+    if names != {"upper-serial"}:
+        failures.append(f"FAIL the serial pass over an uppercase .CS extension: names {sorted(names)}")
+
     # #10667: a source that is not valid UTF-8 (a stray 0xFF) names the file on every path that reads it.
     bad_dir = os.path.join(root, "badbytes")
     write(os.path.join(bad_dir, "Good.cs"), GOOD)
