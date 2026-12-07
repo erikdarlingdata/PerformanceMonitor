@@ -194,7 +194,7 @@ public sealed class DatabaseSizeStatsObjectiveRungTests
     {
         const string name = "size-objective-runner";
         var id = ServerIdHelper.GetDeterministicHashCode(name);
-        var at = DarlingMcpTestData.Naive(DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-1));
+        var at = DarlingMcpTestData.Naive(AsOf.AddHours(-1));
         await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
 
         var deltas = new CollectorDeltaCalculator();
