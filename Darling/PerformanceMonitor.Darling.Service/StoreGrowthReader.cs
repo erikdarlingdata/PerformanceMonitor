@@ -109,8 +109,10 @@ internal static class StoreGrowthJudge
     }
 
     /// <summary>A line crosses when the last day grew by at least <see cref="BaselineMultiple"/> times its typical day and by at least the floor,
-    /// and the last day's size is above every day of the <see cref="BaselineDays"/> before it. A table that climbs and drops on a sawtooth is
-    /// back at a size it has held before, so it does not fire. A table that runs away is at a new high.</summary>
+    /// and either the last day's size is above every day of the <see cref="BaselineDays"/> before it or the day before also grew (see
+    /// <see cref="GrewTheDayBefore"/>). A table that climbs and drops on a sawtooth is back at a size it has held before and does not grow two
+    /// days running, so it does not fire. A table that runs away is at a new high, or, when it starts below an older high (after a purge,
+    /// a truncate or a cut in retention), grows two days running.</summary>
     internal static StoreGrowthLine? Judge(StoreGrowthSeries series, int floorGb)
     {
         if (DayGrowth(series.Sizes, 0) is not long growth)
@@ -123,10 +125,18 @@ internal static class StoreGrowthJudge
             && growth > 0
             && growth >= BaselineMultiple * b
             && (floorGb <= 0 || growth >= floorGb * BytesPerGb)
-            && PriorHigh(series.Sizes) is long high
-            && series.Sizes[0] > high;
+            && ((PriorHigh(series.Sizes) is long high && series.Sizes[0] > high) || GrewTheDayBefore(series.Sizes, b, floorGb));
         return new StoreGrowthLine(series.Name, series.IsStore, growth, baseline, crossed);
     }
+
+    /// <summary>The day before the last grew by at least <see cref="BaselineMultiple"/> times the typical day and by at least half the floor.
+    /// Half, because a steady climb that starts at a day's edge shows half its daily rate in that first day's mean. With the last day over the
+    /// floor this is growth two days running, which a sawtooth's late compression day does not make: the day after it is lower.</summary>
+    internal static bool GrewTheDayBefore(long?[] sizes, long baseline, int floorGb) =>
+        DayGrowth(sizes, 1) is long before
+        && before > 0
+        && before >= BaselineMultiple * baseline
+        && (floorGb <= 0 || before >= floorGb * BytesPerGb / 2);
 
     internal static StoreGrowthVerdict Judge(StoreGrowthReading reading, StoreGrowthSettings settings)
     {
@@ -157,7 +167,7 @@ internal static class StoreGrowthReader
     private const int Points = StoreGrowthJudge.BaselineDays + 2;
 
     /// <summary>Anchors are the newest whole-store sample and every 24 hours before it. Each anchor's day is the samples after the anchor
-    /// before it and up to the anchor itself, read through <c>idx_store_metrics_time</c> and grouped per object into a mean and a count.
+    /// before it and up to the anchor itself, read through <c>idx_store_metrics_time</c> and grouped per object (name and kind) into a mean and a count.
     /// The days tile the 16 days with no overlap, so every row is read once. The lump kinds ('other', 'system') are not objects.</summary>
     internal static readonly string Sql = $@"
 WITH latest AS (
@@ -174,30 +184,33 @@ SELECT a.k,
        m.object_kind = '{StoreSelfMetrics.StoreObjectKind}' AS is_store,
        CASE WHEN m.object_kind = '{StoreSelfMetrics.StoreObjectKind}' THEN NULL ELSE m.object_name END AS object_name,
        avg(m.total_bytes)::double precision AS mean_bytes,
-       count(*) AS samples
+       count(*) AS samples,
+       m.object_kind
 FROM anchors a
 JOIN collect.store_metrics m
   ON m.metric_time > a.t - interval '24 hours' AND m.metric_time <= a.t
 WHERE m.object_kind IN ('{StoreSelfMetrics.StoreObjectKind}', '{StoreSelfMetrics.HypertableObjectKind}', '{StoreSelfMetrics.DimensionObjectKind}', '{StoreSelfMetrics.ContinuousAggregateObjectKind}', 'table')
   AND m.total_bytes IS NOT NULL
-GROUP BY 1, 2, 3";
+GROUP BY 1, 2, 3, 6";
 
     /// <summary>Reads the store. Throws on a failed read, so the caller can leave every piece of alert state alone.</summary>
     internal static async Task<StoreGrowthReading> ReadAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(Sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        var series = new Dictionary<(string Name, bool IsStore), long?[]>();
+        /* Keyed by kind as well as name, so two objects of different kinds that share a name are two series, never one blended mean. */
+        var series = new Dictionary<(string Name, bool IsStore, string Kind), long?[]>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             var k = reader.GetInt32(0);
             var isStore = reader.GetBoolean(1);
             var name = isStore ? "store" : reader.GetString(2);
-            if (!series.TryGetValue((name, isStore), out var sizes))
+            var key = (name, isStore, reader.GetString(5));
+            if (!series.TryGetValue(key, out var sizes))
             {
                 sizes = new long?[Points];
-                series[(name, isStore)] = sizes;
+                series[key] = sizes;
             }
 
             sizes[k] = StoreGrowthJudge.DaySize(reader.GetDouble(3), reader.GetInt64(4));

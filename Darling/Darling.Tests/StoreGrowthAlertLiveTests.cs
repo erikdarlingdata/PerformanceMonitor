@@ -312,6 +312,22 @@ public sealed class StoreGrowthAlertLiveTests
     }
 
     [Fact]
+    public async Task TwoObjectsOfDifferentKindsWithOneName_AreTwoSeries_NotOneBlendedMean()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var reading = await SeedAndReadAsync(ConnectionString!, ct,
+            Store(Days(16, 2.0, 20.0)),
+            Dimension("query_plan_dim", Days(16, 1.2, 19.0)),
+            new Series("query_plan_dim", StoreSelfMetrics.HypertableObjectKind, Days(16, 0.1, 0.1)));
+
+        var named = reading.Series.Where(s => s.Name == "query_plan_dim").ToList();
+        Assert.Equal(2, named.Count);
+        Assert.All(named, s => Assert.All(s.Sizes, size => Assert.NotNull(size)));
+        Assert.Single(StoreGrowthJudge.Judge(reading, new StoreGrowthSettings(true, 5, 2)).Objects);
+    }
+
+    [Fact]
     public async Task TheStoredSwitchAndFloors_SurviveTheServiceReload_AndStartOnForAFreshStore()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);

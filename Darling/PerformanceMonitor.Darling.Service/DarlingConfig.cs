@@ -1235,8 +1235,9 @@ public sealed class AlertsConfig
     [JsonPropertyName("selfStoreGrowthEnabled")]
     public bool SelfStoreGrowthEnabled { get; set; } = true;
 
-    /// <summary>#9000: the whole store must grow at least this many GB in the last 24 hours before Store Growth fires, on top of growing 3 times
-    /// faster than its own baseline. 0 removes the floor. Stored as <c>config_alert_settings.self_store_growth_floor_gb</c> (V276).</summary>
+    /// <summary>#9000: the whole store's mean size over the last 24 hours must be at least this many GB above the 24 hours before for Store
+    /// Growth to fire, on top of growing 3 times faster than its own baseline at a new 14-day high or two days running (#10789). 0 removes the
+    /// floor. Stored as <c>config_alert_settings.self_store_growth_floor_gb</c> (V276).</summary>
     [JsonPropertyName("selfStoreGrowthFloorGb")]
     public int SelfStoreGrowthFloorGb { get; set; } = 5;
 
