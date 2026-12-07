@@ -77,10 +77,13 @@ public sealed class QueryStoreFailedStageTests
         Assert.Null(QueryStoreCollector.FailedStage(query.Text, [(8134, 0)]));
     }
 
-    [Fact]
-    public void TheRetryShape_TurnsOffBothOptions_OnTheBatchsFirstLine_AndChangesNothingElse()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheRetryShape_TurnsOffBothOptions_OnTheBatchsFirstLine_AndChangesOnlyTheSliceAverages(bool fetchTextSeparately)
     {
-        var context = Context(false);
+        const string normalDenominator = " * qsrs.count_executions) / NULLIF(SUM(qsrs.count_executions), 0)";
+        var context = Context(fetchTextSeparately);
         var normal = QueryStoreCollector.Instance.BuildPerItemQuery("Sales", context);
         var retry = QueryStoreCollector.Instance.BuildDivideByZeroTolerantPerItemQuery("Sales", context);
 
@@ -88,10 +91,26 @@ public sealed class QueryStoreFailedStageTests
         var retryLines = retry.Text.Split('\n');
         Assert.Equal(normalLines.Length, retryLines.Length);
         var changed = Enumerable.Range(0, normalLines.Length).Where(i => normalLines[i] != retryLines[i]).ToList();
-        Assert.Single(changed);
         Assert.Equal(
             "    N'SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET ANSI_WARNINGS OFF; SET ARITHABORT OFF;",
             retryLines[changed[0]].TrimEnd('\r'));
+
+        /* Every other changed line is one slice average, and every slice average changed: the denominator counts only the
+           executions of the slices whose average is not NULL. */
+        var averages = Enumerable.Range(0, normalLines.Length).Where(i => normalLines[i].Contains(normalDenominator, StringComparison.Ordinal)).ToList();
+        Assert.True(averages.Count >= 8, $"{averages.Count} slice averages");
+        Assert.Equal(averages, changed.Skip(1));
+        foreach (var i in averages)
+        {
+            var column = normalLines[i].Trim().Split(' ')[0];
+            Assert.Equal(
+                normalLines[i].Replace(
+                    "NULLIF(SUM(qsrs.count_executions), 0)",
+                    $"NULLIF(SUM(CASE WHEN qsrs.{column} IS NOT NULL THEN qsrs.count_executions END), 0)",
+                    StringComparison.Ordinal),
+                retryLines[i]);
+        }
+
         Assert.Equal(normal.Parameters.Select(static p => p.Name), retry.Parameters.Select(static p => p.Name));
     }
 

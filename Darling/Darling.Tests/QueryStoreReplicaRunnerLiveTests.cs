@@ -67,6 +67,9 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         /* #10800: given a primary item read's text, the server error it raises (null to answer). Every primary item read's text, in order. */
         public Func<string, Exception?>? PrimaryReadFault { get; set; }
         public List<string> PrimaryReadTexts { get; } = new();
+
+        /* #10800: given any per-database read's text (any collector), the server error it raises (null to answer as before). */
+        public Func<string, Exception?>? ItemReadFault { get; set; }
     }
 
     private sealed class CapturingLogger : ILogger
@@ -725,6 +728,49 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         Assert.Contains("' in the " + stage + " stage: Invalid object name.", rig.Log.Text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #10800: only a divide by zero the read's open and drain stamped with its stage is read again. One that names no stage (no
+    /// line) fails the database after one read, and its failure line names no stage.
+    /// </summary>
+    [Fact]
+    public async Task ADivideByZeroThatNamesNoStage_IsNotReadAgain_AndFailsTheDatabase()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.PrimaryReadFault = _ => QueryStoreFailedStageTests.Create(QueryStoreCollector.DivideByZeroErrorNumber, 0, "Divide by zero error encountered.");
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var thrown = await Record.ExceptionAsync(() => rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token));
+
+        Assert.IsType<Microsoft.Data.SqlClient.SqlException>(thrown);
+        Assert.Equal(1, target.PrimaryReads);
+        Assert.DoesNotContain("reading once more", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("Failed to collect query_store from [" + Db + "] on '", rig.Log.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(" stage: ", rig.Log.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10800: another enumerated collector reads through the same per-database step, and its batch has no Query Store stages, so a
+    /// server error with a line keeps the failure line it always had.
+    /// </summary>
+    [Fact]
+    public async Task AnotherEnumeratedCollectorsServerError_KeepsItsFailureLine_WithNoStage()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.ItemReadFault = _ => QueryStoreFailedStageTests.Create(208, 3, "Invalid object name.");
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        _ = await Record.ExceptionAsync(() => rig.Runner.RunAsync(DatabaseScopedConfigCollector.Instance, MakeServer(null), token));
+
+        Assert.Contains("Failed to collect database_scoped_config from [" + Db + "] on '", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("': Invalid object name.", rig.Log.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(" stage: ", rig.Log.Text, StringComparison.Ordinal);
+    }
+
     private sealed class FakeTargetProvider(Target target) : ITargetProvider
     {
         public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
@@ -810,6 +856,11 @@ public sealed class QueryStoreReplicaRunnerLiveTests
                 redo.Columns.Add("is_primary_replica", typeof(bool));
                 redo.Rows.Add(Db, GroupDatabaseId, target.CommitTime, !owner.IsReplica);
                 return Task.FromResult<DbDataReader>(redo.CreateDataReader());
+            }
+
+            if (text.Contains("].sys.sp_executesql", StringComparison.Ordinal) && target.ItemReadFault?.Invoke(text) is { } itemFault)
+            {
+                return Task.FromException<DbDataReader>(itemFault);
             }
 
             var cutoff = query.Parameters?.FirstOrDefault(static p => p.Name == "@cutoff_time")?.Value as DateTime?;

@@ -1869,16 +1869,19 @@ public sealed partial class DarlingCollectorRunner
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested
                         && string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
-                        && QueryStoreReadFault.IsDivideByZero(ex))
+                        && QueryStoreReadFault.IsDivideByZero(ex)
+                        && QueryStoreReadFault.Stage(ex) is not null)
                     {
+                        /* Only a fault the open and drain stamped with its stage is read again, as Lite reads again only a fault of
+                           its open and drain: the plan and text fetches and the watermark after them gain nothing from the retry. */
                         _logger?.LogWarning(
-                            "query_store on '{Server}' database [{Database}]: the {Stage} stage raised a divide by zero inside a Query Store view; reading once more with the averages Query Store cannot compute read as 0.",
-                            server.Config.DisplayName, item, QueryStoreReadFault.Stage(ex) ?? "unknown");
+                            "query_store on '{Server}' database [{Database}]: the {Stage} stage raised a divide by zero inside a Query Store view; reading once more with each average taken over the slices Query Store can compute.",
+                            server.Config.DisplayName, item, QueryStoreReadFault.Stage(ex));
                     }
 
                     var rows = await ReadQueryStoreItemInShapeAsync(item, readConnection, decision, ct, divideByZeroTolerant: true);
                     _logger?.LogWarning(
-                        "query_store on '{Server}' database [{Database}]: shipped {Rows} row(s) on the retry; rows whose averages Query Store could not compute carry 0 for those averages.",
+                        "query_store on '{Server}' database [{Database}]: shipped {Rows} row(s) on the retry; each average is the mean of the slices Query Store could compute, and 0 where it could compute none.",
                         server.Config.DisplayName, item, rows.Count);
                     return rows;
                 }
@@ -1946,8 +1949,13 @@ public sealed partial class DarlingCollectorRunner
         /* The reader keeps the scope it always had on success (the fetches below run with it
            still open); on any other fault it is closed here, as its `using` used to close it. */
         openedReader?.Dispose();
-        /* #10800: the stage the server's error line falls in, for the failure line. */
-        QueryStoreReadFault.StampStage(ex, itemQuery);
+        /* #10800: the stage the server's error line falls in, for the failure line. Only query_store's batch has stages, so
+           the other enumerated collectors that read through here keep their failure line as it was. */
+        if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
+        {
+            QueryStoreReadFault.StampStage(ex, itemQuery);
+        }
+
         throw;
     }
     using var itemReader = openedReader;

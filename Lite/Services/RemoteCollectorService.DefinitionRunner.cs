@@ -1158,18 +1158,20 @@ public partial class RemoteCollectorService
                                 await ReadInShapeAsync(onReplica, divideByZeroTolerant: false);
                                 return;
                             }
-                            catch (Exception ex) when (isQueryStore && !ct.IsCancellationRequested && QueryStoreReadFault.IsDivideByZero(ex))
+                            catch (Exception ex) when (isQueryStore && !ct.IsCancellationRequested && QueryStoreReadFault.IsDivideByZero(ex)
+                                && QueryStoreReadFault.Stage(ex) is not null)
                             {
+                                /* Only a fault the open and drain stamped with its stage is read again, the same rule as Darling's. */
                                 _logger?.LogWarning(
-                                    "query_store on '{Server}' database [{Database}]: the {Stage} stage raised a divide by zero inside a Query Store view; reading once more with the averages Query Store cannot compute read as 0.",
-                                    server.DisplayName, item, QueryStoreReadFault.Stage(ex) ?? "unknown");
+                                    "query_store on '{Server}' database [{Database}]: the {Stage} stage raised a divide by zero inside a Query Store view; reading once more with each average taken over the slices Query Store can compute.",
+                                    server.DisplayName, item, QueryStoreReadFault.Stage(ex));
                                 batch.Clear();
                                 context.DropStagedItemState();
                             }
 
                             await ReadInShapeAsync(onReplica, divideByZeroTolerant: true);
                             _logger?.LogWarning(
-                                "query_store on '{Server}' database [{Database}]: shipped {Rows} row(s) on the retry; rows whose averages Query Store could not compute carry 0 for those averages.",
+                                "query_store on '{Server}' database [{Database}]: shipped {Rows} row(s) on the retry; each average is the mean of the slices Query Store could compute, and 0 where it could compute none.",
                                 server.DisplayName, item, batch.Count);
                         }
 

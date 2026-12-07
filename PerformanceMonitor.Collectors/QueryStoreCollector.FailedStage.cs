@@ -28,23 +28,25 @@ public sealed partial class QueryStoreCollector
 
     /// <summary>
     /// #10800: the per-database read in the shape that lets a divide by zero raised inside a Query Store view read as NULL. It is
-    /// <see cref="BuildPerItemQuery"/> with <c>SET ANSI_WARNINGS OFF</c> and <c>SET ARITHABORT OFF</c> on the batch's first line, so
+    /// <see cref="BuildPerItemQuery"/> with <c>SET ANSI_WARNINGS OFF</c> and <c>SET ARITHABORT OFF</c> on the batch's first line,
+    /// and each slice average in its retry form (<see cref="WeightedAverage"/>), each on the line it holds in the normal shape, so
     /// no line moves and <see cref="StageAtLine"/> reads it as it reads the normal shape. Both settings apply inside the nested
     /// sp_executesql only, and SQL Server restores them when that call returns, so the connection is left as it was. A runner sends
-    /// this once, after the normal read failed with <see cref="DivideByZeroErrorNumber"/>. An average Query Store could not compute
-    /// then reads as NULL, the slice stage's weighted average leaves it out, and the row reader takes a NULL average as 0.
+    /// this once, after the normal read failed with <see cref="DivideByZeroErrorNumber"/>. A slice average Query Store could not
+    /// compute then reads as NULL, and the interval's average is the weighted mean of the slices it could compute, their
+    /// executions only in the denominator. An interval with no computable slice reads NULL, which the row reader takes as 0.
     /// </summary>
     public CollectorQuery BuildDivideByZeroTolerantPerItemQuery(string item, CollectorContext context)
     {
-        var normal = BuildPerItemQuery(item, context);
-        var at = normal.Text.IndexOf(FirstStatement, StringComparison.Ordinal);
+        var shaped = BuildPerItemQueryInShape(item, context, divideByZeroTolerant: true);
+        var at = shaped.Text.IndexOf(FirstStatement, StringComparison.Ordinal);
         if (at < 0)
         {
             throw new InvalidOperationException("The query_store per-database batch has no first statement to set the retry options on.");
         }
 
-        var text = normal.Text.Insert(at + FirstStatement.Length, " SET ANSI_WARNINGS OFF; SET ARITHABORT OFF;");
-        return new CollectorQuery(text, normal.Parameters);
+        var text = shaped.Text.Insert(at + FirstStatement.Length, " SET ANSI_WARNINGS OFF; SET ARITHABORT OFF;");
+        return new CollectorQuery(text, shaped.Parameters);
     }
 
     /// <summary>
