@@ -385,7 +385,9 @@ def main(argv):
             return 2
         with open(classes_file, encoding="utf-8") as f:
             classes = [ln.strip() for ln in f if ln.strip()]
-        out, method, loads = pack(classes, shards, without_missing_classes(load_table(arg(args, "--weights", DEFAULT_WEIGHTS))))
+        # #10662: the stale-weight warning names the file the weights came from.
+        weights_file = arg(args, "--weights", DEFAULT_WEIGHTS)
+        out, method, loads = pack(classes, shards, without_missing_classes(load_table(weights_file), source=os.path.basename(weights_file)))
         problem = reconcile(classes, out)
         if problem:
             print(f"pack: the assignment lost or repeated a class ({problem})", file=sys.stderr)
@@ -402,6 +404,10 @@ def main(argv):
         # cuts once and not once a leg (the cut is the same on every leg, and each cut scans both test trees).
         shards, shard = int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
         all_shards = "--all-shards" in args
+        if all_shards and "--shard" in args:
+            # #10662: the two output modes are refused together, not one of them taken in silence.
+            print("pack-legs: give --shard K or --all-shards, not both", file=sys.stderr)
+            return 2
         if shards < 1 or not (all_shards or 0 <= shard < shards):
             print("pack-legs: --shards N and --shard K (0 <= K < N) or --all-shards are required", file=sys.stderr)
             return 2

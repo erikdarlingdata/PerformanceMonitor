@@ -3,23 +3,29 @@
 
   - a suite's slice that is empty on one leg runs nothing and does not fail the leg, in every plan and not only the classes plan:
     the packer places a class where the leg's modelled time grows least, so a leg can get no Lite class while the other legs run
-    them all. The dry run prints what the real leg does with that slice, and the partition check still passes;
+    them all. The dry run prints what the real leg does with that slice, once (#10662), and the partition check still passes;
   - every run writes its class, parts and quarantine files in a temp folder of its own, so two runs at once on one machine (two dry
-    runs from different worktrees) do not overwrite each other's files.
+    runs from different worktrees) do not overwrite each other's files. #10662: two runs of the same leg at once, so a folder named
+    by the leg and not by the run fails.
+Every run here has a temp root the test owns, and each wait is bounded: a run that stalls is stopped and fails its check (#10662).
 The dry run reads the class lists from the weights files when no test assembly is built, so these need no build.
 CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/."""
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 here = os.path.dirname(os.path.abspath(__file__))
 scripts = os.path.normpath(os.path.join(here, ".."))
 repo = os.path.normpath(os.path.join(scripts, "..", ".."))
 leg_script = os.path.join(scripts, "run-ci-leg.ps1")
 failures = []
+# A dry run takes seconds, the all-legs one well under a minute: the bound only stops a run that stalls.
+WAIT_SECONDS = 600
 
 
 def check(name, ok, detail=""):
@@ -38,7 +44,7 @@ if not pwsh:
 scan_dir = tempfile.TemporaryDirectory()
 # A leg refuses a scan from another commit and one with no `use` or `serial` line (#10650), so each scan names this commit and holds
 # one `use` line for a class that does not exist.
-head = subprocess.run(["git", "-C", scripts, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+head = subprocess.run(["git", "-C", scripts, "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
 for suite in ("darling", "lite"):
     with open(os.path.join(scan_dir.name, f"ci-collections-{suite}.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write(f"rev\t{head}\nuse\tNoSuchClass\tsome-collection\n")
@@ -47,45 +53,88 @@ for suite in ("darling", "lite"):
 out_dir = tempfile.TemporaryDirectory()
 
 
-def dry_run(name, args, env=None):
-    """Starts a dry run with its output in a file of its own, so the runs below go at once and none blocks on a full pipe."""
+def temp_env():
+    """(the folder, an environment whose temp root is that folder): a temp root the test owns, removed at exit."""
+    root = tempfile.TemporaryDirectory()
+    return root, dict(os.environ, TMP=root.name, TEMP=root.name, TMPDIR=root.name)
+
+
+def start(name, argv, env):
+    """Starts a process with its output in a file of its own, so the runs below go at once and none blocks on a full pipe."""
     log = open(os.path.join(out_dir.name, name + ".log"), "w", encoding="utf-8")
-    p = subprocess.Popen([pwsh, "-NoProfile", "-File", leg_script, "-DryRun", "-CollectionScanDir", scan_dir.name] + args, cwd=repo, env=env,
-                         stdout=log, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.Popen(argv, cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
     log.close()
     return p
 
 
-def finish(name, p):
-    """(exit code, the run's output)."""
-    code = p.wait()
+def dry_run(name, args, env):
+    return start(name, [pwsh, "-NoProfile", "-File", leg_script, "-DryRun", "-CollectionScanDir", scan_dir.name] + args, env)
+
+
+def finish(name, p, seconds=WAIT_SECONDS):
+    """(exit code, the run's output). A run still going after `seconds` is stopped, and its code is 'timeout'."""
+    try:
+        code = p.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait(timeout=60)
+        code = "timeout"
     with open(os.path.join(out_dir.name, name + ".log"), encoding="utf-8", errors="replace") as f:
         return code, f.read()
 
 
-# Two runs at once, each with a temp folder the test owns: each leaves its own folder of class lists. They start first and run
-# while the first check reads its leg count and runs.
-temp = tempfile.TemporaryDirectory()
-env = dict(os.environ, TMP=temp.name, TEMP=temp.name, TMPDIR=temp.name)
-runs = {leg: dry_run(f"leg{leg}", ["-Leg", str(leg), "-LegCount", "2", "-Areas", "darling"], env) for leg in (1, 2)}
+def run_folders(root):
+    """The run folders under a temp root: each folder that holds a class list."""
+    return [d for d in os.listdir(root)
+            if os.path.isdir(os.path.join(root, d)) and any(f.endswith("-classes.txt") for f in os.listdir(os.path.join(root, d)))]
+
+
+def note_count(out):
+    """(empty slices, empty-slice notes) in a dry run's output."""
+    zero = len(re.findall(r"^::group::(?:Darling|Lite)\.Tests slice, leg \d+ - 0 of \d+ classes", out, re.M))
+    notes = len(re.findall(r"no class in this slice|none of the named classes is in this slice", out))
+    return zero, notes
+
+
+# The bounded wait: a child that sleeps past the bound is stopped, and the wait returns.
+stub_root, stub_env = temp_env()
+stub = start("sleeping-stub", [sys.executable, "-I", "-c", "import time; time.sleep(300)"], stub_env)
+began = time.monotonic()
+code, _ = finish("sleeping-stub", stub, seconds=2)
+waited = time.monotonic() - began
+check("a run that stalls is stopped at the bound", code == "timeout" and stub.poll() is not None and waited < 60,
+      f"code {code}, child still running {stub.poll() is None}, waited {waited:.1f} s")
+
+# The same leg twice at once, sharing a temp root the test owns: each run leaves its own folder of class lists. They start first and
+# run while the checks below read their leg counts and start their runs.
+temp, env = temp_env()
+same = {i: dry_run(f"leg1-run{i}", ["-Leg", "1", "-LegCount", "2", "-Areas", "darling"], env) for i in (1, 2)}
 
 # The Lite classes that read a Darling file are few (the -Areas darling scope). With more legs than there are such classes, some
 # leg gets none of them, whatever the cut is.
 reads = subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-select.py"), "reads-classes", "--suite", "lite"],
-                       cwd=repo, capture_output=True, text=True)
+                       cwd=repo, capture_output=True, text=True, timeout=WAIT_SECONDS)
 lite_reads = [ln for ln in reads.stdout.splitlines() if ln.strip()]
 check("ci-select.py reads-classes lists Lite classes", reads.returncode == 0 and lite_reads, reads.stderr.strip()[:200])
 every = None
+every_temp, every_env = temp_env()
 if lite_reads:
     legs = len(lite_reads) + 3
-    every = dry_run("all-legs", ["-LegCount", str(legs), "-Areas", "darling", "-AllLegs"])
+    every = dry_run("all-legs", ["-LegCount", str(legs), "-Areas", "darling", "-AllLegs"], every_env)
 
-for leg, p in runs.items():
-    code, out = finish(f"leg{leg}", p)
-    check(f"dry run of leg {leg} exits 0", code == 0, f"exit {code}; output tail: {out[-300:]!r}")
-folders = [d for d in os.listdir(temp.name)
-           if os.path.isdir(os.path.join(temp.name, d)) and any(f.endswith("-classes.txt") for f in os.listdir(os.path.join(temp.name, d)))]
-check("each run writes its class lists in a folder of its own", len(folders) == 2, f"folders with class lists: {folders}")
+# The classes plan: one named Lite class over more legs than the weights file has classes of that name, so a leg's Lite slice is empty.
+with open(os.path.join(scripts, "lite-shard-weights.json"), encoding="utf-8") as f:
+    lite_names = sorted(json.load(f)["classes"])
+named = re.split(r"[.+/]", lite_names[0])[-1]
+named_legs = sum(1 for n in lite_names if re.split(r"[.+/]", n)[-1] == named) + 1
+classes_temp, classes_env = temp_env()
+classes_run = dry_run("classes-plan", ["-LegCount", str(named_legs), "-Areas", "classes", "-OnlyLiteClasses", named, "-AllLegs"], classes_env)
+
+for i, p in same.items():
+    code, out = finish(f"leg1-run{i}", p)
+    check(f"dry run {i} of leg 1 exits 0", code == 0, f"exit {code}; output tail: {out[-300:]!r}")
+folders = run_folders(temp.name)
+check("two runs of the same leg at once each write their class lists in a folder of their own", len(folders) == 2, f"folders with class lists: {folders}")
 
 if every is not None:
     code, out = finish("all-legs", every)
@@ -94,6 +143,15 @@ if every is not None:
           f"{len(empty)} empty Lite slices over {legs} legs for {len(lite_reads)} classes; output tail: {out[-300:]!r}")
     check("the partition check passes with empty slices", code == 0 and "0 in more than one slice" in out and "FAILED" not in out,
           f"exit {code}; output tail: {out[-300:]!r}")
+    zero, notes = note_count(out)
+    check("the darling plan notes each empty slice once", zero >= 1 and notes == zero, f"{zero} empty slices, {notes} notes")
+    check("the all-legs run writes its files under its own temp root", len(run_folders(every_temp.name)) == 1,
+          f"folders with class lists: {run_folders(every_temp.name)}")
+
+code, out = finish("classes-plan", classes_run)
+check("the classes plan dry run exits 0", code == 0, f"exit {code}; output tail: {out[-300:]!r}")
+zero, notes = note_count(out)
+check("the classes plan notes each empty slice once, not twice", zero >= 1 and notes == zero, f"{zero} empty slices, {notes} notes; output tail: {out[-300:]!r}")
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))
