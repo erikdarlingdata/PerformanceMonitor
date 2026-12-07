@@ -488,7 +488,11 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
            between the two reads shows in the oldest-bucket read that follows (its rows are gone). With the reads the other way round,
            the oldest bucket read inside the chunk and a chunk read after the drop left the floor on days whose source rows were gone. A
            drop before or after both reads is seen by both. */
-        DateTime? droppable = null;
+        var droppable = await ReadDroppableSourceChunkEndAsync(connection, QueryStoreStatsIntervalHourlyView, IntervalRetentionSpan, utcNow, cancellationToken);
+        if (betweenChunkAndBucketReads is not null)
+        {
+            await betweenChunkAndBucketReads();
+        }
 
         /* The interval hourly's oldest bucket, read the way ReadCorrectedHourlyOldestBucketAsync reads the corrected hourly's: the
            materialization's min below its oldest chunk's edge, not a min(bucket) over the compressed view planned over every chunk.
@@ -501,8 +505,6 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         }
 
         oldestSource ??= await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
-        if (betweenChunkAndBucketReads is not null) { await betweenChunkAndBucketReads(); }
-        droppable = await ReadDroppableSourceChunkEndAsync(connection, QueryStoreStatsIntervalHourlyView, IntervalRetentionSpan, utcNow, cancellationToken);
         if (oldestSource is not DateTime source)
         {
             /* #10720 and #10692 item 1: an interval hourly that holds no row (a collection outage longer than its 7-day retention, or a
