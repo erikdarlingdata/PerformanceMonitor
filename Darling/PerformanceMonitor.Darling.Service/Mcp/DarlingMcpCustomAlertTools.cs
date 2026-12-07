@@ -930,14 +930,6 @@ public sealed class DarlingMcpCustomAlertTools
         }
     }
 
-    /// <summary>
-    /// The window-floor notice of a backtest (#7015): one coverage probe per replayed server on <paramref name="sourceTable"/>, the
-    /// collector the rule's metric reads, over [<paramref name="start"/>, <paramref name="end"/>]. A server that returned no sample
-    /// in the span is probed as an empty answer (its null floor reads as "no collection in this window"). The answer says ONE thing,
-    /// from the least-covered server: a truncated server beats a covered one, and the later start beats the earlier. Null (no keys)
-    /// when nothing was replayed, the table is not one the probe reads by index, or every probe failed: a failed probe costs the
-    /// notice, never the replay.
-    /// </summary>
     /// <summary>#10165: the label read behind a labelBy answer. A read that throws is "unavailable" and a read that finds no
     /// row is "none", so a caller can tell a label that is not there from one that could not be read.</summary>
     internal static async Task<(string? Label, string Status)> ReadLabelWithStatusAsync(Func<Task<string?>> read)
@@ -953,6 +945,14 @@ public sealed class DarlingMcpCustomAlertTools
         }
     }
 
+    /// <summary>
+    /// The window-floor notice of a backtest (#7015): one coverage probe per replayed server on <paramref name="sourceTable"/>, the
+    /// collector the rule's metric reads, over [<paramref name="start"/>, <paramref name="end"/>]. A server that returned no sample
+    /// in the span is probed as an empty answer (its null floor reads as "no collection in this window"). The answer says ONE thing,
+    /// from the least-covered server: a truncated server beats a covered one, and the later start beats the earlier. Null (no keys)
+    /// when nothing was replayed, the table is not one the probe reads by index, or every probe failed: a failed probe costs the
+    /// notice, never the replay.
+    /// </summary>
     internal static async Task<McpWindowNotice?> ReadBacktestNoticeAsync(
         NpgsqlDataSource postgres, string sourceTable, CustomAlertBacktest.Run run, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
