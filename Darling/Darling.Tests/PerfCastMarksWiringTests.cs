@@ -79,8 +79,12 @@ public sealed class PerfCastMarksWiringLiveTests
             }
         }
 
-        await DarlingMcpTestData.RegisterServerAsync(connection, BoxId, Box, ct);
-        await DarlingMcpTestData.RegisterServerAsync(connection, TwoId, Two, ct);
+        foreach (var (id, name) in new[] { (BoxId, Box), (TwoId, Two) })
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, id, name, ct);
+            /* The mark tools resolve the server through the monitored servers list, as every write does. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", id, name);
+        }
         var bodySucceeded = false;
         try
         {
