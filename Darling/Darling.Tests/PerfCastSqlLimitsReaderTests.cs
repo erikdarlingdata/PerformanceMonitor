@@ -624,6 +624,100 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.DoesNotContain(freshResult.Assumptions, a => a.Key == "database_size_objective_unverified");
     });
 
+    private const string StampedFileInsert = "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb, service_objective) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+
+    [Fact]
+    public Task AnOlderObjectiveIsStaleOnlyWhenItsDatabasesNewestFilesDoNotConfirmIt() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10895: server_properties is read daily and the files hourly, so the objective row (GP_S_Gen5_40, read in app 3 h before as_of)
+           is older than app's files (1 h before) on most reads. The files carry app's own objective from their run (V343). Confirmed: the
+           files name GP_S_Gen5_40, so the objective is not stale, and a need of 96 over its 80 vCores is a crossing. Spelled: the same
+           objective in another case with spaces. Rescaled: the files name GP_Gen5_40, so app was scaled after the read. Unstamped: the
+           files carry no objective (a build before V343), and Mixed: one of two files carries none, so the files settle nothing and the
+           older objective row is stale, as by time alone. */
+        var shapes = new (string Server, string?[] FileObjectives, bool Stale)[]
+        {
+            ("sqllimits-objective-confirmed", new string?[] { "GP_S_Gen5_40" }, false),
+            ("sqllimits-objective-spelled", new string?[] { " gp_s_gen5_40 " }, false),
+            ("sqllimits-objective-rescaled", new string?[] { "GP_Gen5_40" }, true),
+            ("sqllimits-objective-unstamped", new string?[] { null }, true),
+            ("sqllimits-objective-mixed", new string?[] { "GP_S_Gen5_40", null }, true),
+        };
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            foreach (var (server, objectives, _) in shapes)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_S_Gen5_40', 5, 40, 40, 'app')",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server);
+                for (var i = 0; i < objectives.Length; i++)
+                {
+                    var file = $"app_data{i}";
+                    if (objectives[i] is { } stamped)
+                    {
+                        await DarlingMcpTestData.ExecAsync(c, ct, StampedFileInsert,
+                            CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "app", i + 1, "ROWS", file, 1024d, -1d, stamped);
+                    }
+                    else
+                    {
+                        await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
+                            CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "app", i + 1, "ROWS", file, 1024d, -1d);
+                    }
+                }
+            }
+        }
+
+        foreach (var (server, _, stale) in shapes)
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+            Assert.Equal((DateTime?)AsOf.AddHours(-3), facts.PropertiesCollectedAtUtc);
+            Assert.Equal((DateTime?)AsOf.AddHours(-1), facts.FilesCollectedAtUtc);
+            Assert.Equal((bool?)stale, facts.Edition?.ObjectiveOlderThanFiles);
+
+            var cores = Assert.Single(SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, 96)!).Findings,
+                f => f.Kind == SqlLimitKind.EditionCores && f.Subject == SqlLimitsEngine.CoresNeededSubject);
+            Assert.Equal(!stale, cores.Crossed);
+            Assert.Equal(stale, cores.UseUnknown);
+        }
+    });
+
+    [Fact]
+    public Task ASizeOverTheCapOfAnObjectiveItsFilesConfirmIsACrossing() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10895: AppDb's files total 3.5 TB against BC_DC_16's 3 TB, collected 1 h before as_of, after the objective row (3 h before).
+           Their rows carry BC_DC_16 but no MaxSizeInBytes, so AppDb is checked against the objective's row. The files confirm the
+           objective, so the size is a crossing. With files that name BC_DC_32 the database was scaled since, and no crossing is claimed. */
+        var shapes = new (string Server, string FileObjective, bool Crossed)[]
+        {
+            ("sqllimits-size-confirmed", "BC_DC_16", true),
+            ("sqllimits-size-rescaled", "BC_DC_32", false),
+        };
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            foreach (var (server, objective, _) in shapes)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (Business Critical)', 'BC_DC_16', 5, 16, 16, 'AppDb')",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server);
+                await DarlingMcpTestData.ExecAsync(c, ct, StampedFileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 3.5 * 1024d * 1024d, -1d, objective);
+            }
+        }
+
+        foreach (var (server, _, crossed) in shapes)
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+            Assert.Equal((bool?)!crossed, facts.Edition?.ObjectiveOlderThanFiles);
+            var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!);
+            var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+            Assert.Equal("AppDb", size.Subject);
+            Assert.Equal(crossed, size.Crossed);
+            Assert.Equal(!crossed, result.Assumptions.Any(a => a.Key == "database_size_objective_unverified"));
+        }
+    });
+
     [Fact]
     public Task FilesCollectedBeforeTheDatabaseNowUnderTheirNameWasCreated_ClaimNoSizeCrossing() => WithStoreAsync(async (ds, ct) =>
     {
