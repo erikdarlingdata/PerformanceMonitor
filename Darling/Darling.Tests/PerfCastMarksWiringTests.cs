@@ -195,6 +195,22 @@ FROM generate_series($11::int, $10::int) AS d",
     }
 
     [Fact]
+    public async Task ARulePassWhoseStorageSnapshotReadFails_LogsTheFailOpenWarning()
+    {
+        /* #10793: the storage read's database states snapshot read fails (the table renamed away) and fails open, so the storage rule
+           still runs on every database. The pass's logger takes the warning, so the failure is never silent. */
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, connection, ct) =>
+        {
+            await MarkAsync(postgres, Box, FullKey, null, Now.AddDays(-8), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.database_states RENAME TO database_states_away");
+            var logger = new CapturingTestLogger();
+            var pass = await PerfCastMarkRulePass.RunPassAsync(postgres, Now, TimeSpan.FromSeconds(60), TimeProvider.System, logger, ct);
+            Assert.True(logger.Lines.Any(l => l.Contains("newest database_states snapshot", StringComparison.Ordinal)), logger.Joined);
+            Assert.Equal((1, 0), (pass.Seen, pass.Failed));
+        });
+    }
+
+    [Fact]
     public async Task AFileWithANullName_RaisesNoKey_AndTheReadAndThePassStillAnswer()
     {
         await WithStoreAsync(async (c, ct) =>
@@ -271,7 +287,7 @@ FROM generate_series(-59, 0) AS d",
     }
 
     [Fact]
-    public async Task ThePass_SeesARaisedProblem_ChecksOneNotRaised_SkipsDismissedAndRecentMarks_AndTheCheckConfirmsTheResolution()
+    public async Task ThePass_SeesARaisedProblem_ChecksOneNotRaised_SkipsRecentMarksAndUnevaluatedFiles_AndTheCheckConfirmsTheResolution()
     {
         await WithStoreAsync(async (c, ct) =>
         {
@@ -295,7 +311,8 @@ FROM generate_series(-59, 0) AS d",
                 postgres, Box, DismissedKey, "accepted risk", Now.AddDays(-1), NullLogger.Instance, ct)).GetProperty("status").GetString());
 
             var pass = await PassAsync(postgres, Now, ct);
-            Assert.Equal((1, 1, 1, 0, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Deferred, pass.Failed));
+            /* The gone file and the dismissed one, whose database has no size row either, are not evaluated. */
+            Assert.Equal((1, 1, 2, 0, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Deferred, pass.Failed));
             async Task<PerfCastProblemMark> StoredAsync(string key) => (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, key, 30, ct))!;
             Assert.Equal<DateTime?>(Now, (await StoredAsync(CpuKey)).LastSeenAt);
             Assert.Equal<DateTime?>(Now, (await StoredAsync(CpuKey)).LastCheckedAt);
@@ -303,14 +320,15 @@ FROM generate_series(-59, 0) AS d",
             Assert.Equal<DateTime?>(Now, (await StoredAsync(StaticKey)).LastCheckedAt);
             Assert.Null((await StoredAsync(GoneKey)).LastSeenAt);
             Assert.Null((await StoredAsync(GoneKey)).LastCheckedAt);
-            /* Checked 19 hours ago: not due. Dismissed again: never checked. A kind whose rule is not wired: not read. */
+            /* Checked 19 hours ago: not due. Dismissed again with no size row: due, but not evaluated. A kind whose rule is not wired: not read. */
             Assert.Equal<DateTime?>(Now.AddHours(-19), (await StoredAsync(RecentKey)).LastCheckedAt);
             Assert.Equal<DateTime?>(Now.AddDays(-2), (await StoredAsync(DismissedKey)).LastCheckedAt);
             Assert.Null((await StoredAsync("worker_threads:instance")).LastCheckedAt);
 
-            /* 21 hours on, the recent mark is due and the others checked by this pass are not. The gone file is due again and skipped again. */
+            /* 21 hours on, the recent mark is due and the others checked by this pass are not. The gone and dismissed files are due again and
+               skipped again. */
             var later = await PassAsync(postgres, Now.AddHours(2), ct);
-            Assert.Equal((0, 1, 1), (later.Seen, later.Checked, later.Skipped));
+            Assert.Equal((0, 1, 2), (later.Seen, later.Checked, later.Skipped));
 
             /* The check on day 8 with no sighting is the data confirming the static file's resolution. The CPU problem is still in the data.
                The gone file was never evaluated, so nothing confirms it. */
@@ -322,6 +340,164 @@ FROM generate_series(-59, 0) AS d",
             Assert.Equal("came_back", MarkOf(CpuKey).GetProperty("state").GetString());
             Assert.Equal(2, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
             Assert.Equal(4, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
+        });
+    }
+
+    /// <summary>#10690 item 1: a dismissed mark whose problem is still in the data keeps getting sightings, so the year's purge keeps it and
+    /// it stays dismissed.</summary>
+    [Fact]
+    public async Task ADismissedMarkWhoseProblemPersists_IsStillSeen_AndStaysDismissedPastTheYearsPurge()
+    {
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, connection, ct) =>
+        {
+            var markedAt = Now.AddDays(-400);
+            await MarkAsync(postgres, Box, CpuKey, null, markedAt, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, BoxId, CpuKey, markedAt.AddDays(7), 30, ct);
+            Assert.Equal("dismissed", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Box, CpuKey, "known batch job", markedAt.AddDays(8), NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            /* Day 400: the problem is still in the data, and the pass records it on the dismissed mark. */
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal((1, 0, 0), (pass.Seen, pass.Checked, pass.Skipped));
+
+            /* The purge of every mark with no activity in the year before day 400. */
+            await using (var purge = new NpgsqlCommand(PerfCastSavedProjectionStore.PurgeMarksSql, connection))
+            {
+                purge.Parameters.AddWithValue(Now.AddDays(-365));
+                await purge.ExecuteNonQueryAsync(ct);
+            }
+
+            var stored = await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, CpuKey, 30, ct);
+            Assert.NotNull(stored);
+            Assert.Equal<DateTime?>(Now, stored.LastSeenAt);
+            Assert.Equal(PerfCastMarkState.DismissedAgain, stored.StateAt(Now));
+            var cpu = Parse(await ReadAsync(postgres, Box, ct)).GetProperty("cpu");
+            Assert.False(cpu.GetProperty("highlighted").GetBoolean());
+            Assert.Equal("dismissed_again", cpu.GetProperty("mark").GetProperty("state").GetString());
+        });
+    }
+
+    /// <summary>#10690 item 3: with no counted CPU hour the rule still reads the engine edition, so an Azure SQL Database file near 16 TB,
+    /// which has no 16 TB cap there, raises no storage key, while the same file on a boxed SQL Server does.</summary>
+    [Fact]
+    public async Task WithNoCountedCpuHour_AnAzureFileNear16TB_RaisesNoStorageKey_AndTheSameFileOnABoxedServerDoes()
+    {
+        const string BigKey = "storage:BigDb:BigDb_1";
+        await WithStoreAsync(async (c, ct) =>
+        {
+            foreach (var (id, name, edition, engine) in new[] { (BoxId, Box, "SQL Azure", 5), (TwoId, Two, "Enterprise Edition", 3) })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, $5, $6, 8, NULL)",
+                    (long)Interlocked.Increment(ref s_sizeIdBase), DarlingMcpTestData.Naive(Now.AddDays(-1)), id, name, edition, engine);
+                /* 16,700,000 MB used and growing 5,000 MB a day: 16 TB (16,777,216 MB) in about 15 days, with the volume far from full. */
+                await FileAsync(c, ct, id, name, "BigDb", 16_700_000m, 5_000m, 100_000_000m);
+            }
+        }, async (postgres, _, ct) =>
+        {
+            var azure = await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (BoxId, Box, Box), Now, ct);
+            Assert.False(azure.Checks(CpuKey));
+            Assert.True(azure.Checks(BigKey));
+            Assert.DoesNotContain(BigKey, azure.Keys);
+
+            var boxed = await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (TwoId, Two, Two), Now, ct);
+            Assert.False(boxed.Checks(CpuKey));
+            Assert.Contains(BigKey, boxed.Keys);
+        });
+    }
+
+    /// <summary>#10690 item 11: an anchored read takes each mark as it stood at as_of. A sighting after the anchor does not bring it back, a
+    /// second dismissal after it does not count, and a mark made after it is no mark.</summary>
+    [Fact]
+    public async Task AnAnchoredRead_TakesEachMarkAsItStoodAtAsOf()
+    {
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, _, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, "fixed", Now.AddDays(-8), ct);
+            Assert.Equal(1, (await PassAsync(postgres, Now.AddHours(-2), ct)).Seen);
+            Assert.Equal("dismissed", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Box, CpuKey, "known batch job", Now.AddHours(-1), NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            async Task<JsonElement> CpuAtAsync(DateTime? asOf) => Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, Box,
+                as_of: asOf?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct)).GetProperty("cpu");
+
+            /* Before the sighting: hidden. */
+            var beforeSighting = await CpuAtAsync(Now.AddHours(-3));
+            Assert.Equal(CpuKey, beforeSighting.GetProperty("problem_key").GetString());
+            Assert.Equal("hidden", beforeSighting.GetProperty("mark").GetProperty("state").GetString());
+            Assert.False(beforeSighting.GetProperty("highlighted").GetBoolean());
+
+            /* After the sighting and before the second dismissal: came back. */
+            var beforeDismissal = await CpuAtAsync(Now.AddMinutes(-90));
+            Assert.Equal("came_back", beforeDismissal.GetProperty("mark").GetProperty("state").GetString());
+            Assert.True(beforeDismissal.GetProperty("highlighted").GetBoolean());
+
+            /* Before the mark: no mark. */
+            var beforeMark = await CpuAtAsync(Now.AddDays(-8).AddHours(-1));
+            Assert.Equal(CpuKey, beforeMark.GetProperty("problem_key").GetString());
+            Assert.Equal(JsonValueKind.Null, beforeMark.GetProperty("mark").ValueKind);
+            Assert.True(beforeMark.GetProperty("highlighted").GetBoolean());
+
+            /* With no anchor the marks stand as they are now. */
+            var now = await CpuAtAsync(null);
+            Assert.Equal("dismissed_again", now.GetProperty("mark").GetProperty("state").GetString());
+            Assert.False(now.GetProperty("highlighted").GetBoolean());
+        });
+    }
+
+    /// <summary>#10690 item 11, the answer with no counted CPU hour: its storage section takes each mark as it stood at as_of too, so a second
+    /// dismissal after the anchor does not count and a mark made after it is no mark.</summary>
+    [Fact]
+    public async Task WithNoCountedCpuHour_AnAnchoredRead_TakesEachStorageMarkAsItStoodAtAsOf()
+    {
+        const string BigKey = "storage:BigDb:BigDb_1";
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, NULL)",
+                (long)Interlocked.Increment(ref s_sizeIdBase), DarlingMcpTestData.Naive(Now.AddDays(-1)), TwoId, Two);
+            /* No CPU row, and one file 16 TB reaches in about 15 days. */
+            await FileAsync(c, ct, TwoId, Two, "BigDb", 16_700_000m, 5_000m, 100_000_000m);
+        }, async (postgres, connection, ct) =>
+        {
+            var anchor = Now.AddHours(-1);
+            async Task<JsonElement> FileAtAsync(DateTime? asOf)
+            {
+                var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, Two,
+                    as_of: asOf?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct));
+                Assert.Equal("unavailable", root.GetProperty("status").GetString());
+                Assert.False(root.TryGetProperty("cpu", out _));
+                return FileNamed(root, "BigDb");
+            }
+
+            /* Marked 8 days before, seen on day 7 so it came back before the anchor, and dismissed a second time after it. */
+            await MarkAsync(postgres, Two, BigKey, "fixed", Now.AddDays(-8), ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, TwoId, BigKey, Now.AddHours(-3), 30, ct);
+            Assert.Equal("dismissed", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Two, BigKey, "known growth", Now.AddMinutes(-30), NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            var beforeDismissal = await FileAtAsync(anchor);
+            Assert.Equal(BigKey, beforeDismissal.GetProperty("problem_key").GetString());
+            Assert.Equal("came_back", beforeDismissal.GetProperty("mark").GetProperty("state").GetString());
+            Assert.True(beforeDismissal.GetProperty("highlighted").GetBoolean());
+
+            var dismissedNow = await FileAtAsync(null);
+            Assert.Equal("dismissed_again", dismissedNow.GetProperty("mark").GetProperty("state").GetString());
+            Assert.False(dismissedNow.GetProperty("highlighted").GetBoolean());
+
+            /* Removed and marked again after the anchor: at the anchor there is no mark, and the removed one is not replayed. */
+            Assert.Equal("removed", Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(
+                postgres, Two, BigKey, Now.AddMinutes(-20), NullLogger.Instance, ct)).GetProperty("status").GetString());
+            await MarkAsync(postgres, Two, BigKey, "fixed again", Now.AddMinutes(-10), ct);
+
+            var beforeMark = await FileAtAsync(anchor);
+            Assert.Equal(BigKey, beforeMark.GetProperty("problem_key").GetString());
+            Assert.Equal(JsonValueKind.Null, beforeMark.GetProperty("mark").ValueKind);
+            Assert.True(beforeMark.GetProperty("highlighted").GetBoolean());
+
+            var markedNow = await FileAtAsync(null);
+            Assert.Equal("hidden", markedNow.GetProperty("mark").GetProperty("state").GetString());
+            Assert.False(markedNow.GetProperty("highlighted").GetBoolean());
         });
     }
 

@@ -32,7 +32,8 @@ internal sealed record PerfCastMarkRulePassResult(int Seen, int Checked, int Ski
 
 /// <summary>
 /// #10531: the rule pass over PerfCast marks of resolved, on the hourly store-maintenance tick after the projection check pass. For each server
-/// with a mark that is not dismissed again and was not checked in the last <see cref="RecheckAfter"/>, it runs the rules that raise the marked
+/// with a mark that was not checked in the last <see cref="RecheckAfter"/>, dismissed again or not (#10690: a dismissed mark's sightings keep it
+/// past the year's purge while its problem is still in the data), it runs the rules that raise the marked
 /// kinds through <c>get_headroom_projection</c>'s own path with its default inputs, as of now
 /// (<see cref="DarlingMcpHeadroomTools.RaisedProblemsAsync"/>), and records a sighting
 /// (<see cref="PerfCastSavedProjectionStore.RecordSeenAsync"/>) for a problem still raised or a check
@@ -78,7 +79,7 @@ internal static class PerfCastMarkRulePass
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         var token = linked.Token;
         var now = PerfCastSavedProjectionStore.Utc(nowUtc);
-        raise ??= (serverId, ct) => ReadRaisedAsync(postgres, serverId, now, ct);
+        raise ??= (serverId, ct) => ReadRaisedAsync(postgres, serverId, now, logger, ct);
         int seen = 0, checkedCount = 0, skipped = 0, failed = 0, done = 0;
         IReadOnlyList<PerfCastProblemMark> due = [];
         bool PastDeadline() => clock.GetElapsedTime(started) >= budget || deadline.IsCancellationRequested;
@@ -163,7 +164,7 @@ internal static class PerfCastMarkRulePass
         return [.. servers.Skip(start), .. servers.Take(start)];
     }
 
-    private static async Task<PerfCastRaisedProblems> ReadRaisedAsync(NpgsqlDataSource postgres, int serverId, DateTime now, CancellationToken token)
+    private static async Task<PerfCastRaisedProblems> ReadRaisedAsync(NpgsqlDataSource postgres, int serverId, DateTime now, ILogger logger, CancellationToken token)
     {
         string name, display;
         await using (var command = postgres.CreateCommand(ServerNameSql))
@@ -181,6 +182,6 @@ internal static class PerfCastMarkRulePass
             display = reader.GetString(1);
         }
 
-        return await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (serverId, name, display), now, token);
+        return await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (serverId, name, display), now, token, logger);
     }
 }
