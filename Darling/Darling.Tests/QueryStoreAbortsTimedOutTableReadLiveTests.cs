@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,58 +15,102 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
 
 /// <summary>
-/// #10687: <c>get_query_store_aborts</c> over a window whose failed runs live in <c>query_store_interval_wide</c> only (raw history gone).
+/// #10687: <c>get_query_store_aborts</c> over a window whose runs live in <c>query_store_interval_wide</c> only (no raw history).
 /// When the table read times out, raw answers in its place with no row, and the measured-zero probe re-runs the gate and finds the table's
 /// rows. The answer must not be a measured zero: the window held failed runs the read never counted. The timeout is forced, not raced:
 /// another session holds an ACCESS EXCLUSIVE lock on the wide table while the read runs under a 1 s <c>lock_timeout</c>, and the lock is
 /// released at the read scope's first warning (the fallback's), so the probe that follows reads the table.
 /// </summary>
-/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The rig works inside its own ScratchPostgres database. */
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Each fact works inside its own ScratchPostgres database. */
 public sealed class QueryStoreAbortsTimedOutTableReadLiveTests
 {
-    private const string ServerName = "qsiw-below-floor";
-    private const int HoursBack = 168;
+    private const int ServerId = 1;
+    private const string ServerName = "srv1";
+    private const int HoursBack = 72;
+    private const string AsOf = "2026-01-14T06:00:00Z";
+
+    /* The 72-hour window ending at AsOf starts at 2026-01-11 06:00. Rows are seeded an hour apart from 01-05 through 01-14 12:00. */
+    private static readonly DateTime SeedStart = new(2026, 1, 5, 0, 0, 0, DateTimeKind.Unspecified);
+    private const int LastSeedHour = 24 * 9 + 12;
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
-        command.Parameters.AddWithValue("server_id", QueryStoreIntervalWideBelowFloorLiveTests.ServerId);
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<JsonElement> AbortsAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    /// <summary>The server, with interval-table coverage so the gate can choose the table, and three statements with a Regular row
+    /// every hour of the seed. With <paramref name="withFailures"/> statement 1 also has an Aborted row every sixth hour.</summary>
+    private static async Task SeedAsync(NpgsqlConnection connection, bool withFailures, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(await DarlingMcpQueryStoreAbortsTools.GetQueryStoreAborts(postgres, ServerName, HoursBack, cancellationToken: ct));
-        return doc.RootElement.Clone();
+        await ExecAsync(connection, $"INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES ({ServerId}, '{ServerName}', TRUE)", ct);
+        await ExecAsync(connection,
+            $"INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES ({ServerId}, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00')", ct);
+        await ExecAsync(connection, $@"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads,
+ avg_rowcount, query_plan_hash, runtime_stats_interval_id, interval_start_time_utc)
+SELECT ct, {ServerId}, 'db0', q, q, t.typ, ct - interval '10 minutes', ct,
+       'h' || q, t.runs, 1000, 5, 5, 5, 5, 5, 'ph', q * 100000 + h, ct
+FROM
+(
+    SELECT q, h, TIMESTAMP '{SeedStart.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}' + make_interval(hours => h) AS ct
+    FROM generate_series(1, 3) AS q
+    CROSS JOIN generate_series(0, {LastSeedHour}) AS h
+) AS s
+CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
+                    UNION ALL SELECT 'Aborted', 2 WHERE {(withFailures ? "TRUE" : "FALSE")} AND s.q = 1 AND s.h % 6 = 0) AS t;", ct);
     }
 
-    /// <summary>The rig's grid with its raw rows deleted, so only the wide table holds the window.</summary>
-    private static async Task<QueryStoreIntervalWideBelowFloorLiveTests.Rig> StartWithoutRawAsync(CancellationToken ct)
+    private static async Task RunLiveAsync(bool withFailures, Func<ScratchPostgres, NpgsqlDataSource, CancellationToken, Task> body)
     {
-        var rig = await QueryStoreIntervalWideBelowFloorLiveTests.StartAsync(timescale: false, ct);
-        await ExecAsync(rig.Connection, "DELETE FROM collect.query_store_stats WHERE server_id = @server_id", ct);
-        return rig;
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #10687 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await SeedAsync(connection, withFailures, ct);
+        }
+
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var bodySucceeded = false;
+        try
+        {
+            await body(scratch, source, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
     }
+
+    private static async Task<JsonElement> AbortsAsync(NpgsqlDataSource source, CancellationToken ct) =>
+        JsonDocument.Parse(await DarlingMcpQueryStoreAbortsTools.GetQueryStoreAborts(
+            source, ServerName, HoursBack, 20, DatabaseFilter.All, AsOf, false, 400, ct)).RootElement.Clone();
 
     [Fact]
-    public async Task ATimedOutTableRead_WithNoRawHistory_IsNotAMeasuredZero()
+    public Task ATimedOutTableRead_WithNoRawHistory_IsNotAMeasuredZero() => RunLiveAsync(withFailures: true, async (scratch, source, ct) =>
     {
-        var ct = TestContext.Current.CancellationToken;
-        await using var rig = await StartWithoutRawAsync(ct);
-
-        /* Non-vacuous: with nothing held, the table serves the window and its failed runs are listed. */
-        var served = await AbortsAsync(rig.Postgres, ct);
+        /* Non-vacuous: with nothing held, the table serves the window and lists its failed runs. */
+        var served = await AbortsAsync(source, ct);
         Assert.Equal("interval_table", served.GetProperty("history_source").GetString());
-        Assert.True(served.GetProperty("queries").GetArrayLength() > 0, served.GetRawText());
+        Assert.Equal(1, served.GetProperty("queries").GetArrayLength());
 
-        var timed = new NpgsqlConnectionStringBuilder(rig.Scratch.ConnectionString) { Options = "-c lock_timeout=1000" };
+        var timed = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c lock_timeout=1000" };
         await using var shortTimeout = NpgsqlDataSource.Create(timed.ConnectionString);
-        await using var locker = new NpgsqlConnection(rig.Scratch.ConnectionString);
+        await using var locker = new NpgsqlConnection(scratch.ConnectionString);
         await locker.OpenAsync(ct);
         var hold = await locker.BeginTransactionAsync(ct);
         await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.query_store_interval_wide IN ACCESS EXCLUSIVE MODE", locker, hold))
@@ -89,28 +134,22 @@ public sealed class QueryStoreAbortsTimedOutTableReadLiveTests
         }
 
         /* The table path faulted under the held lock and raw answered: the case under test, not a clean raw gate. */
-        Assert.True(release.Released, "the read noted no warning, so the held lock never timed it out");
+        Assert.True(release.Released, "the read logged no warning, so the held lock never timed it out");
         Assert.NotNull(fallback);
         var text = answer.GetRawText();
         Assert.False(answer.TryGetProperty("queries", out _), text);
-        Assert.Equal("unavailable", answer.GetProperty("status").GetString());
         Assert.DoesNotContain("measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
-    }
+        Assert.Equal("unavailable", answer.GetProperty("status").GetString());
+    });
 
     [Fact]
-    public async Task AHealthyTableRead_WithNoFailedRun_IsStillAMeasuredZero()
+    public Task AHealthyTableRead_WithNoFailedRun_IsStillAMeasuredZero() => RunLiveAsync(withFailures: false, async (_, source, ct) =>
     {
-        var ct = TestContext.Current.CancellationToken;
-        await using var rig = await StartWithoutRawAsync(ct);
-        await ExecAsync(rig.Connection,
-            "DELETE FROM collect.query_store_interval_wide WHERE server_id = @server_id AND execution_type_desc <> 'Regular'", ct);
-
-        var answer = await AbortsAsync(rig.Postgres, ct);
-        var text = answer.GetRawText();
+        var answer = await AbortsAsync(source, ct);
         Assert.Equal("empty", answer.GetProperty("status").GetString());
         Assert.Contains("measured zero", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
-        Assert.Contains("interval_table", text, StringComparison.Ordinal);
-    }
+        Assert.Equal("interval_table", answer.GetProperty("hints").GetProperty("history_source").GetString());
+    });
 
     /// <summary>Runs <c>release</c> once, at the first warning the read scope logs (the table read's fallback), or at <see cref="ReleaseNow"/>.</summary>
     private sealed class ReleaseOnWarning(Action release) : ILogger
@@ -133,7 +172,7 @@ public sealed class QueryStoreAbortsTimedOutTableReadLiveTests
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (logLevel >= LogLevel.Warning && _released == 0)
+            if (logLevel >= LogLevel.Warning && Volatile.Read(ref _released) == 0)
             {
                 Released = true;
                 ReleaseNow();
