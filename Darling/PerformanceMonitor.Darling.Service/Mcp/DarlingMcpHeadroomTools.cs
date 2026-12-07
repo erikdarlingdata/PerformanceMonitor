@@ -110,34 +110,6 @@ public sealed class DarlingMcpHeadroomTools
         await ProjectAsync(postgres, server_name, database_name, lookback_days, lookahead_days, queries_multiplier, level_shift, include_hours, as_of, offset,
             tenants_to_add, tenant_template, tenant_unit, tenant_include, tenant_exclude, TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), guardrailSetting, logger, cancellationToken);
 
-    /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528), for the database unit with
-    /// no include or exclude list.</summary>
-    internal static Task<string> ProjectAsync(
-        NpgsqlDataSource postgres, string? server_name, string? database_name, int lookback_days, int lookahead_days, double queries_multiplier,
-        string? level_shift, bool include_hours, string? as_of, int offset, int? tenants_to_add, string? tenant_template, TimeSpan tenantReadDeadline,
-        PerfCastGuardrailSetting? guardrailSetting, ILogger? logger, CancellationToken cancellationToken) =>
-        ProjectAsync(postgres, server_name, database_name, lookback_days, lookahead_days, queries_multiplier, level_shift, include_hours, as_of, offset,
-            tenants_to_add, tenant_template, null, null, null, tenantReadDeadline, guardrailSetting, logger, cancellationToken);
-
-    /// <summary>The unit words <c>tenant_unit</c> takes (#10539).</summary>
-    internal const string TenantUnitDatabase = "database";
-    internal const string TenantUnitSchema = "schema";
-
-    /// <summary>#10539: a tenant_include or tenant_exclude value as its entries, trimmed, empty entries dropped, or the refusal when it has
-    /// more than <see cref="TenantGrowthEngine.MaxListEntries"/> entries or one longer than <see cref="TenantGrowthEngine.MaxListEntryLength"/>
-    /// characters. Null entries with no refusal when the value is not asked.</summary>
-    internal static (IReadOnlyList<string>? Entries, string? Refusal) TenantList(string param, string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return (null, null);
-        var entries = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (entries.Length > TenantGrowthEngine.MaxListEntries)
-            return (null, McpHelpers.Refusal(param, string.Create(CultureInfo.InvariantCulture, $"Invalid {param} value: it has {entries.Length} entries, and the most it takes is {TenantGrowthEngine.MaxListEntries}.")));
-        if (entries.FirstOrDefault(e => e.Length > TenantGrowthEngine.MaxListEntryLength) is { } tooLong)
-            return (null, McpHelpers.Refusal(param, string.Create(CultureInfo.InvariantCulture, $"Invalid {param} value: an entry has {tooLong.Length} characters, and the most an entry takes is {TenantGrowthEngine.MaxListEntryLength} (database.schema).")));
-        return (entries.Length == 0 ? null : entries, null);
-    }
-
     /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528) and the tenant unit and
     /// lists as asked (#10539).</summary>
     internal static async Task<string> ProjectAsync(
@@ -171,13 +143,13 @@ public sealed class DarlingMcpHeadroomTools
             return McpHelpers.Refusal("tenant_include", "tenant_include needs tenants_to_add: it limits which units the added tenants look like.");
         if (!string.IsNullOrWhiteSpace(tenant_exclude) && tenants_to_add is null)
             return McpHelpers.Refusal("tenant_exclude", "tenant_exclude needs tenants_to_add: it limits which units the added tenants look like.");
-        var (include, includeRefusal) = TenantList("tenant_include", tenant_include);
-        if (includeRefusal is not null)
+        var include = TenantList("tenant_include", tenant_include);
+        if (include.Refusal is { } includeRefusal)
             return includeRefusal;
-        var (exclude, excludeRefusal) = TenantList("tenant_exclude", tenant_exclude);
-        if (excludeRefusal is not null)
+        var exclude = TenantList("tenant_exclude", tenant_exclude);
+        if (exclude.Refusal is { } excludeRefusal)
             return excludeRefusal;
-        var tenantAsk = new DarlingMcpHeadroomTenants.TenantAsk(unit, include, exclude, database_name);
+        var tenantAsk = new DarlingMcpHeadroomTenants.TenantAsk(unit, include.Entries, exclude.Entries, database_name);
 
         try
         {
@@ -494,6 +466,34 @@ public sealed class DarlingMcpHeadroomTools
         {
             return McpHelpers.FormatError("get_headroom_projection", ex);
         }
+    }
+
+    /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528), for the database unit with
+    /// no include or exclude list.</summary>
+    internal static Task<string> ProjectAsync(
+        NpgsqlDataSource postgres, string? server_name, string? database_name, int lookback_days, int lookahead_days, double queries_multiplier,
+        string? level_shift, bool include_hours, string? as_of, int offset, int? tenants_to_add, string? tenant_template, TimeSpan tenantReadDeadline,
+        PerfCastGuardrailSetting? guardrailSetting, ILogger? logger, CancellationToken cancellationToken) =>
+        ProjectAsync(postgres, server_name, database_name, lookback_days, lookahead_days, queries_multiplier, level_shift, include_hours, as_of, offset,
+            tenants_to_add, tenant_template, null, null, null, tenantReadDeadline, guardrailSetting, logger, cancellationToken);
+
+    /// <summary>The unit words <c>tenant_unit</c> takes (#10539).</summary>
+    internal const string TenantUnitDatabase = "database";
+    internal const string TenantUnitSchema = "schema";
+
+    /// <summary>#10539: a tenant_include or tenant_exclude value as its entries, trimmed, empty entries dropped, or the refusal when it has
+    /// more than <see cref="TenantGrowthEngine.MaxListEntries"/> entries or one longer than <see cref="TenantGrowthEngine.MaxListEntryLength"/>
+    /// characters. Null entries with no refusal when the value is not asked.</summary>
+    internal static (IReadOnlyList<string>? Entries, string? Refusal) TenantList(string param, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return (null, null);
+        var entries = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (entries.Length > TenantGrowthEngine.MaxListEntries)
+            return (null, McpHelpers.Refusal(param, string.Create(CultureInfo.InvariantCulture, $"Invalid {param} value: it has {entries.Length} entries, and the most it takes is {TenantGrowthEngine.MaxListEntries}.")));
+        if (entries.FirstOrDefault(e => e.Length > TenantGrowthEngine.MaxListEntryLength) is { } tooLong)
+            return (null, McpHelpers.Refusal(param, string.Create(CultureInfo.InvariantCulture, $"Invalid {param} value: an entry has {tooLong.Length} characters, and the most an entry takes is {TenantGrowthEngine.MaxListEntryLength} (database.schema).")));
+        return (entries.Length == 0 ? null : entries, null);
     }
 
     /// <summary>Files listed in the storage section when few reach a limit. Every file that reaches one inside the

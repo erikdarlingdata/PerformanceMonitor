@@ -303,23 +303,22 @@ internal static class DarlingMcpHeadroomTenants
         }
 
         if (answer.Unit == TenantUnitKind.Schema)
-            list.AddRange(SchemaAssumptions(answer.Result));
+            list.AddRange(SchemaAssumptions(answer.Result, applied is not null));
         return list;
     }
 
-    /// <summary>#10539: the schema unit's stated assumptions, applied to CPU or not: where its CPU is placed, how the CPU it cannot place
-    /// moves, and, when storage takes the added schemas, how their size is split on the host database's files and which database that is.</summary>
-    internal static List<PerfCastAssumption> SchemaAssumptions(TenantGrowthResult result)
+    /// <summary>#10539: the schema unit's stated assumptions. With <paramref name="cpuApplied"/>, where its CPU is placed and how the
+    /// statement CPU it cannot place moves (the placed share's sentence). When storage takes the added schemas, applied to CPU or not, how
+    /// their size is split on the host database's files and which database that is.</summary>
+    internal static List<PerfCastAssumption> SchemaAssumptions(TenantGrowthResult result, bool cpuApplied)
     {
-        var list = new List<PerfCastAssumption>
+        var list = new List<PerfCastAssumption>();
+        if (cpuApplied)
         {
-            new("tenants_schema_placement",
-                "A schema's CPU is the module CPU procedure stats place in the schema of the procedure, trigger or function that runs it, not the schemas of the tables it touches: a procedure in dbo that reads tenant tables is dbo's CPU. A module whose schema did not resolve is read in dbo."),
-        };
-        if (result.Placed is { } placed)
-        {
-            list.Add(new("tenants_schema_unplaced",
-                $"{placed.Sentence} The statement CPU outside any module procedure stats count moves with the checked line, as the CPU not tied to a database does for the database unit."));
+            list.Add(new("tenants_schema_placement",
+                "A schema's CPU is the module CPU procedure stats place in the schema of the procedure, trigger or function that runs it, not the schemas of the tables it touches: a procedure in dbo that reads tenant tables is dbo's CPU. A module whose schema did not resolve is read in dbo."));
+            if (result.Placed is { } placed)
+                list.Add(new("tenants_schema_unplaced", placed.Sentence));
         }
 
         if (DatabaseAddition(result.Storage) is not null && result.Storage is { HostDatabase: { } host } storage)
@@ -386,7 +385,7 @@ internal static class DarlingMcpHeadroomTenants
         string? namesNote = shown >= NamesShown
             ? null
             : storageSentence
-                ? string.Create(Inv, $"Each name list names {(shown == 1 ? "1 unit" : $"{shown} units")}, not {NamesShown}, because the tenants section would pass its {SectionBytes:N0} bytes. Every count is kept.")
+                ? string.Create(Inv, $"Each name list names {(shown == 0 ? "no unit" : shown == 1 ? "1 unit" : $"{shown} units")}, not {NamesShown}, because the tenants section would pass its {SectionBytes:N0} bytes. Every count is kept.")
                 : string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and storage.sentence is left out, because the tenants section with them would pass its {SectionBytes:N0} bytes. Every count and number is kept.");
 
         object? Nearest(StorageHeadroomResult? result)
