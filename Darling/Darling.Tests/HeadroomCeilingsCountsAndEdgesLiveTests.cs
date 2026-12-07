@@ -253,27 +253,28 @@ VALUES (978001, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0xF1', '0x
     }
 
     [Theory]
-    [InlineData(1, 900, 16.7, false)]
-    [InlineData(15, 900, 75.0, true)]
-    [InlineData(1, null, 75.0, true)]
+    [InlineData(1, 900, 28.6, false)]
+    [InlineData(15, 900, 85.7, true)]
+    [InlineData(1, null, 85.7, true)]
     public async Task AConsumerRowCollectedJustAfterTheWindowStart_CountsOnlyThePartOfItsIntervalInsideTheWindow(
         int minutesAfterStart, int? intervalSeconds, double sharePercent, bool clears)
     {
-        /* A Wednesday at 14:40 with a 20-day lookback, so the lookback starts on Thursday 11-05 at 14:40 and its first hour is the 20
-           minutes [14:40, 15:00) of a Thursday 14:00 crossing hour (#10892). At a whole number of weeks the first hour shares the last
-           hour's hour of the week, and the fit takes the two as one sample at the last hour, so the first hour is not read. */
-        var asOf = new DateTime(2026, 11, 25, 14, 40, 0, DateTimeKind.Utc);
+        /* A Wednesday at 14:20 with a 20-day lookback, so the lookback starts on Thursday 11-05 at 14:20 and its first hour is the 40
+           minutes [14:20, 15:00) of a Thursday 14:00 crossing hour (#10892), enough sampled minutes for the fit to take it. At a whole
+           number of weeks the first hour shares the last hour's hour of the week, and the fit takes the two as one sample at the last hour. */
+        var asOf = new DateTime(2026, 11, 25, 14, 20, 0, DateTimeKind.Utc);
         var start = asOf.AddDays(-20);
         var seedFrom = new DateTime(2026, 11, 4, 0, 0, 0, DateTimeKind.Utc);
         var seedTo = new DateTime(2026, 11, 26, 0, 0, 0, DateTimeKind.Utc);
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
-            /* 95% at each Thursday 14:00, 40% elsewhere, 8 CPUs. The only query CPU is in the first hour: 0xF3's 600 s collected at 14:55
-               over 600 s, inside the window, and 0xF2's 1,800 s collected minutesAfterStart after 14:40 over intervalSeconds. SQL Server's CPU
-               time in those 20 minutes is 95% of 8 CPUs, 9,120 s. Collected at 14:41 over 900 s, 0xF2's interval starts at 14:26, so 60 of
-               its 900 s are inside the window and 120 s of CPU counts: 16.7% of the queries' 720 s, and removing it leaves 95 x 9,000 / 9,120
-               = 93.8%, over the 80% limit. Counted whole it would be 75.0% of 2,400 s, leaving 95 x 7,320 / 9,120 = 76.3%, which clears.
-               Collected at 14:55 over 900 s its interval starts at 14:40, inside, and it counts whole. A NULL interval counts whole. */
+            /* 95% at each Thursday 14:00, 40% elsewhere, 8 CPUs. The only query CPU is in the first hour: 0xF3's 600 s collected at 14:35
+               over 600 s, inside the window, and 0xF2's 3,600 s collected minutesAfterStart after 14:20 over intervalSeconds. SQL Server's
+               CPU time in those 40 minutes is 95% of 8 CPUs, 18,240 s. Collected at 14:21 over 900 s, 0xF2's interval starts at 14:06, so 60
+               of its 900 s are inside the window and 240 s of CPU counts: 28.6% of the queries' 840 s, and removing it leaves
+               95 x 18,000 / 18,240 = 93.8%, over the 80% limit. Counted whole it would be 85.7% of 4,200 s, leaving 95 x 14,640 / 18,240 =
+               76.3%, which clears. Collected at 14:35 over 900 s its interval starts at 14:20, inside, and it counts whole. A NULL interval
+               counts whole. */
             await DarlingMcpTestData.ExecAsync(c, ct,
                 @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
 SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
@@ -290,7 +291,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             await DarlingMcpTestData.ExecAsync(c, ct,
                 @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
 VALUES (979001, $3::timestamp + interval '15 minutes', $1, $2, 'db', '0xF3', '0xF3', 600000000, 600000000, 10, 600),
-       (979002, $3::timestamp + make_interval(mins => $4), $1, $2, 'db', '0xF2', '0xF2', 1800000000, 1800000000, 10, $5::integer)",
+       (979002, $3::timestamp + make_interval(mins => $4), $1, $2, 'db', '0xF2', '0xF2', 3600000000, 3600000000, 10, $5::integer)",
                 BoxId, BoxServer, DarlingMcpTestData.Naive(start), minutesAfterStart, intervalSeconds);
         }, async (postgres, ct) =>
         {
