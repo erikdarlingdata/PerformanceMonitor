@@ -139,14 +139,14 @@ WHERE s.server_id = $1";
         if (applied != 1.0 && ReachedAtToday(detail))
         {
             /* In full when 2 places show 1.0 (0.999x), so the applied multiplier never reads as today's queries. */
-            var shown = applied.ToString("0.0#", CultureInfo.InvariantCulture);
-            if (shown == "1.0")
+            var appliedText = applied.ToString("0.0#", CultureInfo.InvariantCulture);
+            if (appliedText == "1.0")
             {
-                shown = applied.ToString("R", CultureInfo.InvariantCulture);
+                appliedText = applied.ToString("R", CultureInfo.InvariantCulture);
             }
 
             return new(DarlingMcpHeadroomCeilings.Status(StateHoursAtWhatIf,
-                $"The saved headroom row reaches the limit at today's queries, where get_headroom_projection judges the ceilings on the hours at 1x, but this what-if saved its hours at the applied {shown}x queries, so no ceilings are given from them. A save at 1x keeps them."), null);
+                $"The saved headroom row reaches the limit at today's queries, where get_headroom_projection judges the ceilings on the hours at 1x, but this what-if saved its hours at the applied {appliedText}x queries, so no ceilings are given from them. A save at 1x keeps them."), null);
         }
 
         var result = CeilingsEngine.Compute(request);
