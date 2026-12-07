@@ -42,7 +42,7 @@ public sealed class QueryStoreTopStartHoursLiveTests
     private static DateTime H(int day, int hour) => new(2026, 1, day, hour, 0, 0, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// Two servers' rows interleaved in every hour from 2026-01-13 00:00 to 2026-01-14 20:00, 14 queries each. Queries divisible by 4 have no
+    /// Two servers' rows interleaved in every hour from 2026-01-11 00:00 to 2026-01-14 20:00, 14 queries each (the table floor more than a day before every read's start, as the gate needs). Queries divisible by 4 have no
     /// interval start (placed by <c>collection_time</c>), queries divisible by 3 are collected again in the hour after their interval began
     /// (the row's collection sits one hour after its start), the rest are collected inside their own hour. Two databases, two outcomes
     /// (divisible by 5 is Aborted), two modules and NULL, a replica role on queries divisible by 6.
@@ -69,10 +69,10 @@ SELECT
     q * 100000 + h, CASE WHEN q % 4 = 0 THEN NULL ELSE st END
 FROM
 (
-    SELECT sv, q, h, TIMESTAMP '2026-01-13 00:00:00' + make_interval(hours => h) AS st
+    SELECT sv, q, h, TIMESTAMP '2026-01-11 00:00:00' + make_interval(hours => h) AS st
     FROM generate_series(1, 2) AS sv
     CROSS JOIN generate_series(1, 14) AS q
-    CROSS JOIN generate_series(0, 44) AS h
+    CROSS JOIN generate_series(0, 92) AS h
     WHERE (q * 7 + h + sv) % 6 <> 0
 ) AS s;";
 
@@ -104,10 +104,10 @@ FROM
         {
             await ExecAsync(connection, SeedSql, ct);
             await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (1, 'srv1', TRUE), (2, 'srv2', TRUE)", ct);
-            /* filled_since is the builder's floor, applied_through at or before the read's end (or the gate refuses the table). */
+            /* filled_since before every read's start less its edge reach, applied_through at or before the read's end, or the gate refuses the table. */
             await ExecAsync(connection,
                 "INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES "
-                + "(1, TIMESTAMP '2026-01-13 00:00:00', TIMESTAMP '2026-01-01 00:00:00'), (2, TIMESTAMP '2026-01-13 00:00:00', TIMESTAMP '2026-01-01 00:00:00')", ct);
+                + "(1, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00'), (2, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00')", ct);
             foreach (var spec in QueryStoreBackgroundIndexes.All)
             {
                 await QueryStoreBackgroundIndexes.EnsureAsync(connection, spec, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
