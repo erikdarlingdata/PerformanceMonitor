@@ -280,9 +280,10 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
 
             using var doc = JsonDocument.Parse(reply);
             Assert.Equal("findings", doc.RootElement.GetProperty("status").GetString());
-            var reads = doc.RootElement.GetProperty("hints").GetProperty("reads_left_out").EnumerateArray()
+            var reads = doc.RootElement.GetProperty("reads_left_out").EnumerateArray()
                 .Select(entry => entry.GetProperty("read").GetString()).ToList();
             Assert.Contains(StageTimeBudget.ForcePlanState, reads);
+            Assert.Contains("state read was left out for time", doc.RootElement.GetProperty("caveat").GetString(), StringComparison.Ordinal);
 
             /* The call came back with the lock still held, at the pass end and nowhere near the read's own 75 seconds. */
             Assert.True(
