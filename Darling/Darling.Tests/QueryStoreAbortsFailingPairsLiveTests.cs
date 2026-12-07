@@ -27,8 +27,8 @@ namespace Darling.Tests;
 /// The read must return the rows of the one-floor statement (<c>TableSql</c>, which reads every row of the window) and its scans of the wide
 /// table must fetch under 5,000 rows, where reading every row of the window fetches over 46,000.
 /// </summary>
-/* Own store: not [Collection("live-postgres")]. The test reaches DARLING_TEST_PG only to CREATE and DROP its own database through
-   ScratchPostgres and works entirely inside it. */
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The test reaches DARLING_TEST_PG only to CREATE and DROP its own
+   database through ScratchPostgres and works entirely inside it, so it cannot race live collection. */
 public sealed class QueryStoreAbortsFailingPairsLiveTests
 {
     private const string Wide = "collect.query_store_interval_wide";
