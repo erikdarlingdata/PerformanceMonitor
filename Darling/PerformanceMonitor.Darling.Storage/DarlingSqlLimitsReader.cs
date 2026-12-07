@@ -367,6 +367,13 @@ ORDER BY d.database_name, d.file_name";
             }
         }
 
+        // The objective and the files are each the newest at or before as_of, read on their own schedules. Files collected after the
+        // objective row may have been sized under a newer objective, so the engine does not claim a size crossing from that pair.
+        if (platform == PerfCastPlatform.AzureSqlDatabase && filesAt is { } sizedAt && propertiesAt is { } objectiveAt && objectiveAt < sizedAt)
+        {
+            info = info with { ObjectiveOlderThanFiles = true };
+        }
+
         int? databaseCount = files.Count == 0 ? null : files.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).Count();
 
         var identity = await DarlingIdentityCapacityReader.ReadNewestScansAsync(

@@ -695,11 +695,13 @@ public sealed partial class DarlingCollectorRunner
         var commitSent = false;
         try
         {
-            /* Only the diverting collectors, Query Store (#3953) and the ledger's query_stats batches (#4605) need a
-               transaction; everything else keeps the pre-#1767 single-COPY commit and pays nothing. query_stats diverts
-               its text and plans today, so the ledger term does not add a transaction; it is named so that the ledger
-               upsert can never be left without the transaction its atomicity with the COPY depends on. */
-            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch
+            /* Only the diverting collectors, Query Store (#3953), the ledger's query_stats batches (#4605) and the
+               server_properties host-facts stamp (#10573) need a transaction; everything else keeps the pre-#1767
+               single-COPY commit and pays nothing. query_stats diverts its text and plans today, so the ledger term does
+               not add a transaction; it is named so that the ledger upsert can never be left without the transaction its
+               atomicity with the COPY depends on. server_properties diverts nothing, so its term is what opens one for the
+               stamp, which runs behind its own savepoint and never fails the batch. */
+            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch
                 ? await pgConnection.BeginTransactionAsync(cancellationToken)
                 : null;
 

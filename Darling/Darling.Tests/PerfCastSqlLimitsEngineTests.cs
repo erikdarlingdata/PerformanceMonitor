@@ -666,6 +666,132 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
+    public void AVirtualMachinesSocketFindingCountsLogicalCpus_AndAgreesWithItsCoreFinding()
+    {
+        const string Standard = "Standard Edition (64-bit)";
+
+        /* 4 sockets of 4 cores showing 32 logical CPUs: 8 logical CPUs a socket, so the 4 sockets Standard can use hold 32 logical CPUs and
+           the 24 logical CPU cap is the one that binds. No socket size finding, and the core finding says 24 logical CPUs. */
+        var wide = SqlLimitsEngine.Evaluate(Request(Box(16, Standard), cpuCount: 32, sockets: 4, coresPerSocket: 4, virtualMachineType: "HYPERVISOR"));
+        Assert.DoesNotContain(wide.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        var wideToday = Assert.Single(wide.Findings, f => f.Subject == "cores today");
+        Assert.True(wideToday.Crossed);
+        Assert.Equal(24, wideToday.Limit.Value);
+        Assert.Equal("the most logical CPUs SQL Server 2022 Standard can use in a virtual machine", wideToday.Limit.Basis);
+
+        /* 8 sockets of 2 logical CPUs: the socket cap binds at 8 logical CPUs, and the socket finding says so in logical CPUs. */
+        var narrow = SqlLimitsEngine.Evaluate(Request(Box(16, Standard), cpuCount: 16, sockets: 8, coresPerSocket: 2, virtualMachineType: "HYPERVISOR"));
+        var narrowSockets = Assert.Single(narrow.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        Assert.True(narrowSockets.Crossed);
+        Assert.Equal("This server presents 8 sockets of 2 logical CPUs, and SQL Server 2022 Standard can use 4 sockets, so it can use 8 logical CPUs.", narrowSockets.Sentence);
+
+        // A physical host of the same shape keeps its socket finding in cores.
+        var physical = SqlLimitsEngine.Evaluate(Request(Box(16, Standard), cpuCount: 32, sockets: 4, coresPerSocket: 4, virtualMachineType: "NONE"));
+        Assert.Equal("This server presents 4 sockets of 4 cores. SQL Server 2022 Standard can use 4 sockets, so at this socket size it can use 16 cores.",
+            Assert.Single(physical.Findings, f => f.Kind == SqlLimitKind.EditionSockets).Sentence);
+    }
+
+    [Fact]
+    public void AVirtualMachineLimitTheSocketCapHoldsDown_NamesItsLogicalCpusPerSocket()
+    {
+        // 8 sockets of 2 logical CPUs on Standard: the 4 sockets it can use hold 8 logical CPUs, below its 24, for today and for the need.
+        var narrow = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 16, coresNeeded: 6, sockets: 8, coresPerSocket: 2,
+            virtualMachineType: "HYPERVISOR"));
+        var today = Assert.Single(narrow.Findings, f => f.Subject == "cores today");
+        Assert.True(today.Crossed);
+        Assert.Equal(8, today.Limit.Value);
+        Assert.Equal("the most logical CPUs SQL Server 2022 Standard can use in a virtual machine on 2 logical CPUs per socket", today.Limit.Basis);
+        var needed = Assert.Single(narrow.Findings, f => f.Subject == "cores needed");
+        Assert.False(needed.Crossed);
+        Assert.Equal(8, needed.Limit.Value);
+        Assert.Equal(today.Limit.Basis, needed.Limit.Basis);
+
+        // Where the socket cap does not bind, the basis is the edition's own virtual machine limit.
+        var wide = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, sockets: 4, coresPerSocket: 4, virtualMachineType: "HYPERVISOR"));
+        Assert.Equal("the most logical CPUs SQL Server 2022 Standard can use in a virtual machine",
+            Assert.Single(wide.Findings, f => f.Subject == "cores today").Limit.Basis);
+    }
+
+    [Fact]
+    public void AVirtualMachineWithNoLogicalCpuCountClaimsNoPhysicalCoreCrossing()
+    {
+        // 4 sockets of 8 cores (32, over Standard's 24) on a virtual machine whose cpu_count is missing: the limit counts logical CPUs.
+        foreach (var cpuCount in new int?[] { null, 0 })
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: cpuCount, sockets: 4, coresPerSocket: 8,
+                virtualMachineType: "HYPERVISOR"));
+            Assert.DoesNotContain(result.Findings, f => f.Subject == "cores today");
+        }
+
+        // The same shape with no host type keeps today's cores-only crossing.
+        Assert.True(Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, sockets: 4, coresPerSocket: 8)).Findings,
+            f => f.Subject == "cores today").Crossed);
+    }
+
+    [Fact]
+    public void APhysicalHostShowingFewerLogicalCpusThanCores_NamesBothCounts_AndClaimsNoUnconvertedCrossing()
+    {
+        // 4 sockets of 4 cores (16, Standard's socket cap) with 8 logical CPUs visible (an affinity mask or disabled cores).
+        var over = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 8, coresNeeded: 20, sockets: 4, coresPerSocket: 4,
+            virtualMachineType: "NONE"));
+        var overNeeded = Assert.Single(over.Findings, f => f.Subject == "cores needed");
+        Assert.False(overNeeded.Crossed);
+        Assert.Equal(16, overNeeded.Limit.Value);
+        Assert.Equal(
+            "At today's queries, CPU needs 20 logical CPUs on this physical host, more than the 16 cores this edition can use. This server shows 8 logical CPUs for its 16 cores, so the need does not convert to cores and no crossing is claimed.",
+            overNeeded.Sentence);
+        Assert.Contains(over.Assumptions, a => a.Key == "edition_cores_needed_unconverted");
+        Assert.DoesNotContain(over.Assumptions, a => a.Key == "edition_cores_needed_no_core_count");
+
+        var within = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 8, coresNeeded: 12, sockets: 4, coresPerSocket: 4,
+            virtualMachineType: "NONE"));
+        var withinNeeded = Assert.Single(within.Findings, f => f.Subject == "cores needed");
+        Assert.False(withinNeeded.Crossed);
+        Assert.Equal("At today's queries, CPU needs 12 logical CPUs on this physical host, within the 16 cores this edition can use.", withinNeeded.Sentence);
+        Assert.DoesNotContain(within.Assumptions, a => a.Key == "edition_cores_needed_unconverted");
+    }
+
+    [Fact]
+    public void APhysicalHostWithNoSocketAndCoreCount_ClaimsNoCrossing_TodayOrNeeded()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, coresNeeded: 30, virtualMachineType: "NONE"));
+        Assert.DoesNotContain(result.Findings, f => f.Subject == "cores today");
+        Assert.Equal(
+            "This server is a physical host with 32 logical CPUs, and SQL Server 2022 Standard can use 24 cores. The store has no socket and core count for this server, so no crossing is claimed.",
+            Assert.Single(result.Assumptions, a => a.Key == "edition_cores_today_no_core_count").Sentence);
+        var needed = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+        Assert.False(needed.Crossed);
+        Assert.Equal(
+            "At today's queries, CPU needs 30 logical CPUs on this physical host, more than the 24 cores this edition can use. The store has no socket and core count for this server, so no crossing is claimed.",
+            needed.Sentence);
+        Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_needed_no_core_count");
+        Assert.DoesNotContain(result.Assumptions, a => a.Key.Contains("host_type_unknown", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AnAzureObjectiveReadBeforeItsFiles_ClaimsNoSizeCrossing_AndOneReadAfterThemDoes()
+    {
+        // BC_DC_16 holds 3 TB, and the files total 3.5 TB.
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 3.5 * Tb, MaxSizeMb: null) };
+
+        var stale = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app") with { ObjectiveOlderThanFiles = true }, files: files));
+        Assert.False(Assert.Single(stale.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+        Assert.Equal(
+            "The data files of app were sized after the service objective BC_DC_16 was read, so the database may have been scaled since, and no crossing of its size cap is claimed.",
+            Assert.Single(stale.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+
+        var agreed = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app"), files: files));
+        Assert.True(Assert.Single(agreed.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+        Assert.DoesNotContain(agreed.Assumptions, a => a.Key == "database_size_objective_unverified");
+
+        // Within the cap, an older objective adds nothing.
+        var small = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+        var smallStale = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app") with { ObjectiveOlderThanFiles = true }, files: small));
+        Assert.False(Assert.Single(smallStale.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+        Assert.DoesNotContain(smallStale.Assumptions, a => a.Key == "database_size_objective_unverified");
+    }
+
+    [Fact]
     public void LogicalCpusAloneClaimNoEditionCoreCrossing()
     {
         var result = SqlLimitsEngine.Evaluate(Request(Box(15, "Standard Edition (64-bit)"), cpuCount: 32, multiplier: 1.6, coresNeeded: 29.2));

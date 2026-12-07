@@ -50,9 +50,13 @@ public enum SqlLimitKind
 /// null when it is not known. Only that database's size is checked against the tier, because every other database on the logical
 /// server has its own service objective.
 /// </param>
+/// <param name="ObjectiveOlderThanFiles">
+/// On Azure SQL Database, true when the service objective was read before the file sizes it is checked against, so the database may
+/// have been scaled to another objective in between. A size over the cap is then reported as an assumption, not a crossing.
+/// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
-    string? DatabaseName = null);
+    string? DatabaseName = null, bool ObjectiveOlderThanFiles = false);
 
 /// <summary>
 /// One sample of worker threads: <c>total_current_workers_count</c>, that sample's own <c>max_workers_count</c>, and

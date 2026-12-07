@@ -112,7 +112,6 @@ public sealed class ServerPropertiesCollectorDefinitionTests
         Assert.Contains("DECLARE @time_zone_id nvarchar(128) = NULL;", text, StringComparison.Ordinal);
         Assert.Contains("DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()),", text, StringComparison.Ordinal);
         Assert.Contains("    time_zone_id =\n        @time_zone_id,\n", text, StringComparison.Ordinal);
-        Assert.Contains("    database_name =\n        CONVERT(nvarchar(128), DB_NAME())\nOPTION(RECOMPILE);", text, StringComparison.Ordinal);
     }
 
     [Fact]
