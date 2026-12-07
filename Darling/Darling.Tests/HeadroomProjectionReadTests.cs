@@ -706,22 +706,26 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         });
     }
 
-    /* #10629: a server on -300 with that offset captured. Its days are cut at its local midnight, 05:00 UTC, so a 3-day lookahead
-       from as_of at 00:00 UTC (local 19:00 the day before) spans four local days of 5, 24, 24 and 19 hours. */
+    /* #10629: a server on -300 with that offset captured, at 60% so the answer is not quiet and lists its days. Its days are cut at
+       its local midnight, 05:00 UTC, so a 3-day lookahead from as_of at 00:00 UTC (local 19:00 the day before) spans four local days
+       of 5, 24, 24 and 19 hours. */
     [Fact]
     public async Task DaysAreCutAtTheServersLocalMidnight()
     {
         var from = AsOf.AddDays(-14);
         await WithStoreAsync(async (c, ct) =>
         {
-            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 25);
-            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 4);
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
             await DarlingMcpTestData.ExecAsync(c, ct,
                 "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count, utc_offset_minutes, time_zone_id) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL, -300, NULL)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), BoxId, BoxServer);
         }, async (postgres, ct) =>
         {
-            var cpu = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, lookahead_days: 3, as_of: AsOfText, cancellationToken: ct)).GetProperty("cpu");
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, lookahead_days: 3, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("quiet_sentence").ValueKind);
             var days = cpu.GetProperty("days").EnumerateArray().ToList();
             Assert.Equal(new[] { "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02" }, days.Select(d => d.GetProperty("day").GetString()).ToArray());
             var firstPeak = DateTime.Parse(days[0].GetProperty("peak").GetProperty("hour_utc").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
