@@ -210,8 +210,7 @@ FROM generate_series(1, 72) AS n", setup);
             var lines = logger.Joined;
             Assert.True(
                 logger.Lines.Count(l => l.StartsWith("Warning: Daily-child hole repair (#6070) did not run on this start because the session closed", StringComparison.Ordinal)) == 1,
-                "the skip must be logged once, at Warning.
-" + lines);
+                "the skip must be logged once, at Warning. Lines: " + lines);
             Assert.DoesNotContain("Daily-child hole repair (#6070) could not run", lines, StringComparison.Ordinal);
             Assert.DoesNotContain("InvalidOperationException", lines, StringComparison.Ordinal);
             Assert.DoesNotContain("Connection is not open", lines, StringComparison.Ordinal);
