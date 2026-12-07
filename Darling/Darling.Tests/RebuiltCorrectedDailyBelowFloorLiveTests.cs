@@ -234,11 +234,11 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
 
             var before = await DayHashAsync(connection, day);
             Assert.True(before.Rows > 0, "the corrected daily must hold D");
-            Assert.Equal(day.AddDays(1), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, day, default));
 
             await RollupBackfill.RepairAsync(connection, CorrectedDaily, day, day.AddDays(1), new RefreshDisclosure(_ => { }), default);
 
             Assert.Equal(before, await DayHashAsync(connection, day));
+            Assert.Equal(day.AddDays(1), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, day, default));
         });
     }
 
