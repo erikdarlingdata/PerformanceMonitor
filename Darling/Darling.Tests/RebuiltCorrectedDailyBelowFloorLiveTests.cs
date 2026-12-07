@@ -243,6 +243,45 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
         });
     }
 
+    /// <summary>
+    /// #10626: the interval hourly starts mid-day on a day D at or above F, and the corrected daily has no row for D (a rebuilt
+    /// corrected daily). Nothing whole is there to overwrite, so the refill materializes D from the part of it the source holds, and
+    /// the interval hourly's retention coverage gate reads the corrected daily as reaching D. A floor at D + 1 left D out for good, so
+    /// the gate read Short on every run.
+    /// </summary>
+    [Fact]
+    public async Task ARebuiltCorrectedDaily_WhenTheSourceStartsMidDayAtOrAboveF_HoldsThatDay_AndTheCoverageGateIsNotShort()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
+            Assert.NotEqual(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
+
+            var day = now.Date.AddDays(-5);
+            Assert.True(day >= floor, "day D must sit at or above F");
+            await using (var dropSource = new NpgsqlCommand(
+                $"DELETE FROM {await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default)} WHERE bucket < $1", connection))
+            {
+                dropSource.Parameters.AddWithValue(DateTime.SpecifyKind(day.AddHours(12), DateTimeKind.Unspecified));
+                await dropSource.ExecuteNonQueryAsync();
+            }
+
+            var sourceOldest = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"))!;
+            Assert.True(sourceOldest.Date == day && sourceOldest > day, $"the source must start in the middle of D {day:yyyy-MM-dd}; it starts {sourceOldest:O}");
+
+            await RebuildTheCorrectedDailyAsync(connection);
+
+            var held = await DayHashAsync(connection, day);
+            Assert.True(held.Rows > 0, $"the rebuilt corrected daily must hold D {day:yyyy-MM-dd}, the day the source starts in");
+
+            var measure = await TimescaleSupport.MeasureRetentionCoverageAsync(
+                connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, "bucket", new[] { CorrectedDaily }, DateTime.UtcNow, default);
+            Assert.NotEqual(TimescaleSupport.RetentionCoverage.Short, measure.Verdict);
+        });
+    }
+
     private static async Task AssertRepairLeavesADayTheSourceHoldsInPartAsync(NpgsqlConnection connection, DateTime now, DateTime floor)
     {
         var day = now.Date.AddDays(-5);
