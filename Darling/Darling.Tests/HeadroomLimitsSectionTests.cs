@@ -193,6 +193,32 @@ public sealed class HeadroomLimitsSectionTests
     }
 
     [Fact]
+    public void ANeedInLogicalCpusOverACapInCoresRendersNoUseAndNoVerdict()
+    {
+        /* #10651: 8 sockets of 4 cores on a physical host with no logical CPU count, on Standard (4 sockets, so a 16-core cap). The CPU
+           slice's 50% weekly peak of 40 CPUs is a need of 20 logical CPUs, which does not convert to cores, so the rendered finding has no
+           used and the state no_data, never 20 against 16 as not_reached. */
+        var facts = Facts([]) with { CpuCount = null, SocketCount = 8, CoresPerSocket = 4, VirtualMachineType = "NONE" };
+        JsonElement Needed(int todayCpus) =>
+            Findings(Section(DarlingMcpHeadroomLimits.Build(facts, CpuRequest, Projection() with { TodayCpuCount = todayCpus }, null)), "edition_cores")
+                .Single(f => f.GetProperty("subject").GetString() == SqlLimitsEngine.CoresNeededSubject);
+
+        var over = Needed(40);
+        Assert.Equal(JsonValueKind.Null, over.GetProperty("used").ValueKind);
+        Assert.Equal("no_data", over.GetProperty("state").GetString());
+        Assert.False(over.GetProperty("crossed").GetBoolean());
+        Assert.Equal(16.0, over.GetProperty("limit").GetProperty("value").GetDouble());
+        Assert.Equal(
+            "At today's queries, CPU needs 20 logical CPUs on this physical host, more than the 16 cores this edition can use. The store has no logical CPU count for this server, so the need does not convert to cores and no crossing is claimed.",
+            over.GetProperty("sentence").GetString());
+
+        // A need of 12 logical CPUs is within the 16 cores, a logical CPU being at most one core, so it keeps its use and verdict.
+        var within = Needed(24);
+        Assert.Equal(12.0, within.GetProperty("used").GetDouble());
+        Assert.Equal("not_reached", within.GetProperty("state").GetString());
+    }
+
+    [Fact]
     public void TheStorageFilesNoteReadsRightForOneFile()
     {
         Assert.StartsWith("The 1 file nearest its limit is listed: ", DarlingMcpHeadroomTools.StorageFilesNote(1, 2, budgetCut: true), StringComparison.Ordinal);

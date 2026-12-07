@@ -154,7 +154,9 @@ public static class SqlLimitsJudge
         var result = SqlLimitsEngine.Evaluate(request);
         if (extra.Count > 0)
         {
-            // The engine's files_not_collected says no snapshot was collected at all, which is not so when only the database is missing.
+            // The engine's files_not_collected says no file size was collected in the window, which is not so when file rows were read and
+            // the named database is not among them (database_not_in_files), or when every row read was a dropped database's
+            // (files_only_dropped_databases).
             result = result with { Assumptions = result.Assumptions.Where(a => a.Key != "files_not_collected").Concat(extra).ToList() };
         }
 

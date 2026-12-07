@@ -837,6 +837,8 @@ public sealed class PerfCastSqlLimitsEngineTests
                 coresPerSocket: 4, virtualMachineType: "NONE"));
             var needed = Assert.Single(result.Findings, f => f.Subject == "cores needed");
             Assert.False(needed.Crossed);
+            // The need in logical CPUs does not compare with the cap in cores, so it carries no use and no verdict.
+            Assert.True(needed.UseUnknown);
             Assert.Equal(16, needed.Limit.Value);
             Assert.Equal(
                 $"At today's queries, CPU needs {need:0} logical CPUs on this physical host, more than the 16 cores this edition can use. The store has no logical CPU count for this server, so the need does not convert to cores and no crossing is claimed.",
@@ -876,7 +878,72 @@ public sealed class PerfCastSqlLimitsEngineTests
         var within = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, coresNeeded: 12, sockets: 8, coresPerSocket: 4)).Findings,
             f => f.Subject == "cores needed");
         Assert.False(within.Crossed);
+        Assert.False(within.UseUnknown);
         Assert.Equal("At today's queries, CPU needs 12 logical CPUs, within the 16 cores on a physical host and the 24 logical CPUs in a virtual machine this edition can use.", within.Sentence);
+    }
+
+    [Fact]
+    public void FewerLogicalCpusThanCoresWithNoHostType_ComparesTheNeedWithEachReading()
+    {
+        /* #10651: 8 sockets of 4 cores with 16 logical CPUs (an affinity mask or disabled cores) and no host type, on Standard (24 cores,
+           4 sockets). The physical reading's cap is 16 cores, and the virtual machine reading's is 8 logical CPUs (4 sockets of 2). The
+           store has the logical CPU count, so no sentence says it does not, and none says a need over 8 is within the virtual machine's. */
+        SqlLimitsResult Evaluate(double need) => SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 16, coresNeeded: need,
+            sockets: 8, coresPerSocket: 4));
+        void NoFalseClaim(SqlLimitsResult result)
+        {
+            Assert.All(result.Findings.Select(f => f.Sentence).Concat(result.Assumptions.Select(a => a.Sentence)), s =>
+            {
+                Assert.DoesNotContain("no logical CPU count", s, StringComparison.Ordinal);
+                Assert.DoesNotContain("is a virtual machine", s, StringComparison.Ordinal);
+            });
+        }
+
+        // 6 is within both readings.
+        var six = Evaluate(6);
+        var sixNeeded = Assert.Single(six.Findings, f => f.Subject == "cores needed");
+        Assert.False(sixNeeded.Crossed);
+        Assert.False(sixNeeded.UseUnknown);
+        Assert.Equal(6, sixNeeded.Used);
+        Assert.Equal("At today's queries, CPU needs 6 logical CPUs, within the 16 cores on a physical host and the 8 logical CPUs in a virtual machine this edition can use.", sixNeeded.Sentence);
+        Assert.DoesNotContain(six.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+        NoFalseClaim(six);
+
+        // 12 is over the virtual machine's 8 and, a logical CPU being at most one core, within the physical host's 16 cores.
+        var twelve = Evaluate(12);
+        var twelveNeeded = Assert.Single(twelve.Findings, f => f.Subject == "cores needed");
+        Assert.False(twelveNeeded.Crossed);
+        Assert.False(twelveNeeded.UseUnknown);
+        Assert.Equal(16, twelveNeeded.Limit.Value);
+        Assert.Equal(
+            "At today's queries, CPU needs 12 logical CPUs, more than the 8 logical CPUs this edition can use in a virtual machine and within the 16 cores it can use on a physical host. This server shows 16 logical CPUs for its 32 cores, and the store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed.",
+            twelveNeeded.Sentence);
+        Assert.Contains(twelve.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+        NoFalseClaim(twelve);
+
+        // 20 is over the virtual machine's 8 and does not convert to the physical host's cores, so it carries no use and no verdict.
+        var twenty = Evaluate(20);
+        var twentyNeeded = Assert.Single(twenty.Findings, f => f.Subject == "cores needed");
+        Assert.False(twentyNeeded.Crossed);
+        Assert.True(twentyNeeded.UseUnknown);
+        Assert.Equal(16, twentyNeeded.Limit.Value);
+        Assert.Equal(
+            "At today's queries, CPU needs 20 logical CPUs, more than the 8 logical CPUs this edition can use in a virtual machine. On a physical host it can use 16 cores, and this server shows 16 logical CPUs for its 32 cores, so the need does not convert to cores. The store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed.",
+            twentyNeeded.Sentence);
+        Assert.Contains(twenty.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+        NoFalseClaim(twenty);
+    }
+
+    [Fact]
+    public void ANeedOfOneLogicalCpuIsSingular()
+    {
+        /* #10651: a need of 1 within the physical cap, on a physical host and on a host with no host type, each with no logical CPU count. */
+        var physical = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, coresNeeded: 0.4, sockets: 8,
+            coresPerSocket: 4, virtualMachineType: "NONE")).Findings, f => f.Subject == "cores needed");
+        Assert.Equal("At today's queries, CPU needs 1 logical CPU on this physical host, within the 16 cores this edition can use.", physical.Sentence);
+        var unknown = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, coresNeeded: 0.4, sockets: 8,
+            coresPerSocket: 4)).Findings, f => f.Subject == "cores needed");
+        Assert.Equal("At today's queries, CPU needs 1 logical CPU, within the 16 cores on a physical host and the 24 logical CPUs in a virtual machine this edition can use.", unknown.Sentence);
     }
 
     [Fact]
