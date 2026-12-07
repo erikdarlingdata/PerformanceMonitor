@@ -6,14 +6,16 @@ using Xunit;
 namespace Darling.Tests;
 
 /* #1776 own-store: this class mints its own scratch database through ScratchPostgres and never touches another test's
-   rows, so it is deliberately NOT [Collection("live-postgres")]. It is not [Collection("timing")] either: that collection
-   runs alone, and this test's few seconds would add to a leg's wall. */
+   rows, so it is deliberately NOT [Collection("live-postgres")]. It IS [Collection("timing")]: the quiesce unschedules the
+   job, and the clone's scheduler then cancels a running worker at its next wake, so how long the worker lives depends on
+   cluster load. Run beside other live classes the worker can end before 5 s with the quiesce working. */
 
 /// <summary>
 /// #10745: TimescaleDB's launcher starts a scheduler in every clone when it next wakes, so a clone made without
 /// <c>scheduler: true</c> still runs the store's policy jobs. Its drop must therefore quiesce first (#5480), or a
 /// <c>DROP DATABASE ... WITH (FORCE)</c> kills a policy worker mid-run, the 0xC0000005 crash that takes a CI leg down.
 /// </summary>
+[Collection("timing")]
 public sealed class ScratchPostgresDropLiveTests
 {
     [Fact]
@@ -46,7 +48,7 @@ public sealed class ScratchPostgresDropLiveTests
                 }
 
                 await using (var make = new NpgsqlCommand(
-                    "CREATE PROCEDURE public.sleep_10745(job_id int, config jsonb) LANGUAGE plpgsql AS $$ BEGIN FOR i IN 1..50 LOOP BEGIN PERFORM pg_catalog.pg_sleep(0.1); EXCEPTION WHEN query_canceled THEN RAISE WARNING 'DBG10745 cancel caught'; END; END LOOP; END $$", connection))
+                    "CREATE PROCEDURE public.sleep_10745(job_id int, config jsonb) LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_catalog.pg_sleep(5); END $$", connection))
                 {
                     await make.ExecuteNonQueryAsync(ct);
                 }
