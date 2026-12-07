@@ -632,6 +632,17 @@ AND   ca.user_view_name = '{view}'";
                 floorFrom = (from, token) => ReadIntervalFloorFromAsync(connection, view, from, token);
             }
 
+            else
+            {
+                /* #10720: the marker's floor rises with the interval hourly's oldest row (#10626), and the wait before a lock retry can
+                   be long enough for retention to move that row. A retry reads the floor again, from the range's own start. */
+                var rangeStart = fromUtc;
+                floorFrom = async (from, token) =>
+                    await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, rangeStart, token) is DateTime markedFloor && from < markedFloor
+                        ? markedFloor
+                        : from;
+            }
+
             if (copyFloor is DateTime floor && fromUtc < floor)
             {
                 fromUtc = floor;

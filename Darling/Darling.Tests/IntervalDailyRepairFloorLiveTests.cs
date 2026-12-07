@@ -303,6 +303,56 @@ public sealed class IntervalDailyRepairFloorLiveTests
         });
     }
 
+    /// <summary>#10720 item 7, the marked corrected daily: its floor is the copy marker's, raised to the interval hourly's oldest day
+    /// (#10626). The first attempt answers 55P03, retention drops three more days of the interval hourly during the wait, and the retry
+    /// reads the marker's floor again, so those days keep the rows the corrected daily holds. A retry on the floor read before the
+    /// wait would refresh them from an empty source.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfAMarkedCorrectedDaily_RetriedAfterAConcurrentRefresh_ReadsTheFloorAgain()
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            await LegacyQueryStoreHourlyFreezeTests.WriteMarkerAsync(
+                connection, new QueryStoreDailyCopyMarker(D0, D0, D0, QueryStoreDailyCopyMarker.Done), ct);
+            Assert.NotNull(await TimescaleSupport.ReadQueryStoreDailyCopyMarkerAsync(connection, ct));
+            var before = await SnapshotAsync(connection, CorrectedDaily, ct);
+            Assert.Equal(Days, before.Count);
+            var relation = await ResolveAsync(connection, CorrectedDaily, ct);
+
+            await using var other = new NpgsqlConnection(ScratchConnectionString.Value);
+            await other.OpenAsync(ct);
+            var hold = await other.BeginTransactionAsync(ct);
+            await using (var lockDaily = new NpgsqlCommand($"LOCK TABLE {relation} IN ACCESS EXCLUSIVE MODE", other, hold))
+            {
+                await lockDaily.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var timeout = new NpgsqlCommand("SET lock_timeout = '100ms'", connection))
+            {
+                await timeout.ExecuteNonQueryAsync(ct);
+            }
+
+            var waits = 0;
+            await RollupBackfill.RunSliceAsync(
+                connection, CorrectedDaily, D0, D0.AddDays(Days), Silent(), ct, concurrentRefreshAttempts: 3, force: true,
+                concurrentWait: _ =>
+                {
+                    waits++;
+                    if (waits > 1)
+                    {
+                        return;
+                    }
+
+                    hold.Rollback();
+                    RetainFromAsync(other, WholeEdge.AddDays(3), ct).GetAwaiter().GetResult();
+                });
+            Assert.Equal(1, waits);
+            Assert.Equal(WholeEdge.AddDays(3), await OldestAsync(connection, Hourly, ct));
+
+            AssertSame(before, await SnapshotAsync(connection, CorrectedDaily, ct), "a retry of a marked corrected daily after a retention drop");
+        });
+    }
+
     private static RefreshDisclosure Silent() => new(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
 
     private static void AssertSame(IReadOnlyDictionary<DateTime, (long Rows, string Hash)> before, IReadOnlyDictionary<DateTime, (long Rows, string Hash)> after, string what)
