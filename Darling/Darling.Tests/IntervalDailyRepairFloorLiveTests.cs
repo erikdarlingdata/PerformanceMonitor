@@ -52,6 +52,11 @@ public sealed class IntervalDailyRepairFloorLiveTests
     /// <summary>The scratch database's connection string, for a test that needs a second session.</summary>
     private static readonly System.Threading.AsyncLocal<string?> ScratchConnectionString = new();
 
+    /// <summary>The clock a repair runs as of when the test needs it to run: its retention cutoff (7 days less the one-day margin for the
+    /// interval hourly, 12 for the interval daily) falls before every source chunk left in the store, so no chunk counts as droppable
+    /// (#10720 item 6). Without it the wall clock is months past the fixed anchor day, every chunk is droppable, and the floor skips the repair.</summary>
+    private static readonly DateTime RetentionClock = D0.AddDays(5);
+
     /// <summary>The source's oldest day starts at midnight: the hourly holds days D0+5 on, the interval daily also holds D0 to D0+4.</summary>
     private static readonly DateTime WholeEdge = D0.AddDays(5);
 
@@ -102,7 +107,9 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var before = await SnapshotAsync(connection, Parent, ct);
             Assert.False(before.ContainsKey(D0.AddDays(5)));
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            /* As of the anchor, not the wall clock: this store's source chunks sit months behind the wall clock, so every one would
+               count as droppable by retention (#10720 item 6), and the repair over a range the interval daily holds rows in would be skipped. */
+            await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), D0.AddDays(5), ct);
 
             var after = await SnapshotAsync(connection, Parent, ct);
             var rebuilt = after.Where(day => day.Key != D0.AddDays(5)).ToDictionary(day => day.Key, day => day.Value);
@@ -161,6 +168,101 @@ public sealed class IntervalDailyRepairFloorLiveTests
         }, oneDayParentChunks: true);
     }
 
+    /// <summary>
+    /// #10720 item 6: the interval hourly's retention job (and the interval daily's, for the day-grain daily) can drop a source chunk under
+    /// a forced repair that runs for hours. The source chunks of this store are months older than the wall clock, so each is one the
+    /// retention can drop. A repair over days of such a chunk is skipped and leaves the rollup as it is. The day D0+7 is deleted from the
+    /// rollup first, so a refresh that ran would put it back from the source, which still holds it. The two rollups share the one floor
+    /// helper (<c>RaiseFloorPastDroppableSourceChunksAsync</c>), so each is run through it here.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForcedRepair_OverDaysOfASourceChunkTheRetentionCanDrop_IsSkipped_AndLeavesTheRollupAsItIs(bool dayGrain)
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var view = dayGrain ? Child : Parent;
+            var day = D0.AddDays(7);
+            await using (var delete = new NpgsqlCommand($"DELETE FROM {await ResolveAsync(connection, view, ct)} WHERE bucket = $1", connection))
+            {
+                delete.Parameters.AddWithValue(day);
+                Assert.True(await delete.ExecuteNonQueryAsync(ct) > 0, "the day must be held before it is deleted");
+            }
+
+            var tampered = await SnapshotAsync(connection, view, ct);
+            Assert.False(tampered.ContainsKey(day));
+
+            var result = await RollupBackfill.RepairResultAsync(connection, view, D0.AddDays(5), D0.AddDays(10), Silent(), ct);
+
+            Assert.True(result.Skipped, "a range of days in a chunk the retention can drop is left out by the floor");
+            AssertSame(tampered, await SnapshotAsync(connection, view, ct), "a repair over days of a chunk the retention can drop");
+        });
+    }
+
+    /// <summary>
+    /// #10720 item 6: a source chunk counts as droppable when it will be eligible within a day, because a repair that runs for hours
+    /// reaches its oldest days last and the retention job runs on its own schedule meanwhile. The clock is set so the hourly chunk that
+    /// holds D0+7 becomes eligible 12 hours later, which the old one-hour margin did not cover. The repair over D0+6 to D0+9 then starts
+    /// at that chunk's end, and the deleted day D0+7 stays deleted.
+    /// </summary>
+    [Fact]
+    public async Task ForcedRepair_OverAChunkEligibleWithinADay_StartsPastIt()
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var day = D0.AddDays(7);
+            await using (var delete = new NpgsqlCommand($"DELETE FROM {await ResolveAsync(connection, Parent, ct)} WHERE bucket = $1", connection))
+            {
+                delete.Parameters.AddWithValue(day);
+                Assert.True(await delete.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            await using var chunk = new NpgsqlCommand($@"
+SELECT c.range_end::timestamp FROM timescaledb_information.chunks AS c
+WHERE to_regclass('{await ResolveAsync(connection, Hourly, ct)}') = format('%I.%I', c.hypertable_schema, c.hypertable_name)::regclass
+AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", connection);
+            chunk.Parameters.AddWithValue(day);
+            var chunkEnd = (DateTime)(await chunk.ExecuteScalarAsync(ct))!;
+            Assert.True(chunkEnd > day, "the chunk must hold the day");
+
+            var asOf = chunkEnd.AddDays(7).AddHours(-12);
+            var result = await RollupBackfill.RepairResultAtAsync(connection, Parent, D0.AddDays(6), D0.AddDays(9), Silent(), asOf, ct);
+
+            Assert.False((await SnapshotAsync(connection, Parent, ct)).ContainsKey(day), "the repair must not rebuild a day of a chunk about to be eligible");
+            Assert.True(result.Skipped || result.RefreshedFrom >= chunkEnd, $"the repair started at {result.RefreshedFrom:O}, below the chunk's end {chunkEnd:O}");
+        });
+    }
+
+    /// <summary>
+    /// The two floors meet on the corrected hourly and the unmarked corrected daily (#10720 item 3 and item 6). Both read the interval
+    /// hourly, whose chunks sit months behind the wall clock here, so each is one the retention can drop. The source's oldest day is the
+    /// lower edge and the droppable chunk's end the higher one, and a repair over days the corrected view holds is skipped at the higher
+    /// edge. A day deleted from the view first stays deleted, which a refresh that ran would have put back from the source.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForcedRepair_OfTheCorrectedViews_OverDaysOfASourceChunkTheRetentionCanDrop_IsSkipped_AndLeavesThemAsTheyAre(bool daily)
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var view = daily ? CorrectedDaily : CorrectedHourly;
+            var day = D0.AddDays(7);
+            await using (var delete = new NpgsqlCommand($"DELETE FROM {await ResolveAsync(connection, view, ct)} WHERE bucket = $1", connection))
+            {
+                delete.Parameters.AddWithValue(day);
+                Assert.True(await delete.ExecuteNonQueryAsync(ct) > 0, "the bucket must be held before it is deleted");
+            }
+
+            var tampered = await SnapshotAsync(connection, view, ct);
+            var result = await RollupBackfill.RepairResultAsync(connection, view, D0.AddDays(5), D0.AddDays(10), Silent(), ct);
+
+            Assert.True(result.Skipped, "a range of days in a chunk the retention can drop is left out by the floor");
+            AssertSame(tampered, await SnapshotAsync(connection, view, ct), "a repair of a corrected view over days of a chunk the retention can drop");
+        });
+    }
+
     /// <summary>#10720 item 2: with no interval daily row for the hourly's partial first day D, the interval daily repair builds D from the
     /// hours the hourly still holds. The day-grain daily already holds D whole, and a forced repair of it must not read the partial D as
     /// whole: the range is split around D and the other days are rebuilt as before.</summary>
@@ -174,11 +276,35 @@ public sealed class IntervalDailyRepairFloorLiveTests
             Assert.True(childBefore.ContainsKey(day));
             Assert.False((await SnapshotAsync(connection, Parent, ct)).ContainsKey(day));
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
             Assert.Equal(28L, (await SnapshotAsync(connection, Parent, ct))[day].Rows);   // the partial day, hours 10 to 23
 
-            await RollupBackfill.RepairAsync(connection, Child, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "a repair of the day-grain daily over the partial day");
+        }, dropParentDayAfterChild: day);
+    }
+
+    /// <summary>#10692 item 3 and #10720 item 2 together: the day-grain daily's refresh skips the partial day D, and a refresh that skips
+    /// everything it was asked for is reported as skipped, so the hole repair, the partial-daily heal and the daily-child repair do not count
+    /// or chain it. A range inside D runs nothing and names D's next day as the floor. A range that starts in D and runs past it starts at
+    /// the day after D, and the part of D below it is not claimed as refreshed.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverOnlyThePartialDay_IsReportedAsSkipped_AndARangePastItStartsAfterIt()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var childBefore = await SnapshotAsync(connection, Child, ct);
+            Assert.True(childBefore.ContainsKey(day));
+
+            var inside = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), Silent(), RetentionClock, ct);
+            Assert.True(inside.Skipped, "a range wholly inside the partial day runs nothing");
+            Assert.Equal(day.AddDays(1), inside.SkippedBelowFloor);
+            AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "a repair over only the partial day");
+
+            var past = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(3), Silent(), RetentionClock, ct);
+            Assert.False(past.Skipped);
+            Assert.Equal(day.AddDays(1), past.RefreshedFrom);
         }, dropParentDayAfterChild: day);
     }
 
@@ -192,7 +318,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var before = await SnapshotAsync(connection, CorrectedHourly, ct);
             Assert.Equal(Days, before.Count);
 
-            await RollupBackfill.RepairAsync(connection, CorrectedHourly, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, CorrectedHourly, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
             AssertSame(before, await SnapshotAsync(connection, CorrectedHourly, ct), "a repair of the corrected hourly over the whole range");
         });
     }
@@ -207,7 +333,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var before = await SnapshotAsync(connection, CorrectedDaily, ct);
             Assert.Equal(Days, before.Count);
 
-            await RollupBackfill.RepairAsync(connection, CorrectedDaily, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, CorrectedDaily, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
             AssertSame(before, await SnapshotAsync(connection, CorrectedDaily, ct), "a repair of the corrected daily over the whole range");
         });
     }
@@ -226,7 +352,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
             await ChangeRawRowAsync(connection, day, ct);
 
             await RollupBackfill.RepairAsync(connection, Hourly, day, day.AddDays(1), Silent(), ct);
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
 
             Assert.Equal(sumBefore + ChangedBy, await SumExecutionCountAsync(connection, Parent, day, ct));
             var after = await SnapshotAsync(connection, Parent, ct);
@@ -246,9 +372,9 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var before = await SnapshotAsync(connection, Child, ct);
             await ChangeRawRowAsync(connection, day, ct);
             await RollupBackfill.RepairAsync(connection, Hourly, day, day.AddDays(1), Silent(), ct);
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
 
-            await RollupBackfill.RepairAsync(connection, Child, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
 
             var after = await SnapshotAsync(connection, Child, ct);
             Assert.NotEqual(before[day], after[day]);
@@ -283,8 +409,8 @@ public sealed class IntervalDailyRepairFloorLiveTests
             }
 
             var waits = 0;
-            await RollupBackfill.RunSliceAsync(
-                connection, Parent, D0, D0.AddDays(Days), Silent(), ct, concurrentRefreshAttempts: 3, force: true,
+            await RollupBackfill.RunSliceResultAtAsync(
+                connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct, concurrentRefreshAttempts: 3, force: true,
                 concurrentWait: _ =>
                 {
                     waits++;
@@ -333,8 +459,8 @@ public sealed class IntervalDailyRepairFloorLiveTests
             }
 
             var waits = 0;
-            await RollupBackfill.RunSliceAsync(
-                connection, CorrectedDaily, D0, D0.AddDays(Days), Silent(), ct, concurrentRefreshAttempts: 3, force: true,
+            await RollupBackfill.RunSliceResultAtAsync(
+                connection, CorrectedDaily, D0, D0.AddDays(Days), Silent(), RetentionClock, ct, concurrentRefreshAttempts: 3, force: true,
                 concurrentWait: _ =>
                 {
                     waits++;

@@ -86,7 +86,22 @@ public sealed record CpuProjectionRequest(
     string SubjectName = "",
     int LookbackDays = CpuHeadroomEngine.MaxLookbackDays,
     IReadOnlyList<ServerClockCapture>? ClockCaptures = null,
-    bool AllowQuiet = true);
+    bool AllowQuiet = true,
+    CpuLoadLabel? LoadLabel = null);
+
+/// <summary>
+/// How the queries multiplier's sentences name the load in <see cref="CpuProjectionRequest.LoadHours"/> (#10528). <paramref name="Load"/>
+/// names it in a sentence ("batch requests"), <paramref name="Unit"/> names a value of it ("batch requests/sec") and
+/// <paramref name="PerUnit"/> one unit of it ("batch request/sec"). A request with no label is read as <see cref="BatchRequests"/>.
+/// </summary>
+public sealed record CpuLoadLabel(string Load, string Unit, string PerUnit)
+{
+    /// <summary>The hourly Batch Requests/sec, the load every request carries unless it says otherwise.</summary>
+    public static CpuLoadLabel BatchRequests { get; } = new("batch requests", "batch requests/sec", "batch request/sec");
+
+    /// <summary>The hourly CPU tied to databases, in percent of today's CPUs: the load the tenant unit passes (#10528).</summary>
+    public static CpuLoadLabel DatabaseCpu { get; } = new("the CPU tied to databases", "percent of today's CPUs tied to databases", "point of CPU tied to databases");
+}
 
 /// <summary>
 /// One projected hour (#10524), in percent of today's CPUs at the queries multiplier applied. The band is around the
@@ -145,8 +160,9 @@ public sealed record QueriesMultiplierCheck(
 /// null with a today_use assumption when those hours hold no counted hour. <paramref name="Hours"/> is empty on a quiet
 /// answer, which carries only its sentence. <paramref name="QueriesMultiplierApplied"/> is the requested multiplier
 /// clamped to the highest offered when the check passes, else 1. <paramref name="ProjectedWeeklyPeak"/> is the highest
-/// projected hourly 95th percentile over the first week at it (the whole lookahead when it is under a week), the same multiplier as <paramref name="Hours"/> and the
-/// peak in the headroom sentence.
+/// projected hourly 95th percentile over the lookahead's hours at it, to 2 places, the same multiplier as <paramref name="Hours"/> and the
+/// peak in the headroom sentence. <see cref="UnroundedPeakPercent"/> and <see cref="UnroundedTodayPeakPercent"/> are the same peak unrounded,
+/// at that multiplier and at today's queries.
 /// <paramref name="BandMeasured"/> is false when the history is too thin for a band (or there is no projection): the
 /// band fields of <paramref name="Hours"/> then equal the projection and carry no measured spread, so a consumer shows
 /// no band.
@@ -189,4 +205,12 @@ public sealed record CpuProjection(
     /// <summary>The CPU count changes inside the lookback that <see cref="CpuCountChanges"/> leaves out, between its first and its newest
     /// (#10640). 0 when every change is listed.</summary>
     public int CpuCountChangesLeftOut { get; init; }
+
+    /// <summary>The highest projected hourly 95th percentile over the lookahead's hours at <see cref="QueriesMultiplierApplied"/>, unrounded,
+    /// in percent of today's CPUs (#10534): <see cref="ProjectedWeeklyPeak"/> before its rounding, so a peak a hair over a limit is over it.
+    /// Set on a quiet answer too, and null with no projection.</summary>
+    public double? UnroundedPeakPercent { get; init; }
+
+    /// <summary>The same peak at today's queries (1x), unrounded, over the same hours (#10534). Null with no projection.</summary>
+    public double? UnroundedTodayPeakPercent { get; init; }
 }
