@@ -255,10 +255,21 @@ public sealed class RetentionCleanupAllowanceTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        /* The repair reads the interval hourly's coverage floor inside the copy lock (#10754) when no copy marker exists, so the
+           store needs the hypertables and continuous aggregates a real one has. */
+        var timescaleEnabled = await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live #10645 release test needs TimescaleDB for the continuous aggregates the repair reads.");
         var bodySucceeded = false;
         try
         {
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using (var setup = await dataSource.OpenConnectionAsync(ct))
+            {
+                await TimescaleSupport.ConvertToHypertablesAsync(setup, null, ct);
+                await TimescaleSupport.EnsureContinuousAggregatesAsync(setup, null, ct);
+                await ExecAsync(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            }
+
             await using var connection = await dataSource.OpenConnectionAsync(ct);
             var told = new System.Collections.Generic.List<string>();
             var day = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -278,6 +289,47 @@ public sealed class RetentionCleanupAllowanceTests
             Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
 
             await using var other = await dataSource.OpenConnectionAsync(ct);
+            await LockFreedForAsync(other, ct);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A disclosure sink that throws must not leave the lock held. The release closes the session before it tells the disclosure, so
+    /// the sink's exception leaves a Closed connection and a free lock. Told first, the throw skipped the close and the session kept
+    /// the lock, so every copy pass answered Busy until the session ended.
+    /// </summary>
+    [Fact]
+    public async Task AFailedCopyLockRelease_WhoseDisclosureThrows_StillClosesTheSession_AndFreesTheLock()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10645 release test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        var bodySucceeded = false;
+        try
+        {
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var holder = await dataSource.OpenConnectionAsync(ct);
+            await ExecAsync(holder, "BEGIN", ct);
+            Assert.True(await TryLockAsync(holder, ct), "the holder did not get the lock");
+            await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(holder, "SELECT 1 / 0", ct));
+
+            await using var other = await dataSource.OpenConnectionAsync(ct);
+            Assert.False(await TryLockAsync(other, ct), "the lock was free before the release");
+
+            var thrown = await Record.ExceptionAsync(() => RollupBackfill.ReleaseCopyLockAsync(
+                holder, new RefreshDisclosure(_ => throw new InvalidOperationException("the sink threw")), dataSource));
+
+            Assert.Equal("the sink threw", Assert.IsType<InvalidOperationException>(thrown).Message);
+            Assert.Equal(System.Data.ConnectionState.Closed, holder.State);
             await LockFreedForAsync(other, ct);
 
             bodySucceeded = true;

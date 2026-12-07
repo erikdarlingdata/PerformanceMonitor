@@ -111,6 +111,86 @@ public sealed class WaitPileupAlertTests
         Assert.Contains("wait_pileup_enabled boolean NOT NULL DEFAULT FALSE", PerformanceMonitor.Darling.Storage.WaitPileupAlertSettings.MigrationSql, StringComparison.Ordinal);
     }
 
+    /// <summary>Runs on a 5-minute cadence, then two off-cadence runs (a tab opened 20 and 60 seconds after the last scheduled run, #10751), with the
+    /// collections of <paramref name="collectionAts"/> each holding 12 requests on <see cref="Clr"/>. A run that finds nothing waiting stores nothing.</summary>
+    private static WaitPileupWindow OffCadence(DateTime scheduledRun, params DateTime[] collectionAts)
+    {
+        var times = new List<DateTime>
+        {
+            scheduledRun.AddMinutes(-20), scheduledRun.AddMinutes(-15), scheduledRun.AddMinutes(-10), scheduledRun.AddMinutes(-5),
+            scheduledRun, scheduledRun.AddSeconds(20), scheduledRun.AddSeconds(60),
+        };
+        return new WaitPileupWindow(times, collectionAts.Select(at => new WaitPileupCount(at, Clr, "Billing", 12)).ToList());
+    }
+
+    [Fact]
+    public void Read_OneBusyCollection_IsMatchedByOneRunOnly_SoCloseRunsThatStoredNothingCountZero()
+    {
+        /* #10751: the scheduled run at T stored 12 requests. The tab-open runs at T+20s and T+60s found nothing waiting, so they stored no
+           collection. The tolerance is 2.5 minutes (half the 5-minute median gap), so all three runs once took the one collection at T. */
+        var scheduled = T0.AddSeconds(-70);
+        var window = OffCadence(scheduled, scheduled);
+
+        var reading = ReadAt(window)!;
+
+        Assert.Equal(3, reading.RunCount);
+        Assert.Empty(Grade(window));
+        Assert.DoesNotContain(Clr, reading.FewestRequests.Keys);
+    }
+
+    [Fact]
+    public void Read_CloseRunsThatEachStoredTheirOwnCollection_StayFiring_EvenWhenStampedBeforeTheirRun()
+    {
+        /* Each run, the off-cadence ones included, has its own busy collection, stamped 2 seconds before its run (Darling's log-at-the-end case).
+           A collection belongs to its nearest run, so none of the three is left without one. */
+        var scheduled = T0.AddSeconds(-70);
+        var window = OffCadence(scheduled, scheduled.AddSeconds(-2), scheduled.AddSeconds(18), scheduled.AddSeconds(58));
+
+        var finding = Assert.Single(Grade(window));
+
+        Assert.Equal(12, finding.FewestRequests);
+        Assert.Equal(3, finding.RunCount);
+    }
+
+    [Fact]
+    public void Read_ARunWhoseNearestCollectionBelongsToItsNeighbour_TakesItsOwnNextNearestOne()
+    {
+        /* #10751: runs at T and T+200 ms (a tab opened beside a scheduled run), busy collections at T+20 ms and T+450 ms. T+20 ms is nearer to
+           T+200 ms (180 ms) than T+450 ms is (250 ms), but it belongs to T, its own nearest run. Run T+200 ms must still take T+450 ms, not
+           count zero, because a wait type has to be in every judged run. */
+        var scheduled = T0.AddSeconds(-70);
+        var times = new List<DateTime>
+        {
+            scheduled.AddMinutes(-10), scheduled.AddMinutes(-5), scheduled, scheduled.AddMilliseconds(200),
+        };
+        var counts = new List<WaitPileupCount>
+        {
+            new(scheduled.AddMinutes(-10), Clr, "Billing", 12),
+            new(scheduled.AddMinutes(-5), Clr, "Billing", 12),
+            new(scheduled.AddMilliseconds(20), Clr, "Billing", 12),
+            new(scheduled.AddMilliseconds(450), Clr, "Billing", 12),
+        };
+        var window = new WaitPileupWindow(times, counts);
+
+        var finding = Assert.Single(Grade(window, windowMinutes: 15));
+
+        Assert.Equal(4, finding.RunCount);
+        Assert.Equal(12, finding.FewestRequests);
+    }
+
+    [Fact]
+    public void Read_ACollectionStampedBeforeItsRun_IsThatRuns_NotTheRunBeforeIt()
+    {
+        /* Runs a minute apart, each collection stamped 2 seconds before its run: the newest run's collection is nearer to it than to the run
+           a minute before, so the newest run keeps it and the run before it keeps its own. */
+        var window = Steady(T0.AddSeconds(-10), 12, runs: 5, skewSeconds: -2);
+
+        var finding = Assert.Single(Grade(window));
+
+        Assert.Equal(5, finding.RunCount);
+        Assert.Equal(12, finding.FewestRequests);
+    }
+
     [Theory]
     [InlineData(5, 5)]
     [InlineData(60, 60)]
@@ -484,6 +564,7 @@ public sealed class WaitPileupAlertTests
     {
         var h = Armed();
         var newestRun = h.Now.AddSeconds(-10);
+        h.Settings.ExcludedDatabasesList.Add("Reporting");
         h.Adapter.WaitPileup = Steady(newestRun, 12);
         h.Adapter.WaitPileupRequests = Enumerable.Range(1, 12)
             .Select(i => new WaitPileupRequest(Clr, "Billing", "app_user", "BillingService", "0xAA", "EXEC dbo.usp_Calc", i * 60_000L))
@@ -506,6 +587,8 @@ public sealed class WaitPileupAlertTests
         /* The card's requests come from exactly the collection matched to the newest run. */
         Assert.Equal(newestRun.AddSeconds(-2), h.Adapter.LastWaitPileupRequestsCollection);
         Assert.Equal(new[] { Clr }, h.Adapter.LastWaitPileupRequestsWaitTypes);
+        /* #10752: the alert's excluded databases go to the read, which applies them ahead of its cap. */
+        Assert.Equal(new[] { "Reporting" }, h.Adapter.LastWaitPileupRequestsExcludedDatabases);
 
         var item = Assert.Single(fired.Context.Details, d => d.Heading == Clr);
         Assert.Contains(("Active requests", "12 now, at least 12 in each of the last 5 collections (4 min)"), item.Fields);

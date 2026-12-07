@@ -268,6 +268,7 @@ public sealed class WaitNameSpacedHistoryLivePostgresTests
     [Theory]
     [InlineData("eq", 600.0)]
     [InlineData("like", 600.0)]
+    [InlineData("not_like", 500.0)]
     [InlineData("neq", 500.0)]
     [InlineData("gt", 500.0)]
     [InlineData("lte", 600.0)]

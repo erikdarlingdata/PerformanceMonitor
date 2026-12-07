@@ -3264,8 +3264,23 @@ public sealed partial class DarlingWorker
             /* #6070: then the days a daily-parented daily is missing although its parent daily has them, which
                neither the hole scan (it skips a daily that has materialized nothing) nor the heal (it leaves a
                source-with-rows, daily-without-row day to the scan) reaches. Same connection and flag, same
-               isolation: a failure here changes nothing above. */
-            await RunDailyChildHoleRepairAsync(connection, postgres, stoppingToken);
+               isolation: a failure here changes nothing above.
+
+               #10645: a failed copy-lock release in the heal closes the session, and the heal then returns
+               cleanly. The repair's first statement would throw "Connection is not open" and the catch in
+               RunDailyChildHoleRepairAsync would log the #6070 repair as "could not run" with an
+               InvalidOperationException, which names the wrong cause. A closed session skips it with the real
+               cause; the next start runs it. Nothing else in this method touches the connection after this
+               point, and the finally below clears the running flag either way. */
+            if (connection.State != System.Data.ConnectionState.Open)
+            {
+                _logger.LogWarning(
+                    "Daily-child hole repair (#6070) did not run on this start because the session closed after a failed copy-lock release (#10645) - the next start runs it.");
+            }
+            else
+            {
+                await RunDailyChildHoleRepairAsync(connection, postgres, stoppingToken);
+            }
         }
         catch (OperationCanceledException)
         {
