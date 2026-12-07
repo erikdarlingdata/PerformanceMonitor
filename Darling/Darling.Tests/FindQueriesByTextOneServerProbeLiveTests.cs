@@ -530,6 +530,26 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         AssertHandedOverAfterTheNewestSpan(planCache, plain, bound);
     }
 
+    /// <summary>#10916 with #9150, at the tool's own budget and the head start it gives (an eighth of it): a match read held past the head start
+    /// leaves the newest span to the span read, and once it is back, after that span has started, the spans left take the probe. The clock the
+    /// budget is spent against stays at zero, so the budget never decides the result; the head start runs out on the held match read.</summary>
+    [Fact]
+    public async Task IndexReady_AtTheToolsBudget_AMatchReadPastTheHeadStartHandsTheSpansLeftToTheProbe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAcrossSpansAsync(data, ct);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, HeldUntilTheFirstSpan(DarlingMcpFindQueriesByTextTools.SourceBudget.Default with { ElapsedClock = () => TimeSpan.Zero }));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        AssertHandedOverAfterTheNewestSpan(planCache, plain, bound);
+    }
+
     [Fact]
     public async Task IndexReady_NothingMatches_IsEmptyAndRunsNoSampleStatement()
     {
