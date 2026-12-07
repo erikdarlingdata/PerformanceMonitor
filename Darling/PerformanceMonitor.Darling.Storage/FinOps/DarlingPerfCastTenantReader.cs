@@ -11,8 +11,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Text.RegularExpressions;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -35,14 +37,21 @@ public sealed record PerfCastTenantDatabaseSize(string DatabaseName, double? Dat
 /// collection's hour, and a longer gap's CPU is lost to a baseline row. Its fixed filters are <see cref="DarlingPerfCastTenantReader.CollectorFixedFilters"/>.
 /// <list type="bullet">
 /// <item><see cref="BaselineRows"/>: <c>collect.query_stats</c> rows with <c>sample_interval_seconds = 0</c> (a first sighting, a
-/// counter reset or a gap over an hour), whose delta is not an interval's work. <c>get_cpu_by_database</c> and the io hourly leave them out too.</item>
+/// counter reset or a gap over an hour), whose delta is not an interval's work, left out of the raw hours. <c>get_cpu_by_database</c>
+/// and the interval and io hourlies leave them out too. The legacy hourly (<c>collect.query_stats_hourly</c>) has no sample interval
+/// filter, so an hour read from it may include them: <see cref="LegacyHourlyHoursUtc"/> names those hours.</item>
 /// <item><see cref="NegativeDeltaRows"/>: rows whose <c>delta_worker_time</c> is below 0, left out of their hour (the collector clamps a
 /// drop to 0, so a store it wrote holds none).</item>
 /// <item><see cref="GapHoursUtc"/>: hours holding a row whose sample interval is longer than <see cref="DarlingPerfCastTenantReader.GapIntervalSeconds"/>,
 /// where CPU done in the hour before can be counted.</item>
 /// <item><see cref="UnnamedDatabaseCpuMs"/>: statement CPU with no database name, read under the name '' as <c>get_cpu_by_database</c> names it.</item>
-/// <item><see cref="RawHours"/> and <see cref="RollupHours"/>: how many hours each tier served. The baseline, negative delta and gap facts
-/// count the raw hours only, since the rollup holds no per-row detail. The unnamed database CPU counts both tiers.</item>
+/// <item><see cref="RawHours"/> and <see cref="RollupHours"/>: how many of <see cref="PerfCastTenantRead.HoursUtc"/> each tier served,
+/// from the read's plan, whether or not an hour holds a row. On the raw and stitched routes the two add up to the window's hours. The
+/// rollup alone (coverage not measured) reads buckets [start, as_of), so a start inside an hour and an as_of on the hour each leave
+/// their hour unread by either tier. The baseline, negative delta and gap
+/// facts count the raw hours only, since the rollup holds no per-row detail. The unnamed database CPU counts both tiers.</item>
+/// <item><see cref="LegacyHourlyHoursUtc"/>: the rollup hours read from the legacy hourly, whose sums may include baseline rows. Empty
+/// where the read took no hour from it.</item>
 /// <item><see cref="ExcludedDatabases"/>: the server's <c>config.config_monitored_servers.excluded_databases</c>, names and patterns the
 /// collector never reads. Null where the server has no registry row.</item>
 /// <item><see cref="RunsCut"/> and <see cref="RowsCut"/>: <c>collect.collection_log</c> query_stats runs in the window whose
@@ -63,12 +72,14 @@ public sealed record PerfCastTenantCollectorFacts(
     long RunsCut,
     long RowsCut,
     long RunsAtCandidateCap,
-    long RunsWithoutDrainCount);
+    long RunsWithoutDrainCount,
+    IReadOnlyList<DateTime> LegacyHourlyHoursUtc);
 
 /// <summary>
 /// The tenant read for one server (#10528): every UTC hour the window (as_of minus lookback, as_of] touches, oldest first, each database's
-/// statement CPU per hour, each database's data size and growth, and what the collector left out. <see cref="CpuSource"/> names the tiers
-/// read ("query_stats", "query_stats_io_hourly", or both joined by "+"). A database seen in either source is in both lists, with nulls
+/// statement CPU per hour, each database's data size and growth, and what the collector left out. <see cref="CpuSource"/> names the
+/// relations read, joined by "+": "query_stats" for the raw rows, then each rollup relation the read's FROM item names (the io hourly,
+/// or the legacy, interval or io hourlies a stitch joins). A database seen in either source is in both lists, with nulls
 /// where the other source has nothing.
 /// </summary>
 public sealed record PerfCastTenantRead(
@@ -91,15 +102,15 @@ public static class DarlingPerfCastTenantReader
     public const int GapIntervalSeconds = 1800;
 
     /// <summary>The query stats collector's candidate TOP: a run reads at most this many statements, by last execution time.</summary>
-    public const int CandidateCap = 2000;
+    public const int CandidateCap = QueryStatsCollector.MaxCandidateRows;
 
     /// <summary>The query stats collector's fixed filters, which no store row records: what the attributed share can never include.</summary>
     public static readonly IReadOnlyList<string> CollectorFixedFilters =
     [
         "System databases (master, tempdb, model, msdb), the resource database, database id 32761 and the PerformanceMonitor database are not read.",
         "A plan whose database id matches no database is not read.",
-        "Only statements that ran in the last 10 minutes, or since the last collection, are read, at most 2000 a run by last execution time.",
-        "Of those, a run stores the top 200 by each of CPU, elapsed time, executions and logical reads, and drops statements with no work in the interval.",
+        $"Only statements that ran in the last 10 minutes, or since the last collection, are read, at most {QueryStatsCollector.MaxCandidateRows} a run by last execution time.",
+        $"Of those, a run stores the top {QueryStatsCollector.RowsPerRankingPerRun} by each of CPU, elapsed time, executions and logical reads, and drops statements with no work in the interval.",
         "A plan evicted between two collections loses the CPU it did since the earlier one.",
     ];
 
@@ -138,8 +149,10 @@ FROM collect.query_stats
 WHERE server_id = $1 AND {time}
 GROUP BY 1, 2";
 
-    /// <summary>The rollup arm: the io hourly's buckets in <paramref name="buckets"/>, which carries the raw route's interval filter in its
-    /// own definition.</summary>
+    /// <summary>The rollup arm: the rollup's buckets in <paramref name="buckets"/>. The io and interval hourlies carry the raw route's
+    /// interval filter in their own definitions, and the legacy hourly carries none, so its hours are named in
+    /// <see cref="PerfCastTenantCollectorFacts.LegacyHourlyHoursUtc"/>. Every rollup sums negative deltas where the raw arm leaves them
+    /// out, and the class relies on the collector clamping a drop to 0, so a store it wrote holds none.</summary>
     private static string RollupArm(string buckets) => $@"
 SELECT coalesce(f.database_name, '') AS database_name, f.bucket AS hour_utc,
        sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms,
@@ -196,15 +209,14 @@ ORDER BY 1, 2";
         var ct = deadlineSource.Token;
         try
         {
-            /* The CPU and the storage reads each take their own pooled connection, so the call waits on the slower of the two. Task.WhenAll
-               completes only when both have, so a failed read never leaves the other running past the call. */
+            /* The CPU, storage and collector run reads each take their own pooled connection, so the call waits on the slowest of the three.
+               Task.WhenAll completes only when all three have, so a failed read never leaves another running past the call. */
             var cpuRead = ReadCpuAsync(postgres, serverId, start, end, timeoutSeconds, coverageOf, ct);
             var sizeRead = ReadSizesAsync(postgres, serverId, DateTime.SpecifyKind(end, DateTimeKind.Utc), timeoutSeconds, ct);
             var runsRead = ReadRunsAsync(postgres, serverId, start, end, timeoutSeconds, ct);
             await Task.WhenAll(cpuRead, sizeRead, runsRead);
 
-            var (rows, source) = await cpuRead;
-            return Assemble(start, end, rows, source, await sizeRead, await runsRead);
+            return Assemble(start, end, await cpuRead, await sizeRead, await runsRead);
         }
         catch (OperationCanceledException) when (deadlineSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -219,17 +231,46 @@ ORDER BY 1, 2";
     /// <summary>One (database, hour) row of the CPU read.</summary>
     internal sealed record CpuRow(string DatabaseName, DateTime HourUtc, double? CpuMs, long BaselineRows, long NegativeRows, int? MaxIntervalSeconds, bool FromRollup);
 
-    private static async Task<(List<CpuRow> Rows, string Source)> ReadCpuAsync(
+    /// <summary>The CPU read's rows, the relations it read, how many of the window's hours each tier served, and the rollup hours read
+    /// from the legacy hourly.</summary>
+    internal sealed record CpuRead(IReadOnlyList<CpuRow> Rows, string Source, int RawHours, int RollupHours, IReadOnlyList<DateTime> LegacyHourlyHoursUtc);
+
+    private static readonly Regex RelationName = new(@"\bcollect\.([A-Za-z0-9_]+)", RegexOptions.CultureInvariant);
+
+    /// <summary>The relations a FROM item <see cref="RollupCoverage.StitchedRelationSql"/> built names, each once, in the order it names them.</summary>
+    internal static IReadOnlyList<string> RelationsOf(string relationSql) =>
+        RelationName.Matches(relationSql).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToList();
+
+    private static async Task<CpuRead> ReadCpuAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken ct)
     {
         var rollup = TimescaleSupport.QueryStatsIoHourlyView;
-        var (measured, plan) = PerfCastConsumerReader.PlanHourly(await coverageOf(postgres, ct), TimescaleSupport.QueryStatsHourlyView, start, end);
+        var legacy = TimescaleSupport.QueryStatsHourlyView;
+        var coverage = await coverageOf(postgres, ct);
+        var (measured, plan) = PerfCastConsumerReader.PlanHourly(coverage, legacy, start, end);
         if (plan is not null)
         {
             var rows = await ReadRowsAsync(
                 postgres, StitchedCpuSql.Replace(RollupPlaceholder, plan.Relation, StringComparison.Ordinal), serverId, start, end, timeoutSeconds, ct, plan.From, plan.To);
-            return (rows, "query_stats+" + rollup);
+            var relations = RelationsOf(plan.Relation);
+            var rollupHours = new List<DateTime>();
+            for (var hour = plan.From; hour < plan.To; hour = hour.AddHours(1))
+            {
+                rollupHours.Add(DateTime.SpecifyKind(hour, DateTimeKind.Utc));
+            }
+
+            /* The legacy hourly serves every rollup hour when the FROM item reads it alone, and the hours below the stitch's boundary when
+               it is the lower side of a split. */
+            var legacyHours = new List<DateTime>();
+            if (relations.Contains(legacy, StringComparer.Ordinal))
+            {
+                var boundary = relations.Count > 1 ? coverage.StitchFloor(legacy, RollupCoverage.StitchTier.Hourly, start) : null;
+                legacyHours.AddRange(rollupHours.Where(h => boundary is not DateTime b || h < DateTime.SpecifyKind(b, DateTimeKind.Utc)));
+            }
+
+            /* Raw reads every hour outside the rollup's: ($2, from) below it and [to, $3] above it. */
+            return new CpuRead(rows, "query_stats+" + string.Join("+", relations), HoursOf(start, end).Count - rollupHours.Count, rollupHours.Count, legacyHours);
         }
 
         if (!measured)
@@ -241,11 +282,15 @@ ORDER BY 1, 2";
             {
                 var rows = await ReadRowsAsync(
                     postgres, RollupCpuSql.Replace(RollupPlaceholder, $"collect.{rollup} AS f", StringComparison.Ordinal), serverId, start, end, timeoutSeconds, ct);
-                return (rows, rollup);
+                /* Buckets [start, end): a start inside an hour leaves that hour unread, and an as_of on the hour leaves its own hour (which
+                   holds only rows stamped exactly at as_of) unread, so neither tier serves those. */
+                var served = HoursOf(start, end).Count(h => h >= start && h < end);
+                return new CpuRead(rows, rollup, 0, served, []);
             }
         }
 
-        return (await ReadRowsAsync(postgres, RawCpuSql, serverId, start, end, timeoutSeconds, ct), "query_stats");
+        var raw = await ReadRowsAsync(postgres, RawCpuSql, serverId, start, end, timeoutSeconds, ct);
+        return new CpuRead(raw, "query_stats", HoursOf(start, end).Count, 0, []);
     }
 
     private static async Task<List<CpuRow>> ReadRowsAsync(
@@ -332,8 +377,9 @@ ORDER BY 1, 2";
     }
 
     internal static PerfCastTenantRead Assemble(
-        DateTime start, DateTime end, IReadOnlyList<CpuRow> rows, string source, IReadOnlyList<PerfCastTenantDatabaseSize> sizes, RunFacts runs)
+        DateTime start, DateTime end, CpuRead read, IReadOnlyList<PerfCastTenantDatabaseSize> sizes, RunFacts runs)
     {
+        var rows = read.Rows;
         var hours = HoursOf(start, end);
         var index = new Dictionary<DateTime, int>(hours.Count);
         for (var i = 0; i < hours.Count; i++)
@@ -353,26 +399,25 @@ ORDER BY 1, 2";
         }
 
         var bySize = sizes.ToDictionary(s => s.DatabaseName, StringComparer.Ordinal);
-        var rawHours = rows.Where(r => !r.FromRollup).Select(r => r.HourUtc).Distinct().Count();
-        var rollupHours = rows.Where(r => r.FromRollup).Select(r => r.HourUtc).Distinct().Count();
         var facts = new PerfCastTenantCollectorFacts(
             rows.Sum(r => r.BaselineRows),
             rows.Sum(r => r.NegativeRows),
             rows.Where(r => r.MaxIntervalSeconds > GapIntervalSeconds).Select(r => r.HourUtc).Distinct().OrderBy(h => h).ToList(),
             rows.Where(r => r.DatabaseName.Length == 0 && r.CpuMs.HasValue).Sum(r => r.CpuMs!.Value),
-            rawHours,
-            rollupHours,
+            read.RawHours,
+            read.RollupHours,
             runs.ExcludedDatabases,
             runs.RunsCut,
             runs.RowsCut,
             runs.RunsAtCap,
-            runs.RunsWithoutDrain);
+            runs.RunsWithoutDrain,
+            read.LegacyHourlyHoursUtc);
 
         return new PerfCastTenantRead(
             hours,
             names.Select(n => new PerfCastTenantDatabaseCpu(n, cpu[n])).ToList(),
             names.Select(n => bySize.TryGetValue(n, out var s) ? s : new PerfCastTenantDatabaseSize(n, null, null, 0)).ToList(),
             facts,
-            source);
+            read.Source);
     }
 }

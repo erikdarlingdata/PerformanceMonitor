@@ -131,7 +131,9 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', 'p_tenant', '0x0b', $6, $6, 1, 300)",
             Assert.Equal(new double?[] { null, null, null, 2000, null, null }, CpuOf(read, "db_b"));
             Assert.Equal("query_stats", read.CpuSource);
             Assert.Equal(1, read.Collector.BaselineRows);
+            Assert.Equal(6, read.Collector.RawHours);
             Assert.Equal(0, read.Collector.RollupHours);
+            Assert.Empty(read.Collector.LegacyHourlyHoursUtc);
         });
     }
 
@@ -239,6 +241,10 @@ FROM generate_series(0, 19) AS g",
             Assert.Equal(new double?[] { null, 3000, null, null, null, null, null }, CpuOf(rollup, "db_a"));
             Assert.Equal(CpuOf(raw, "db_a"), CpuOf(rollup, "db_a"));
             Assert.Equal(CpuOf(raw, "db_b"), CpuOf(rollup, "db_b"));
+            /* The as_of hour 06:00 holds only rows stamped exactly at as_of, and the rollup's [start, end) buckets stop below it, so the
+               rollup serves 6 of the window's 7 hours and raw none. */
+            Assert.Equal(6, rollup.Collector.RollupHours);
+            Assert.Equal(0, rollup.Collector.RawHours);
         });
     }
 
@@ -247,7 +253,8 @@ FROM generate_series(0, 19) AS g",
     {
         await WithStoreAsync(async (c, ct) =>
         {
-            foreach (var hour in new[] { 1, 2, 3, 4 })
+            /* Hour 03:00 is quiet, so each tier serves an hour with no row: 03:00 on the rollup, 00:00 and 05:00 on raw. */
+            foreach (var hour in new[] { 1, 2, 4 })
             {
                 await StatementAsync(c, ct, "db_a", Day.AddHours(hour).AddMinutes(10), 1_000_000L * hour);
                 await StatementAsync(c, ct, "db_a", Day.AddHours(hour).AddMinutes(40), 100_000L * hour, hash: "0x02");
@@ -255,7 +262,7 @@ FROM generate_series(0, 19) AS g",
         }, async (postgres, connectionString, ct) =>
         {
             var raw = await ReadAsync(postgres, ct);
-            Assert.Equal(new double?[] { null, 1100, 2200, 3300, 4400, null }, CpuOf(raw, "db_a"));
+            Assert.Equal(new double?[] { null, 1100, 2200, null, 4400, null }, CpuOf(raw, "db_a"));
 
             /* The rollup holds every hour. Its floor is 02:00 and its ceiling 04:30, so it serves hours 02:00 and 03:00 and leaves 04:00 to
                raw, whose rows sit on both sides of the ceiling. Hour 02:00's raw rows are deleted, so only a read of the rollup there answers. */
@@ -271,8 +278,58 @@ FROM generate_series(0, 19) AS g",
             var stitched = await ReadAsync(postgres, ct, Measured(Day.AddHours(2), Day.AddHours(4).AddMinutes(30)));
             Assert.Equal("query_stats+" + TimescaleSupport.QueryStatsIoHourlyView, stitched.CpuSource);
             Assert.Equal(CpuOf(raw, "db_a"), CpuOf(stitched, "db_a"));
+            /* The plan's counts: the rollup serves 02:00 and 03:00, raw the other four of the window's six hours, quiet hours included. */
             Assert.Equal(2, stitched.Collector.RollupHours);
-            Assert.Equal(2, stitched.Collector.RawHours);
+            Assert.Equal(4, stitched.Collector.RawHours);
+            Assert.Empty(stitched.Collector.LegacyHourlyHoursUtc);
+        });
+    }
+
+    /// <summary>A store whose rollup is the legacy hourly alone (no interval or io hourly): its floor and ceiling as given.</summary>
+    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> LegacyOnly(DateTime floor, DateTime ceiling)
+    {
+        var coverage = new RollupCoverage(
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsHourlyView] = DarlingMcpTestData.Naive(floor) },
+            new Dictionary<string, DateTime>(StringComparer.Ordinal),
+            RollupAvailability.WithoutIntervalHourlies,
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsHourlyView] = DarlingMcpTestData.Naive(ceiling) });
+        return (_, _) => ValueTask.FromResult(coverage);
+    }
+
+    /// <summary>The legacy hourly, built from the raw rows as a table, so a store without TimescaleDB holds the relation the read names.</summary>
+    private static string MaterializedLegacyHourly() =>
+        TimescaleSupport.CreateQueryStatsHourlySql
+            .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
+            .Replace("WITH (timescaledb.continuous) AS", "AS", StringComparison.Ordinal)
+            .Replace("WITH NO DATA", "", StringComparison.Ordinal)
+            .Replace("time_bucket('1 hour', collection_time)", "date_trunc('hour', collection_time)", StringComparison.Ordinal);
+
+    [Fact]
+    public async Task A_read_of_the_legacy_hourly_names_it_and_the_hours_that_may_hold_baseline_rows()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(10), 2_000_000);
+            /* A baseline row the legacy hourly sums, since it has no sample interval filter. */
+            await StatementAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(20), 5_000_000, intervalSeconds: 0);
+            await StatementAsync(c, ct, "db_a", Day.AddHours(4).AddMinutes(10), 1_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedLegacyHourly());
+            }
+
+            /* Floor 02:00, ceiling 04:30: the legacy hourly serves 02:00 and 03:00, raw the other four hours. */
+            var read = await ReadAsync(postgres, ct, LegacyOnly(Day.AddHours(2), Day.AddHours(4).AddMinutes(30)));
+            Assert.Equal("query_stats+" + TimescaleSupport.QueryStatsHourlyView, read.CpuSource);
+            Assert.Equal(new double?[] { null, null, 7000, null, 1000, null }, CpuOf(read, "db_a"));
+            Assert.Equal(2, read.Collector.RollupHours);
+            Assert.Equal(4, read.Collector.RawHours);
+            Assert.Equal(
+                new[] { DateTime.SpecifyKind(Day.AddHours(2), DateTimeKind.Utc), DateTime.SpecifyKind(Day.AddHours(3), DateTimeKind.Utc) },
+                read.Collector.LegacyHourlyHoursUtc);
         });
     }
 
