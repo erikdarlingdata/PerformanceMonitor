@@ -271,7 +271,7 @@ FROM generate_series(-59, 0) AS d",
     }
 
     [Fact]
-    public async Task ThePass_SeesARaisedProblem_ChecksOneNotRaised_SkipsDismissedAndRecentMarks_AndTheCheckConfirmsTheResolution()
+    public async Task ThePass_SeesARaisedProblem_ChecksOneNotRaised_SkipsRecentMarksAndUnevaluatedFiles_AndTheCheckConfirmsTheResolution()
     {
         await WithStoreAsync(async (c, ct) =>
         {
@@ -426,6 +426,62 @@ FROM generate_series(-59, 0) AS d",
             var now = await CpuAtAsync(null);
             Assert.Equal("dismissed_again", now.GetProperty("mark").GetProperty("state").GetString());
             Assert.False(now.GetProperty("highlighted").GetBoolean());
+        });
+    }
+
+    /// <summary>#10690 item 11, the answer with no counted CPU hour: its storage section takes each mark as it stood at as_of too, so a second
+    /// dismissal after the anchor does not count and a mark made after it is no mark.</summary>
+    [Fact]
+    public async Task WithNoCountedCpuHour_AnAnchoredRead_TakesEachStorageMarkAsItStoodAtAsOf()
+    {
+        const string BigKey = "storage:BigDb:BigDb_1";
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, NULL)",
+                (long)Interlocked.Increment(ref s_sizeIdBase), DarlingMcpTestData.Naive(Now.AddDays(-1)), TwoId, Two);
+            /* No CPU row, and one file 16 TB reaches in about 15 days. */
+            await FileAsync(c, ct, TwoId, Two, "BigDb", 16_700_000m, 5_000m, 100_000_000m);
+        }, async (postgres, _, ct) =>
+        {
+            var anchor = Now.AddHours(-1);
+            async Task<JsonElement> FileAtAsync(DateTime? asOf)
+            {
+                var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, Two,
+                    as_of: asOf?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct));
+                Assert.Equal("unavailable", root.GetProperty("status").GetString());
+                Assert.False(root.TryGetProperty("cpu", out _));
+                return FileNamed(root, "BigDb");
+            }
+
+            /* Marked 8 days before, seen on day 7 so it came back before the anchor, and dismissed a second time after it. */
+            await MarkAsync(postgres, Two, BigKey, "fixed", Now.AddDays(-8), ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, TwoId, BigKey, Now.AddHours(-3), 30, ct);
+            Assert.Equal("dismissed", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Two, BigKey, "known growth", Now.AddMinutes(-30), NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            var beforeDismissal = await FileAtAsync(anchor);
+            Assert.Equal(BigKey, beforeDismissal.GetProperty("problem_key").GetString());
+            Assert.Equal("came_back", beforeDismissal.GetProperty("mark").GetProperty("state").GetString());
+            Assert.True(beforeDismissal.GetProperty("highlighted").GetBoolean());
+
+            var dismissedNow = await FileAtAsync(null);
+            Assert.Equal("dismissed_again", dismissedNow.GetProperty("mark").GetProperty("state").GetString());
+            Assert.False(dismissedNow.GetProperty("highlighted").GetBoolean());
+
+            /* Removed and marked again after the anchor: at the anchor there is no mark, and the removed one is not replayed. */
+            Assert.Equal("removed", Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(
+                postgres, Two, BigKey, Now.AddMinutes(-20), NullLogger.Instance, ct)).GetProperty("status").GetString());
+            await MarkAsync(postgres, Two, BigKey, "fixed again", Now.AddMinutes(-10), ct);
+
+            var beforeMark = await FileAtAsync(anchor);
+            Assert.Equal(BigKey, beforeMark.GetProperty("problem_key").GetString());
+            Assert.Equal(JsonValueKind.Null, beforeMark.GetProperty("mark").ValueKind);
+            Assert.True(beforeMark.GetProperty("highlighted").GetBoolean());
+
+            var markedNow = await FileAtAsync(null);
+            Assert.Equal("hidden", markedNow.GetProperty("mark").GetProperty("state").GetString());
+            Assert.False(markedNow.GetProperty("highlighted").GetBoolean());
         });
     }
 

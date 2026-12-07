@@ -160,8 +160,9 @@ public sealed class DarlingMcpPerfCastSavedTools
         var start = Math.Min(offset, all);
         var left = all - start;
 
-        /* #10531: the stored rule (PerfCastProblemMark.ConfirmedByDataAt) over every mark the read holds, confirmed apart from the rest. */
-        var confirmed = read.Marks.Count(m => m.ConfirmedByDataAt(now));
+        /* #10531: the stored rule (PerfCastProblemMark.ConfirmedByDataAt) over every mark the read holds, confirmed apart from the rest, each
+           judged at the time its row is (#10690, JudgedAt), so the summary and the rows agree. */
+        var confirmed = read.Marks.Count(m => m.ConfirmedByDataAt(JudgedAt(m, now)));
         var marksSummary = new
         {
             confirmed_by_data = confirmed,
@@ -422,14 +423,17 @@ public sealed class DarlingMcpPerfCastSavedTools
                 return DarlingMcpAlertTools.Outcome("unchanged", $"Problem '{key}' on server '{resolved.DisplayName}' has no mark. Mark it with mark_perfcast_problem_resolved. Nothing was changed.");
             }
 
-            var state = before.StateAt(now);
+            /* #10690: the mark is judged at the time its node is (JudgedAt), so a sighting the rule pass recorded after the call took its time
+               decides the answer, its message and its mark alike, and the dismissal is written at that time. */
+            var at = JudgedAt(before, now);
+            var state = before.StateAt(at);
             if (state != PerfCastMarkState.CameBack)
             {
                 return JsonSerializer.Serialize(new
                 {
                     status = "unchanged",
                     server = resolved.DisplayName,
-                    mark = MarkNode(before, now),
+                    mark = MarkNodeAt(before, at),
                     message = state == PerfCastMarkState.DismissedAgain
                         ? "The problem was already dismissed a second time. Nothing changed."
                         : "The mark has not come back, so its highlight is already hidden. Nothing changed.",
@@ -444,7 +448,7 @@ public sealed class DarlingMcpPerfCastSavedTools
             /* The dismissal is of the mark just read, by its mark_id, and only while it still came back: a remove, a new mark of the same
                problem or another dismissal in between leaves the store as it is. */
             var dismissed = await PerfCastSavedProjectionStore.DismissAgainAsync(
-                postgres, resolved.ServerId, key, before.MarkId, now, DarlingMcpServerActionTools.ActorOf(), why, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                postgres, resolved.ServerId, key, before.MarkId, at, DarlingMcpServerActionTools.ActorOf(), why, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (dismissed)
             {
                 logger?.LogInformation("MCP write dismiss_perfcast_problem by {Identity}: {Server} {Problem}", ReadCaller.WriteIdentity(), resolved.DisplayName, key);
@@ -455,7 +459,7 @@ public sealed class DarlingMcpPerfCastSavedTools
             {
                 status = dismissed ? "dismissed" : "unchanged",
                 server = resolved.DisplayName,
-                mark = after is null ? null : MarkNode(after, now),
+                mark = after is null ? null : MarkNode(after, at),
                 message = dismissed
                     ? "The problem stays dismissed. The projection keeps its effect."
                     : string.Create(CultureInfo.InvariantCulture,

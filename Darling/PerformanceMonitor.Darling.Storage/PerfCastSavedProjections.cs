@@ -228,7 +228,9 @@ CREATE TABLE IF NOT EXISTS config.perfcast_problem_marks
     /// <summary>One server's mark of one problem.</summary>
     public const string MarkByKeySql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = $2";
 
-    /// <summary>One server's marks of the problems keyed in $2, the ones <c>get_headroom_projection</c> raises (#10531).</summary>
+    /// <summary>One server's marks of the problems keyed in $2, the ones <c>get_headroom_projection</c> raises (#10531). It reads the marks
+    /// that exist now: an anchored read takes each as it stood at as_of (<see cref="PerfCastProblemMark.AsOf"/>), but a mark removed after the
+    /// anchor is gone and is not replayed (#10690).</summary>
     public const string MarksByKeysSql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = ANY($2)";
 
     /// <summary>The marks the rule pass checks (#10531): every mark of a kind in $3 not checked since $1, a mark never checked first, then the
@@ -247,7 +249,8 @@ ON CONFLICT (server_id, problem_key) DO NOTHING
 RETURNING
 """ + " " + MarkColumns;
 
-    /// <summary>Removes one server's mark of one problem and answers the row it removed, or no row when there was no such mark.</summary>
+    /// <summary>Removes one server's mark of one problem and answers the row it removed, or no row when there was no such mark. No history
+    /// is kept, so a read anchored before the removal does not see the removed mark either (#10690).</summary>
     public const string RemoveMarkSql = "DELETE FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = $2 RETURNING " + MarkColumns;
 
     /// <summary>One server's mark of one problem by its id, locked for the second dismissal. A mark removed and marked again has a new id,

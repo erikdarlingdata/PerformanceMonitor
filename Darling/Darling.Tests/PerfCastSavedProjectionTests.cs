@@ -369,6 +369,48 @@ public sealed class PerfCastSavedProjectionLiveTests
         });
     }
 
+    /// <summary>#10690 item 8, the summary: with the call's clock behind a check committed on day 8, the row is judged no earlier than that
+    /// check, and marks_summary counts each mark at the time its row is judged, so the row and the summary agree.</summary>
+    [Fact]
+    public async Task AClockBehindACommittedCheck_JudgesTheRowAndTheMarksSummaryAlike()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "storage:CheckedDb:CheckedDb_1";
+            Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, null, T0.AddDays(-8), NullLogger.Instance, ct)).GetProperty("status").GetString());
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, Key, T0, 30, ct);
+
+            var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddMinutes(-1), ct));
+            var mark = root.GetProperty("marks").EnumerateArray().Single();
+            Assert.Equal(JsonValueKind.True, mark.GetProperty("confirmed_by_data").ValueKind);
+            var summary = root.GetProperty("marks_summary");
+            Assert.Equal(1, summary.GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(0, summary.GetProperty("not_confirmed_yet").GetInt32());
+        });
+    }
+
+    /// <summary>#10690: a sighting on day 7 that the rule pass recorded after the dismiss call took its time (a minute before day 7) is judged
+    /// with the mark, so the mark came back by then, the dismissal is written, and the answer's status, message and mark agree.</summary>
+    [Fact]
+    public async Task ASightingAfterTheDismissCallTookItsTime_DecidesTheAnswer_AndItsMessageAndMarkAgree()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "storage:SeenDb:SeenDb_1";
+            Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, null, T0.AddDays(-7), NullLogger.Instance, ct)).GetProperty("status").GetString());
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, Key, T0, 30, ct);
+
+            var answer = Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Server, Key, "known growth", T0.AddMinutes(-1), NullLogger.Instance, ct));
+            Assert.Equal("dismissed", answer.GetProperty("status").GetString());
+            Assert.Equal("The problem stays dismissed. The projection keeps its effect.", answer.GetProperty("message").GetString());
+            Assert.Equal("dismissed_again", answer.GetProperty("mark").GetProperty("state").GetString());
+            Assert.Equal(T0, answer.GetProperty("mark").GetProperty("dismissed_again_at").GetDateTime().ToUniversalTime());
+        });
+    }
+
     /// <summary>#10690 item 12: a database label is bounded on save, and a 40 KiB label saved before the bound shows a preview, so every page
     /// of the list and the projection's own page fits the response budget.</summary>
     [Fact]
