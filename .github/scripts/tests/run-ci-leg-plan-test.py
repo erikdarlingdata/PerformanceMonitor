@@ -146,6 +146,23 @@ with tempfile.TemporaryDirectory() as folder:
     check("a missing plan file cuts as before", missing.returncode == 0 and slice_and_parts(missing.stdout)[0] == own[1][0],
           f"exit {missing.returncode}: {(missing.stdout + missing.stderr)[-300:]}")
 
+# A pull request that only adds a Darling test class: the weights table does not know it, so the plan has no Darling class to cut. The
+# plan must still be written (the Lite side is cut, and the leg places the new class by name hash), not fail the plan step.
+with tempfile.TemporaryDirectory() as folder:
+    with open(os.path.join(scripts, "lite-shard-weights.json"), encoding="utf-8") as f:
+        lite_known = next(iter(json.load(f)["classes"])).replace("+", ".").split(".")[-1]
+    only_new = os.path.join(folder, "only-new-plan.json")
+    made = subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", "2", "-Areas", "classes", "-DryRun", "-AllLegs",
+                           "-OnlyDarlingClasses", "BrandNewClassNoTableKnowsTests", "-OnlyLiteClasses", lite_known, "-WriteLegPlan", only_new],
+                          cwd=repo, capture_output=True, text=True, timeout=900)
+    check("a plan whose Darling picks are all new is still written", made.returncode == 0 and os.path.isfile(only_new),
+          f"exit {made.returncode}: {(made.stdout + made.stderr)[-400:]}")
+    if os.path.isfile(only_new):
+        with open(only_new, encoding="utf-8") as f:
+            thin = json.load(f)
+        check("the all-new Darling side has no known class", all(not leg for leg in thin["darling"]["legs"]), str(thin["darling"]["legs"])[:200])
+        check("the Lite side of that plan holds the picked class", any(lite_known in c for leg in thin["lite"]["legs"] for c in leg), str(thin["lite"]["legs"])[:200])
+
 if failures:
     print("\n".join(failures))
     sys.exit(1)

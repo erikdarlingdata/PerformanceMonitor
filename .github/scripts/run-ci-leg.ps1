@@ -339,7 +339,9 @@ function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [str
     foreach ($spec in @(@('darling', $darling, $darlingWeights, $runDarling), @('lite', $lite, $liteWeights, $runLite))) {
         $suite, $classes, $weightsFile, $runs = $spec
         if (-not $runs) { continue }
-        if ($classes.Count -eq 0) { throw "$suite $label has no classes to cut" }
+        # #10859: the plan job cuts from the weights table, which does not know a class a pull request adds. A suite whose picked classes
+        # are all new has none to cut there, and its legs place every class by name hash (an empty slice below), so the plan still holds.
+        if ($classes.Count -eq 0) { if ($WriteLegPlan) { continue } else { throw "$suite $label has no classes to cut" } }
         $file = Join-Path $tmp "$label-$suite-classes.txt"
         [System.IO.File]::WriteAllLines($file, [string[]]$classes)
         $split = Split-Slice $classes $suite
@@ -369,6 +371,7 @@ function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [str
         foreach ($suite in 'darling', 'lite') {
             $slices[$suite] = $null
             if ($headers[$suite]) { $slices[$suite] = [pscustomobject]@{ Header = $headers[$suite].Substring(2); Classes = @($lists[$suite][$k]) } }
+            elseif ($WriteLegPlan -and $(if ($suite -eq 'darling') { $runDarling } else { $runLite })) { $slices[$suite] = [pscustomobject]@{ Header = "$suite no class of this list is in the weights table"; Classes = @() } }
         }
         , [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
     })
