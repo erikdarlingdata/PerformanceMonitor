@@ -147,10 +147,6 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
                 /* #10807: a marker write that failed because the session closed (a failover, a dropped connection) would leave the next
                    daily's marker read to throw "Connection is not open" outside any catch, which logs as an unexpected error and loses
                    this summary. Same check as the failed-daily path above: the walk stops and the next start walks the rest. */
-                if (connection.State != System.Data.ConnectionState.Open)
-                {
-                    break;
-                }
             }
         }
 
