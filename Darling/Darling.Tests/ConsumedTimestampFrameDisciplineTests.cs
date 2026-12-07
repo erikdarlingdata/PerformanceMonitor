@@ -649,6 +649,39 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     private static readonly Regex ProjectionAlias =
         new(@"([^\r\n]*?)\s+AS\s+([a-z][a-z0-9_]*)(?![\w])", RegexOptions.IgnoreCase);
 
+    private static readonly Regex ProjectionAliasTail =
+        new(@"\s+AS\s+([a-z][a-z0-9_]*)(?![\w])", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// The matches <see cref="ProjectionAlias"/> yields over <paramref name="text"/>, as (text before the AS on
+    /// its line, alias) pairs, found without its quadratic cost (#10700). The pattern's lazy head scans to the
+    /// end of the line from every start position that fails, which over the one-line MCP tool descriptions took
+    /// about 40 s of this class's 166 s. A match is the first <c>\s+AS\s+alias</c> at or after the previous
+    /// match's end, and its head begins at that match's line start or the previous match's end, whichever is
+    /// later, because the head cannot cross a line break. The leftmost such tail is the leftmost match.
+    /// </summary>
+    private static IEnumerable<(string Head, string Alias)> ProjectionAliasesOf(string text)
+    {
+        var position = 0;
+
+        while (position < text.Length)
+        {
+            var tail = ProjectionAliasTail.Match(text, position);
+
+            if (!tail.Success)
+            {
+                yield break;
+            }
+
+            var lineStart = tail.Index == 0 ? 0 : text.LastIndexOfAny(['\r', '\n'], tail.Index - 1) + 1;
+            var headStart = Math.Max(position, lineStart);
+
+            yield return (text[headStart..tail.Index], tail.Groups[1].Value);
+
+            position = tail.Index + tail.Length;
+        }
+    }
+
     /// <summary>The two WPF renderers that ADD the collected offset — i.e. that take naive UTC — and the
     /// one that renders raw, i.e. that takes the server's own clock. <c>FormatServerTime</c> is Lite's
     /// <c>ForDisplay</c>, not its <c>FormatServerClock</c>: it adds the offset and names its parameter
@@ -1229,9 +1262,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in McpSourceFiles())
         {
-            foreach (var projection in ProjectionAlias.Matches(SourceText(path)).Cast<Match>())
+            foreach (var (head, alias) in ProjectionAliasesOf(SourceText(path)))
             {
-                var alias = projection.Groups[2].Value;
 
                 if (byColumn.ContainsKey(alias))
                 {
@@ -1239,7 +1271,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 }
 
                 var sourced = byColumn.Keys
-                    .Where(c => columnNames[c].IsMatch(projection.Groups[1].Value))
+                    .Where(c => columnNames[c].IsMatch(head))
                     .ToArray();
 
                 if (sourced.Length == 0
