@@ -3259,13 +3259,34 @@ public sealed partial class DarlingWorker
                _materializationHoleRepairRunning is still true, so no other repair refreshes the same aggregate
                at the same time and collection never waits on it. Isolated in its own method: a heal failure
                never changes the stamp above, the summary line above, or the start. */
-            await RunPartialDailyHealAsync(connection, postgres, stoppingToken);
+            var healReleaseClosedSession = await RunPartialDailyHealAsync(connection, postgres, stoppingToken);
 
             /* #6070: then the days a daily-parented daily is missing although its parent daily has them, which
                neither the hole scan (it skips a daily that has materialized nothing) nor the heal (it leaves a
                source-with-rows, daily-without-row day to the scan) reaches. Same connection and flag, same
-               isolation: a failure here changes nothing above. */
-            await RunDailyChildHoleRepairAsync(connection, postgres, stoppingToken);
+               isolation: a failure here changes nothing above.
+
+               #10645: a failed copy-lock release in the heal closes the session, and the heal then returns
+               cleanly. The repair's first statement would throw "Connection is not open" and the catch in
+               RunDailyChildHoleRepairAsync would log the #6070 repair as "could not run" with an
+               InvalidOperationException, which names the wrong cause. A closed session skips it with the real
+               cause; the next start runs it. Nothing else in this method touches the connection after this
+               point, and the finally below clears the running flag either way.
+
+               #10807: the heal catches every exception, so a session closed another way (a store failover during its marker
+               read, for one) reaches this guard too. The line says the session is no longer open, and names #10645 only when the
+               heal reports that its own copy-lock release closed it. */
+            if (connection.State != System.Data.ConnectionState.Open)
+            {
+                _logger.LogWarning(
+                    healReleaseClosedSession
+                        ? "Daily-child hole repair (#6070) did not run on this start because the session closed after a failed copy-lock release (#10645) - the next start runs it."
+                        : "Daily-child hole repair (#6070) did not run on this start because the store session is no longer open - the next start runs it.");
+            }
+            else
+            {
+                await RunDailyChildHoleRepairAsync(connection, postgres, stoppingToken);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -3294,8 +3315,10 @@ public sealed partial class DarlingWorker
     /// must not look like a run that never happened (#3756). A failure here is logged at WARNING and stops
     /// nowhere else: the stamp, the repair's summary line and the start are all behind it. A cancelled run says
     /// so and writes no marker for a daily it had not finished, so the next start walks that daily again.
+    /// Returns true when the heal reports that its own copy-lock release closed the session (#10807), false otherwise,
+    /// including a heal that could not run.
     /// </summary>
-    private async Task RunPartialDailyHealAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
+    private async Task<bool> RunPartialDailyHealAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
         try
         {
@@ -3304,6 +3327,7 @@ public sealed partial class DarlingWorker
                 "Partial-daily heal (#4716): {Checked} daily rollup(s) checked, {AlreadyDone} already done, {Compared} day(s) compared, {Partial} partial, {Refreshed} refreshed ({Chained} more chained to dependent dailies), {Failures} failure(s), in {Seconds:F1} s.",
                 summary.DailiesChecked, summary.DailiesAlreadyDone, summary.DaysCompared, summary.DaysPartial,
                 summary.DaysRefreshed, summary.DaysChained, summary.Failures, summary.Elapsed.TotalSeconds);
+            return summary.CopyLockReleaseClosedSession;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -3317,6 +3341,8 @@ public sealed partial class DarlingWorker
                 "Partial-daily heal (#4716) could not run — a daily it had not finished has no marker, so the next start walks it again: {ExceptionType}{SqlState}",
                 ex.GetType().Name, sqlState is null ? "" : $", SQLSTATE {sqlState}");
         }
+
+        return false;
     }
 
     /// <summary>

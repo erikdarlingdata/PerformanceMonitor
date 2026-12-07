@@ -529,7 +529,9 @@ public sealed class DarlingStoreJobCrashLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #9391 live tests.");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        /* scheduler: true starts the clone's scheduler at once (#10745): the launcher would start it only when it next wakes,
+           and on a quiet cluster that is a poll interval, near this test's 60 second deadline. */
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, scheduler: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -571,8 +573,10 @@ public sealed class DarlingStoreJobCrashLiveTests
         }
         finally
         {
+            /* This clone's database only (#10745): the first user job in every clone is id 1000, so by name alone the
+               terminate also kills another test's worker in its own clone. */
             await using (var stop = new NpgsqlCommand(
-                "SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE application_name = $1", connection))
+                "SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE application_name = $1 AND datname = current_database()", connection))
             {
                 stop.Parameters.AddWithValue("User-Defined Action [" + jobId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "]");
                 await stop.ExecuteNonQueryAsync(System.Threading.CancellationToken.None);

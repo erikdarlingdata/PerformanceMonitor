@@ -8,6 +8,8 @@
 
 using System;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -58,6 +60,9 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
         /* The log's history is not read, only its latest row, so the engine can name it. */
         Assert.Equal("LOG", series[1].FileTypeDesc);
         Assert.Empty(series[1].Samples);
+        /* #10787: its newest row carries only its latest stamp, day 0's 06:00 (its 18:00 is after the as-of instant), and its
+           200 MB allocated, the size the tenant read adds for a database's log. */
+        Assert.Equal(new StorageFileSample(AsOf.Date.AddHours(6), null, 200m, null, null), series[1].NewestRow);
         /* File 5's two rows straddle a UTC midnight, so they are two days. Its name and volume are its latest row's. */
         var moved = series[3];
         Assert.Equal(new[] { AsOf.Date.AddDays(-3).AddHours(23).AddMinutes(59), AsOf.Date.AddDays(-2).AddMinutes(1) }, moved.Samples.Select(s => s.CollectionTimeUtc).ToArray());
@@ -106,6 +111,12 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
         Assert.Equal(
             new[] { (StorageLeftOutKind.Log, 2), (StorageLeftOutKind.NoRecentSample, 4), (StorageLeftOutKind.NotInLatestCollection, 5) },
             result.LeftOut.Select(l => (l.Kind, Assert.Single(l.FirstFiles).FileId)).ToArray());
+        /* #10787: the log's newest row changes nothing the projection projects or leaves out. */
+        var withoutNewest = series.Select(s => StorageHeadroomProjection.IsProjected(s.FileTypeDesc) ? s : s with { NewestRow = null }).ToList();
+        var json = new JsonSerializerOptions { NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
+        Assert.Equal(
+            JsonSerializer.Serialize(StorageHeadroomProjection.Project(withoutNewest, AsOf, 90, 1m), json),
+            JsonSerializer.Serialize(result, json));
     }
 
     [Fact]

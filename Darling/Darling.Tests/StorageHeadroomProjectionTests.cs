@@ -460,6 +460,35 @@ public sealed class StorageHeadroomProjectionTests
     }
 
     [Fact]
+    public void AddedDatabasesPastTheVolumesFree_PutTheFileAtItsLimit_AndNameTheShortfall()
+    {
+        /* #10787: used 50,000 MB, allocated 100,000 MB, 10,000 MB free on the volume, and added databases of 200,000 MB, so the
+           volume is 190,000 MB short and the file is at its limit now. */
+        var file = Series("ROWS", 1, 60, _ => 50_000m, -1m, 10_000m, allocatedOverUsedMb: 50_000m);
+
+        var result = StorageHeadroomProjection.Project(new[] { file }, AsOf, 30, 1m, addedOnVolume: new StorageVolumeAddition(200_000m, 0));
+
+        var p = Assert.Single(result.Files);
+        Assert.Equal(StorageProjectionStatus.AtLimit, p.Status);
+        Assert.Equal(StorageLimitKind.VolumeFree, p.FirstLimit.Kind);
+        Assert.Contains("190,000", p.Limit.Basis, StringComparison.Ordinal);
+        Assert.Contains("190,000", p.Summary, StringComparison.Ordinal);
+        Assert.Equal(1, result.FilesMovedByAddition);
+    }
+
+    [Fact]
+    public void AddedDatabases_MoveNoFile_WhenNoVolumeFreeWasCollected()
+    {
+        var file = Series("ROWS", 1, 60, _ => 50_000m, -1m, 10_000m, allocatedOverUsedMb: 50_000m);
+        var noVolume = file with { Samples = file.Samples.Select(s => s with { VolumeFreeMb = null }).ToList() };
+
+        var result = StorageHeadroomProjection.Project(new[] { noVolume }, AsOf, 30, 1m, addedOnVolume: new StorageVolumeAddition(200_000m, 0));
+
+        Assert.Equal(0, result.FilesMovedByAddition);
+        Assert.NotEqual(StorageLimitKind.VolumeFree, Assert.Single(result.Files).FirstLimit.Kind);
+    }
+
+    [Fact]
     public void LogFile_IsNotProjected_AndIsNamedAsLeftOut()
     {
         var data = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);
