@@ -739,7 +739,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// day the source holds in part from what was left of it, and deleted the days below. A pass of this build with the boundary key
     /// present then refilled the days from the legacy daily, as a field store's did before the key existed. The key is stripped last,
     /// and the boundary day (the day before <paramref name="oldFloor"/> rounds up) is damaged when <paramref name="damage"/> is set:
-    /// every key kept, smaller sums. The source and the raw table lose their rows below <paramref name="oldFloor"/> first.
+    /// every key kept, smaller sums. The source and the raw table lose their rows below <paramref name="oldFloor"/> first. The refilling
+    /// pass runs on the next UTC day, since a pass on the day of the heal stamp takes the done shortcut, and the stamp is put back
+    /// after it.
     /// </summary>
     private static async Task ModelOlderBuildAsync(NpgsqlConnection connection, DateTime oldFloor, bool damage, CancellationToken ct)
     {
@@ -747,8 +749,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
         var legacyFirst = (await FloorAsync(connection, LegacyDaily, ct))!.Value;
         var upper = oldFloor.Date == oldFloor ? oldFloor : oldFloor.Date.AddDays(1);
         await RefreshAsync(connection, CorrectedDaily, legacyFirst, upper, ct);
-        await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000);
-        await StripBoundaryDoneAsync(connection, ct);
+        var stamped = (await MarkerAsync(connection, ct))!.HealedDay;
+        await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+        await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BoundaryRewritten = null, HealedDay = stamped }, ct);
         if (damage)
         {
             await DamageDay15Async(connection, upper.AddDays(-1), ct);
