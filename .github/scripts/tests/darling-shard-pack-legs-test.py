@@ -14,7 +14,8 @@ The checks pack small synthetic suites and time each leg with the model above:
     in any order (every leg derives the partition on its own);
   - the pack-legs command prints, for every shard, a partition of the classes of both suites;
   - the command places four classes on two legs where the model says (#10636), and prints each leg's modelled seconds;
-  - pack-legs refuses --shard with --all-shards, and `pack --weights FILE` names FILE in its stale-weight warning (#10662).
+  - pack-legs refuses --shard with --all-shards (with or without K), pack refuses a --shard with no K without a traceback, and
+    `pack --weights FILE` names FILE in its stale-weight warning (#10662).
 CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/."""
 import importlib.util
 import json
@@ -247,6 +248,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check("pack --weights names the given file in its stale-weight warning",
           "custom-weights.json has a weight for Darling.Tests.NoSuchStaleDarlingClassTests" in r.stderr and "darling-shard-weights.json has a weight" not in r.stderr,
           r.stderr.strip()[:300])
+    # `--shard` with no K reads the next option as K: the usage line and exit 2, not a traceback.
+    r = subprocess.run([sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack", "--classes", classes_file, "--shard",
+                        "--shards", "1"], capture_output=True, text=True)
+    check("pack refuses a --shard with no K", r.returncode == 2 and "are required" in r.stderr and "Traceback" not in r.stderr,
+          f"exit {r.returncode}, stderr {r.stderr.strip()[:200]!r}")
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))

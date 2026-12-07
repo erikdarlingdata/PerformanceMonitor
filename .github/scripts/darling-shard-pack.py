@@ -381,7 +381,12 @@ def main(argv):
         return self_test()
     cmd, args = (argv[0] if argv else ""), argv[1:]
     if cmd == "pack":
-        classes_file, shards, shard = arg(args, "--classes"), int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
+        classes_file = arg(args, "--classes")
+        try:
+            shards, shard = int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
+        except ValueError:
+            # #10662: a value that is not a number (`--shard` with no K reads the next option) gets the usage line, not a traceback.
+            shards, shard = 0, -1
         if not classes_file or shards < 1 or not 0 <= shard < shards:
             print("pack: --classes FILE --shards N --shard K (0 <= K < N) are required", file=sys.stderr)
             return 2
