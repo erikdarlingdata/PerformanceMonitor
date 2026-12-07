@@ -198,6 +198,15 @@ public static class PlatformLimitReference
         !string.IsNullOrWhiteSpace(tier) && Rows.Any(r => r.Platform == platform && Squash(r.Edition) == Squash(tier));
 
     /// <summary>
+    /// The most vCores any row of this Azure tier allows on scale-up, whatever its hardware or compute model (128 for General Purpose, its
+    /// provisioned standard-series), or null when the table holds no row for the tier with a vCore cap (#10895).
+    /// </summary>
+    public static int? MostCoresInTier(PerfCastPlatform platform, string? tier) =>
+        string.IsNullOrWhiteSpace(tier)
+            ? null
+            : Rows.Where(r => r.Platform == platform && Squash(r.Edition) == Squash(tier)).Max(r => r.MaxCores);
+
+    /// <summary>
     /// True when <paramref name="row"/> has a service objective prefix and <paramref name="serviceObjective"/> starts with it. A row with
     /// <see cref="PlatformLimitRow.ObjectiveSizeCap"/> names one whole objective and matches only that objective, so BC_DC_4's row never
     /// matches BC_DC_40.

@@ -2328,40 +2328,97 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     /// <summary>
-    /// #10888: with the objective read before the database now under that name was created, the cores needed are not judged against the
-    /// family's scale-up cap, which may be a dropped database's: 96 vCores against GP_Gen5's 128 gives no "within" verdict and 200 no
-    /// crossing, the need is kept, and the sentence says why in the scale-up sentence's words. Without the flag both map as before.
+    /// #10888, #10895: with the objective read before the database now under that name was created, the cores needed are not judged
+    /// against the family's scale-up cap, which may be a dropped database's, and the need is not given either, because it is counted from
+    /// that objective's vCores: 96 and 200 vCores against GP_Gen5's 128 give no use and no verdict (NoData), the sentence names no
+    /// number, and edition_cores_objective_unverified says why. Without the flag both map as before, with no such assumption.
     /// </summary>
     [Fact]
     public void CoresNeededAgainstADroppedDatabasesObjectivesFamilyGiveNoVerdict()
     {
         const string product = "Azure SQL Database General Purpose standard-series (Gen5)";
-        SqlLimitSummary Cores(SqlServerEditionInfo edition, double needed) =>
-            Assert.Single(SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(Request(edition, coresNeeded: needed)), 1, 1, growthHolds: true),
-                s => s.Finding.Kind == SqlLimitKind.EditionCores && s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject);
+        (SqlLimitSummary Summary, SqlLimitsResult Result) Cores(SqlServerEditionInfo edition, double needed)
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(edition, coresNeeded: needed));
+            return (Assert.Single(SqlLimitsSummaries.Map(result, 1, 1, growthHolds: true),
+                s => s.Finding.Kind == SqlLimitKind.EditionCores && s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject), result);
+        }
 
         var dropped = AzureDb("General Purpose", "GP_Gen5_40", "app") with { ObjectivePredatesDatabase = true };
-        var within = Cores(dropped, 96);
-        Assert.False(within.Finding.Crossed);
-        Assert.Equal(96, within.Finding.Used);
-        Assert.Equal(96, within.Summary.TodayUse);
-        Assert.Equal(PerfCastHeadroomState.NoDate, within.Summary.Headroom.State);
-        Assert.DoesNotContain("within", within.Finding.Sentence, StringComparison.Ordinal);
-        Assert.Equal(
-            $"At today's queries, CPU needs 96 vCores. The service objective GP_Gen5_40 was read before the database now under that name was created, so it may be a dropped database's, and the need is not checked against the 128 that is the most {product} allows on scale-up.",
-            within.Finding.Sentence);
-        var over = Cores(dropped, 200);
-        Assert.False(over.Finding.Crossed);
-        Assert.Equal(PerfCastHeadroomState.NoDate, over.Summary.Headroom.State);
-        Assert.Equal(200, over.Summary.TodayUse);
+        foreach (var needed in new[] { 96d, 200d })
+        {
+            var (s, result) = Cores(dropped, needed);
+            Assert.False(s.Finding.Crossed);
+            Assert.True(s.Finding.UseUnknown);
+            Assert.True(s.Finding.Unverified);
+            Assert.Equal(0, s.Finding.Used);
+            Assert.Null(s.Summary.TodayUse);
+            Assert.Equal(PerfCastHeadroomState.NoData, s.Summary.Headroom.State);
+            Assert.Equal(
+                $"At today's queries, the vCores CPU needs are not known: they are counted from the vCores of the service objective GP_Gen5_40, which was read before the database now under that name was created, so it may be a dropped database's, and no need is checked against the 128 that is the most {product} allows on scale-up.",
+                s.Finding.Sentence);
+            Assert.Equal(
+                $"The cores needed are counted from the vCores of the service objective GP_Gen5_40, which was read before the database now under that name was created, so it may be a dropped database's, and the need is not known and not checked against the 128 that is the most {product} allows on scale-up.",
+                Assert.Single(result.Assumptions, a => a.Key == "edition_cores_objective_unverified").Sentence);
+        }
 
         var fresh = AzureDb("General Purpose", "GP_Gen5_40", "app");
-        var freshWithin = Cores(fresh, 96);
+        var (freshWithin, freshResult) = Cores(fresh, 96);
         Assert.Equal(PerfCastHeadroomState.NotReached, freshWithin.Summary.Headroom.State);
+        Assert.Equal(96, freshWithin.Summary.TodayUse);
         Assert.Equal("At today's queries, CPU needs 96 vCores, within the 128 that is the most this tier allows on scale-up.", freshWithin.Finding.Sentence);
-        var freshOver = Cores(fresh, 200);
+        Assert.DoesNotContain(freshResult.Assumptions, a => a.Key == "edition_cores_objective_unverified");
+        var (freshOver, _) = Cores(fresh, 200);
         Assert.True(freshOver.Finding.Crossed);
         Assert.Equal(PerfCastHeadroomState.ReachedAtToday, freshOver.Summary.Headroom.State);
+    }
+
+    /// <summary>
+    /// #10895: an objective read before the database's newest files were sized may have moved to other hardware or another compute model
+    /// of its tier since. GP_S_Gen5_40, serverless at most 80 vCores, with a need of 96 is no crossing (NoDate, the need kept), because
+    /// provisioned standard-series General Purpose allows 128, and edition_cores_objective_unverified says why. A need of 200, over every
+    /// General Purpose hardware's cap, stays a crossing, and 60 stays within the 80. A fresh objective keeps the crossing at 96.
+    /// </summary>
+    [Fact]
+    public void CoresNeededOverAnOlderObjectivesFamilyCapButWithinItsTierGiveNoVerdict()
+    {
+        const string product = "Azure SQL Database General Purpose serverless, standard-series (Gen5)";
+        (SqlLimitSummary Summary, SqlLimitsResult Result) Cores(SqlServerEditionInfo edition, double needed)
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(edition, coresNeeded: needed));
+            return (Assert.Single(SqlLimitsSummaries.Map(result, 1, 1, growthHolds: true),
+                s => s.Finding.Kind == SqlLimitKind.EditionCores && s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject), result);
+        }
+
+        var older = AzureDb("General Purpose", "GP_S_Gen5_40", "app") with { ObjectiveOlderThanFiles = true };
+        var (between, result) = Cores(older, 96);
+        Assert.Equal(80, result.EditionRow?.MaxCores);
+        Assert.False(between.Finding.Crossed);
+        Assert.True(between.Finding.Unverified);
+        Assert.False(between.Finding.UseUnknown);
+        Assert.Equal(96, between.Summary.TodayUse);
+        Assert.Equal(PerfCastHeadroomState.NoDate, between.Summary.Headroom.State);
+        Assert.Equal(
+            $"At today's queries, CPU needs 96 vCores, more than the 80 that is the most {product} allows on scale-up. The service objective GP_S_Gen5_40 was read before the database's newest files were sized, so the database may have moved to other hardware of its tier since, which allows up to 128, and no crossing is claimed.",
+            between.Finding.Sentence);
+        Assert.Equal(
+            $"The service objective GP_S_Gen5_40 was read before the database's newest files were sized, so the database may have moved to other hardware of its tier since, which allows up to 128 vCores, and no crossing of the 80 that is the most {product} allows on scale-up is claimed.",
+            Assert.Single(result.Assumptions, a => a.Key == "edition_cores_objective_unverified").Sentence);
+
+        var (overEvery, overResult) = Cores(older, 200);
+        Assert.True(overEvery.Finding.Crossed);
+        Assert.False(overEvery.Finding.Unverified);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, overEvery.Summary.Headroom.State);
+        Assert.DoesNotContain(overResult.Assumptions, a => a.Key == "edition_cores_objective_unverified");
+        var (within, _) = Cores(older, 60);
+        Assert.False(within.Finding.Unverified);
+        Assert.Equal(PerfCastHeadroomState.NotReached, within.Summary.Headroom.State);
+
+        var (fresh, freshResult) = Cores(AzureDb("General Purpose", "GP_S_Gen5_40", "app"), 96);
+        Assert.True(fresh.Finding.Crossed);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, fresh.Summary.Headroom.State);
+        Assert.Equal(96, fresh.Summary.TodayUse);
+        Assert.DoesNotContain(freshResult.Assumptions, a => a.Key == "edition_cores_objective_unverified");
     }
 
     /// <summary>

@@ -53,7 +53,8 @@ public enum SqlLimitKind
 /// <param name="ObjectiveOlderThanFiles">
 /// On Azure SQL Database, true when the service objective was read before the file sizes it is checked against, so the database may
 /// have been scaled to another objective in between. A size at or over the cap is then reported as an assumption, not a crossing, and
-/// its finding gives no verdict (<see cref="SqlLimitFinding.Unverified"/>).
+/// its finding gives no verdict (<see cref="SqlLimitFinding.Unverified"/>). So does a cores needed over the objective's family cap but
+/// within the most any family of its tier allows, because a move to other hardware or another compute model changes the cap (#10895).
 /// </param>
 /// <param name="FilesPredateDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after its newest file rows were
@@ -64,7 +65,8 @@ public enum SqlLimitKind
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after the service objective was
 /// read (#10878), so the objective may be a dropped database's of the same name. The scale-up, elastic pool, sibling, database size and
 /// cores needed sentences then say so and do not call it the database's, and neither the database size, at any size, nor the cores
-/// needed is checked against its cap (<see cref="SqlLimitFinding.Unverified"/>, #10888).
+/// needed is checked against its cap (<see cref="SqlLimitFinding.Unverified"/>, #10888). The cores needed are counted from that
+/// objective's vCores, so the need is not given either (<see cref="SqlLimitFinding.UseUnknown"/>, #10895).
 /// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
@@ -200,18 +202,21 @@ public sealed record SqlLimitFinding(
     /// True when the use was not measured in the limit's unit or the limit it is read against is not known (a file that cannot grow whose
     /// used space was not collected, cores needed in logical CPUs above a limit in cores they do not convert to, cores needed above the
     /// logical CPUs of a server showing fewer logical CPUs than sockets, whose socket size in logical CPUs is not known, or an Azure SQL
-    /// Database's files or database size collected before the database now under that name was created): <see cref="Used"/> is 0 and is not a reading,
+    /// Database's files or database size collected before the database now under that name was created, or its cores needed counted from
+    /// the vCores of a service objective read before that create date, #10895): <see cref="Used"/> is 0 and is not a reading,
     /// <see cref="Crossed"/> is false and is not a verdict, and the summary's state is <see cref="PerfCastHeadroomState.NoData"/> with no
-    /// today's use.
+    /// today's use, also when <see cref="Unverified"/> is set beside it.
     /// </summary>
     public bool UseUnknown { get; init; }
 
     /// <summary>
     /// True when the use was measured but the limit it is read against is not known to be this database's or server's (#10888): an Azure
     /// SQL Database size against a service objective read before the database now under that name was created, at any size, or read
-    /// before the files were sized, at or over its cap, and the cores needed against the family of an objective read before that create
-    /// date. <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
-    /// <see cref="PerfCastHeadroomState.NoDate"/>, no verdict, with the use kept as today's use.
+    /// before the files were sized, at or over its cap, the cores needed against the family of an objective read before that create
+    /// date (with <see cref="UseUnknown"/> beside it, because the need is counted from that objective's vCores, #10895), and the cores
+    /// needed over the family cap of an objective read before the files were sized but within the most any family of its tier allows
+    /// (#10895). <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
+    /// <see cref="PerfCastHeadroomState.NoDate"/>, no verdict, with the use kept as today's use, unless <see cref="UseUnknown"/> is set too.
     /// </summary>
     public bool Unverified { get; init; }
 }
