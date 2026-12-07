@@ -10499,7 +10499,7 @@ AND   j.hypertable_name = '{relation}'";
     /// </summary>
     public static async Task<RetentionPolicySweepSummary> EnsureRetentionPoliciesAsync(
         NpgsqlConnection connection, ILogger? logger, RetentionSweepPass pass, Func<bool>? otherRepairRunning,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
     {
         if (connection is null)
         {
@@ -10680,7 +10680,7 @@ AND   j.hypertable_name = '{relation}'";
 
                     /* #6081: every short consumer, each with its own remedy, not the first one only. */
                     var fills = await FillSmallFloorGapsAsync(
-                        connection, logger, relation, timeColumn, shortConsumers, fill: pass == RetentionSweepPass.Periodic, otherRepairRunning, cancellationToken);
+                        connection, logger, relation, timeColumn, shortConsumers, fill: pass == RetentionSweepPass.Periodic, otherRepairRunning, cancellationToken, dataSource);
                     var (shortNames, remedies) = DescribeShortConsumers(shortConsumers, fills);
 
                     /* #9695: on a store younger than this policy's horizon no chunk has expired, so the hold stops

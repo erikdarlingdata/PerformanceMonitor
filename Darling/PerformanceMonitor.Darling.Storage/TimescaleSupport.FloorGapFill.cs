@@ -117,7 +117,8 @@ public static partial class TimescaleSupport
     /// </summary>
     internal static async Task<IReadOnlyList<FloorGapFill>> FillSmallFloorGapsAsync(
         NpgsqlConnection connection, ILogger? logger, string relation, string timeColumn,
-        IReadOnlyList<string> shortConsumers, bool fill, Func<bool>? otherRepairRunning, CancellationToken cancellationToken)
+        IReadOnlyList<string> shortConsumers, bool fill, Func<bool>? otherRepairRunning, CancellationToken cancellationToken,
+        NpgsqlDataSource? dataSource = null)
     {
         var results = new List<FloorGapFill>(shortConsumers.Count);
         var disclosure = new RefreshDisclosure(message => logger?.LogWarning("Floor-gap fill (#6081): {Message}", message));
@@ -146,7 +147,7 @@ public static partial class TimescaleSupport
 
             try
             {
-                results.Add(await FillOneFloorGapAsync(connection, logger, relation, timeColumn, target, disclosure, cancellationToken));
+                results.Add(await FillOneFloorGapAsync(connection, logger, relation, timeColumn, target, disclosure, cancellationToken, dataSource));
             }
             catch (PostgresException ex) when (ex.SqlState == RollupBackfill.ConcurrentRefreshSqlState)
             {
@@ -170,7 +171,7 @@ public static partial class TimescaleSupport
     private static async Task<FloorGapFill> FillOneFloorGapAsync(
         NpgsqlConnection connection, ILogger? logger, string relation, string timeColumn,
         (string View, string RawTable, string Source, string SourceTimeColumn, TimeSpan BucketWidth) target,
-        RefreshDisclosure disclosure, CancellationToken cancellationToken)
+        RefreshDisclosure disclosure, CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
     {
         var consumer = target.View;
         var sourceFilter = CoverageSlotSourceFilter(relation, consumer);
@@ -209,10 +210,10 @@ public static partial class TimescaleSupport
         /* One attempt: on the hourly pass a refresh that meets another one is skipped (55P03 reaches the caller),
            not waited out for the backfill verb's fifty seconds. Plain, never forced: a forced refresh would re-batch
            every bucket in the range and this fill's contract is "the buckets the invalidation log owes". */
-        await RollupBackfill.RunSliceAsync(connection, consumer, from, to, disclosure, cancellationToken, concurrentRefreshAttempts: 1);
+        await RollupBackfill.RunSliceAsync(connection, consumer, from, to, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
 
         var dailies = new List<string>();
-        await RefreshDailiesAboveAsync(connection, consumer, from, to, disclosure, dailies, cancellationToken);
+        await RefreshDailiesAboveAsync(connection, consumer, from, to, disclosure, dailies, cancellationToken, dataSource);
 
         logger?.LogInformation(
             "Floor-gap fill (#6081): {Relation} held {Rows} row(s) below {Consumer}'s oldest bucket ({Floor}) that the hourly refresh never reached; refreshed {Consumer} over {From} to {To}{Dailies}. The next pass measures it again and arms the purge once every consumer covers raw.",
@@ -226,15 +227,15 @@ public static partial class TimescaleSupport
     /// refreshed plain over the whole days <c>[from, to)</c> touches.</summary>
     private static async Task RefreshDailiesAboveAsync(
         NpgsqlConnection connection, string view, DateTime from, DateTime to, RefreshDisclosure disclosure,
-        List<string> refreshed, CancellationToken cancellationToken)
+        List<string> refreshed, CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
     {
         var dayFrom = AlignDown(from, DailyBucket);
         var dayTo = AlignUp(to, DailyBucket);
         foreach (var daily in DependentDailiesOf(view))
         {
-            await RollupBackfill.RunSliceAsync(connection, daily, dayFrom, dayTo, disclosure, cancellationToken, concurrentRefreshAttempts: 1);
+            await RollupBackfill.RunSliceAsync(connection, daily, dayFrom, dayTo, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
             refreshed.Add(daily);
-            await RefreshDailiesAboveAsync(connection, daily, from, to, disclosure, refreshed, cancellationToken);
+            await RefreshDailiesAboveAsync(connection, daily, from, to, disclosure, refreshed, cancellationToken, dataSource);
         }
     }
 

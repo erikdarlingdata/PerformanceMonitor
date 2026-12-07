@@ -437,14 +437,14 @@ SELECT
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, bool force = false, Func<TimeSpan>? budgetLeft = null,
-        Action<TimeSpan>? concurrentWait = null)
+        Action<TimeSpan>? concurrentWait = null, NpgsqlDataSource? dataSource = null)
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
-        await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+        await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, dataSource: dataSource);
         return await ReadCoverageFloorAsync(connection, view, cancellationToken);
     }
 
@@ -540,21 +540,22 @@ AND   ca.user_view_name = '{view}'";
     /// </summary>
     public static Task<DateTime?> RepairAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
-        RefreshDisclosure disclosure, CancellationToken cancellationToken)
-        => RepairWithCopyLockHookAsync(connection, view, fromUtc, toUtc, disclosure, beforeCopyLock: null, cancellationToken);
+        RefreshDisclosure disclosure, CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
+        => RepairWithCopyLockHookAsync(connection, view, fromUtc, toUtc, disclosure, beforeCopyLock: null, cancellationToken, dataSource);
 
     /// <summary>The forced repair with a hook that runs just before the Query Store corrected daily refresh takes the copy's lock
     /// (tests only).</summary>
     internal static async Task<DateTime?> RepairWithCopyLockHookAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
-        RefreshDisclosure disclosure, Func<CancellationToken, Task>? beforeCopyLock, CancellationToken cancellationToken)
+        RefreshDisclosure disclosure, Func<CancellationToken, Task>? beforeCopyLock, CancellationToken cancellationToken,
+        NpgsqlDataSource? dataSource = null)
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
-        await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken, beforeCopyLock: beforeCopyLock);
+        await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken, beforeCopyLock: beforeCopyLock, dataSource: dataSource);
         return await ReadCoverageFloorAsync(connection, view, cancellationToken);
     }
 
@@ -594,25 +595,14 @@ AND   ca.user_view_name = '{view}'";
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
-        Action<TimeSpan>? concurrentWait = null, Func<CancellationToken, Task>? beforeCopyLock = null)
+        Action<TimeSpan>? concurrentWait = null, Func<CancellationToken, Task>? beforeCopyLock = null, NpgsqlDataSource? dataSource = null)
     {
         ArgumentNullException.ThrowIfNull(disclosure);
 
         if (!string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
         {
-            /* #10684: the interval daily and the day-grain daily outlive their source, so the range starts no lower than the first day
-               the source holds whole (a range wholly below it runs nothing). Every other view has no such floor. */
-            if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) is DateTime sourceFloor)
-            {
-                fromUtc = sourceFloor;
-                if (fromUtc >= toUtc)
-                {
-                    return;
-                }
-            }
-
-            await RefreshUnclampedAsync(
-                connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+            await RefreshAboveSourceFloorAsync(
+                connection, view, fromUtc, toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait, cancellationToken);
             return;
         }
 
@@ -631,9 +621,31 @@ AND   ca.user_view_name = '{view}'";
             }
         }
 
+        var bodyCompleted = false;
         try
         {
-            if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken) is DateTime floor && fromUtc < floor)
+            var copyFloor = await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken);
+            Func<DateTime, CancellationToken, Task<DateTime>>? floorFrom = null;
+            if (copyFloor is null)
+            {
+                /* #10720: no copy marker, so nothing below the interval hourly's oldest day was copied in, and the corrected daily keeps
+                   the days its 7-day source has since lost. The interval hourly's floor keeps a forced repair from emptying them. */
+                copyFloor = await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken);
+                floorFrom = (from, token) => ReadIntervalFloorFromAsync(connection, view, from, token);
+            }
+
+            else
+            {
+                /* #10720: the marker's floor rises with the interval hourly's oldest row (#10626), and the wait before a lock retry can
+                   be long enough for retention to move that row. A retry reads the floor again, from the range's own start. */
+                var rangeStart = fromUtc;
+                floorFrom = async (from, token) =>
+                    await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, rangeStart, token) is DateTime markedFloor && from < markedFloor
+                        ? markedFloor
+                        : from;
+            }
+
+            if (copyFloor is DateTime floor && fromUtc < floor)
             {
                 fromUtc = floor;
             }
@@ -641,12 +653,24 @@ AND   ca.user_view_name = '{view}'";
             if (fromUtc < toUtc)
             {
                 await RefreshUnclampedAsync(
-                    connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+                    connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait,
+                    floorFrom);
             }
+
+            bodyCompleted = true;
         }
         finally
         {
-            await ReleaseCopyLockAsync(connection, disclosure);
+            var releaseFailure = await ReleaseCopyLockAsync(connection, disclosure, dataSource);
+
+            /* #10645: a refresh that ended in its own exception keeps it (the release's is told to the disclosure and not thrown, so it
+               cannot replace the cut's on its way out). A refresh that completed and then could not release throws the release's own
+               exception: the session is closed, so the caller's next statement (the coverage floor read) would otherwise fail with
+               "Connection is not open" and hide it. The retention pass's steps catch it like any other step failure and reopen. */
+            if (bodyCompleted && releaseFailure is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(releaseFailure).Throw();
+            }
         }
     }
 
@@ -661,12 +685,14 @@ AND   ca.user_view_name = '{view}'";
 
     /// <summary>
     /// #10645: releases the corrected daily copy's session lock within <see cref="CopyLockReleaseTimeout"/>. A release that fails (the
-    /// timeout, a connection already broken) is told to <paramref name="disclosure"/> and not thrown, so it cannot replace the cut's
-    /// own exception on its way out of the <c>finally</c>, and the session is closed (<see cref="CloseSessionAsync"/>) because a
-    /// session lock that was not released stays held until the session ends, and every copy pass would answer Busy until then. The
-    /// pass's reopen right after opens a new session on the Closed connection.
+    /// timeout, a connection already broken) is told to <paramref name="disclosure"/> with the exception's type and message and is
+    /// returned, not thrown, so it cannot replace the cut's own exception on its way out of the <c>finally</c>, and the session is
+    /// closed (<see cref="CloseSessionAsync"/>) because a session lock that was not released stays held until the session ends, and
+    /// every copy pass would answer Busy until then. The caller decides whether the returned failure is thrown: the retention pass's
+    /// reopen right after opens a new session on the Closed connection. Null when the lock was released.
     /// </summary>
-    internal static async Task ReleaseCopyLockAsync(NpgsqlConnection connection, RefreshDisclosure disclosure)
+    internal static async Task<Exception?> ReleaseCopyLockAsync(
+        NpgsqlConnection connection, RefreshDisclosure disclosure, NpgsqlDataSource? dataSource = null)
     {
         try
         {
@@ -676,28 +702,39 @@ AND   ca.user_view_name = '{view}'";
             };
             release.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
             await release.ExecuteScalarAsync(CancellationToken.None);
+            return null;
         }
         catch (Exception ex)
         {
             disclosure.Notice(
-                $"the Query Store corrected daily copy's lock was not released within {CopyLockReleaseTimeout.TotalSeconds:0} s, so its session is closed to free it (#10645): {ex.Message}");
-            await CloseSessionAsync(connection);
+                $"the Query Store corrected daily copy's lock could not be released ({ex.GetType().Name}: {ex.Message}), so its session is closed to free it (#10645)");
+            await CloseSessionAsync(connection, dataSource);
+            return ex;
         }
     }
 
     /// <summary>
     /// #10645: ends the server session behind <paramref name="connection"/>, which frees every session lock it holds. A plain
-    /// <c>Close</c> returns the physical connection to Npgsql's pool still holding them (the pool resets a session when it is next
-    /// used), so the pool is cleared first: its idle sessions close, and this one closes when it is returned. A connection that is
-    /// no longer Open has had its session dropped already.
+    /// <c>Close</c> returns the physical connection to its pool still holding them (the pool resets a session when it is next
+    /// used), so the pool is cleared first: its idle sessions close, and this one closes when it is returned. A connection leased
+    /// from a data source is cleared through <paramref name="dataSource"/> (<c>NpgsqlConnection.ClearPool</c> clears only the pools
+    /// of connection strings, never a data source's, as <c>AgentChangeUndo</c> says). Only a connection with no data source is
+    /// cleared with <c>ClearPool</c>. A connection that is no longer Open has had its session dropped already.
     /// </summary>
-    internal static async Task CloseSessionAsync(NpgsqlConnection connection)
+    internal static async Task CloseSessionAsync(NpgsqlConnection connection, NpgsqlDataSource? dataSource = null)
     {
         try
         {
             if (connection.State == System.Data.ConnectionState.Open)
             {
-                NpgsqlConnection.ClearPool(connection);
+                if (dataSource is not null)
+                {
+                    dataSource.Clear();
+                }
+                else
+                {
+                    NpgsqlConnection.ClearPool(connection);
+                }
             }
 
             await connection.CloseAsync();
@@ -708,14 +745,76 @@ AND   ca.user_view_name = '{view}'";
         }
     }
 
+    private static async Task<DateTime> ReadIntervalFloorFromAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken)
+        => await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) ?? fromUtc;
+
+    /// <summary>
+    /// The refresh of every view but the Query Store corrected daily with a copy marker. #10684: the interval daily, the day-grain daily,
+    /// the corrected hourly and an unmarked corrected daily outlive their source, so the range starts no lower than the first day (the
+    /// first bucket, for the corrected hourly) the source holds whole, and a range wholly below it runs nothing. Every other view has
+    /// no such floor: its source is raw or a view that keeps as much as it does.
+    /// <para>#10720: the day-grain daily also skips the day the interval hourly holds in part when it already holds that day, so the range
+    /// is split around it (the shape the corrected daily's heal cut uses). A lock retry reads the floor again, see
+    /// <see cref="RefreshUnclampedAsync"/>.</para>
+    /// </summary>
+    private static async Task RefreshAboveSourceFloorAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
+        RefreshDisclosure disclosure, int concurrentRefreshAttempts, Func<TimeSpan>? budgetLeft, Action<TimeSpan>? concurrentWait,
+        CancellationToken cancellationToken)
+    {
+        if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) is DateTime sourceFloor)
+        {
+            fromUtc = sourceFloor;
+            if (fromUtc >= toUtc)
+            {
+                return;
+            }
+        }
+
+        Func<DateTime, CancellationToken, Task<DateTime>> floorFrom = (from, token) => ReadIntervalFloorFromAsync(connection, view, from, token);
+        if (await TimescaleSupport.ReadDayGrainDailyPartialDayAsync(connection, view, cancellationToken) is DateTime partialDay
+            && fromUtc < partialDay.AddDays(1) && toUtc > partialDay)
+        {
+            if (fromUtc < partialDay)
+            {
+                await RefreshUnclampedAsync(
+                    connection, view, fromUtc, partialDay, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
+            }
+
+            var after = partialDay.AddDays(1);
+            if (after < toUtc)
+            {
+                await RefreshUnclampedAsync(
+                    connection, view, after, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
+            }
+
+            return;
+        }
+
+        await RefreshUnclampedAsync(
+            connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
+    }
+
     private static async Task RefreshUnclampedAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
-        Action<TimeSpan>? concurrentWait = null)
+        Action<TimeSpan>? concurrentWait = null, Func<DateTime, CancellationToken, Task<DateTime>>? floorFrom = null)
     {
         for (var attempt = 1; ; attempt++)
         {
+            /* #10720: a retry after a concurrent refresh reads the floor again. The wait can be 50 seconds, long enough for the interval
+               hourly's retention to drop the days the first read counted as held, and a forced refresh from the old floor would empty them. */
+            if (attempt > 1 && floorFrom is not null)
+            {
+                fromUtc = await floorFrom(fromUtc, cancellationToken);
+                if (fromUtc >= toUtc)
+                {
+                    return;
+                }
+            }
+
             var attemptClock = Stopwatch.StartNew();
             try
             {

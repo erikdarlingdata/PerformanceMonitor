@@ -12,8 +12,11 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -63,6 +66,15 @@ public sealed class WebSidebarHeightBehaviourTests
         var wwwroot = PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot");
         var dir = Path.Combine(Path.GetTempPath(), "pm-sidebar-8631-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
+        /* #10736: the result comes back to this process, so the wait is on the page's own report and not on how long a browser takes to start.
+           The browser used to be waited on for 60 s with --dump-dom, and a cold first launch on a busy runner can take longer than that before
+           it has drawn anything. The wrapper page sends its result to a loopback listener when every iframe has reported. */
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var reported = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var accepting = Task.Run(() => AcceptReportAsync(listener, reported));
+        Process? proc = null;
         try
         {
             var shell = Regex.Replace(File.ReadAllText(Path.Combine(wwwroot, "index.html")), @"<script[\s\S]*?</script>", "");
@@ -73,32 +85,106 @@ public sealed class WebSidebarHeightBehaviourTests
 
             var frames = string.Concat(Sizes.Select(s => $"<iframe src=\"page.html?{s.Width}x{s.Height}\" style=\"width:{s.Width}px;height:{s.Height}px;border:0;display:block\"></iframe>"));
             var wrapper = "<!doctype html><body>" + frames + "<script>var got=[];window.addEventListener('message',function(e){got.push(e.data);"
-                + "if(got.length===" + Sizes.Length + "){var p=document.createElement('pre');p.id='pm-probe-result';p.textContent='['+got.join(',')+']';document.body.appendChild(p);}});</script></body>";
+                + "if(got.length===" + Sizes.Length + "){new Image().src='http://127.0.0.1:" + port + ReportPath + "?'+encodeURIComponent('['+got.join(',')+']');}});</script></body>";
             File.WriteAllText(Path.Combine(dir, "wrapper.html"), wrapper);
 
             var psi = new ProcessStartInfo(browser) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            foreach (var arg in new[] { "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--user-data-dir=" + Path.Combine(dir, "profile"), "--virtual-time-budget=10000", "--dump-dom", new Uri(Path.Combine(dir, "wrapper.html")).AbsoluteUri })
+            foreach (var arg in new[] { "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--user-data-dir=" + Path.Combine(dir, "profile"), new Uri(Path.Combine(dir, "wrapper.html")).AbsoluteUri })
             {
                 psi.ArgumentList.Add(arg);
             }
 
-            using var proc = Process.Start(psi)!;
+            proc = Process.Start(psi)!;
             var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEndAsync();
-            if (!proc.WaitForExit(60000))
+            _ = proc.StandardOutput.ReadToEndAsync();
+
+            /* The browser stays open once it has drawn, so the report ends the wait and the browser is killed afterwards. A browser that exits
+               without reporting fails at once with its stderr. The delay arm is only a backstop for a browser that never starts or never draws:
+               a normal run, however slow its first launch, ends on the report. */
+            Task.WhenAny(reported.Task, proc.WaitForExitAsync(), Task.Delay(HangBackstop)).GetAwaiter().GetResult();
+            if (!reported.Task.IsCompleted)
             {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the browser did not finish drawing the sidebar in 60 s");
+                var exited = proc.HasExited;
+                Assert.Fail(exited
+                    ? "the browser exited without drawing the sidebar. stderr: " + Truncate(error)
+                    : "the browser drew nothing for the sidebar in " + HangBackstop.TotalMinutes + " minutes (a hang, not a slow start)");
             }
 
-            var match = Regex.Match(output.Result, "<pre id=\"pm-probe-result\">(.*?)</pre>", RegexOptions.Singleline);
-            Assert.True(match.Success, "the browser drew no result for the sidebar. stderr: " + error.Result[..Math.Min(300, error.Result.Length)]);
-            using var doc = JsonDocument.Parse(WebUtility.HtmlDecode(match.Groups[1].Value));
+            using var doc = JsonDocument.Parse(Uri.UnescapeDataString(reported.Task.Result));
             return doc.RootElement.EnumerateArray().ToDictionary(e => e.GetProperty("size").GetString()!, e => e.Clone());
         }
         finally
         {
+            if (proc is not null)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                proc.WaitForExit(10000);
+                proc.Dispose();
+            }
+
+            listener.Stop();
+            try { accepting.Wait(5000); } catch (AggregateException) { }
             try { Directory.Delete(dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>The longest a browser is given to start and draw. A hang backstop, not a bound a slow start is meant to meet.</summary>
+    private static readonly TimeSpan HangBackstop = TimeSpan.FromMinutes(5);
+
+    private const string ReportPath = "/pm-sidebar-report";
+
+    private static string Truncate(Task<string> text) => text.IsCompletedSuccessfully ? text.Result[..Math.Min(300, text.Result.Length)] : "(not read)";
+
+    /// <summary>Accepts connections on <paramref name="listener"/> until it is stopped, each served on its own task: a browser may open a connection it
+    /// never sends on, and that one must not hold up the report behind it.</summary>
+    private static async Task AcceptReportAsync(TcpListener listener, TaskCompletionSource<string> reported)
+    {
+        while (true)
+        {
+            TcpClient client;
+            try
+            {
+                client = await listener.AcceptTcpClientAsync();
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException or SocketException or InvalidOperationException)
+            {
+                return;
+            }
+
+            _ = Task.Run(() => ServeAsync(client, reported));
+        }
+    }
+
+    /// <summary>Reads one request line. The request whose path is the report completes <paramref name="reported"/> with its query string (the
+    /// wrapper page's JSON, percent-encoded). Any request gets an empty reply.</summary>
+    private static async Task ServeAsync(TcpClient client, TaskCompletionSource<string> reported)
+    {
+        using (client)
+        {
+            try
+            {
+                var stream = client.GetStream();
+                var buffer = new byte[16384];
+                var used = 0;
+                while (used < buffer.Length)
+                {
+                    var n = await stream.ReadAsync(buffer.AsMemory(used));
+                    if (n == 0) break;
+                    used += n;
+                    if (Encoding.ASCII.GetString(buffer, 0, used).Contains("\r\n", StringComparison.Ordinal)) break;
+                }
+
+                var parts = Encoding.ASCII.GetString(buffer, 0, used).Split("\r\n")[0].Split(' ');
+                if (parts.Length >= 2 && parts[1].StartsWith(ReportPath + "?", StringComparison.Ordinal))
+                {
+                    reported.TrySetResult(parts[1][(ReportPath.Length + 1)..]);
+                }
+
+                await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"));
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+            }
         }
     }
 

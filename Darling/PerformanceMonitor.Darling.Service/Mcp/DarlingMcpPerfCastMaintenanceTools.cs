@@ -51,6 +51,7 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
         "Each job: id, job_name, kind (backup, integrity_check, index_maintenance or other), must_finish_by (HH:mm on the server's clock), created_by, created_at, modified_by, modified_at, and projection (status, crossing_growth, summary). " +
         "The projection fits each job's run duration against the server's data size at each run over the last 90 days of job history. status is crosses_window, fits_up_to, past_window_today, not_growing_with_size, weak_fit, no_growth_number, too_few_runs or no_size_spread, and summary says it in a sentence. " +
         "assumptions lists what the projection could not see, and untested is true until a lab window scores the duration fit. Reads the store's configuration and the server's job history and data sizes. " +
+        "A server with no tag answers empty, or not_collected with the engine's reason when its engine has no Agent job history (an Azure SQL Database, a PostgreSQL target). " +
         "Tag a job with set_maintenance_job and remove a tag with remove_maintenance_job.")]
     public static Task<string> GetMaintenanceJobs(
         NpgsqlDataSource postgres,
@@ -68,16 +69,23 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
                 return error;
             }
 
-            /* The registry is asked about the server's engine only for a tagged server with no job history (#10632). A
-               server whose engine it does not rule out for the job history collector (a SQL Server target, one not yet
-               connected, or one whose registry read fails, which NotCollectedReasonsAsync answers with no reason) gets
-               the sentence for how far the collector got, and one whose engine has no job history keeps its own. */
+            /* The registry is asked about the server's engine for a tagged server with no job history (#10632) and for a
+               server with no tag (#10750). A tagged server whose engine it does not rule out for the job history collector (a
+               SQL Server target, one not yet connected, or one whose registry read fails, which NotCollectedReasonsAsync
+               answers with no reason) gets the sentence for how far the collector got, and one whose engine has no job history
+               keeps its own. */
             var (rows, result) = await DarlingPerfCastMaintenanceReader.ProjectTaggedAsync(
                 postgres, resolved.ServerId, now, ProjectionLookbackDays, 1m, McpCommandDeadlines.ReadSeconds, cancellationToken,
-                jobHistoryEngineCapable: async ct => !(await DarlingEngineCapability.NotCollectedReasonsAsync(
-                    postgres, [(resolved.ServerId, resolved.DisplayName)], "job_history", ct)).ContainsKey(resolved.ServerId));
+                jobHistoryEngineCapable: async ct => await JobHistoryNotCollectedReasonAsync(postgres, resolved.ServerId, resolved.DisplayName, ct) is null);
             if (rows.Count == 0)
             {
+                /* #10750: an untagged server whose engine has no Agent job history answers not_collected with the engine's reason,
+                   never a hint to tag a job it cannot have. A failed registry read makes no claim, so the answer stays empty. */
+                if (await JobHistoryNotCollectedReasonAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken) is { } reason)
+                {
+                    return McpHelpers.Status("not_collected", $"{reason} {DarlingMcpHeadroomMaintenance.NotProjectedSentence}");
+                }
+
                 return DarlingMcpAlertTools.Outcome("empty",
                     $"No Agent job on server '{resolved.DisplayName}' is tagged as maintenance, so it has no maintenance window projection. Tag one with set_maintenance_job.");
             }
@@ -116,6 +124,7 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
         "<<GUIDE>>" +
         "job_name is the Agent job's name, matched to job history without case and with surrounding spaces trimmed, at most 128 characters and no control characters. One tag per job name per server: setting it again replaces the kind and the finish time. " +
         "kind is backup, integrity_check, index_maintenance or other. A backup tag also tells the projection the server has an Agent backup job. must_finish_by is HH:mm on the server's own clock, and a window may wrap midnight (a job that starts at 23:00 and must finish by 02:00). " +
+        "On an engine with no Agent job history (an Azure SQL Database, a PostgreSQL target) it answers invalid with the engine's reason and saves nothing, since such a tag can never be projected. " +
         "Who made the change is taken from the caller's token. Writes only config.perfcast_maintenance_jobs, one row. ran_in_last_7_days is false when the server's job history holds no run of that name in the last 7 days, which is worth a check of the spelling, and null when that check could not run after the tag was saved, which the message says. " +
         "Answer: {status:\"set\"|\"updated\"|\"unchanged\", job, ran_in_last_7_days, previous: {kind, must_finish_by} or null, message, undo: {tool, arguments}}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
     public static Task<string> SetMaintenanceJob(
@@ -155,6 +164,13 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
             if (error is not null)
             {
                 return error;
+            }
+
+            /* #10750: a tag on an engine with no Agent job history can never be projected, so it is refused with the engine's reason and
+               nothing is written. A failed registry read makes no claim, so the tag is saved as on a SQL Server target. */
+            if (await JobHistoryNotCollectedReasonAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken) is { } reason)
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", $"{reason} {NotTaggedSentence}");
             }
 
             var name = job_name.Trim();
@@ -266,6 +282,15 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
             return McpHelpers.FormatError("remove_maintenance_job", ex);
         }
     }
+
+    /// <summary>The sentence after the engine's reason when <c>set_maintenance_job</c> refuses a tag on an engine with no Agent job history (#10750).</summary>
+    internal const string NotTaggedSentence = "No maintenance window can be projected for this server, so the tag is not saved. Nothing was changed.";
+
+    /// <summary>The engine's reason this server has no Agent job history (#10750), or null when its engine has it, its registry row is
+    /// missing, or the registry read fails, which makes no claim. A cancellation propagates.</summary>
+    private static async Task<string?> JobHistoryNotCollectedReasonAsync(NpgsqlDataSource postgres, int serverId, string displayName, CancellationToken cancellationToken) =>
+        (await DarlingEngineCapability.NotCollectedReasonsAsync(postgres, [(serverId, displayName)], "job_history", cancellationToken))
+            .TryGetValue(serverId, out var reason) ? reason : null;
 
     private static string Hhmm(TimeOnly time) => time.ToString("HH:mm", CultureInfo.InvariantCulture);
 
