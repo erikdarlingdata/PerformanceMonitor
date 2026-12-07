@@ -27,7 +27,8 @@
                   in the test host's listing, or the leg fails.
           lite    the whole Lite suite, and of Darling.Tests the Stage=Guard classes plus the classes that read a Lite
                   path (ci-select.py reads-classes), which is the scope build.yml gives a Lite-only change.
-  Both slices are cut here (shard Leg-1 of LegCount, by darling-shard-pack.py and the weights tables), and each Darling part
+  Both slices are cut here together (shard Leg-1 of LegCount, by darling-shard-pack.py pack-legs and the weights tables, #10623:
+  by the time a leg's phases take, max(Darling main, Darling P, Lite) + M, not by one sum of weights), and each Darling part
   runs through run-darling-pg-shard.ps1 with -ShardCount 1, which cuts nothing (run-lite-shard.ps1 cuts by a pinned timing
   run or a hash and has no weights-file path, so the Lite chunk loop is here). Both write the per-test timing
   xml and the runner log under TestResults/, named by the 0-based shard (Leg-1) and the part (below).
@@ -246,18 +247,38 @@ function Get-LiteClasses {
     return @($names | Where-Object { $reads -contains $_ })
 }
 
-# darling-shard-pack.py pack: the same packer, weights and proof run-darling-pg-shard.ps1 uses. Returns the header line
-# and this shard's classes. A packer failure stops the leg: guessing a cut here could run a class twice or never.
-function Get-Slice([string[]] $classes, [string] $weightsFile, [int] $shard, [string] $label) {
-    if ($classes.Count -eq 0) { throw "$label has no classes to cut" }
-    $file = Join-Path $tmp "$label-classes.txt"
-    [System.IO.File]::WriteAllLines($file, [string[]]$classes)
-    $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') pack --classes $file --shards $LegCount --shard $shard --weights $weightsFile)
-    if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py failed for $label with exit code $LASTEXITCODE" }
-    return [pscustomobject]@{
-        Header  = ($packed | Where-Object { $_ -like '#*' }) -join ' '
-        Classes = @($packed | Where-Object { $_ -and $_ -notlike '#*' })
+# darling-shard-pack.py pack-legs (#10623): the Darling and the Lite slice of one shard, cut together by the time a leg takes
+# (its processes run at once, then the M classes), with the same weights and proof as `pack`. Each suite's classes are sent with
+# the part (P or M) Split-Slice gives them, so every leg derives the same partition from the same lists. Returns Darling and Lite,
+# each the header line and this shard's classes ($null for a suite the leg does not run). A packer failure stops the leg:
+# guessing a cut here could run a class twice or never.
+function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [string] $label) {
+    $packArgs = @('pack-legs', '--shards', $LegCount, '--shard', $shard)
+    foreach ($spec in @(@('darling', $darling, $darlingWeights, $runDarling), @('lite', $lite, $liteWeights, $runLite))) {
+        $suite, $classes, $weightsFile, $runs = $spec
+        if (-not $runs) { continue }
+        if ($classes.Count -eq 0) { throw "$suite $label has no classes to cut" }
+        $file = Join-Path $tmp "$label-$suite-classes.txt"
+        [System.IO.File]::WriteAllLines($file, [string[]]$classes)
+        $split = Split-Slice $classes $suite
+        $partsFile = Join-Path $tmp "$label-$suite-parts.txt"
+        [System.IO.File]::WriteAllLines($partsFile, [string[]]@(@($split.P | ForEach-Object { "$_`tP" }) + @($split.M | ForEach-Object { "$_`tM" })))
+        $packArgs += @("--$suite-classes", $file, "--$suite-weights", $weightsFile, "--$suite-parts", $partsFile)
     }
+    $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') @packArgs)
+    if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $label with exit code $LASTEXITCODE" }
+    $slices = @{}
+    foreach ($suite in 'darling', 'lite') {
+        $slices[$suite] = $null
+        $header = @($packed | Where-Object { $_ -like "# $suite *" })
+        if ($header.Count -eq 0) { continue }
+        $prefix = "$suite`t"
+        $slices[$suite] = [pscustomobject]@{
+            Header  = ($header -join ' ').Substring(2)
+            Classes = @($packed | Where-Object { $_ -like "$prefix*" } | ForEach-Object { $_.Substring($prefix.Length) })
+        }
+    }
+    return [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
 }
 
 function Write-Slice([string] $title, $slice, [int] $total) {
@@ -382,8 +403,9 @@ if ($DryRun) {
     $seen = @{}
     foreach ($i in $legs) {
         Write-Host "=== leg $i of $LegCount (areas $Areas) ==="
+        $legSlices = Get-LegSlices $darlingClasses $liteClasses ($i - 1) "leg-$i"
         if ($runDarling) {
-            $s = Get-Slice $darlingClasses $darlingWeights ($i - 1) "darling-$i"
+            $s = $legSlices.Darling
             Write-Slice "Darling.Tests slice, leg $i" $s $darlingClasses.Count
             foreach ($c in $s.Classes) { $seen["D:$c"] = 1 + [int]$seen["D:$c"] }
             if ($s.Classes.Count -gt 0) {
@@ -393,7 +415,7 @@ if ($DryRun) {
             }
         }
         if ($runLite) {
-            $s = Get-Slice $liteClasses $liteWeights ($i - 1) "lite-$i"
+            $s = $legSlices.Lite
             Write-Slice "Lite.Tests slice, leg $i" $s $liteClasses.Count
             foreach ($c in $s.Classes) { $seen["L:$c"] = 1 + [int]$seen["L:$c"] }
             if ($s.Classes.Count -gt 0) {
@@ -435,9 +457,11 @@ $darlingClasses = @()
 $liteClasses = @()
 $darlingSlice = $null
 $darlingSplit = $null
+if ($runDarling) { $darlingClasses = @(Get-DarlingClasses) }
+if ($runLite) { $liteClasses = @(Get-LiteClasses) }
+$legSlices = Get-LegSlices $darlingClasses $liteClasses $shard "leg-$Leg"
 if ($runDarling) {
-    $darlingClasses = @(Get-DarlingClasses)
-    $darlingSlice = Get-Slice $darlingClasses $darlingWeights $shard "darling-$Leg"
+    $darlingSlice = $legSlices.Darling
     Write-Slice "Darling.Tests slice, leg $Leg" $darlingSlice $darlingClasses.Count
     if ($darlingSlice.Classes.Count -gt 0) {
         $darlingSplit = Split-Slice $darlingSlice.Classes 'darling'
@@ -447,8 +471,7 @@ if ($runDarling) {
 $liteSlice = $null
 $liteSplit = $null
 if ($runLite) {
-    $liteClasses = @(Get-LiteClasses)
-    $liteSlice = Get-Slice $liteClasses $liteWeights $shard "lite-$Leg"
+    $liteSlice = $legSlices.Lite
     Write-Slice "Lite.Tests slice, leg $Leg" $liteSlice $liteClasses.Count
     if ($liteSlice.Classes.Count -gt 0) {
         $liteSplit = Split-Slice $liteSlice.Classes 'lite'
