@@ -1419,7 +1419,7 @@ LIMIT 1";
                 else if (marker.NewBoundaryRewrite == boundaryDay && marker.NewBoundaryDigest is not null
                     && string.Equals(marker.NewBoundaryMaterialization, identity, StringComparison.Ordinal))
                 {
-                    newBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken);
+                    newBeforeCut = marker.NewBoundaryDigest;
                 }
             }
             else if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite != boundaryDay)
