@@ -240,14 +240,15 @@ WITH NO DATA", ct);
                 EXISTS would silently no-op against a plain fallback view), our rows gone. */
         await ExecuteAsync(connection,
             "SELECT create_hypertable('collect.wait_stats', by_range('collection_time', INTERVAL '1 day'), if_not_exists => true, migrate_data => true)", ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
-        await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
-
         await using var postgres = NpgsqlDataSource.Create(connectionString!);
         var bodySucceeded = false;
         try
         {
+            /* #10593: the drops sit inside the try, so a failure after the first one still reaches the cleanup that puts the view back. */
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
+            await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
+
             /* Monday 10:00 UTC, 8-14 days back — inside every 30-day window used below, and a different
                (hour, dow) bucket from the anomaly tests' fixture only by server id. */
             var day = DateTime.UtcNow.Date.AddDays(-8);
@@ -419,6 +420,7 @@ WITH NO DATA", ct);
                 await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), cleanupCt);
                 await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(successor), cleanupCt);
                 await ExecuteAsync(cleanup, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", cleanupCt);
+                await PutBackPlainBaselineViewsAsync(cleanup, [legacy, successor], cleanupCt);
             });
         }
     }
@@ -453,13 +455,15 @@ WITH NO DATA", ct);
 
         await ExecuteAsync(connection,
             "SELECT create_hypertable('collect.wait_stats', by_range('collection_time', INTERVAL '1 day'), if_not_exists => true, migrate_data => true)", ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(skipped), ct);
-        await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
-        await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
-
+        var bodySucceeded = false;
         try
         {
+            /* #10593: the drops sit inside the try, so a failure after the first one still reaches the cleanup that puts the view back. */
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(skipped), ct);
+            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
+            await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
+
             var day = DateTime.UtcNow.Date.AddDays(-8);
             while (day.DayOfWeek != DayOfWeek.Monday) day = day.AddDays(-1);
             var hour = DateTime.SpecifyKind(day.AddHours(10), DateTimeKind.Unspecified);
@@ -497,12 +501,37 @@ WITH NO DATA", ct);
             Assert.Equal(0L, await ScalarAsync<long>(connection,
                 $"SELECT count(*) FROM timescaledb_information.jobs WHERE hypertable_schema = 'collect' AND hypertable_name = '{legacy}' AND proc_name = 'policy_refresh_continuous_aggregate'", null, ct));
             Assert.True(await ScalarAsync<bool>(connection, TimescaleSupport.BaselineRelationExistsSql(successor), null, ct), "the cadence supply stays");
+
+            bodySucceeded = true;
         }
         finally
         {
-            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), ct);
-            await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(successor), ct);
-            await ExecuteAsync(connection, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", ct);
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(legacy), cleanupCt);
+                await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(skipped), cleanupCt);
+                await ExecuteAsync(cleanup, TimescaleSupport.DropRetiredBaselineRelationSql(successor), cleanupCt);
+                await ExecuteAsync(cleanup, $"DELETE FROM collect.wait_stats WHERE server_id = {serverId}", cleanupCt);
+                await PutBackPlainBaselineViewsAsync(cleanup, [legacy, skipped, successor], cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>
+    /// #10593: the supersession tests drop the legacy and the successor wait baselines to build a pair of their own. On the shared
+    /// store <c>wait_stats_cadence_baseline</c> is a plain view V255 created, so dropping it and leaving the drop standing starts every
+    /// later class without it and fails the end-of-run residue check. Puts back each name the store held as a plain view when the run
+    /// began (names it did not hold are skipped), and throws when one cannot be created, so the cleanup reports it.
+    /// </summary>
+    private static async Task PutBackPlainBaselineViewsAsync(
+        NpgsqlConnection cleanup, string[] views, System.Threading.CancellationToken ct)
+    {
+        var failures = await LiveStoreBaselineViews.RestoreMissingAsync(cleanup, views, ct);
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"could not put back plain view collect.{failures[0].View} after the supersession test dropped it: {failures[0].Error.Message}",
+                failures[0].Error);
         }
     }
 
