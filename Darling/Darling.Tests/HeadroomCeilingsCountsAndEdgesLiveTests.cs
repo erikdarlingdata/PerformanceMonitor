@@ -259,14 +259,16 @@ VALUES (978001, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0xF1', '0x
     public async Task AConsumerRowCollectedJustAfterTheWindowStart_CountsOnlyThePartOfItsIntervalInsideTheWindow(
         int minutesAfterStart, int? intervalSeconds, double sharePercent, bool clears)
     {
-        /* A Wednesday at 14:40, so the lookback's first hour is the 20 minutes [14:40, 15:00) of the 11-04 14:00 crossing hour (#10892). */
+        /* A Wednesday at 14:40 with a 20-day lookback, so the lookback starts on Thursday 11-05 at 14:40 and its first hour is the 20
+           minutes [14:40, 15:00) of a Thursday 14:00 crossing hour (#10892). At a whole number of weeks the first hour shares the last
+           hour's hour of the week, and the fit takes the two as one sample at the last hour, so the first hour is not read. */
         var asOf = new DateTime(2026, 11, 25, 14, 40, 0, DateTimeKind.Utc);
-        var start = asOf.AddDays(-21);
+        var start = asOf.AddDays(-20);
         var seedFrom = new DateTime(2026, 11, 4, 0, 0, 0, DateTimeKind.Utc);
         var seedTo = new DateTime(2026, 11, 26, 0, 0, 0, DateTimeKind.Utc);
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
-            /* 95% at each Wednesday 14:00, 40% elsewhere, 8 CPUs. The only query CPU is in the first hour: 0xF3's 600 s collected at 14:55
+            /* 95% at each Thursday 14:00, 40% elsewhere, 8 CPUs. The only query CPU is in the first hour: 0xF3's 600 s collected at 14:55
                over 600 s, inside the window, and 0xF2's 1,800 s collected minutesAfterStart after 14:40 over intervalSeconds. SQL Server's CPU
                time in those 20 minutes is 95% of 8 CPUs, 9,120 s. Collected at 14:41 over 900 s, 0xF2's interval starts at 14:26, so 60 of
                its 900 s are inside the window and 120 s of CPU counts: 16.7% of the queries' 720 s, and removing it leaves 95 x 9,000 / 9,120
@@ -275,7 +277,7 @@ VALUES (978001, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0xF1', '0x
             await DarlingMcpTestData.ExecAsync(c, ct,
                 @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
 SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
-       CASE WHEN extract(dow FROM t) = 3 AND extract(hour FROM t) = 14 THEN 95 ELSE 40 END, 5
+       CASE WHEN extract(dow FROM t) = 4 AND extract(hour FROM t) = 14 THEN 95 ELSE 40 END, 5
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
                 BoxId, BoxServer, DarlingMcpTestData.Naive(seedFrom), DarlingMcpTestData.Naive(seedTo));
             await DarlingMcpTestData.ExecAsync(c, ct,
@@ -292,10 +294,10 @@ VALUES (979001, $3::timestamp + interval '15 minutes', $1, $2, 'db', '0xF3', '0x
                 BoxId, BoxServer, DarlingMcpTestData.Naive(start), minutesAfterStart, intervalSeconds);
         }, async (postgres, ct) =>
         {
-            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 20, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));
             Assert.False(root.TryGetProperty("status", out _), root.ToString());
             var ceilings = root.GetProperty("ceilings");
-            Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+            Assert.True(ceilings.GetProperty("state").GetString() == "ceilings", ceilings.ToString());
             var straddling = Assert.Single(ceilings.GetProperty("consumers").EnumerateArray(), x => x.GetProperty("key").GetString() == "0xF2");
             Assert.True(sharePercent == straddling.GetProperty("share_of_kind_cpu_percent").GetDouble(), ceilings.ToString());
             Assert.True(clears == straddling.GetProperty("clears").GetBoolean(), ceilings.ToString());
