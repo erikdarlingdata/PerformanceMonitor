@@ -22,6 +22,10 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
+/// <summary>A server's engine kind as one read of <see cref="DarlingSqlLimitsReader.EngineKindSql"/> found it (#10677). Null
+/// <paramref name="Kind"/> is a read that found no kind, which is not the same as no read.</summary>
+internal readonly record struct EngineKindRead(string? Kind);
+
 /// <summary>
 /// #10533: the ceilings section of <c>get_headroom_projection</c>. The CPU projection's headroom hours (the hours cpu.headroom judged,
 /// so the ceilings' crossing is its reached_at_utc) go to the pure <see cref="CeilingsEngine"/> with the lookback's CPU split and query and
@@ -76,11 +80,14 @@ internal static class DarlingMcpHeadroomCeilings
         new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal);
 
     /// <summary><see cref="ReadAsync"/> with the engine's answer kept beside the node. <paramref name="storedServerName"/> is the
-    /// registry's name each link passes as server_name (the display name when null).</summary>
+    /// registry's name each link passes as server_name (the display name when null). <paramref name="knownEngineKind"/> is the engine kind
+    /// the limits read already read (#10677), so it is not read again. Null reads it here. <paramref name="cpuCounts"/> are the CPU count
+    /// samples the projection converted its hours at, so the SQL Server CPU time bound takes each lookback hour at its own count. Null
+    /// bounds every hour at today's count.</summary>
     internal static async Task<CeilingsSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int lookaheadDays,
         CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, int? engineEdition = null,
-        string? storedServerName = null)
+        string? storedServerName = null, EngineKindRead? knownEngineKind = null, IReadOnlyList<CpuCountSample>? cpuCounts = null)
     {
         ArgumentNullException.ThrowIfNull(projection);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -88,14 +95,9 @@ internal static class DarlingMcpHeadroomCeilings
         var token = deadline.Token;
         try
         {
-            string? engineKind;
-            await using (var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql))
-            {
-                command.CommandTimeout = commandTimeoutSeconds;
-                command.Parameters.AddWithValue(serverId);
-                var value = await command.ExecuteScalarAsync(token);
-                engineKind = value is null or DBNull ? null : (string)value;
-            }
+            var engineKind = knownEngineKind is { } known
+                ? known.Kind
+                : await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, token);
 
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
@@ -112,7 +114,8 @@ internal static class DarlingMcpHeadroomCeilings
             double limit = projection.Summary.Limit.Value;
             // Edition 5 is an Azure SQL Database: its CPU percent is of the database's quota, and its other-process CPU is a placeholder.
             var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek,
-                CpuCount: projection.TodayCpuCount, DatabaseQuota: engineEdition == 5);
+                CpuCount: projection.TodayCpuCount, DatabaseQuota: engineEdition == 5,
+                CpuCountOfHour: cpuCounts is null ? null : CpuHeadroomEngine.CpuCountOfHour(cpuCounts));
             var weekHours = hours.Where(h => h.CpuPercent >= limit).Select(h => projection.HourOfWeek(h.HourUtc)).ToHashSet();
             var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
             var start = end.AddDays(-lookbackDays);
@@ -275,7 +278,32 @@ internal static class DarlingMcpHeadroomCeilings
             return [];
         }
 
-        return links.Take(LinksPerConsumer).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName)).ToList();
+        return PickLinks(links).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName)).ToList();
+    }
+
+    /// <summary>
+    /// At most <see cref="LinksPerConsumer"/> of one consumer's links, newest sighting first. Each source kind that has a link keeps its
+    /// newest one first, and the rest of the slots go to the newest of the others, so plan correction links (one per database and query id)
+    /// cannot crowd out the consumer's forced plan or spill link. links_left_off counts the links not kept.
+    /// </summary>
+    internal static List<CeilingConsumerLink> PickLinks(IReadOnlyList<CeilingConsumerLink> links)
+    {
+        var kept = new HashSet<int>();
+        var kinds = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < links.Count && kept.Count < LinksPerConsumer; i++)
+        {
+            if (kinds.Add(links[i].Source))
+            {
+                kept.Add(i);
+            }
+        }
+
+        for (var i = 0; i < links.Count && kept.Count < LinksPerConsumer; i++)
+        {
+            kept.Add(i);
+        }
+
+        return links.Where((_, i) => kept.Contains(i)).ToList();
     }
 
     /// <summary>
@@ -304,9 +332,8 @@ internal static class DarlingMcpHeadroomCeilings
         : 0;
 
     /// <summary>One link as the reply carries it: the source, the tool that reads it, and only argument names that tool takes. Every link
-    /// names the server, since a store with more than one target refuses a call without one. A plan correction link asks for the tool's
-    /// largest page (<see cref="McpHelpers.MaxTop"/>): the tool takes no query id and lists one row per open recommendation, newest
-    /// capture first, so a smaller page can end before the consumer's row.</summary>
+    /// names the server, since a store with more than one target refuses a call without one. A forced plan or plan correction link names
+    /// the consumer's Query Store query id, so the tool's default page holds the consumer's rows whatever else its database holds.</summary>
     private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName)
     {
         var tool = link.Source switch
@@ -323,7 +350,7 @@ internal static class DarlingMcpHeadroomCeilings
             args = tool switch
             {
                 ForcedPlansTool => (object)new { server_name = serverName, database_name = link.DatabaseName, query_id = link.QueryId, hours_back = hoursBack, as_of = asOf },
-                PlanCorrectionsTool => new { server_name = serverName, database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf, limit = McpHelpers.MaxTop },
+                PlanCorrectionsTool => new { server_name = serverName, database_name = link.DatabaseName, query_id = link.QueryId, hours_back = hoursBack, as_of = asOf },
                 _ => new { server_name = serverName, query_hash = queryHash, database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf },
             },
         };

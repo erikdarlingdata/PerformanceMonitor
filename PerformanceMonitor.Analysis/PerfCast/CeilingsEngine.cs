@@ -35,7 +35,10 @@ public sealed record ConsumerHourSample(DateTime HourUtc, string Kind, string Ke
 /// <paramref name="HourOfWeek"/> keys an hour on the clock the projection keyed its hours on, UTC when null. <paramref name="CpuCount"/> is
 /// the server's CPU count, which turns the split's SQL Server percent into CPU time, so a removal never takes more of SQL Server's CPU
 /// than the captured consumers explain (#10686), null when unknown. <paramref name="DatabaseQuota"/> marks an Azure SQL Database, whose
-/// SQL Server percent is of the database's CPU quota and whose other-process CPU is not collected.</summary>
+/// SQL Server percent is of the database's CPU quota and whose other-process CPU is not collected. <paramref name="CpuCountOfHour"/> is
+/// each lookback UTC hour's own CPU count, the one the CPU projection converts that hour at (<see cref="CpuHeadroomEngine.CpuCountOfHour"/>),
+/// so a server that scaled inside the lookback has each hour's SQL Server CPU time at the count it had then (#10677). An hour it gives no
+/// count is at <paramref name="CpuCount"/>, and a week with an hour at neither has no SQL Server CPU time bound, as with no count at all.</summary>
 public sealed record CeilingsRequest(
     IReadOnlyList<CeilingHour> Hours,
     double LimitPercent,
@@ -46,7 +49,8 @@ public sealed record CeilingsRequest(
     Func<DateTime, int>? HourOfWeek = null,
     int ConsumersShown = CeilingsEngine.DefaultConsumersShown,
     int? CpuCount = null,
-    bool DatabaseQuota = false);
+    bool DatabaseQuota = false,
+    Func<DateTime, int?>? CpuCountOfHour = null);
 
 /// <summary>
 /// SQL Server's and the other processes' mean CPU percent of the box over the matched crossing hours (#10533), as context, or over the
@@ -191,10 +195,17 @@ public static class CeilingsEngine
 
         // SQL Server's CPU time in ms at each hour of the week over the matched hours, where the CPU count is known (#10686). A kind's
         // captured CPU can be a small part of it on sparse collection, so a removal is of the larger of the two and never takes more of
-        // the projected SQL Server CPU than the captured consumers explain.
-        var sqlMsByWeek = request.CpuCount is int cpus && cpus > 0 && !request.DatabaseQuota
-            ? matchedHours.GroupBy(h => hourOfWeek(h)).ToDictionary(g => g.Key, g => g.Sum(h => cpuByHour[h].Sql / 100.0 * cpus * 3_600_000.0))
-            : new Dictionary<int, double>();
+        // the projected SQL Server CPU than the captured consumers explain. Each hour's percent is of the box it ran on, so it is turned into
+        // CPU time at that hour's own count (#10677), else today's. A week with an hour at neither is not bounded, as with no count at all.
+        int? CountOf(DateTime hour) =>
+            request.CpuCountOfHour?.Invoke(hour) is int own && own > 0 ? own
+            : request.CpuCount is int today && today > 0 ? today
+            : null;
+        var sqlMsByWeek = request.DatabaseQuota
+            ? new Dictionary<int, double>()
+            : matchedHours.GroupBy(h => hourOfWeek(h))
+                .Where(g => g.All(h => CountOf(h) is not null))
+                .ToDictionary(g => g.Key, g => g.Sum(h => cpuByHour[h].Sql / 100.0 * CountOf(h)!.Value * 3_600_000.0));
 
         // Each kind's CPU time by hour of the week in the matched hours: the total each consumer's share is of. Query CPU already holds
         // the statements inside procedures, so a procedure's share is of procedure CPU and a query's of query CPU, never of their sum.
