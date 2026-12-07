@@ -27,9 +27,13 @@ namespace Darling.Tests;
 /// late runs alone at the end of the process. In dev run 47735924917 each main process of a leg took its classes' summed
 /// time / 4 plus a tail of 5 to 83 s (mean 31 s).
 ///
-/// <para>The order is by weight, longest first: a collection weighs the sum of its classes' seconds in
-/// <c>.github/scripts/darling-shard-weights.json</c>. A class the table lacks weighs the mean of its kind (a name ending in
-/// <c>LiveTests</c>, or any other), the fill <c>darling-shard-pack.py</c> gives it. The table is read from the file named by
+/// <para>The order is by run seconds, longest first (#10693). The table in <c>.github/scripts/darling-shard-weights.json</c> holds
+/// weights, which <c>darling-shard-pack.py</c> scales by kind: x0.8 in the <c>live-postgres</c> collection, x1 in a collection
+/// that sets <c>DisableParallelization</c>, and / 4 in any other. A class's weight is turned back into seconds by its
+/// collection's kind, and a collection ranks by the sum of the seconds of the classes this process runs: with a <c>-class</c>
+/// or <c>--filter-class</c> value on the command line only the classes that filter matches count, and with none every class
+/// does. A class the table lacks weighs the mean of its kind (a name ending in <c>LiveTests</c>, or any other), the fill
+/// <c>darling-shard-pack.py</c> gives it, converted the same way. The table is read from the file named by
 /// <see cref="WeightsVariable"/>. With the variable unset the order is the default one, so a local run does not change. A
 /// table that cannot be read leaves the default order too, and one line says why: the orderer must never throw, because
 /// xunit answers an orderer that throws by running no collection at all.</para>
@@ -41,16 +45,28 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
 
     const string LiveSuffix = "LiveTests";
 
+    // #10693: these mirror darling-shard-pack.py's CHAIN_COLLECTION, CHAIN_WEIGHT and PARALLEL_CONCURRENCY. Its class_weights
+    // multiplies a class's seconds by CHAIN_WEIGHT in the chain collection, by 1 in a DisableParallelization collection and by
+    // 1 / PARALLEL_CONCURRENCY in any other, so the orderer divides by the same factor to get the seconds back.
+    const string ChainCollection = "live-postgres";
+    const double ChainWeight = 0.8;
+    const double ParallelConcurrency = 4.0;
+
     /// <inheritdoc/>
     public IReadOnlyCollection<TTestCollection> OrderTestCollections<TTestCollection>(IReadOnlyCollection<TTestCollection> testCollections)
         where TTestCollection : ITestCollection
     {
+        // #10693: lazy, so the scan runs only once Order has a table to weigh with, and runs inside Order's catch: a run
+        // without the variable scans nothing, and a scan that throws keeps the default order instead of failing the run.
+        var serial = new Lazy<HashSet<string>>(SerialCollectionNames);
         return Order(
             testCollections,
             Environment.GetEnvironmentVariable(WeightsVariable),
             c => c.TestCollectionDisplayName,
             ClassesByCollectionName,
-            line => Console.Error.WriteLine(line));
+            line => Console.Error.WriteLine(line),
+            Environment.GetCommandLineArgs(),
+            name => serial.Value.Contains(name));
     }
 
     /// <summary>
@@ -61,12 +77,16 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
     /// <param name="displayName">A collection's display name: the key into <paramref name="classesByCollection"/>.</param>
     /// <param name="classesByCollection">Collection display name to the full names of its test classes. Called only once a table is read.</param>
     /// <param name="log">Receives the one line that says what happened.</param>
+    /// <param name="commandLine">This process's arguments: each <c>-class</c> or <c>--filter-class</c> value limits which classes weigh. Null or none counts every class.</param>
+    /// <param name="isSerial">Whether the collection of that display name sets <c>DisableParallelization</c>. Null means none does.</param>
     internal static IReadOnlyCollection<T> Order<T>(
         IReadOnlyCollection<T> collections,
         string? weightsPath,
         Func<T, string> displayName,
         Func<IReadOnlyDictionary<string, List<string>>> classesByCollection,
-        Action<string> log)
+        Action<string> log,
+        IReadOnlyList<string>? commandLine = null,
+        Func<string, bool>? isSerial = null)
         where T : ITestCollection
     {
         if (string.IsNullOrWhiteSpace(weightsPath))
@@ -78,12 +98,15 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
         {
             var table = WeightTable.Load(weightsPath);
             var classes = classesByCollection();
+            var filters = ClassFilters(commandLine);
             var weight = new Dictionary<T, double>(collections.Count);
             foreach (var c in collections)
             {
-                weight[c] = classes.TryGetValue(displayName(c), out var names)
-                    ? names.Sum(table.WeightOf)
+                var name = displayName(c);
+                var weightSum = classes.TryGetValue(name, out var names)
+                    ? names.Where(n => filters.Count == 0 || filters.Any(f => MatchesClassFilter(f, n))).Sum(table.WeightOf)
                     : table.WeightOf(string.Empty);
+                weight[c] = weightSum / WeightPerSecond(name, isSerial?.Invoke(name) ?? false);
             }
 
             // The default order first, so equal weights keep the order they have today. OrderByDescending is stable.
@@ -97,6 +120,98 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
                 + "' were not usable: " + ex.GetType().Name + ": " + ex.Message);
             return DefaultOrder(collections);
         }
+    }
+
+    /// <summary>The weight one run second adds to a collection of this kind in the table: the factor <c>class_weights</c> applies.</summary>
+    static double WeightPerSecond(string collectionName, bool serial)
+    {
+        return collectionName == ChainCollection ? ChainWeight : serial ? 1.0 : 1.0 / ParallelConcurrency;
+    }
+
+    /// <summary>The value of every <c>-class</c> or <c>--filter-class</c> argument: the filter the runner applies to this process.</summary>
+    static List<string> ClassFilters(IReadOnlyList<string>? commandLine)
+    {
+        var values = new List<string>();
+        if (commandLine is null)
+        {
+            return values;
+        }
+
+        for (var i = 0; i < commandLine.Count - 1; i++)
+        {
+            if (string.Equals(commandLine[i], "-class", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(commandLine[i], "--filter-class", StringComparison.OrdinalIgnoreCase))
+            {
+                values.Add(commandLine[i + 1]);
+            }
+        }
+
+        return values;
+    }
+
+    /// <summary>
+    /// Matches a class's full name the way xunit.v3's <c>-class</c> filter does (QueryFilterParser.ToEvaluator): case-insensitive,
+    /// a <c>*</c> only as the first and/or last character, and no other wildcard, so a <c>?</c> is a literal. The runner rejects a
+    /// pattern with an inner <c>*</c> or no text, and the orderer never throws, so such a pattern matches nothing here.
+    /// </summary>
+    internal static bool MatchesClassFilter(string pattern, string fullName)
+    {
+        if (pattern.Length == 0 || pattern == "*")
+        {
+            return true;
+        }
+
+        var text = pattern;
+        var endsWith = text.StartsWith('*');
+        if (endsWith)
+        {
+            text = text[1..];
+        }
+
+        var startsWith = text.EndsWith('*');
+        if (startsWith)
+        {
+            text = text[..^1];
+        }
+
+        if (text.Length == 0 || text.Contains('*', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return (startsWith, endsWith) switch
+        {
+            (true, true) => fullName.Contains(text, StringComparison.OrdinalIgnoreCase),
+            (true, false) => fullName.StartsWith(text, StringComparison.OrdinalIgnoreCase),
+            (false, true) => fullName.EndsWith(text, StringComparison.OrdinalIgnoreCase),
+            _ => fullName.Equals(text, StringComparison.OrdinalIgnoreCase),
+        };
+    }
+
+    /// <summary>The names of this assembly's collection definitions that set <c>DisableParallelization</c>.</summary>
+    internal static HashSet<string> SerialCollectionNames()
+    {
+        Type[] types;
+        try
+        {
+            types = typeof(WeightedCollectionOrderer).Assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            types = ex.Types.Where(t => t is not null).Select(t => t!).ToArray();
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in types)
+        {
+            var definition = type.GetCustomAttribute<CollectionDefinitionAttribute>(inherit: false);
+            if (definition is { DisableParallelization: true, Name: { } name })
+            {
+                names.Add(name);
+            }
+        }
+
+        return names;
     }
 
     static IReadOnlyCollection<T> DefaultOrder<T>(IReadOnlyCollection<T> collections)
