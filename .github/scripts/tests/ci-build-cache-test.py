@@ -36,14 +36,16 @@ def mtime(repo, rel):
     return int(os.stat(os.path.join(repo, *rel.split("/"))).st_mtime)
 
 
-with tempfile.TemporaryDirectory() as repo:
+with tempfile.TemporaryDirectory() as tmp:
+    repo = os.path.join(tmp, "repo")  # the manifest and the output file sit beside it, so `git add -A` never takes them
+    os.makedirs(repo)
     git(repo, "init", "-q")
     for rel in ("same.cs", "edited.cs", "gone.cs", "src/deep/same too.cs", "dirty.cs"):
         write(repo, rel, "// " + rel + "\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "cached")
     cached_commit = git(repo, "rev-parse", "HEAD")
-    manifest = os.path.join(repo, "manifest.txt")
+    manifest = os.path.join(tmp, "manifest.txt")
     check("manifest exits 0", run(repo, "manifest", manifest).returncode, 0)
 
     # The next commit: one edit, one removal, one addition. same.cs and "same too.cs" keep their blob.
@@ -59,7 +61,7 @@ with tempfile.TemporaryDirectory() as repo:
     checkout_time = int(time.time())
     for rel in ("same.cs", "edited.cs", "added.cs", "src/deep/same too.cs", "dirty.cs"):
         os.utime(os.path.join(repo, *rel.split("/")), (checkout_time, checkout_time))
-    out_file = os.path.join(repo, "github-output.txt")
+    out_file = os.path.join(tmp, "github-output.txt")
     done = run(repo, "stamp", manifest, "--github-output", out_file)
     check("stamp exits 0", done.returncode, 0)
 
