@@ -10454,16 +10454,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                A width that cannot be set skips THIS rollup's slices and goes on to the next, like the re-probe above: the rollups are
                independent, and the slices would make chunks at the default width that stay until retention ages them out, which is
                the defect this call exists to prevent. The service's start sweep sets the width, so a re-run after it fills the rollup. */
-            try
-            {
-                await TimescaleSupport.EnsureOffGridMaterializationChunkIntervalAsync(connection, plan.View, cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                error.WriteLine($"    [FAILED] {plan.View}: its chunk width could not be set ({FirstLineOf(ex.Message)}); its slices were not run.");
-                shortfalls.Add($"{plan.View} was not backfilled: its chunk width could not be set, and slices run without it would make chunks at the default width. Re-run once the service has started, its start sweep sets the width");
-                continue;
-            }
+            await TimescaleSupport.EnsureOffGridMaterializationChunkIntervalAsync(connection, plan.View, cancellationToken);
 
             var completed = 0L;
             var sliceFailed = false;
