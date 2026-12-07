@@ -129,6 +129,13 @@ public interface IAlertEngineSettings
     /// </summary>
     bool SevereErrorEnabled => false;
 
+    /// <summary>
+    /// The Wait Pile-up alert (#10153). Default OFF, like the other alerts that can fire on upgrade: it pages when many active requests wait on the same
+    /// wait type in every <c>query_snapshots</c> collection over <see cref="WaitPileupWindowMinutes"/>. Required, not a default member (CONTRIBUTING, two-store
+    /// parity): a host that does not implement it fails to build instead of quietly running without the alert.
+    /// </summary>
+    bool WaitPileupEnabled { get; }
+
     /* Thresholds. */
 
     /// <summary>Fire when the selected CPU metric (see <see cref="CpuAlertMode"/>) is at/above this %.</summary>
@@ -195,6 +202,24 @@ public interface IAlertEngineSettings
     /// <see cref="RunnableQueueEvaluator.DefaultCriticalPerScheduler"/> (16). Never below the Warning bar.
     /// </summary>
     int RunnableQueueCriticalPerScheduler { get; }
+
+    /// <summary>
+    /// Wait Pile-up Warning bar (#10153): Warning when one wait type held at least this many active requests in every collection of the window.
+    /// Shipped default <see cref="WaitPileupEvaluator.DefaultWarningRequests"/> (10). Both stores apply <see cref="WaitPileupEvaluator.ClampBars"/>
+    /// on read. Required, like <see cref="WaitPileupEnabled"/>.
+    /// </summary>
+    int WaitPileupWarningRequests { get; }
+
+    /// <summary>
+    /// Wait Pile-up Critical bar (#10153). Shipped default <see cref="WaitPileupEvaluator.DefaultCriticalRequests"/> (20). Never below the Warning bar.
+    /// </summary>
+    int WaitPileupCriticalRequests { get; }
+
+    /// <summary>
+    /// Wait Pile-up window (#10153): how many minutes of collections the pile-up has to last. Shipped default
+    /// <see cref="WaitPileupEvaluator.DefaultWindowMinutes"/> (5), clamped by <see cref="WaitPileupEvaluator.ClampWindow"/>.
+    /// </summary>
+    int WaitPileupWindowMinutes { get; }
 
     /// <summary>
     /// Client Timeouts Warning FLOOR (#5640, #5736): fire Warning when attentions (client cancels and timeouts) per minute, averaged over
