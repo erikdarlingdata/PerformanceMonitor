@@ -134,7 +134,7 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
 
         using var lateDoc = JsonDocument.Parse(late);
         Assert.True(lateDoc.RootElement.GetProperty("status").GetString() == "timed_out", late);
-        var reads = lateDoc.RootElement.GetProperty("reads_left_out").EnumerateArray()
+        var reads = lateDoc.RootElement.GetProperty("hints").GetProperty("reads_left_out").EnumerateArray()
             .Select(entry => entry.GetProperty("read").GetString()).ToList();
         Assert.Contains(StageTimeBudget.OpeningReads, reads);
 
