@@ -351,7 +351,10 @@ public sealed class DarlingMcpHeadroomTools
     /// inside the lookahead (reached_at_today), else null. The key holds no date or number, so the same problem has the same key on every read.
     /// A reach that needs a queries multiplier over today's is a what-if, not a problem. The read and the rule pass both ask this.</summary>
     internal static string? CpuProblemKey(CpuProjection projection) =>
-        projection.Summary.Headroom.State == PerfCastHeadroomState.ReachedAtToday ? PerfCastProblemKinds.Key(PerfCastProblemKinds.Cpu, "crossed") : null;
+        projection.Summary.Headroom.State == PerfCastHeadroomState.ReachedAtToday ? CpuCrossedKey : null;
+
+    /// <summary>#10531: the one key the CPU rule raises, <c>cpu:crossed</c>.</summary>
+    internal static readonly string CpuCrossedKey = PerfCastProblemKinds.Key(PerfCastProblemKinds.Cpu, "crossed");
 
     /// <summary>#10531: the problem key of one data file, <c>storage:database:file</c> by its database and logical file name, when the file is
     /// at its limit or projected to reach it inside the lookahead, else null. Which limit it reaches first is not in the key, so a key does not
@@ -359,7 +362,12 @@ public sealed class DarlingMcpHeadroomTools
     /// name as empty) raises no key, since a key part is never empty, so one such row never fails the read or the pass. The read and the rule
     /// pass both ask this.</summary>
     internal static string? StorageProblemKey(StorageFileProjection file) =>
-        ReachesLimit(file) && file.DatabaseName.Length > 0 && file.FileName.Length > 0
+        ReachesLimit(file) ? StorageFileKey(file) : null;
+
+    /// <summary>#10531: the key one projected data file has whatever its status, the key <see cref="StorageProblemKey"/> raises when the file
+    /// reaches its limit, or null when its database or logical file name was collected empty.</summary>
+    private static string? StorageFileKey(StorageFileProjection file) =>
+        file.DatabaseName.Length > 0 && file.FileName.Length > 0
             ? PerfCastProblemKinds.Key(PerfCastProblemKinds.Storage, file.DatabaseName, file.FileName)
             : null;
 
@@ -618,34 +626,43 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary>#10531: what the rule that raised each kind sees in one server's data as of <paramref name="nowUtc"/>, through the read's own path
     /// with the read's default inputs (28 days back and ahead, today's queries, every week used, every database): the problem keys raised,
-    /// and whether each section could be read at all. A section that could not be read (no counted CPU hour, no file size rows) raises nothing
-    /// and checks nothing, so its marks are neither seen nor checked. A read that throws is the caller's to catch.</summary>
+    /// and the keys the rules evaluated. The CPU rule evaluates <c>cpu:crossed</c> when the CPU section is computed (a counted CPU hour). The
+    /// storage rule evaluates the key of every data file the projection projects, whatever its status. A file left out of the projection (no
+    /// sample in the 3 days before, missing from its database's latest collection, no limit, not a data file), a file whose name was
+    /// collected empty, a section with no data and a key no rule makes are not evaluated, so their marks are neither seen nor checked and a
+    /// gap in collection never reads as a resolution. A read that throws is the caller's to catch.</summary>
     internal static async Task<PerfCastRaisedProblems> RaisedProblemsAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) server, DateTime nowUtc, CancellationToken cancellationToken)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
+        var evaluated = new HashSet<string>(StringComparer.Ordinal);
         var computed = await ComputeResolvedAsync(
             postgres, server, MaxLookbackDays, MaxLookaheadDays, 1.0, LevelShiftChoice.Unresolved, DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc),
             forSave: false, null, cancellationToken);
-        var cpuChecked = computed.Computation is not null;
-        if (computed.Computation is { } c && CpuProblemKey(c.Projection) is { } cpuKey)
-            keys.Add(cpuKey);
+        if (computed.Computation is { } c)
+        {
+            evaluated.Add(CpuCrossedKey);
+            if (CpuProblemKey(c.Projection) is { } cpuKey)
+                keys.Add(cpuKey);
+        }
 
         var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(
             postgres, server.ServerId, null, DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), McpCommandDeadlines.ReadSeconds, cancellationToken);
-        var storageChecked = series.Count > 0;
-        if (storageChecked)
+        if (series.Count > 0)
         {
             /* The read's 16 TB cap rule. With no CPU computation the engine edition is not read, and the file is judged as boxed SQL Server. */
             var boxed = computed.Computation is not { } read || BoxedSqlServer(read.Read);
             foreach (var file in StorageHeadroomProjection.Project(series, DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), MaxLookaheadDays, 1m, boxed).Files)
             {
-                if (StorageProblemKey(file) is { } key)
+                if (StorageFileKey(file) is not { } key)
+                    continue;
+                evaluated.Add(key);
+                if (StorageProblemKey(file) is not null)
                     keys.Add(key);
             }
         }
 
-        return new PerfCastRaisedProblems(keys, cpuChecked, storageChecked);
+        return new PerfCastRaisedProblems(keys, evaluated);
     }
 
     private static async Task<HeadroomComputeAnswer> ComputeResolvedAsync(
@@ -694,16 +711,15 @@ public sealed class DarlingMcpHeadroomTools
     }
 }
 
-/// <summary>#10531: the problem keys <c>get_headroom_projection</c>'s rules raise for one server as of a moment, and which sections could be
-/// read. A mark of a section that could not be read is neither seen nor checked.</summary>
-internal sealed record PerfCastRaisedProblems(IReadOnlySet<string> Keys, bool CpuChecked, bool StorageChecked)
+/// <summary>#10531: the problem keys <c>get_headroom_projection</c>'s rules raise for one server as of a moment (<see cref="Keys"/>), and every
+/// key they evaluated (<see cref="Evaluated"/>, which holds every raised key). A mark whose key was not evaluated is neither seen nor
+/// checked.</summary>
+internal sealed record PerfCastRaisedProblems(IReadOnlySet<string> Keys, IReadOnlySet<string> Evaluated)
 {
-    /// <summary>True when the rule that raises <paramref name="problemKey"/>'s kind read its data, so the key's absence from <see cref="Keys"/>
-    /// means the problem was not raised.</summary>
-    public bool Checks(string problemKey) => PerfCastProblemKinds.KindOf(problemKey) switch
-    {
-        PerfCastProblemKinds.Cpu => CpuChecked,
-        PerfCastProblemKinds.Storage => StorageChecked,
-        _ => false,
-    };
+    /// <summary>Nothing raised and nothing evaluated: a server no longer registered.</summary>
+    public static PerfCastRaisedProblems None { get; } = new(new HashSet<string>(), new HashSet<string>());
+
+    /// <summary>True when a rule evaluated <paramref name="problemKey"/> in this read, so the key's absence from <see cref="Keys"/> means the
+    /// rule looked at that problem and did not raise it.</summary>
+    public bool Checks(string problemKey) => Evaluated.Contains(problemKey);
 }

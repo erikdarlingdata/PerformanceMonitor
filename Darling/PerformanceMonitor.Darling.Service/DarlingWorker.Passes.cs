@@ -1494,7 +1494,7 @@ public sealed partial class DarlingWorker
                     _postgres!, DateTime.UtcNow, PerfCastMarkRulePass.Budget, TimeProvider.System, _logger, stoppingToken);
                 return new StorePassSteps.StepCounts(
                     Built: pass.Seen + pass.Checked, Failed: pass.Failed,
-                    Detail: $"{pass.Seen} still in the data, {pass.Checked} not raised, {pass.Skipped} not checkable{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+                    Detail: $"{pass.Seen} still in the data, {pass.Checked} not raised, {pass.Skipped} not evaluated{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
