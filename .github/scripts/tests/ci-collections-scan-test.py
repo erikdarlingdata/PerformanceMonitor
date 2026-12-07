@@ -268,6 +268,24 @@ with tempfile.TemporaryDirectory() as mirror:
     own = mirror_run("fingerprint", os.path.join(mirror, "Lite.Tests")).stdout.replace("\r", "")
     check("an edit to a linked file outside both test trees changes the lite fingerprint", saved_tree in own.split("\n"), False)
 
+    # #10834: a new link to a file the Darling tree already holds adds no content to the hash (it is hashed once, under the Darling
+    # tag), so the project's list of links is part of the fingerprint. Removing the link restores it.
+    with open(os.path.join(mirror, "tools", "linked", "LinkedTiming.cs"), "w", encoding="utf-8", newline="\n") as f:
+        f.write('[Collection("timing")] // the exit time is a clock; the timing collection runs alone.\npublic sealed class LinkedTimingTests\n{\n}\n')
+    own = mirror_run("fingerprint", os.path.join(mirror, "Lite.Tests")).stdout.replace("\r", "")
+    check("the lite fingerprint is back to the scan's after the edits are undone", saved_tree in own.split("\n"), True)
+    csproj = os.path.join(mirror, "Lite.Tests", "Lite.Tests.csproj")
+    with open(csproj, encoding="utf-8", newline="") as f:
+        csproj_text = f.read()
+    with open(csproj, "w", encoding="utf-8", newline="\n") as f:
+        f.write(csproj_text.replace("  </ItemGroup>", '    <Compile Include="..\\Darling\\Darling.Tests\\ApplicationThemeGuard.cs" Link="ApplicationThemeGuard.cs" />\n  </ItemGroup>'))
+    own = mirror_run("fingerprint", os.path.join(mirror, "Lite.Tests")).stdout.replace("\r", "")
+    check("a new link to a file the Darling tree already holds changes the lite fingerprint", saved_tree in own.split("\n"), False)
+    with open(csproj, "w", encoding="utf-8", newline="") as f:
+        f.write(csproj_text)
+    own = mirror_run("fingerprint", os.path.join(mirror, "Lite.Tests")).stdout.replace("\r", "")
+    check("removing that link restores the lite fingerprint", saved_tree in own.split("\n"), True)
+
 # #10667: the scan hashes the sources before and after the packer reads them. A packer that sees a source change while it runs
 # (stood in for here by one that edits a file) leaves a tree line that does not describe what it read, so the scan fails.
 module_spec = importlib.util.spec_from_file_location("ci_collections_scan_under_test", SCRIPT)
