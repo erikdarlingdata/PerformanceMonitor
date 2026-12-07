@@ -273,6 +273,30 @@ public sealed class PerfCastResizeAdapterTests
         Assert.Contains("The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%", result.Sentence, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TheMeanFitPasses_AndThe95thPercentileFitFails_At0Point5x_GivesTodaysPeakAsTheProjectedPeak_ThroughV1()
+    {
+        // The same weak 95th percentile fit at 0.5x (#10796): the rejected 0.15 slope would drop today's 79.5% peak to
+        // 79.5 - 0.15 x 0.5 x 330 = 54.75%. Below 1x the 95th percentile does not move on a weak fit, so the adapter reads today's 79.5%
+        // as the projected peak, the 0.5x gap is withheld and today's gap is sized beside it.
+        var projectionRequest = LoadedProjectionRequest(busyP95Over: 10.0, multiplier: 0.5);
+
+        var result = Through(projectionRequest, Read(Array.Empty<QueryStatsHour>(), projectionRequest.CpuCounts), out var request, out var projection);
+
+        var check = Present(projection.Multiplier);
+        Assert.True(check.Passed);
+        Assert.False(check.P95FitHolds);
+        Assert.Equal(0.5, projection.QueriesMultiplierApplied);
+        Assert.Equal(0.5, request.QueriesMultiplier);
+        Assert.Equal(79.5, Value(request.TodayPeakPercent), 6);
+        Assert.Equal(79.5, Value(request.ProjectedPeakPercent), 6);
+        Assert.Equal(79.5, projection.ProjectedWeeklyPeak);
+        Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
+        Assert.Null(result.Gap);
+        Assert.Equal(new CoresGap(4, 1.0, 79.5, 4, 0), result.TodayGap);
+        Assert.Contains("The capacity gap in cores at 0.5x queries cannot be sized from this data", result.Sentence, StringComparison.Ordinal);
+    }
+
     private static double Value(double? value)
     {
         Assert.NotNull(value);

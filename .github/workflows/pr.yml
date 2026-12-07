@@ -794,11 +794,13 @@ jobs:
   # its own skip and plan steps and write one job output from both entries, and a matrix job's output is the last entry to finish,
   # so the verdict job could pass with one test project never analyzed. A skipped job here is the plan saying nothing builds.
   # #10783: this job keeps its own cache of the Release obj folders it builds with the analyzers on. The build jobs' caches hold
-  # Debug outputs made without the analyzers, so a build over them recompiled every project (closed #10788). A dev push run builds
+  # outputs built with the analyzers off (-p:RunAnalyzers=false), so a build over them recompiled every project (closed #10788). A dev push run builds
   # everything, as it always has, so every warning that reaches dev is still caught, then writes a manifest and saves the obj
   # folders under this job's own key. A pull request restores the newest save, stamps the files unchanged since that build old
-  # (the build jobs' steps, notes on build-darling's restore step), and builds as before: a project the change reaches compiles
+  # (the same stamp step the build jobs run, which build-darling's restore step comment explains), and builds as before: a project the change reaches compiles
   # with the analyzers on and a warning it raises still fails this job, and the rest skip their compile. A pull request never saves.
+  # The root .editorconfig is in the key because the stamp rebuilds a project for a removed non-.cs file only under a .csproj folder and
+  # the repo root has none, so a pull request that deletes or moves it would otherwise restore a warm cache and skip the rules (#10783).
   analyzers:
     name: Analyzers and warnings ${{ matrix.project }}
     needs: plan
@@ -842,17 +844,17 @@ jobs:
 
       # #10783: this job's own cache, restored before `dotnet restore` as in the build jobs (a restore that finds the cached
       # project.assets.json current changes nothing, and one that finds a project file edited forces the rebuild that edit needs).
-      # The key holds the same inputs as the build jobs' keys and ends in the commit, so every dev push saves its own and a pull
-      # request takes the newest save of the same inputs. A pull request with other inputs misses and builds everything.
+      # The key holds the build jobs' inputs plus the root .editorconfig (the note above this job says why, so keep it) and ends in the
+      # commit, so every dev push saves its own and a pull request takes the newest save of the same inputs. A pull request with other inputs misses and builds everything.
       - name: Restore the cached ${{ matrix.project }} analyzer build outputs
         id: build-cache
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@v6
         with:
           path: ${{ matrix.cache_paths }}
-          key: analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+          key: analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.editorconfig', '.github/workflows/pr.yml') }}-${{ github.sha }}
           restore-keys: |
-            analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
+            analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.editorconfig', '.github/workflows/pr.yml') }}-
 
       - name: Set the files unchanged since the cached build to an old time
         id: build-stamp
@@ -909,7 +911,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ matrix.cache_paths }}
-          key: analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+          key: analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.editorconfig', '.github/workflows/pr.yml') }}-${{ github.sha }}
 
   # #10053: the WPF smoke harness restore used to ride in the Lite.Tests build job, behind the plan job's harness_restore answer.
   # The build jobs now start with the plan job and decide without the plan's areas, which that answer reads, so the restore is
