@@ -7738,11 +7738,13 @@ FROM (
     /// <summary>
     /// Ends a runner's child and every process it started, once the wait on the child was cancelled or timed out.
     /// <see cref="Process.Kill(bool)"/> throws <see cref="AggregateException"/> when it cannot end every process in
-    /// the tree, and <see cref="InvalidOperationException"/> when the child exited between the timeout and the kill.
-    /// Neither may take the place of the cancellation or the <see cref="TimeoutException"/> the runner throws next
-    /// (#10880), so both are caught here. The reason a tree kill fell short is returned for the timeout's message,
-    /// and null when the kill went through or the child had already exited. <paramref name="killTree"/> stands in for the tree kill in tests, so a
-    /// runner can be driven through a kill that falls short; null is the real tree kill.
+    /// the tree, <see cref="System.ComponentModel.Win32Exception"/> when the child could not be ended or is ending,
+    /// <see cref="NotSupportedException"/> for a process it cannot end from here, and
+    /// <see cref="InvalidOperationException"/> when the child has exited or the process tree could not be listed.
+    /// None of them may take the place of the cancellation or the <see cref="TimeoutException"/> the runner throws
+    /// next (#10880), so all are caught here. The reason a tree kill fell short is returned for the timeout's
+    /// message, and null when the kill went through or the child has exited. <paramref name="killTree"/> stands in
+    /// for the tree kill in tests, so a runner can be driven through a kill that falls short; null is the real tree kill.
     /// </summary>
     private static string? KillTreeAfterWait(Process process, Action<Process>? killTree)
     {
@@ -7759,14 +7761,36 @@ FROM (
 
             return null;
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex)
         {
-            /* Exited between the timeout and the kill. */
-            return null;
+            /* Also thrown when listing the tree failed before any kill, so only a child that has exited
+               leaves nothing to report. */
+            return ChildHasExited(process) ? null : ex.Message;
         }
         catch (AggregateException ex)
         {
+            /* The inner exceptions name what survived the kill. */
+            var inner = ex.InnerExceptions.Count > 0 ? ex.InnerExceptions[0].Message : null;
+            return inner is null || ex.Message.Contains(inner, StringComparison.Ordinal)
+                ? ex.Message
+                : $"{ex.Message} {inner}";
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or NotSupportedException)
+        {
             return ex.Message;
+        }
+    }
+
+    private static bool ChildHasExited(Process process)
+    {
+        try
+        {
+            return process.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            /* Its state cannot be read, so it is not known to have exited. */
+            return false;
         }
     }
 
