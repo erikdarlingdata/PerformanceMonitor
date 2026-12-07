@@ -53,8 +53,9 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="ObjectiveOlderThanFiles">
 /// On Azure SQL Database, true when the service objective was read before the database's newest file rows and those rows do not confirm
-/// it (#10895): they name another objective, so the database was scaled after the read, or they settle nothing (no objective on some
-/// row, a build before V343 or a stamp that failed, or different objectives on different rows). File rows that all name the same
+/// it (#10895): they name another objective, so the database was scaled after the read, or another database now has that name
+/// (<paramref name="CreateDateBeforeReads"/> tells a scale from a drop and create, #10928), or they settle nothing (no objective on
+/// some row, a build before V343 or a stamp that failed, or different objectives on different rows). File rows that all name the same
 /// objective, trimmed and case-insensitive, confirm it, and the flag is false. With the flag set the database size is judged against the
 /// cap of the objective the files name (<paramref name="FilesObjective"/>) when the reference table has a row for it, a verdict at every
 /// size (#10906). With no such objective or row the size is kept and gives no verdict at any size, an assumption instead
@@ -78,10 +79,21 @@ public enum SqlLimitKind
 /// On Azure SQL Database, the one service objective every newest file row of <paramref name="DatabaseName"/> names, trimmed, or null when
 /// they settle none (no objective on some row, or different objectives on different rows), by <see cref="SingleFileObjective"/> (#10906).
 /// </param>
+/// <param name="CreateDateBeforeReads">
+/// On Azure SQL Database, true when a create date was read for the database now under <paramref name="DatabaseName"/>, it is at or
+/// before both the service objective's read and that database's newest file rows, and the <c>database_protection</c> row it came from
+/// was collected at or after both (a tie counts as at or after), so neither read predates the database (#10928). Files that name
+/// another objective than the one read then say the database was scaled since. The protection row is collected on its own schedule,
+/// so one collected before either read holds the create date of whatever database had the name then, and a drop and a create after it
+/// read the same as a scale. False when no create date was read, when either read is missing, when the create date is after either
+/// read, or when its row was collected before either read: another database under that name with another objective reads the same as
+/// a scaled one, so the sentences say it was scaled since, or another database now has that name. A database renamed into the name
+/// keeps its create date, so the flag does not tell a rename apart from a scale.
+/// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
     string? DatabaseName = null, bool ObjectiveOlderThanFiles = false, bool FilesPredateDatabase = false,
-    bool ObjectivePredatesDatabase = false, string? FilesObjective = null)
+    bool ObjectivePredatesDatabase = false, string? FilesObjective = null, bool CreateDateBeforeReads = false)
 {
     /// <summary>
     /// The one service objective these file rows all name, trimmed and compared case-insensitive, or null when some row names none or the
