@@ -303,7 +303,7 @@ public static class StorageHeadroomProjection
                     "Not in its database's latest size collection, so the file may be dropped.", file));
                 continue;
             }
-            var settings = Settings(samples[^1], file.NewestRow is { } row ? file.Samples.Append(row) : file.Samples, asOfUtc);
+            var settings = Settings(samples[^1], file, asOfUtc);
             var limits = Limits(settings, boxedSqlServer);
             if (limits.Count == 0)
             {
@@ -346,17 +346,23 @@ public static class StorageHeadroomProjection
     /// settings of the file's newest row at or before <paramref name="asOfUtc"/>. A probe that fails after the last
     /// measured reading still carries the file's current allocated size, max size, growth step and volume free space, so a
     /// growth setting changed since then sets the limit. A setting the newest row lacks comes from the measured reading,
-    /// and the growth step and percent are taken as a pair, since both null means the setting is not known.
+    /// and the growth step and percent are taken as a pair, since both null means the setting is not known. The series'
+    /// <see cref="StorageFileSeries.NewestRow"/> is the store's pick of the newest row, ties broken by collection, so it
+    /// is taken over a sample with the same stamp.
     /// </summary>
-    private static StorageFileSample Settings(StorageFileSample measured, IEnumerable<StorageFileSample> all, DateTime asOfUtc)
+    private static StorageFileSample Settings(StorageFileSample measured, StorageFileSeries file, DateTime asOfUtc)
     {
         var newest = measured;
-        foreach (var s in all)
+        foreach (var s in file.Samples)
         {
             if (s.CollectionTimeUtc <= asOfUtc && s.CollectionTimeUtc > newest.CollectionTimeUtc)
             {
                 newest = s;
             }
+        }
+        if (file.NewestRow is { } row && row.CollectionTimeUtc <= asOfUtc && row.CollectionTimeUtc >= newest.CollectionTimeUtc)
+        {
+            newest = row;
         }
         if (ReferenceEquals(newest, measured))
         {

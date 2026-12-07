@@ -48,9 +48,10 @@ public static class DarlingPerfCastStorageReader
     /// Database size run commits each database on its own under one shared stamp, and a second read could see a stamp
     /// newer than every file it was compared with.</para>
     ///
-    /// <para>The <c>newest_*</c> columns are the size and growth settings of the file's newest row in the window, with or
-    /// without a used size, so a probe that failed after the day's last measured reading still sets the file's limits
-    /// (#10630).</para>
+    /// <para>The <c>newest_*</c> columns are the size and growth settings, file name and volume of the file's newest row in
+    /// the window, with or without a used size, so a probe that failed after the day's last measured reading still sets the
+    /// file's limits and names the volume whose free space it read (#10630). Rows with the same stamp are ordered by
+    /// <c>collection_id</c>, newest first, so the newest row and the day's reading are the same on every read.</para>
     /// </summary>
     public const string FileDailySamplesSql = @"
 SELECT DISTINCT ON (s.database_name, s.file_id, " + DayBucket + @")
@@ -72,7 +73,9 @@ SELECT DISTINCT ON (s.database_name, s.file_id, " + DayBucket + @")
     FIRST_VALUE(s.max_size_mb) OVER newest AS newest_max_size_mb,
     FIRST_VALUE(s.volume_free_mb) OVER newest AS newest_volume_free_mb,
     FIRST_VALUE(s.auto_growth_mb) OVER newest AS newest_auto_growth_mb,
-    FIRST_VALUE(s.growth_pct) OVER newest AS newest_growth_pct
+    FIRST_VALUE(s.growth_pct) OVER newest AS newest_growth_pct,
+    FIRST_VALUE(s.file_name) OVER newest AS newest_file_name,
+    FIRST_VALUE(" + VolumeKey.Sql + @") OVER newest AS newest_volume_mount_point
 FROM v_database_size_stats AS s
 WHERE s.server_id = $1
 AND   s.collection_time > $2
@@ -80,8 +83,8 @@ AND   s.collection_time <= $3
 AND   s.file_id IS NOT NULL
 AND   ($4::text IS NULL OR s.database_name = $4)
 AND   " + ProjectedFileFilter + @"
-WINDOW newest AS (PARTITION BY s.database_name, s.file_id ORDER BY s.collection_time DESC)
-ORDER BY s.database_name, s.file_id, " + DayBucket + @", (s.used_size_mb IS NULL), s.collection_time DESC";
+WINDOW newest AS (PARTITION BY s.database_name, s.file_id ORDER BY s.collection_time DESC, s.collection_id DESC)
+ORDER BY s.database_name, s.file_id, " + DayBucket + @", (s.used_size_mb IS NULL), s.collection_time DESC, s.collection_id DESC";
 
     /// <summary>The latest row of every other file (log, tempdb, FILESTREAM, full text, a blank type) over the recent
     /// window, only so the engine can name them as left out. $1 server_id, $2 the recent window start (exclusive), $3
@@ -136,10 +139,16 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
                     currentDb = db;
                     currentFile = fileId;
                 }
-                /* Rows come oldest first, so the file's name, type and volume end as its latest row's. */
+                /* Rows come oldest first, so the file's type ends as its latest day's. */
                 var lastSeen = DateTime.SpecifyKind(reader.GetDateTime(12), DateTimeKind.Utc);
-                latestMeta = ReadFile(reader, db, fileId, samples) with
+                var file = ReadFile(reader, db, fileId, samples);
+                var newestFree = DecimalOrNull(reader, 16);
+                latestMeta = file with
                 {
+                    /* The file's name is its newest row's, and so is its volume when that row read the volume's free space,
+                       the free space the engine reads the limit from, so a file that moved names the volume it is judged on. */
+                    FileName = reader.IsDBNull(19) ? file.FileName : reader.GetString(19),
+                    VolumeMountPoint = newestFree is not null && !reader.IsDBNull(20) ? reader.GetString(20) : file.VolumeMountPoint,
                     LastSeenUtc = lastSeen,
                     DatabaseLatestUtc = DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc),
                     /* #10630: the day bucket keeps a day's last measured reading, so a probe that failed after it the same
@@ -150,7 +159,7 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
                         UsedSizeMb: null,
                         TotalSizeMb: DecimalOrNull(reader, 14),
                         MaxSizeMb: DecimalOrNull(reader, 15),
-                        VolumeFreeMb: DecimalOrNull(reader, 16),
+                        VolumeFreeMb: newestFree,
                         AutoGrowthMb: DecimalOrNull(reader, 17),
                         GrowthPct: reader.IsDBNull(18) ? null : Convert.ToInt32(reader.GetValue(18), CultureInfo.InvariantCulture)),
                 };

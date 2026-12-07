@@ -900,6 +900,33 @@ WHERE extract(minute FROM t) < 20",
     }
 
     [Fact]
+    public async Task NoCountedCpuHour_AndAStorageReadThatFails_NeverSaysTheCpuAnswerIsComplete()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* #10630: CPU rows in only 20 minutes of each hour, so no hour counts, and the storage read's view is gone, so
+               the storage read throws. The reply has no CPU answer to call complete. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, 50, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t
+WHERE extract(minute FROM t) < 20",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-2)), DarlingMcpTestData.Naive(AsOf));
+            await FileDaysAsync(c, ct, BoxId, BoxServer, "SalesDb", 1, "ROWS", "D:\\", 1000m, 1m, 100m);
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER VIEW v_database_size_stats RENAME TO v_database_size_stats_gone");
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 2, as_of: AsOfText, cancellationToken: ct));
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.False(root.TryGetProperty("cpu", out _));
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("storage").ValueKind);
+            var note = root.GetProperty("storage_note").GetString();
+            Assert.StartsWith("The storage read failed (", note);
+            Assert.DoesNotContain("CPU", note, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task EveryLeftOutReasonWithFiveLongMultibyteNames_KeepsEveryPageAndTheSectionsInsideTheirBudgets()
     {
         var from = AsOf.AddDays(-14);

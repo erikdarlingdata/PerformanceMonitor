@@ -129,7 +129,7 @@ public static class SqlLimitsJudge
             if (files.Count == 0 && request.Files.Count > 0)
             {
                 extra.Add(new("database_not_in_files",
-                    string.Create(CultureInfo.InvariantCulture, $"No file size collection in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of holds {databaseName}, so no file or database size is checked for it.")));
+                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the server's newest one, so no file or database size is checked for it.")));
             }
 
             request = request with { Files = files, IdentityColumns = identity };
