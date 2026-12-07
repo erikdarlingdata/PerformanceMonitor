@@ -597,7 +597,7 @@ public sealed class PerfCastSavedProjectionLiveTests
 
             /* The stored marks keep the data's confirmations apart from marks the data has not confirmed. A mark no rule has checked is not
                confirmed however old it is, a check before day 7 does not confirm it, and a check at or after day 7 with no sighting does.
-               No rule checks marks yet, so the read answers every mark as not confirmed yet. */
+               The read answers the stored rule and counts the confirmed mark apart (#10531). */
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "storage:data", "fixed", T0, NullLogger.Instance, ct);
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "storage:log", "fixed", T0, NullLogger.Instance, ct);
             async Task<(int Confirmed, int NotYet)> StoredAsync()
@@ -618,8 +618,8 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.Equal<DateTime?>(T0.AddDays(8), (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "storage:data", 30, ct))!.LastCheckedAt);
             Assert.Equal((1, 2), await StoredAsync());
             var summary = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct)).GetProperty("marks_summary");
-            Assert.Equal(JsonValueKind.Null, summary.GetProperty("confirmed_by_data").ValueKind);
-            Assert.Equal(3, summary.GetProperty("not_confirmed_yet").GetInt32());
+            Assert.Equal(1, summary.GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(2, summary.GetProperty("not_confirmed_yet").GetInt32());
         });
     }
 
@@ -651,30 +651,37 @@ public sealed class PerfCastSavedProjectionLiveTests
     }
 
     [Fact]
-    public async Task AMarkOfAnyAge_AnswersConfirmedByDataNull_WithTheSentenceThatNoRuleChecksMarksYet()
+    public async Task ConfirmedByData_AnswersTheStoredRule_TrueAfterACheckOnDay7OrLater_FalseAfterASighting_NullBefore_AndTheSummaryCountsThemApart()
     {
         await WithStoreAsync(async (postgres, ct) =>
         {
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:never-checked", "fixed", T0, NullLogger.Instance, ct);
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:checked", "fixed", T0, NullLogger.Instance, ct);
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:early", "fixed", T0, NullLogger.Instance, ct);
+            await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:seen", "fixed", T0, NullLogger.Instance, ct);
 
-            /* A check past day 7 with no sighting is what the stored rule confirms, so the null below is the answer's, not the rule's. */
+            /* A check on day 8 with no sighting confirms. A check on day 3 does not. A sighting on day 9 after a check on day 8 is the data
+               saying the problem is still there. */
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:checked", T0.AddDays(8), 30, ct);
-            Assert.True((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, "cpu:checked", 30, ct))!.ConfirmedByDataAt(T0.AddDays(30)));
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:early", T0.AddDays(3), 30, ct);
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:seen", T0.AddDays(8), 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:seen", T0.AddDays(9), 30, ct);
 
-            foreach (var days in new[] { 0, 1, 8, 30, 360, 400 })
-            {
-                var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(days), ct));
-                Assert.Equal(DarlingMcpPerfCastSavedTools.NotCheckedSentence, root.GetProperty("confirmation").GetString());
-                Assert.Equal(2, root.GetProperty("marks").GetArrayLength());
-                foreach (var mark in root.GetProperty("marks").EnumerateArray())
-                {
-                    Assert.Equal(JsonValueKind.Null, mark.GetProperty("confirmed_by_data").ValueKind);
-                }
+            var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(30), ct));
+            Assert.Equal(DarlingMcpPerfCastSavedTools.ConfirmationSentence, root.GetProperty("confirmation").GetString());
+            JsonElement Confirmed(string key) => root.GetProperty("marks").EnumerateArray()
+                .Single(m => m.GetProperty("problem_key").GetString() == key).GetProperty("confirmed_by_data");
+            Assert.True(Confirmed("cpu:checked").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, Confirmed("cpu:never-checked").ValueKind);
+            Assert.Equal(JsonValueKind.Null, Confirmed("cpu:early").ValueKind);
+            Assert.False(Confirmed("cpu:seen").GetBoolean());
+            Assert.Equal(1, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(3, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
 
-                Assert.Equal(JsonValueKind.Null, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").ValueKind);
-                Assert.Equal(2, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
-            }
+            /* Read on day 7, before the day-8 check, nothing is confirmed yet. */
+            var early = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(7), ct));
+            Assert.Equal(0, early.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(4, early.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
         });
     }
 
@@ -969,6 +976,55 @@ public sealed class PerfCastSavedProjectionLiveTests
             var listed = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, now, ct))
                 .GetProperty("marks").EnumerateArray().Single();
             Assert.Equal(secondId, listed.GetProperty("mark_id").GetInt64());
+        });
+    }
+
+    /// <summary>#10631: a new mark answers the row the call wrote. Between the write and the answer another call removes the mark and marks the
+    /// problem again as another operator, and the answer still names this call's mark. A problem already marked whose mark is removed before the
+    /// read answers unchanged with no mark and says so, and with nothing in between the answers are the stored mark.</summary>
+    [Fact]
+    public async Task AMarkRemovedAndMarkedAgainByAnotherCallAfterItWasWritten_AnswersTheCallsOwnMark()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "cpu:crossed";
+            long otherId = 0;
+            var raced = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, "fixed", T0, NullLogger.Instance, ct,
+                afterWrite: async c =>
+                {
+                    Assert.NotNull(await PerfCastSavedProjectionStore.RemoveMarkAsync(postgres, ServerId, Key, 30, c));
+                    otherId = (await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, Key, T0.AddHours(1), "mcp:someone else", "known batch job", 30, c))!.MarkId;
+                }));
+            Assert.Equal("marked", raced.GetProperty("status").GetString());
+            var own = raced.GetProperty("mark");
+            Assert.NotEqual(0, otherId);
+            Assert.NotEqual(otherId, own.GetProperty("mark_id").GetInt64());
+            Assert.Equal("fixed", own.GetProperty("reason").GetString());
+            Assert.NotEqual("mcp:someone else", own.GetProperty("marked_by").GetString());
+            var stored = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, Key, 30, ct))!;
+            Assert.Equal(otherId, stored.MarkId);
+            Assert.Equal("known batch job", stored.Reason);
+
+            /* Already marked, and the mark removed by another call before the read: nothing changed and there is no mark to show. */
+            var gone = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, "fixed", T0.AddDays(1), NullLogger.Instance, ct,
+                afterWrite: async c => Assert.NotNull(await PerfCastSavedProjectionStore.RemoveMarkAsync(postgres, ServerId, Key, 30, c))));
+            Assert.Equal("unchanged", gone.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, gone.GetProperty("mark").ValueKind);
+            Assert.Contains("removed by another call before it was read", gone.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal(0L, await CountMarksAsync(postgres, ct));
+
+            /* With nothing in between, a new mark answers the stored row and marking it again answers the same mark unchanged. */
+            var plain = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, Key, "accepted risk", T0.AddDays(2), NullLogger.Instance, ct));
+            Assert.Equal("marked", plain.GetProperty("status").GetString());
+            var plainStored = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, Key, 30, ct))!;
+            Assert.Equal(plainStored.MarkId, plain.GetProperty("mark").GetProperty("mark_id").GetInt64());
+            Assert.Equal(plainStored.MarkedBy, plain.GetProperty("mark").GetProperty("marked_by").GetString());
+            var again = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, Key, "other", T0.AddDays(3), NullLogger.Instance, ct));
+            Assert.Equal("unchanged", again.GetProperty("status").GetString());
+            Assert.Equal(plainStored.MarkId, again.GetProperty("mark").GetProperty("mark_id").GetInt64());
+            Assert.Equal("accepted risk", again.GetProperty("mark").GetProperty("reason").GetString());
         });
     }
 

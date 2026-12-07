@@ -74,6 +74,8 @@ public static class InvestigationFamily
         ["Poison Wait"] = Resources,
         /* Not in the draft: the scheduler queue is CPU pressure, read the other way round. */
         ["Runnable Queue"] = Resources,
+        /* #10153: requests piled up on one wait are waiting on a shared resource, like Poison Wait. */
+        ["Wait Pile-up"] = Resources,
         ["tempdb Space"] = Resources,
         ["tempdb Log Space"] = Resources,
         ["tempdb Growth Fit"] = Resources,

@@ -370,9 +370,11 @@ public static class SqlLimitsEngine
 
         if (usedUnknown > 0)
         {
+            // "Ranked", not "listed" (#10651): a caller that caps the files it shows (get_headroom_projection lists at most 10) cuts these
+            // first, because they rank after every measured file, and that caller's own note counts the cut.
             assumptions.Add(new("file_used_not_collected", usedUnknown == 1
-                ? "The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files."
-                : $"The used space of {usedUnknown.ToString("N0", Inv)} files whose growth is disabled was not collected, so their use and whether they reached their size are not known, and they are listed after the measured files."));
+                ? "The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is ranked after the measured files."
+                : $"The used space of {usedUnknown.ToString("N0", Inv)} files whose growth is disabled was not collected, so their use and whether they reached their size are not known, and they are ranked after the measured files."));
         }
 
         if (noFileCap > 0)

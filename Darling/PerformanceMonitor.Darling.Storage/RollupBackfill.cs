@@ -585,7 +585,7 @@ AND   ca.user_view_name = '{view}'";
     /// Every slice and repair refresh runs here. For the Query Store corrected daily (#10227) the range is clamped to start no lower
     /// than the copy's floor (<see cref="TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync"/>): the days below it are copied from the
     /// legacy daily and have no source rows, so any refresh over them deletes them. A frozen store whose raw table still holds days
-    /// below the copy's floor is the exception (#10343): those days have source rows, so the floor drops to the first day the source and raw hold whole. A range
+    /// below the copy's floor is the exception (#10343): those days have source rows, so the floor drops to the first day the source and raw hold whole. Every store with a copy marker also raises the floor above the copy's floor to the first midnight at or after the source's oldest row (#10626), so a day the source holds only in part is not rebuilt from it. A range
     /// wholly below the floor is refused (nothing runs). The refresh takes the copy's lock (<see cref="TimescaleSupport.QueryStoreDailyCopyLockKey"/>) by try-lock and throws
     /// when the copy holds it. The floor is read once the lock is held, so a refresh that starts while a copy pass runs clamps to the
     /// floor that pass wrote. <paramref name="beforeCopyLock"/> runs just before the try-lock (tests only).
@@ -600,6 +600,17 @@ AND   ca.user_view_name = '{view}'";
 
         if (!string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
         {
+            /* #10684: the interval daily and the day-grain daily outlive their source, so the range starts no lower than the first day
+               the source holds whole (a range wholly below it runs nothing). Every other view has no such floor. */
+            if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) is DateTime sourceFloor)
+            {
+                fromUtc = sourceFloor;
+                if (fromUtc >= toUtc)
+                {
+                    return;
+                }
+            }
+
             await RefreshUnclampedAsync(
                 connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
             return;

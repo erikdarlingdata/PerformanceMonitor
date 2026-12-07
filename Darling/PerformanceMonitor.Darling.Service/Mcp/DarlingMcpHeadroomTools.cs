@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -65,26 +66,28 @@ public sealed class DarlingMcpHeadroomTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_headroom_projection"), Description(
-        "CPU, storage and SQL Server limit headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it, each data file's projected used size against its first limit, nearest first, and the SQL Server and edition limits (worker threads, file and database sizes, cores, memory, identity columns). <<GUIDE>> " +
+        "CPU, storage, SQL Server limit and maintenance window headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it, each data file's projected used size against its first limit, nearest first, the SQL Server and edition limits (worker threads, file and database sizes, cores, memory, identity columns), and the data growth at which each tagged maintenance job stops finishing inside its window. <<GUIDE>> " +
         "A projection, not a forecast of plan changes: it assumes the workload keeps its weekly shape and scales only by the queries multiplier asked. " +
         "Reads the cpu_utilization_stats minute samples, the cpu_scheduler_stats CPU counts and the hourly Batch Requests/sec of perfmon_stats over lookback_days (default and most 28) ending at as_of, never a monitored server. " +
         "An hour counts when at least 30 distinct minutes of it were sampled, each sample placed by its sample time (sample_time_utc, else collection time on rows written before it), so a ring-buffer catch-up lands in the hours it sampled and Azure SQL Database 15 second rows count once per minute. Only rows collected before as_of are read. A window that does not start on the hour has a partial first and last hour, which hold only the minutes inside the window and count by the same 30-minute rule. Each hour's CPU percent is turned into cores used with that hour's CPU count (the last count sampled before the hour ends, else the first) and shown as a percent of today's CPU count, the last count sampled before as_of, so a count change after the last counted hour still sets it and is listed in cpu.cpu_count_changes. A CPU count change is applied and stated in cpu.cpu_count_sentence, never read as a workload change. " +
         "The CPU count is the stored cpu_count, one value per collection. On an Azure SQL Database it is the vcore_count its service objective gives it, because the stored cpu_count is the schedulers it can see and overstates the box, and a DTU-model objective or an elastic pool has no count, so CPU percent is used as sampled. There the server_properties captures are the count samples, so a vCore scale is a CPU count change whenever it was captured, and when the newest capture names no vCores (a switch to DTU or an elastic pool) no count applies. On every other engine with no cpu_scheduler_stats row in the window (that collector off or failing), the server_properties cpu_count captures are the samples. cpu.cpu_count_source says which: cpu_count, vcore_count, server_properties, or null. " +
         "The projection for each hour of the week is the median of that hour over the lookback weeks, for the hourly 95th percentile and the hourly mean, falling back to the hour of the day and then to every hour. No trend line is drawn, because a trend needs 8 weeks and this read uses at most 4. Hours of the week and of the day, and days, are the server's local clock when its UTC offset was captured, else UTC. " +
-        "The band is around the hourly 95th percentile: each lookback week is predicted from the others, and the residuals' 10th and 90th percentiles give the 80% band and the 2.5th and 97.5th the 95% band, widened for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule. cpu.guardrail reads the server's saved projections checked against what happened, as known at as_of (checks written by then of hours that ended by then): when 3 or more of the last 5 checked cpu_p95 hours (across its saved projections that have a decision and a measured band, each hour once, missed when any of its checks missed) landed outside their 80% band by more than perfCast.guardrailToleranceCpuPoints (default 2), each judged from its actual and saved band at the tolerance in force now (a measured band of zero width can miss), guardrail.tripped is true, low_confidence is true, the answer is never quiet and the hours carry the 95% band only (lower_80 and upper_80 are null, guardrail.band_shown says so), or no band when cpu.band_measured is false (band_shown none, and guardrail.sentence says no band is shown). With under 5 checks it is not tripped and its sentence says how many there are. It never hides the projection. With fewer than 2 lookback weeks, or fewer than 14 days holding 12 or more used hours, or used hours in fewer than 20 of the 24 hours of the day (a collector that misses the same hours every day), there is no band: cpu.band_measured is false, the band fields are null, the answer is low confidence and no quiet sentence is given. History whose last counted hour ends more than 1 day before as_of (a collector that stopped) is low confidence with no quiet sentence, and the stale_history assumption names the gap. On the local clock each hour takes the offset in effect at it, so a daylight saving change keeps a daily peak in its local hour (the local_hours assumption). A server with no offset captured is on UTC, where a daylight saving change inside the lookback can flatten a daily peak by up to half its height, which the utc_hours assumption states. " +
+        "The band is around the hourly 95th percentile: each lookback week is predicted from the others, and the residuals' 10th and 90th percentiles give the 80% band and the 2.5th and 97.5th the 95% band, widened for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule. cpu.guardrail reads the server's saved projections checked against what happened, as known at as_of (checks written by then of hours that ended by then): when 3 or more of the last 5 checked cpu_p95 hours (across its saved projections that have a decision and a measured band, each hour once, missed when any of its checks missed) landed outside their 80% band by more than perfCast.guardrailToleranceCpuPoints (default 2), each judged from its actual and saved band at the tolerance in force now (a measured band of zero width can miss), guardrail.tripped is true, low_confidence is true, the answer is never quiet and the hours carry the 95% band only (lower_80 and upper_80 are null, guardrail.band_shown says so), or no band when cpu.band_measured is false (band_shown none, and guardrail.sentence says no band is shown). With under 5 checks it is not tripped and its sentence says how many there are. It never hides the projection. With fewer than 2 lookback weeks, or fewer than 14 days holding 12 or more used hours, or used hours in fewer than 20 of the 24 hours of the day (a collector that misses the same hours every day), there is no band: cpu.band_measured is false, the band fields are null, the answer is low confidence and no quiet sentence is given. History whose last counted hour ends more than 1 day before as_of (a collector that stopped) is low confidence with no quiet sentence, and the stale_history assumption names the gap. On the local clock each hour takes the offset in effect at it, so a daylight saving change keeps a daily peak in its local hour (the local_hours assumption, which counts the hours on each clock source when only some fall under a capture whose time zone resolves, and names any projected hour that falls under an older capture on the other source). Hours are whole UTC hours, so an offset that changes by part of an hour (a 30-minute daylight saving change, as on Lord Howe Island) leaves each hour on one side of the change spanning parts of two consecutive local hours, and a local peak can split over two hours, which the part_hour_offset_change assumption states. A server with no offset captured is on UTC, where a daylight saving change inside the lookback can flatten a daily peak by up to half its height, which the utc_hours assumption states. " +
         "A level step is a window of at least 5 days, after at least 5 baseline days, whose weekday-adjusted daily level differs from the rest by at least 5 points and 25% of the rest's level, with no CPU count change within a day of its edges. By default every week is used and the answer is low confidence while a step is unresolved, so it keeps its hours and gets no quiet sentence. level_shift since_step refits from the step's start, or from its end when the step has ended, exclude leaves the step's window out, keep_both uses every week and widens the band to cover both levels. " +
         "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A passing server is offered the multiplier up to the highest hourly load it has shown over its typical weekly peak load, and an asked multiplier above that is clamped to it, which an assumption states. The hourly mean moves along that fit and the hourly 95th percentile along its own fit against load, or along the larger of the two slopes when its own fit fails the same check, which the queries_multiplier assumption states. multiplier_check carries slope (the mean's), p95_slope (the slope the 95th percentile, its band and headroom move by) and p95_fit_holds. When p95_fit_holds is false the hours still move by p95_slope, but no reach with growth, no reached_at_utc from growth and no quiet answer past today's queries is given, and the sentence says why. At a multiplier where the mean's line crosses the 95th percentile's, the mean is held at it, and an hour whose own mean is over its 95th percentile keeps it. The multiplier stops at the highest load the server has shown, which the measured_load_only assumption states, and no hour is projected past it. multiplier_check carries in_sample_fit_error_points and busy_hour_fit_error_points, the fit's mean miss in CPU points on the quieter 80% and on the busiest 20%. A failing server is not offered the multiplier and the answer says why. Load is read from the collections inside the window, so an as_of replay reads no load collected after as_of. Load hours whose collections carry no sample interval are skipped and counted in an assumption. A load hour with no finite Batch Requests/sec is left out and counted in the non_finite_load_hours assumption. " +
         "The limit is 80% of today's CPUs. With lookahead_days under 7 the peak, the state, reached_at_multiplier, reached_at_utc and the quiet answer are judged on the days asked only, so no date falls past the lookahead, and the sentence names the peak within those days, not a weekly peak. cpu.headroom.state, reached_at_utc and the sentence agree. reached_at_today: the projected weekly peak at today's queries is at or over the limit, and reached_at_utc is the first such hour at today's queries. reached_with_growth: the peak reaches the limit at reached_at_multiplier, within what the server offers, and reached_at_utc is the first hour over the limit at the multiplier applied, null while the multiplier applied is under reached_at_multiplier. The CPU reached_at_multiplier is 1.0 only on reached_at_today. A reach with growth is at least 1.01, and the state and reached_at_utc compare the same unrounded projection with the limit. not_reached and quiet carry no date. The sentence gives the date as MM-dd HH:mm UTC, and any peak it names is at the multiplier applied, the same as projected_weekly_peak_percent. A quiet server, whose outer band stays under half the limit at every multiplier offered (at today's queries, with no multiplier over 1x applied, when p95_fit_holds is false) on an answer that is not low confidence, gets one plain sentence and no hours, unless cpu.guardrail is tripped. " +
         "today_use_percent is the highest hourly 95th percentile of the counted hours in the 24 hours before as_of, null with an assumption when there are none. " +
-        "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
+        "cpu.days lists each projected day's peak hour, the days cut at the server's local midnight (UTC midnight when no offset was captured) and listed in date order. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
         "storage projects each data file (ROWS, tempdb left out) from the database_size_stats rows of the 60 days ending at as_of, one sample per UTC day (the last with a used size), over lookahead_days: a least-squares line over the last 14 days and one over the last 60. The projection starts at the latest used size and follows the 14-day slope, held at 0 MB, as is the fitted value. Its 80% and 95% bands are the 14-day line's prediction interval, the Student t quantile at n - 2 degrees of freedom times the residual standard error, widened with days ahead, centered on the fitted line's value (fitted_used_mb), not on projected_used_mb. A file's limits are its allocated size when it cannot grow (max size 0 or autogrow off), its max size, the 16 TB data file cap (boxed SQL Server only, never an Azure SQL Database or managed instance) and its allocated size plus its volume's free space, read from its newest row (a later failed used-space probe included, rows with one stamp ordered by collection), and the first reached is its limit. file_name is the newest row's, and so is volume when that row read the volume's free space. A file with none of them is left out (no_limit). A date (reached_at_utc on reached_at_today) needs at least 7 samples in the 14-day line and the 60-day fitted line inside the 14-day fitted line's 95% band, or within 1% of the room left, at the day the projection reaches the limit or the lookahead's end. Otherwise the state is no_date, and a slope under 0.000001 MB a day is not growing. A file's state is judged at today's data. Its reached_at_multiplier is the data multiplier at which the projection, which scales used size and its growth together, reaches the file's limit by the lookahead's end, rounded up to the hundredth: at or below 1 on reached_at_today, 1.01 to 1000 on reached_with_growth (reached_at_utc null, since today's data does not reach the limit), and null on not_reached (over 1000) and no_date. A file that is not growing reaches its limit at its limit over today's used size, so it is reached_with_growth up to 1000 and not_reached above. headroom_multiplier is the file's limit over today's used size, with no growth. Each file is judged as if it were the only file growing on its volume, so headrooms on one volume must not be summed. storage.files lists every file reaching its limit inside the lookahead by date, up to 25, else 10: those first, then files that grow or cannot be dated by headroom, then files that are not growing by headroom. storage.low_confidence is the nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. storage.left_out gives one entry per reason with a count and the first 5 files (fewer for every reason when the names would pass 6,144 bytes, which storage.files_note says, every count kept): log files, tempdb, FILESTREAM, full-text and unknown types, files with no used size, files with no sample in the 3 days before as_of (a dropped database), and files missing from their own database's latest size collection, read in the same statement as the samples. storage is null with storage_note when there are no file size rows or the storage read fails, and the CPU answer still returns. With no counted CPU hour in the window the status is unavailable with no cpu or limits section, and storage and storage_note are still read and returned. " +
-        "limits holds the SQL Server and edition limits, read from the newest server_properties row at or before as_of, cpu_scheduler_stats worker threads and memory_stats over the lookback ending at as_of, each database's latest database_size_stats collection in the 7 days before it (a database more than 3 days older than the newest is left out), the newest database_states snapshot for the databases per instance (without one the count is a lower bound and no verdict is given) and the identity columns get_identity_capacity reads over the 7 days before it (with today's identity column exclusions, which an as_of answer applies to its historical samples too), and is the same in every page: worker threads against max_workers_count, each file's size against its max size or the engine's file cap, each database's data size, the cores, sockets and buffer pool memory the edition or tier can use, databases per instance, and identity columns. The edition, tier and engine caps come from a hand-written reference table, with its source_url and checked_on on each finding, and limits.edition is the edition or tier row matched (null when none is). A file's own max size, max_workers_count and the identity projection carry no source_url. The cores needed are the CPU slice's projected weekly 95th percentile peak at the multiplier applied, as a share of today's CPU count. Worker threads and the cores needed move with the queries multiplier applied, the others are today's. One of those two crossed at today's queries as well as at the multiplier applied is reached_at_today: its used is today's, and its sentence gives today's finding, says today's queries already reach the limit, then gives the finding at the multiplier applied. A file that cannot grow with no used space collected has used null and state no_data, listed after the measured files, and a file with no max size off boxed SQL Server has no file size finding (file_cap_not_applicable). Each other finding's state is reached_at_today (crossed at today's queries, or crossed with no multiplier to move it), reached_with_growth (crossed only at the multiplier applied, reached_at_multiplier) or not_reached, and untested rides beside the state: worker threads are untested, and a crossing at growth is untested until the CPU check passes with p95_fit_holds true. Files, databases and identity columns are listed crossed first and then nearest their limit, at most 10, 5 and 5, and findings_total, findings_crossed and findings_note count every finding, listed or not. database_name narrows the file, database size and identity column findings, and the server limits (worker threads, cores, sockets, memory, databases per instance) stay whole. limits_status is ok, not_collected (a PostgreSQL target, or an engine edition the reference does not cover), unavailable (no server_properties row with an engine edition at or before as_of) or failed (the read threw or timed out), and limits is null with limits_note saying why on all but ok, while the CPU section still returns. " +
-        "storage and limits are the same in every page and together take at most 20,480 bytes, leaving the CPU days the rest of the reply budget: while they would pass it, the larger of the two lists one fewer file, database or identity column (the farthest from its limit), down to one of each, and storage.files_note and limits.findings_note say so and count the rest. " +
-        "Status words: unavailable (no counted CPU hour in the window, storage still answered), not_collected (the engine has no such data, as on a PostgreSQL target).")]
+        "limits holds the SQL Server and edition limits, read from the newest server_properties row at or before as_of, cpu_scheduler_stats worker threads and memory_stats over the lookback ending at as_of, each database's latest database_size_stats collection in the 7 days before it (a database more than 3 days older than the newest is left out, and so is a database the newest database_states snapshot does not list whose latest collection is not newer than that snapshot), the newest database_states snapshot for the databases per instance (without one the count is a lower bound and no verdict is given) and the identity columns get_identity_capacity reads over the 7 days before it (with today's identity column exclusions, which an as_of answer applies to its historical samples too), and is the same in every page: worker threads against max_workers_count, each file's size against its max size or the engine's file cap, each database's data size, the cores, sockets and buffer pool memory the edition or tier can use, databases per instance, and identity columns. The edition, tier and engine caps come from a hand-written reference table, with its source_url and checked_on on each finding, and limits.edition is the edition or tier row matched (null when none is). A file's own max size, max_workers_count and the identity projection carry no source_url. The cores needed are the CPU slice's projected weekly 95th percentile peak at the multiplier applied, as a share of today's CPU count. Worker threads and the cores needed move with the queries multiplier applied, the others are today's. One of those two crossed at today's queries as well as at the multiplier applied is reached_at_today: its used is today's, and its sentence gives today's finding, says today's queries already reach the limit, then gives the finding at the multiplier applied. A file that cannot grow with no used space collected has used null and state no_data, ranked after the measured files, so the cap of 10 cuts it first, and a file with no max size off boxed SQL Server has no file size finding (file_cap_not_applicable). Each other finding's state is reached_at_today (crossed at today's queries, or crossed with no multiplier to move it), reached_with_growth (crossed only at the multiplier applied, reached_at_multiplier) or not_reached, and untested rides beside the state: worker threads are untested, and a crossing at growth is untested until the CPU check passes with p95_fit_holds true. Files, databases and identity columns are listed crossed first and then nearest their limit, at most 10, 5 and 5, and findings_total, findings_crossed and findings_note count every finding, listed or not. database_name narrows the file, database size and identity column findings, and the server limits (worker threads, cores, sockets, memory, databases per instance) stay whole. limits_status is ok, not_collected (a PostgreSQL target, or an engine edition the reference does not cover), unavailable (no server_properties row with an engine edition at or before as_of) or failed (the read threw or timed out), and limits is null with limits_note saying why on all but ok, while the CPU section still returns. " +
+        "maintenance projects the Agent jobs tagged with set_maintenance_job (the tags as stored now) over the same lookback_days ending at as_of as the CPU section, at today's data, as get_maintenance_jobs does: a run counts by its start, (start, as_of], and only job history collected by as_of is read. Each job has job_name, kind, must_finish_by, status (crosses_window, fits_up_to, past_window_today, not_growing_with_size, weak_fit, no_growth_number, too_few_runs or no_size_spread), crossing_growth, crossing_beyond_measured_size, fitted_runs, r_squared (2 decimals, null with no fit), fit_quality and summary, and the section has assumptions and untested, true until a lab window scores the duration fit. It lists at most 5 jobs, past the window today first, then crossing it by the lowest growth, then fitting up to 10x, then the rest by name, and jobs_total and jobs_note count the rest. It is the same in every page and takes at most 5,120 bytes, listing fewer jobs while it would pass them, which jobs_note says. maintenance_status is ok, empty (no job tagged), not_collected (the engine has no Agent job history, as on an Azure SQL Database, tagged or not) or failed (a read threw or the section's reads passed their 20 s deadline), and maintenance is null with maintenance_note saying why on all but ok, while the CPU, storage and limits sections still return. With no counted CPU hour the whole answer is unavailable and maintenance is not read. " +
+        "storage and limits are the same in every page and together take at most 20,480 bytes, leaving the CPU days the rest of the reply budget beside the maintenance section: while they would pass it, the larger of the two lists one fewer file, database or identity column (the farthest from its limit), down to one of each, and storage.files_note and limits.findings_note say so and count the rest. " +
+        "Problems and marks of resolved: a problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. The CPU section raises cpu:crossed when its state is reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them). The key holds no date or number, so the same problem has the same key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while the problem's mark is hidden or dismissed_again and true when it came back or has no mark (null with no problem). mark carries mark_id, state, text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (get_saved_perfcast_projections has it whole), the state as of as_of (now by default). When the storage and limits sections would pass their shared budget with every reason, or the answer would pass its budget, the reasons are left out before any file is, and marks_note says so. A mark never changes a number: a marked problem keeps every figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. A file whose database or logical file name was collected empty raises no problem. The SQL Server limits raise no problem yet. " +
+        "Status words: unavailable (no counted CPU hour in the window, storage still answered with its problem keys and marks), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Database name. Narrows storage to its files and limits to its file, database size and identity column findings. CPU headroom is server-wide and not narrowed.")] string? database_name = null,
+        [Description("Database name. Narrows storage to its files and limits to its file, database size and identity column findings. CPU headroom and the maintenance section are server-wide.")] string? database_name = null,
         [Description("Days of history ending at as_of (default and most 28).")] int lookback_days = MaxLookbackDays,
         [Description("Days to project ahead (default and most 28).")] int lookahead_days = MaxLookaheadDays,
         [Description("Queries multiplier (default 1). Applied only on a server whose check passes, and at most the highest it offers.")] double queries_multiplier = 1.0,
@@ -126,8 +129,12 @@ public sealed class DarlingMcpHeadroomTools
                 upper_95 = band ? h.Upper95 : (double?)null,
             };
 
+            /* #10629: days are the server's, cut at its local midnight on the clock the projection keys its hours on, and listed in date
+               order before paging: an offset change that moves the clock back over midnight lists a date after its next one has begun. */
+            var serverClock = CpuHeadroomEngine.ServerClock(computed.Request.ClockCaptures);
             var days = projection.Hours
-                .GroupBy(h => h.HourUtc.Date)
+                .GroupBy(h => serverClock(h.HourUtc).Date)
+                .OrderBy(g => g.Key)
                 .Select(g =>
                 {
                     var peak = g.OrderByDescending(h => h.ProjectedP95).ThenBy(h => h.HourUtc).First();
@@ -141,11 +148,24 @@ public sealed class DarlingMcpHeadroomTools
             var hourNodes = include_hours ? projection.Hours.Select(HourNode).ToList() : null;
 
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
-            // EngineEdition 5 is Azure SQL Database and 8 a managed instance, where the 16 TB data file cap is not the limit.
-            var boxed = read.EngineEdition is not (5 or 8);
-            var storage = await StorageSectionAsync(postgres, resolved.ServerId, database_name, windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken);
+            var boxed = BoxedSqlServer(read);
+            var (storageResult, storageNote) = await StorageProjectAsync(postgres, resolved.ServerId, database_name, windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken);
+            var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
+
+            /* #10531: the server's marks of the problems this answer raises, joined by key. A mark changes only the highlight: every number
+               stays. A marks read that fails or times out leaves every problem highlighted and marks_note says so. Each mark's state is as of
+               the answer's anchor (as_of, now by default), the only clock an anchored read uses. */
+            var cpuKey = CpuProblemKey(projection);
+            var raisedKeys = orderedFiles.Take(ListedFiles(orderedFiles)).Select(StorageProblemKey).Prepend(cpuKey).OfType<string>().ToList();
+            var (marks, marksNote) = await ReadMarksAsync(postgres, resolved.ServerId, raisedKeys, logger, cancellationToken);
+            var marksNow = windowEnd;
+            PerfCastProblemMark? MarkOf(string? key) => key is not null && marks.TryGetValue(key, out var m) ? m : null;
+            var cpuMark = MarkOf(cpuKey);
+            bool withReasons = true;
+            var storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons);
             /* Both sections are the same in every page, so together they are cut to leave the CPU days room in the reply budget. */
             var (storageNode, limitsNode) = FitSections(storage, limits);
+            var maintenance = await DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, cancellationToken);
 
             /* days[], then hours[] when include_hours is true, are one sequence cut to the response budget from offset. */
             int daysTotal = days.Count;
@@ -185,12 +205,16 @@ public sealed class DarlingMcpHeadroomTools
                         cpu_count_source = read.CpuCountSource,
                         limit = new { resource = summary.Limit.Resource, value = summary.Limit.Value, unit = summary.Limit.Unit, basis = summary.Limit.Basis },
                         headroom = HeadroomNode(headroom),
+                        problem_key = cpuKey,
+                        highlighted = cpuKey is null ? (bool?)null : Highlighted(cpuMark, marksNow),
+                        mark = ProblemMarkNode(cpuMark, marksNow, withReasons),
                         queries_multiplier_requested = queries_multiplier,
                         queries_multiplier_applied = projection.QueriesMultiplierApplied,
                         projected_weekly_peak_percent = projection.ProjectedWeeklyPeak,
                         lookback_weeks_used = projection.LookbackWeeksUsed,
                         counted_hours = read.CpuHours.Count(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes),
                         cpu_count_changes = projection.CpuCountChanges.Select(c => new { changed_at_utc = Format(c.ChangedAtUtc), from = c.From, to = c.To }),
+                        cpu_count_changes_left_out = projection.CpuCountChangesLeftOut,
                         cpu_count_sentence = projection.CpuCountSentence,
                         level_step = step is null ? null : new
                         {
@@ -225,9 +249,13 @@ public sealed class DarlingMcpHeadroomTools
                     },
                     storage = storageNode,
                     storage_note = storage.Note,
+                    marks_note = withReasons ? marksNote : ReasonsLeftOutNote,
                     limits_status = limits.Status,
                     limits = limitsNode,
                     limits_note = limits.Note,
+                    maintenance_status = maintenance.Status,
+                    maintenance = maintenance.Maintenance,
+                    maintenance_note = maintenance.Note,
                     offset = first,
                     truncated = cut,
                     next_offset = cut ? end : (int?)null,
@@ -236,11 +264,25 @@ public sealed class DarlingMcpHeadroomTools
                             string.Create(CultureInfo.InvariantCulture,
                                 $"Call get_headroom_projection with the same arguments, as_of {Format(windowEnd)} and offset {end} to read the rest."))
                         : null,
-                    note = "A projection, not a forecast of plan changes. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour, and include_hours true adds every hour. Band fields are null when band_measured is false.",
+                    note = "A projection, not a forecast of plan changes. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour in date order, and days[].day is the server's local date, cut at its local midnight (the UTC date when no offset was captured). include_hours true adds every hour. Band fields are null when band_measured is false.",
                 }, McpHelpers.JsonOptions);
             }
 
-            return McpResponseBudget.FitPrefix(left, Reply).Json;
+            /* #10531: a reason shows up to MarkReasonShown characters, and a non-ASCII one serializes at up to 6 bytes a character. When
+               the storage and limits sections with every mark's reason pass their shared budget (FitSections would list fewer files for
+               them), or the answer with every reason is over the budget at its shortest page, the reasons are left out and marks_note says
+               so, so a reason never costs a listed problem. */
+            var fit = McpResponseBudget.FitPrefix(left, Reply);
+            bool anyReason = marks.Values.Any(m => !string.IsNullOrEmpty(m.Reason));
+            if (anyReason && (Bytes(storage.Node) + Bytes(limits.Limits) > SectionsBytes || Encoding.UTF8.GetByteCount(fit.Json) > McpResponseBudget.DefaultBytes))
+            {
+                withReasons = false;
+                storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons);
+                (storageNode, limitsNode) = FitSections(storage, limits);
+                fit = McpResponseBudget.FitPrefix(left, Reply);
+            }
+
+            return fit.Json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -256,8 +298,9 @@ public sealed class DarlingMcpHeadroomTools
     internal const int StorageFilesShownMost = 25;
 
     /// <summary>
-    /// The most the storage and limits sections take together, in bytes. Both are the same in every page, so the CPU days and hours
-    /// beside them keep the rest of the reply budget: 12 KB, about 28 days with the reply's other fields.
+    /// The most the storage and limits sections take together, in bytes. Both are the same in every page, and so is the maintenance
+    /// section, which takes at most <see cref="DarlingMcpHeadroomMaintenance.SectionBytes"/> on its own. The CPU days and hours beside
+    /// the three page in the rest of the reply budget, 7 KB when all three are at their most.
     /// </summary>
     internal const int SectionsBytes = McpResponseBudget.DefaultBytes - (12 * 1024);
 
@@ -326,48 +369,145 @@ public sealed class DarlingMcpHeadroomTools
     private static bool ReachesLimit(StorageFileProjection f) =>
         f.Status is StorageProjectionStatus.AtLimit or StorageProjectionStatus.FullBy;
 
-    /// <summary>#10525: the storage section of <c>get_headroom_projection</c>, or null with a note saying why. A read that
+    /// <summary>#10531: the problem key of the CPU section, <c>cpu:crossed</c>, when the projected peak at today's queries reaches the limit
+    /// inside the lookahead (reached_at_today), else null. The key holds no date or number, so the same problem has the same key on every read.
+    /// A reach that needs a queries multiplier over today's is a what-if, not a problem. The read and the rule pass both ask this.</summary>
+    internal static string? CpuProblemKey(CpuProjection projection) =>
+        projection.Summary.Headroom.State == PerfCastHeadroomState.ReachedAtToday ? CpuCrossedKey : null;
+
+    /// <summary>#10531: the one key the CPU rule raises, <c>cpu:crossed</c>.</summary>
+    internal static readonly string CpuCrossedKey = PerfCastProblemKinds.Key(PerfCastProblemKinds.Cpu, "crossed");
+
+    /// <summary>#10531: the problem key of one data file, <c>storage:database:file</c> by its database and logical file name, when the file is
+    /// at its limit or projected to reach it inside the lookahead, else null. Which limit it reaches first is not in the key, so a key does not
+    /// move when the volume's free space changes. A file whose database or logical file name was collected empty (the reader reads a NULL
+    /// name as empty) raises no key, since a key part is never empty, so one such row never fails the read or the pass. The read and the rule
+    /// pass both ask this.</summary>
+    internal static string? StorageProblemKey(StorageFileProjection file) =>
+        ReachesLimit(file) ? StorageFileKey(file) : null;
+
+    /// <summary>#10531: the key one projected data file has whatever its status, the key <see cref="StorageProblemKey"/> raises when the file
+    /// reaches its limit, or null when its database or logical file name was collected empty.</summary>
+    private static string? StorageFileKey(StorageFileProjection file) =>
+        file.DatabaseName.Length > 0 && file.FileName.Length > 0
+            ? PerfCastProblemKinds.Key(PerfCastProblemKinds.Storage, file.DatabaseName, file.FileName)
+            : null;
+
+    /// <summary>EngineEdition 5 is Azure SQL Database and 8 a managed instance, where the 16 TB data file cap is not the limit.</summary>
+    private static bool BoxedSqlServer(HeadroomCpuRead read) => read.EngineEdition is not (5 or 8);
+
+    /// <summary>#10531: the most characters of a mark's reason the projection shows. get_saved_perfcast_projections shows it whole. An answer
+    /// still over its budget with every reason, at its shortest page, leaves the reasons out and says so in marks_note.</summary>
+    internal const int MarkReasonShown = 80;
+
+    /// <summary>#10531: false while a problem's mark hides it (hidden or dismissed_again), true when it came back or has no mark. The state is
+    /// <see cref="PerfCastProblemMark.StateAt"/>, the rule the marks list uses.</summary>
+    internal static bool Highlighted(PerfCastProblemMark? mark, DateTime now) =>
+        mark is null || mark.StateAt(now) == PerfCastMarkState.CameBack;
+
+    /// <summary>#10531: what marks_note says when every mark's reason is left out to keep the answer within its budget.</summary>
+    internal const string ReasonsLeftOutNote =
+        "Each mark's reason is left out to keep this answer within its response budget. get_saved_perfcast_projections shows every reason whole.";
+
+    /// <summary>#10531: a problem's mark as the projection shows it, or null with no mark. <paramref name="withReason"/> false leaves the
+    /// reason out, for an answer that is over its budget with every reason.</summary>
+    internal static object? ProblemMarkNode(PerfCastProblemMark? mark, DateTime now, bool withReason) => mark is null ? null : new
+    {
+        mark_id = mark.MarkId,
+        state = DarlingMcpPerfCastSavedTools.StateWord(mark.StateAt(now)),
+        text = mark.CameBackText(now),
+        marked_at = Format(mark.MarkedAt),
+        marked_by = mark.MarkedBy,
+        reason = withReason ? ShownReason(mark.Reason) : null,
+    };
+
+    /// <summary>A mark's reason as the projection shows it: whole up to <see cref="MarkReasonShown"/> characters, else its first ones and
+    /// "...", never cut between the two halves of a surrogate pair.</summary>
+    internal static string? ShownReason(string? reason)
+    {
+        if (reason is not { Length: > MarkReasonShown })
+            return reason;
+        var cut = char.IsHighSurrogate(reason[MarkReasonShown - 1]) ? MarkReasonShown - 1 : MarkReasonShown;
+        return reason[..cut] + "...";
+    }
+
+    /// <summary>#10531: one server's marks of <paramref name="keys"/>, or none with a note when the read fails or times out, so a failed marks
+    /// read leaves every problem highlighted and never fails the projection.</summary>
+    private static async Task<(IReadOnlyDictionary<string, PerfCastProblemMark> Marks, string? Note)> ReadMarksAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> keys, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await PerfCastSavedProjectionStore.ReadMarksByKeysAsync(postgres, serverId, keys, McpCommandDeadlines.ReadSeconds, cancellationToken), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "[get_headroom_projection] The marks read failed for server {ServerId}: {Message}", serverId, ex.Message);
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
+            return (new Dictionary<string, PerfCastProblemMark>(), timedOut
+                ? string.Create(CultureInfo.InvariantCulture, $"The marks read timed out after {McpCommandDeadlines.ReadSeconds} s, so every problem is highlighted and no mark is shown.")
+                : $"The marks read failed ({ex.GetType().Name}), so every problem is highlighted and no mark is shown.");
+        }
+    }
+
+    /// <summary>#10525: the storage projection of <c>get_headroom_projection</c>, or null with a note saying why. A read that
     /// throws or times out gives null and a note naming that, never the whole call's error. <paramref name="cpuAnswered"/> is
     /// whether the reply carries a CPU answer: only then does the note say the CPU answer is complete (#10630).</summary>
-    private static async Task<StorageSection> StorageSectionAsync(
+    private static async Task<(StorageHeadroomResult? Result, string? Note)> StorageProjectAsync(
         NpgsqlDataSource postgres, int serverId, string? databaseName, DateTime windowEnd, int lookaheadDays, bool boxedSqlServer, bool cpuAnswered,
         ILogger? logger, CancellationToken cancellationToken)
     {
         var database = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName.Trim();
         var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
-        StorageHeadroomResult result;
         try
         {
             var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (series.Count == 0)
             {
-                return new StorageSection(null, database is null
+                return (null, database is null
                     ? $"No database file size rows in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected. The database_size_stats collector has not run in them."
-                    : $"No file size rows for database {database} in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected.", 0, null);
+                    : $"No file size rows for database {database} in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected.");
             }
-            result = StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer);
+            return (StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer), null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger?.LogWarning(ex, "[get_headroom_projection] The storage read failed for server {ServerId}: {Message}", serverId, ex.Message);
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
             var cpu = cpuAnswered ? " The CPU answer is complete." : "";
-            return new StorageSection(null, timedOut
+            return (null, timedOut
                 ? string.Create(CultureInfo.InvariantCulture, $"The storage read timed out after {McpCommandDeadlines.ReadSeconds} s, so storage is not shown.{cpu}")
-                : $"The storage read failed ({ex.GetType().Name}), so storage is not shown.{cpu}", 0, null);
+                : $"The storage read failed ({ex.GetType().Name}), so storage is not shown.{cpu}");
         }
+    }
 
-        /* Files reaching a limit first, by date. Then every file that grows or cannot be dated, by headroom, and files
-           that are not growing last, so a small static file never pushes a growing one off the list. */
-        var ordered = result.Files
-            .OrderBy(f => ReachesLimit(f) ? 0 : f.Status == StorageProjectionStatus.NotGrowing ? 2 : 1)
-            .ThenBy(f => f.Status == StorageProjectionStatus.AtLimit ? DateTime.MinValue : f.FullByUtc ?? DateTime.MaxValue)
-            .ThenBy(f => f.HeadroomMb)
-            .ThenBy(f => f.DatabaseName, StringComparer.Ordinal)
-            .ThenBy(f => f.FileId)
-            .ToList();
+    /// <summary>#10525: the files in the order the storage section lists them. Files reaching a limit first, by date. Then every file that
+    /// grows or cannot be dated, by headroom, and files that are not growing last, so a small static file never pushes a growing one off the list.</summary>
+    private static List<StorageFileProjection> OrderedFiles(StorageHeadroomResult result) => result.Files
+        .OrderBy(f => ReachesLimit(f) ? 0 : f.Status == StorageProjectionStatus.NotGrowing ? 2 : 1)
+        .ThenBy(f => f.Status == StorageProjectionStatus.AtLimit ? DateTime.MinValue : f.FullByUtc ?? DateTime.MaxValue)
+        .ThenBy(f => f.HeadroomMb)
+        .ThenBy(f => f.DatabaseName, StringComparer.Ordinal)
+        .ThenBy(f => f.FileId)
+        .ToList();
+
+    /// <summary>How many of <paramref name="ordered"/> the storage section lists before any budget cut: every file that reaches its limit,
+    /// up to <see cref="StorageFilesShownMost"/>, else <see cref="StorageFilesShown"/>.</summary>
+    private static int ListedFiles(List<StorageFileProjection> ordered) =>
+        Math.Min(Math.Min(Math.Max(StorageFilesShown, ordered.Count(ReachesLimit)), StorageFilesShownMost), ordered.Count);
+
+    /// <summary>#10525: the storage section of <c>get_headroom_projection</c> over <paramref name="ordered"/>, or null with
+    /// <paramref name="note"/> when there is no projection. Each file that reaches its limit carries its problem key and its mark (#10531),
+    /// the reason left out when <paramref name="withReasons"/> is false.</summary>
+    private static StorageSection StorageSectionOf(
+        StorageHeadroomResult? result, string? note, List<StorageFileProjection> ordered, Func<string?, PerfCastProblemMark?> markOf,
+        DateTime marksNow, bool withReasons)
+    {
+        if (result is null)
+            return new StorageSection(null, note, 0, null);
+
         int reaching = ordered.Count(ReachesLimit);
-        int listed = Math.Min(Math.Min(Math.Max(StorageFilesShown, reaching), StorageFilesShownMost), ordered.Count);
+        int listed = ListedFiles(ordered);
 
         /* #10643: left_out names files outside the files list the sections' cut shortens, so its names get their own share
            of the section budget. While they would pass it, every reason names one fewer file, and every count is kept. */
@@ -412,35 +552,43 @@ public sealed class DarlingMcpHeadroomTools
                 files_note = StorageFilesNote(shown.Count, result.Files.Count, budgetCut) is { } filesNote
                     ? namesNote is null ? filesNote : $"{filesNote} {namesNote}"
                     : namesNote,
-                files = shown.Select(f => new
+                files = shown.Select(f =>
                 {
-                    database = f.DatabaseName,
-                    file_id = f.FileId,
-                    file_name = f.FileName,
-                    volume = f.VolumeMountPoint,
-                    status = Snake(f.Status.ToString()),
-                    state = Snake(f.Headroom.State.ToString()),
-                    low_confidence = f.LowConfidence,
-                    used_mb = Math.Round(f.CurrentUsedMb, 1),
-                    limit = new
+                    var key = StorageProblemKey(f);
+                    var mark = markOf(key);
+                    return new
                     {
-                        kind = Snake(f.FirstLimit.Kind.ToString()),
-                        resource = f.Limit.Resource,
-                        value = Math.Round(f.Limit.Value, 1),
-                        unit = f.Limit.Unit,
-                        basis = f.Limit.Basis,
-                    },
-                    headroom_mb = Math.Round(f.HeadroomMb, 1),
-                    headroom_multiplier = f.HeadroomMultiplier,
-                    reached_at_multiplier = f.Headroom.ReachedAtMultiplier,
-                    reached_at_utc = Format(f.Headroom.ReachedAtUtc),
-                    slope_14d_mb_per_day = Round(f.Slope14dMbPerDay, 2),
-                    slope_60d_mb_per_day = Round(f.Slope60dMbPerDay, 2),
-                    projected_used_mb = Round(f.ProjectedUsedMbAtLookahead, 1),
-                    fitted_used_mb = Round(f.FittedUsedMbAtLookahead, 1),
-                    band_80_mb = Round(f.Band80MbAtLookahead, 1),
-                    band_95_mb = Round(f.Band95MbAtLookahead, 1),
-                    sentence = f.Summary,
+                        problem_key = key,
+                        highlighted = key is null ? (bool?)null : Highlighted(mark, marksNow),
+                        mark = ProblemMarkNode(mark, marksNow, withReasons),
+                        database = f.DatabaseName,
+                        file_id = f.FileId,
+                        file_name = f.FileName,
+                        volume = f.VolumeMountPoint,
+                        status = Snake(f.Status.ToString()),
+                        state = Snake(f.Headroom.State.ToString()),
+                        low_confidence = f.LowConfidence,
+                        used_mb = Math.Round(f.CurrentUsedMb, 1),
+                        limit = new
+                        {
+                            kind = Snake(f.FirstLimit.Kind.ToString()),
+                            resource = f.Limit.Resource,
+                            value = Math.Round(f.Limit.Value, 1),
+                            unit = f.Limit.Unit,
+                            basis = f.Limit.Basis,
+                        },
+                        headroom_mb = Math.Round(f.HeadroomMb, 1),
+                        headroom_multiplier = f.HeadroomMultiplier,
+                        reached_at_multiplier = f.Headroom.ReachedAtMultiplier,
+                        reached_at_utc = Format(f.Headroom.ReachedAtUtc),
+                        slope_14d_mb_per_day = Round(f.Slope14dMbPerDay, 2),
+                        slope_60d_mb_per_day = Round(f.Slope60dMbPerDay, 2),
+                        projected_used_mb = Round(f.ProjectedUsedMbAtLookahead, 1),
+                        fitted_used_mb = Round(f.FittedUsedMbAtLookahead, 1),
+                        band_80_mb = Round(f.Band80MbAtLookahead, 1),
+                        band_95_mb = Round(f.Band95MbAtLookahead, 1),
+                        sentence = f.Summary,
+                    };
                 }).ToList(),
                 left_out = leftOut,
                 assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
@@ -453,15 +601,26 @@ public sealed class DarlingMcpHeadroomTools
     /// <summary>
     /// #10630: the answer for a window with no counted CPU hour. The status is unavailable, as for the CPU section, and the storage
     /// section, which reads no CPU, is read and returned on its own, cut to <see cref="SectionsBytes"/> as on a full answer. The limits
-    /// section needs the CPU projection's cores, so it is not read.
+    /// section needs the CPU projection's cores, so it is not read. Each listed file carries its problem key and mark as on a full answer
+    /// (#10531), the reasons left out when the section with them would pass its budget.
     /// </summary>
     private static async Task<string> StorageOnlyAsync(
         NpgsqlDataSource postgres, NoCpuHourAnswer noCpu, string? databaseName, int lookbackDays, int lookaheadDays, ILogger? logger,
         CancellationToken cancellationToken)
     {
-        // EngineEdition 5 is Azure SQL Database and 8 a managed instance, where the 16 TB data file cap is not the limit.
-        var boxed = noCpu.Read.EngineEdition is not (5 or 8);
-        var storage = await StorageSectionAsync(postgres, noCpu.Server.ServerId, databaseName, noCpu.WindowEnd, lookaheadDays, boxed, cpuAnswered: false, logger, cancellationToken);
+        var (storageResult, storageNote) = await StorageProjectAsync(
+            postgres, noCpu.Server.ServerId, databaseName, noCpu.WindowEnd, lookaheadDays, BoxedSqlServer(noCpu.Read), cpuAnswered: false, logger, cancellationToken);
+        var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
+        var raisedKeys = orderedFiles.Take(ListedFiles(orderedFiles)).Select(StorageProblemKey).OfType<string>().ToList();
+        var (marks, marksNote) = await ReadMarksAsync(postgres, noCpu.Server.ServerId, raisedKeys, logger, cancellationToken);
+        PerfCastProblemMark? MarkOf(string? key) => key is not null && marks.TryGetValue(key, out var m) ? m : null;
+        var storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, noCpu.WindowEnd, withReasons: true);
+        if (marks.Values.Any(m => !string.IsNullOrEmpty(m.Reason)) && Bytes(storage.Node) > SectionsBytes)
+        {
+            storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, noCpu.WindowEnd, withReasons: false);
+            marksNote ??= ReasonsLeftOutNote;
+        }
+
         var storageNode = storage.Node;
         for (int shown = storage.Shown; storage.Relist is not null && shown > 1 && Bytes(storageNode) > SectionsBytes;)
         {
@@ -479,6 +638,7 @@ public sealed class DarlingMcpHeadroomTools
             lookahead_days = lookaheadDays,
             storage = storageNode,
             storage_note = storage.Note,
+            marks_note = marksNote,
         }, McpHelpers.JsonOptions);
     }
 
@@ -552,9 +712,79 @@ public sealed class DarlingMcpHeadroomTools
 
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken, nameClash);
         if (error != null) return new(null, error);
-
         var validation = DarlingReadWindow.Validate(lookback_days * 24, as_of, MaxLookbackDays * 24, out var windowEnd);
         if (validation != null) return new(null, validation);
+
+        return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, windowEnd, forSave, guardrailSetting, cancellationToken);
+    }
+
+    /// <summary>#10531: what the rule that raised each kind sees in one server's data as of <paramref name="nowUtc"/>, through the read's own path
+    /// with the read's default inputs (28 days back and ahead, today's queries, every week used, every database): the problem keys raised,
+    /// and the keys the rules evaluated. The CPU rule evaluates <c>cpu:crossed</c> when the CPU section is computed with a verdict (not no_data,
+    /// no_date or untested) and a counted CPU hour falls in the <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before now, the
+    /// storage rule's own freshness rule. The storage rule evaluates the key of every data file the projection projects with a verdict (not
+    /// no_date, as on too little history or uneven growth). A file left out of the projection (no sample in the 3 days before, missing from
+    /// its database's latest collection, no limit, not a data file), a file whose name was collected empty, a section with no data, a server
+    /// whose engine edition is not read (so the 16 TB cap rule is unknown), a storage read that fails and a key no rule makes are not
+    /// evaluated, so their marks are neither seen nor checked and a gap in collection never reads as a resolution. A storage read that fails
+    /// keeps the CPU verdict and names the failure in <see cref="PerfCastRaisedProblems.StorageFailure"/>. A CPU read that throws is the
+    /// caller's to catch.</summary>
+    internal static async Task<PerfCastRaisedProblems> RaisedProblemsAsync(
+        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) server, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var evaluated = new HashSet<string>(StringComparer.Ordinal);
+        var computed = await ComputeResolvedAsync(
+            postgres, server, MaxLookbackDays, MaxLookaheadDays, 1.0, LevelShiftChoice.Unresolved, now, forSave: false, null, cancellationToken);
+        var recentFrom = now.AddDays(-StorageHeadroomProjection.RecentSampleDays);
+        if (computed.Computation is { } c && HasVerdict(c.Projection.Summary.Headroom.State)
+            && c.Read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes && h.HourUtc >= recentFrom))
+        {
+            evaluated.Add(CpuCrossedKey);
+            if (CpuProblemKey(c.Projection) is { } cpuKey)
+                keys.Add(cpuKey);
+        }
+
+        /* The read's 16 TB cap rule needs the engine edition, read with the CPU samples whether or not an hour counted. */
+        if ((computed.Computation?.Read ?? computed.NoCountedCpuHour?.Read) is not { } editionRead)
+            return new PerfCastRaisedProblems(keys, evaluated);
+
+        List<StorageFileSeries> series;
+        try
+        {
+            series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, server.ServerId, null, now, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            /* As in the read, a storage failure never costs the CPU verdict: the storage keys are not evaluated this pass. */
+            return new PerfCastRaisedProblems(keys, evaluated) { StorageFailure = $"{ex.GetType().Name}: {ex.Message}" };
+        }
+
+        if (series.Count > 0)
+        {
+            foreach (var file in StorageHeadroomProjection.Project(series, now, MaxLookaheadDays, 1m, BoxedSqlServer(editionRead)).Files)
+            {
+                if (StorageFileKey(file) is not { } key || !HasVerdict(file.Headroom.State))
+                    continue;
+                evaluated.Add(key);
+                if (StorageProblemKey(file) is not null)
+                    keys.Add(key);
+            }
+        }
+
+        return new PerfCastRaisedProblems(keys, evaluated);
+    }
+
+    /// <summary>#10531: false for a state that gives no verdict on the limit (no data, no date, untested), so its key is not evaluated.</summary>
+    private static bool HasVerdict(PerfCastHeadroomState state) =>
+        state is not (PerfCastHeadroomState.NoData or PerfCastHeadroomState.NoDate or PerfCastHeadroomState.Untested);
+
+    private static async Task<HeadroomComputeAnswer> ComputeResolvedAsync(
+        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int lookback_days, int lookahead_days,
+        double queries_multiplier, LevelShiftChoice choice, DateTime windowEnd, bool forSave, PerfCastGuardrailSetting? guardrailSetting,
+        CancellationToken cancellationToken)
+    {
         var start = windowEnd.AddDays(-lookback_days);
 
         var read = await DarlingHeadroomReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
@@ -587,4 +817,20 @@ public sealed class DarlingMcpHeadroomTools
         var (_, _, read, projection) = computed;
         return projection.Summary.Assumptions.Concat(read.ReadAssumptions()).ToList();
     }
+}
+
+/// <summary>#10531: the problem keys <c>get_headroom_projection</c>'s rules raise for one server as of a moment (<see cref="Keys"/>), and every
+/// key they evaluated (<see cref="Evaluated"/>, which holds every raised key). A mark whose key was not evaluated is neither seen nor
+/// checked.</summary>
+internal sealed record PerfCastRaisedProblems(IReadOnlySet<string> Keys, IReadOnlySet<string> Evaluated)
+{
+    /// <summary>The storage read's failure when it threw, so no storage key was evaluated, else null. The CPU verdict stands.</summary>
+    public string? StorageFailure { get; init; }
+
+    /// <summary>Nothing raised and nothing evaluated: a server no longer registered.</summary>
+    public static PerfCastRaisedProblems None { get; } = new(new HashSet<string>(), new HashSet<string>());
+
+    /// <summary>True when a rule evaluated <paramref name="problemKey"/> in this read, so the key's absence from <see cref="Keys"/> means the
+    /// rule looked at that problem and did not raise it.</summary>
+    public bool Checks(string problemKey) => Evaluated.Contains(problemKey);
 }
