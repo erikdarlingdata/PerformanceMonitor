@@ -18,11 +18,19 @@ def run(*args):
     return subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True, timeout=120)
 
 
+def git(repo, *args):
+    return subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
 with tempfile.TemporaryDirectory() as tmp:
     tests_dir = os.path.join(tmp, "Tests")
     os.makedirs(tests_dir)
+    git(tmp, "init", "-q")  # the scan records the commit its tests directory's repository is at (#10650)
     with open(os.path.join(tests_dir, "Sample.cs"), "w", encoding="utf-8") as f:
         f.write('namespace T;\n\n[Collection("serial-sample")]\npublic class SampleTests\n{\n}\n')
+    git(tmp, "add", "Tests")
+    git(tmp, "commit", "-q", "-m", "x")
+    head = git(tmp, "rev-parse", "HEAD")
     out_dir = os.path.join(tmp, "out")
     os.makedirs(out_dir)
 
@@ -34,10 +42,23 @@ with tempfile.TemporaryDirectory() as tmp:
         text = f.read()
     check("the output names the class's collection", "use\tSampleTests\tserial-sample" in text.replace("\r", ""), True)
 
-    # A scan that read no source (a wrong tests directory) fails the job instead of handing every leg an empty split.
-    run("start", "lite", os.path.join(tmp, "NoSuchDir"), "--out-dir", out_dir)
+    check("the output's first line is the commit it was made from", text.replace("\r", "").split("\n")[0], f"rev\t{head}")
+
+    # A scan that read no source fails the job instead of handing every leg an empty split. The folder is readable and its
+    # sources name no collection, so the scan itself succeeds: its output holds the rev line and no use or serial line (#10650).
+    bare_dir = os.path.join(tmp, "Bare")
+    os.makedirs(bare_dir)
+    with open(os.path.join(bare_dir, "Plain.cs"), "w", encoding="utf-8") as f:
+        f.write("namespace T;\n\npublic class PlainTests\n{\n}\n")
+    check("start returns 0 on a folder with no collection", run("start", "lite", bare_dir, "--out-dir", out_dir).returncode, 0)
     empty = run("wait", "lite", "--out-dir", out_dir, "--timeout", "60")
-    check("wait fails on an empty scan", empty.returncode, 1)
+    check("wait fails on a scan with no use or serial line", (empty.returncode, "found nothing" in empty.stdout), (1, True))
+
+    # A start into an --out-dir that is not there yet makes it: the worker could open no file in it and wrote no rc file, so wait stalled.
+    fresh_dir = os.path.join(tmp, "not", "yet", "there")
+    check("start returns 0 into a missing out dir", run("start", "darling", tests_dir, "--out-dir", fresh_dir).returncode, 0)
+    fresh = run("wait", "darling", "--out-dir", fresh_dir, "--timeout", "15")
+    check("wait passes after a start into a missing out dir", fresh.returncode, 0)
 
     # A scan that was never started (or whose process died) leaves no rc file: wait fails once its timeout passes.
     never = run("wait", "never", "--out-dir", out_dir, "--timeout", "1")

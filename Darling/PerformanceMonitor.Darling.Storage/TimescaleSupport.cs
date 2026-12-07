@@ -7716,11 +7716,7 @@ WITH NO DATA";
                    only; the policy's first run is the seven-day backfill and creates the materialization's first
                    chunks at whatever width the hypertable has at that moment. Catalog-gated, so a settled start
                    calls nothing. See SetOffGridMaterializationChunkIntervalSql. */
-                if (IsOffGridAggregate(view))
-                {
-                    using var width = new NpgsqlCommand(SetOffGridMaterializationChunkIntervalSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
-                    await width.ExecuteNonQueryAsync(cancellationToken);
-                }
+                await EnsureOffGridMaterializationChunkIntervalAsync(connection, view, cancellationToken);
 
                 /* #4503: a fresh migrate gets the SAME kept-index shape an upgraded store reaches through
                    V152's DO block — the CREATE INDEX statements ride right after this view's own CREATE,
@@ -15849,6 +15845,24 @@ JOIN timescaledb_information.dimensions AS d
   AND d.dimension_type = 'Time'
 WHERE ca.view_schema = 'collect' AND ca.view_name = '{bareView}'
 AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}";
+    }
+
+    /// <summary>
+    /// Runs <see cref="SetOffGridMaterializationChunkIntervalSql"/> for <paramref name="view"/> when it is an off-grid aggregate, and
+    /// nothing otherwise. The statement already does nothing when the width is set. The ensure sweep runs it, and so do the two paths that
+    /// can write the aggregate's first chunks without a sweep before them (#10634): the <c>--backfill-rollups</c> verb on a store whose
+    /// aggregate a rung just created (V337's CPU rollups), and the rebuilt-rollup refill when the sweep's width step failed for the view.
+    /// A chunk made at TimescaleDB's default width stays until retention ages it out.
+    /// </summary>
+    public static async Task EnsureOffGridMaterializationChunkIntervalAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
+    {
+        if (!IsOffGridAggregate(view))
+        {
+            return;
+        }
+
+        using var width = new NpgsqlCommand(SetOffGridMaterializationChunkIntervalSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+        await width.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>
