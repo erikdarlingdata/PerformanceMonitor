@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -302,7 +303,8 @@ public sealed class CustomAlertLabelByTests
         {
             await ExecAsync(dataSource, "INSERT INTO servers (server_id, server_name, display_name) VALUES ($1, $2, $3)", ct, serverId, storage, storage);
             var created = Assert.IsType<CustomAlertRuleResult.Ok>(await rules.CreateAsync(ruleName, null, json, true, "test", ct));
-            Assert.Contains("\"labelBy\":\"job_name\"", created.Rule!.DefinitionJson, StringComparison.Ordinal); // the stored JSON keeps the field
+            // The store holds the definition as jsonb, which re-spaces the text: the field is read back by name.
+            Assert.Equal("job_name", (string?)JsonNode.Parse(created.Rule!.DefinitionJson)!["metric"]!["labelBy"]);
 
             var jobNumber = 0;
             foreach (var (job, seconds) in jobs)
