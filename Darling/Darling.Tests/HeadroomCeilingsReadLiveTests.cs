@@ -308,6 +308,58 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 97, $3::timestamp, $1,
     }
 
     [Fact]
+    public async Task AWindowStartOnTheHourCountsItsFirstHoursRowsWhole()
+    {
+        /* #10910: the window starts at 14:00, on the hour, so 14:00 is a whole hour. A row collected at 14:05 over 900 s holds the CPU of
+           (13:50, 14:05], which reaches back before the start, and counts whole, as the hour's rollup bucket counts it: 9,000 ms. */
+        var hour = new DateTime(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, hour);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 96, $3::timestamp, $1, $2, 'db', '0xC03', '0xC03', 9000000, 9000000, 10, 900)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(hour.AddMinutes(5)));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(postgres, BoxId, hour, AsOf, [hour], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, ct);
+            var listed = Assert.Single(read.Consumers, x => !x.Rest);
+            Assert.Equal("0xC03", listed.Key);
+            Assert.Equal(9_000.0, listed.CpuMs, 6);
+        });
+    }
+
+    [Fact]
+    public async Task AnUnmeasuredCoverageWithAWindowInsideOneClockHourReadsTheRawRowsInTheWindowOnce()
+    {
+        /* #10910: the window [14:10, 14:40] holds no whole hour, and the store holds the io hourly with its coverage not measured. The read
+           takes the raw rows alone: 0xD01 at 14:30 counts once, and 0xD02 at 14:50, after the window end, is not read. A stitched read
+           there would read its lower raw arm from 14:10 to the next hour, past the end, beside an upper raw arm from 14:00. */
+        var hour = new DateTime(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, hour);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 95, $3::timestamp + interval '30 minutes', $1, $2, 'db', '0xD01', '0xD01', 3000000, 3000000, 10, 300),
+       (extract(epoch FROM $3::timestamp)::bigint * 100 + 94, $3::timestamp + interval '50 minutes', $1, $2, 'db', '0xD02', '0xD02', 5000000, 5000000, 10, 300)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(hour));
+            await DarlingMcpTestData.ExecAsync(c, ct, MaterializedRollup(TimescaleSupport.CreateQueryStatsIoHourlySql));
+        }, async (postgres, ct) =>
+        {
+            var unmeasured = new RollupCoverage(
+                new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.Ordinal),
+                new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.Ordinal));
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(
+                postgres, BoxId, hour.AddMinutes(10), hour.AddMinutes(40), [hour], DarlingHeadroomReader.CeilingsConsumersPerKind, 30,
+                (_, _) => ValueTask.FromResult(unmeasured), ct);
+            var listed = Assert.Single(read.Consumers, x => !x.Rest);
+            Assert.Equal("0xD01", listed.Key);
+            Assert.Equal(3_000.0, listed.CpuMs, 6);
+        });
+    }
+
+    [Fact]
     public async Task TwoProceduresWhoseNamesShareTheirFirst128CharactersStayTwoConsumers()
     {
         var matched = new DateTime(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);

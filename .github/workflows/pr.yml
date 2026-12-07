@@ -50,7 +50,7 @@ permissions:
   statuses: write
   issues: write
   pull-requests: read
-  actions: read # the verdict job asks whether a newer run of this workflow exists for the pull request (#6656)
+  actions: read # the verdict job asks whether a newer run of this workflow exists for the pull request (#6656), and a test leg reads its run's jobs and artifacts to fetch the Darling build (#10889)
 
 # A new push to a pull request cancels that pull request's earlier run. Dev pushes never cancel a running run: at most one
 # runs and one newest waits. The hourly full suite has its own group, so a merge's run is not queued behind it and a manual
@@ -159,8 +159,8 @@ jobs:
 
       # #10859: every test leg used to read the test sources, pack and split the same classes again (about 20 s of each leg's setup, with
       # the same answer on every leg). This step cuts every leg's slices and parts once, here, beside the build, from the class lists and
-      # the weights tables, and writes leg-plan.json into the folder the legs already download. The legs `needs:` the build, so this work
-      # is off their critical path. A step that fails leaves no file and says so, and each leg then cuts its own slices as before.
+      # the weights tables, and writes leg-plan.json into the folder the legs already download. The legs `needs:` the plan and the Lite build,
+      # so this work is off their critical path. A step that fails leaves no file and says so, and each leg then cuts its own slices as before.
       - name: Cut every leg's slices and parts once
         id: legplan
         if: steps.plan.outputs.run == 'true' && steps.plan.outputs.legs != '0'
@@ -1001,14 +1001,19 @@ jobs:
 
   test:
     name: Test leg ${{ matrix.leg }}/${{ needs.plan.outputs.legs }}
-    needs: [plan, build-darling, build-lite]
+    # #10889: a leg starts when the plan and the Lite build are done, not the Darling build. It starts its Lite test processes at once and
+    # waits for the Darling build job and its artifact inside run-ci-leg.ps1 (wait-darling-build.ps1), so the leg's setup (checkout, the
+    # Lite fetch, PostgreSQL, listing and cutting) runs under the Darling build. A failed Darling build fails the leg after its Lite
+    # processes ended. The verdict job still names build-darling.
+    needs: [plan, build-lite]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.legs != '0' }}
     runs-on: windows-latest
-    # The test step has 32 minutes (#10394): the 12 legs of a full run (they were a dev push's, and are now the hourly dispatch's, #10785) ran the step for 13.0 to 21.9 minutes
+    # The test step has 37 minutes (#10889, it had 32 from #10394): the 12 legs of a full run (they were a dev push's, and are now the hourly dispatch's, #10785) ran the step for 13.0 to 21.9 minutes
     # on run 47231139726 and 12.5 to 21.6 on run 47236376945, up to 88% of the old 25. 21.9 is 68% of 32, under the 70%
     # bar. The rest of the job (setup, the artifact fetch and the uploads) took 0.8 to 6.1 minutes on run 47236376945.
-    # 47 keeps the 15 minutes beside the step that the old 25 and 40 had, so a step timeout still reaches the uploads.
-    timeout-minutes: 47
+    # The step now also holds the wait for the Darling build, which has its own 25 minutes: 37 is the old 32 plus 5 for a Darling build that
+    # runs long, and 52 keeps the 15 minutes beside the step, so a step timeout still reaches the uploads.
+    timeout-minutes: 52
     strategy:
       fail-fast: false
       matrix:
@@ -1023,27 +1028,27 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      # #10053: the two build jobs each upload their own artifact. The pattern fetches both into the workspace root, where
-      # the two trees (Darling/ and Lite.Tests/) do not overlap.
+      # #10053: the two build jobs each upload their own artifact. #10889: the leg fetches only the Lite one here. run-ci-leg.ps1 fetches
+      # the Darling one (ci-test-build-darling) itself when that build is done, into the same workspace root, where the two trees
+      # (Darling/ and Lite.Tests/) do not overlap.
       - name: Fetch the build
         uses: actions/download-artifact@v8
         with:
-          pattern: ci-test-build-*
-          merge-multiple: true
+          name: ci-test-build-lite
           path: .
 
       # A fetched build that is not for THIS workspace and commit is an error: the tests find the repo root through
-      # [CallerFilePath], so a binary built at another path would read another tree. Each build job wrote its own origin
-      # file, so both are checked.
+      # [CallerFilePath], so a binary built at another path would read another tree. The Lite build wrote its origin file, and
+      # this step checks it. The Darling build's is checked by wait-darling-build.ps1 after it unpacks that build.
       - name: Check the fetched build is for this workspace and commit
         shell: pwsh
         env:
           THIS_WORKSPACE: ${{ github.workspace }}
           THIS_SHA: ${{ github.sha }}
-          REQUIRED_FILES: Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.dll;Darling/Darling.Tests/obj/project.assets.json;Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.dll;Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe;Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.exe;Lite.Tests/obj/project.assets.json;ci-collections-darling.txt;ci-collections-lite.txt
+          REQUIRED_FILES: Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.dll;Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.exe;Lite.Tests/obj/project.assets.json;ci-collections-lite.txt
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($kind in @('darling', 'lite')) {
+          foreach ($kind in @('lite')) {
             $origin = @{}
             $originFile = "guard-build-origin-$kind.txt"
             if (Test-Path $originFile) {
@@ -1111,9 +1116,13 @@ jobs:
           path: ci-class-lists
 
       - name: Run test leg ${{ matrix.leg }}
-        timeout-minutes: 32
+        timeout-minutes: 37
         shell: pwsh
         env:
+          # #10889: wait-darling-build.ps1 reads the run's jobs and artifacts (workflow-level `actions: read`) and downloads the Darling build.
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           LEG: ${{ matrix.leg }}
           LEG_COUNT: ${{ needs.plan.outputs.legs }}
           AREAS: ${{ needs.plan.outputs.areas }}

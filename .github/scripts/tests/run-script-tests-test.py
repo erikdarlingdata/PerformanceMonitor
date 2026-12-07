@@ -11,6 +11,8 @@ The job runs as 3 shards (#10908): -Shard K -ShardCount N cuts the list by weigh
   - every listed test, including one the weights table does not know, runs on exactly one shard
   - the heaviest shard's planned seconds stay within the heaviest single test of the total divided by the shard count
   - a list shorter than the shard count leaves a shard empty, which prints one line and exits 0
+  - tests of equal weight go to the shards by name, whatever the list order
+  - a weights file that is missing, or lists no weights, warns and still runs every test once across the shards
   - a failing test fails its own shard only"""
 import json
 import os
@@ -21,7 +23,9 @@ import sys
 import tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
-runner = os.path.normpath(os.path.join(here, "..", "run-script-tests.ps1"))
+# RUN_SCRIPT_TESTS_RUNNER names another copy of the script, so a copy with one rule broken can be run through these checks
+# to see them fail. The copy sits beside the script, where the real weights table is.
+runner = os.path.abspath(os.environ.get("RUN_SCRIPT_TESTS_RUNNER") or os.path.normpath(os.path.join(here, "..", "run-script-tests.ps1")))
 pwsh = shutil.which("pwsh")
 if not pwsh:
     print("FAIL pwsh is not on the PATH: run-script-tests.ps1 needs PowerShell 7")
@@ -61,6 +65,15 @@ def planned(out):
     """The planned seconds of every shard, from the line each shard prints: {shard: seconds}."""
     line = re.search(r"planned seconds of every shard: (.*)", out)
     return {int(k): float(v) for k, v in re.findall(r"shard (\d+) ([\d.]+) s", line.group(1))} if line else {}
+
+
+def run_all_shards(tests_file, weights_file, names, count=3):
+    """Run every shard of the list: {shard: (exit code, output, [the listed tests that ran there, a repeat counted])}."""
+    result = {}
+    for shard in range(1, count + 1):
+        code, out = run_shard(tests_file, weights_file, shard, count)
+        result[shard] = (code, out, [n for n in names for _ in range(out.count(f"ran {n} here"))])
+    return result
 
 
 tmp = tempfile.mkdtemp(prefix="run-script-tests-")
@@ -141,6 +154,21 @@ try:
     # them last.
     check("the heaviest tests start on separate shards", ran.get("t01") == [1] and ran.get("t02") == [2], str(ran))
 
+    # Equal weights fall to the test name, not the list order (#10908). Four tests of one weight, listed out of name order: by
+    # name a, b, c, d go to shards 1, 2, 3, then 1 again (the totals tie, so the lowest shard). In list order they would go
+    # c, a, d, b to 1, 2, 3, 1, and by name reversed d, c, b, a, so shards 1 and 2 hold different tests in both.
+    tie_names = ["tie-c", "tie-a", "tie-d", "tie-b"]
+    tie_paths = [os.path.join(tmp, f"{n}-test.py") for n in tie_names]
+    for n, path in zip(tie_names, tie_paths):
+        write(path, f"print('ran {n} here')\n")
+    tie_weights = os.path.join(tmp, "tie-weights.json")
+    write(tie_weights, json.dumps({"tests": {path: 5 for path in tie_paths}}))
+    listed = os.path.join(tmp, "tie.txt")
+    write(listed, "\n".join(tie_paths) + "\n")
+    cut = {shard: sorted(ran_here) for shard, (_, _, ran_here) in run_all_shards(listed, tie_weights, tie_names).items()}
+    check("tests of equal weight go to the shards by name, whatever the list order",
+          cut == {1: ["tie-a", "tie-d"], 2: ["tie-b"], 3: ["tie-c"]}, str(cut))
+
     # The real table: the plan of the real list balances. The tests are named relative to a temp folder, where they do not exist,
     # so each run fails fast and only the plan line counts.
     real = os.path.normpath(os.path.join(here, "..", "script-test-weights.json"))
@@ -183,15 +211,25 @@ try:
     check("a failing test fails one shard only", len(failing) == 1 and all(c == 0 for k, (c, _) in codes.items() if k not in failing),
           str(codes))
 
-    # A weights file that is missing, or has no tests key, weighs every test 10 s: the run says so and still runs every test.
-    passing = os.path.join(tmp, "passing.txt")
-    write(passing, first + "\n" + last + "\n")
+    # A weights file that is missing, has no tests key or an empty one, weighs every test 10 s: every shard says so, and every
+    # listed test still runs once across the shards. Four tests, so the shards are 1, 2, 3 and 1 again by name.
+    fallback_names = ["t09", "t10", "unknown1", "unknown2"]
+    fallback_list = os.path.join(tmp, "fallback.txt")
+    write(fallback_list, "\n".join(os.path.join(tmp, f"{n}-test.py") for n in fallback_names) + "\n")
     no_tests_key = os.path.join(tmp, "no-tests-key.json")
     write(no_tests_key, json.dumps({"other": {}}))
-    for label, bad in (("missing", os.path.join(tmp, "no-such-weights.json")), ("without a tests key", no_tests_key)):
-        code, out = run_shard(passing, bad, 1, 3)
-        check(f"a weights file {label} warns naming the file and the 10 s fallback",
-              code == 0 and "::warning" in out and os.path.basename(bad) in out and "weighs 10 s" in out, f"exit {code}: {out[-400:]}")
+    empty_tests = os.path.join(tmp, "empty-tests.json")
+    write(empty_tests, json.dumps({"tests": {}}))
+    for label, bad in (("missing", os.path.join(tmp, "no-such-weights.json")), ("without a tests key", no_tests_key),
+                       ("with an empty tests object", empty_tests)):
+        result = run_all_shards(fallback_list, bad, fallback_names)
+        for shard, (code, out, _) in result.items():
+            check(f"shard {shard} with a weights file {label} warns naming the file and the 10 s fallback",
+                  code == 0 and "::warning" in out and os.path.basename(bad) in out and "is missing or lists no test weights" in out
+                  and "weighs 10 s" in out, f"exit {code}: {out[-400:]}")
+        ran_once = sorted(n for _, _, ran_here in result.values() for n in ran_here)
+        check(f"every listed test runs exactly once across the shards with a weights file {label}",
+              ran_once == sorted(fallback_names), str({k: v[2] for k, v in result.items()}))
 
     # A shard that is not one of the count is broken plumbing.
     code, out = run_shard(listed, equal, 4, 3)

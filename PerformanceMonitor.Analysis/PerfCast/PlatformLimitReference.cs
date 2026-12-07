@@ -199,6 +199,24 @@ public static class PlatformLimitReference
     public static PlatformLimitRow? FindObjectiveRow(string? serviceObjective) =>
         Rows.FirstOrDefault(r => r.Platform == PerfCastPlatform.AzureSqlDatabase && r.ObjectiveSizeCap && MatchesObjective(r, serviceObjective));
 
+    /// <summary>
+    /// The Azure SQL Database row for a service objective named without its tier, as a database's file rows name it (#10906): the row for
+    /// the whole objective where the table holds one, else the row whose prefix the objective starts with (the longest one), as
+    /// <see cref="Find"/> picks within a tier. Every row's prefix names its tier (GP_, BC_ or HS_), so no tier text is needed. An elastic
+    /// pool or DTU objective, or one no row's prefix fits, has no row.
+    /// </summary>
+    public static PlatformLimitRow? FindAzureDatabaseObjective(string? serviceObjective)
+    {
+        var objective = serviceObjective?.Trim();
+        if (string.IsNullOrEmpty(objective) || NonVcoreObjectiveKind(objective) is not null)
+        {
+            return null;
+        }
+
+        return Rows.Where(r => r.Platform == PerfCastPlatform.AzureSqlDatabase && MatchesObjective(r, objective))
+            .MaxBy(r => r.ServiceObjectivePrefix!.Length);
+    }
+
     /// <summary>True when the table holds rows for this Azure tier text, whatever the service objective.</summary>
     public static bool HasTier(PerfCastPlatform platform, string? tier) =>
         !string.IsNullOrWhiteSpace(tier) && Rows.Any(r => r.Platform == platform && Squash(r.Edition) == Squash(tier));

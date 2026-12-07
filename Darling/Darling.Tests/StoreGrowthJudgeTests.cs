@@ -215,8 +215,8 @@ public sealed class StoreGrowthJudgeTests
     [Fact]
     public async Task ASteadyRunaway_KeepsItsDaysUntilFull()
     {
-        /* A store on 2 GB a day that has grown 20 GB a day for two days: the day before grew too, so the last day's growth is a daily rate and
-           the text is the one a settled rate has always had. */
+        /* A store on 2 GB a day that has grown 20 GB a day for two days: the day before grew too, and its newest hours sit a day's growth
+           over the same hours a day before, so the last day's growth is a daily rate and the text is the one a settled rate has always had. */
         var sizes = new long?[Days];
         sizes[Days - 1] = 400 * Gb;
         for (var day = Days - 2; day >= 0; day--)
@@ -226,7 +226,7 @@ public sealed class StoreGrowthJudgeTests
 
         var ct = TestContext.Current.CancellationToken;
         var h = new DarlingSelfAlertTests.Harness();
-        await h.Build().ApplyStoreGrowthAsync(new StoreGrowthReading(new List<StoreGrowthSeries> { new("store", true, sizes) }), 100 * Gb, ct);
+        await h.Build().ApplyStoreGrowthAsync(new StoreGrowthReading(new List<StoreGrowthSeries> { new("store", true, sizes, 20 * Gb) }), 100 * Gb, ct);
 
         var fired = Assert.Single(h.Deliverer.Outcomes);
         Assert.Equal(
@@ -851,12 +851,42 @@ public sealed class StoreGrowthJudgeTests
 
     /// <summary>Reads the store and <see cref="SettledTable"/> hourly from <paramref name="pageHour"/> to hour 72, with a 5 GB store floor and
     /// 500 GB free, and returns the hour and the text of each page.</summary>
-    private static async Task<(List<int> Hours, List<string> Details)> PagesFromAsync(int pageHour, Func<int, double> storeBytes)
+    private static async Task<(List<int> Hours, List<string> Details)> PagesFromAsync(int pageHour, Func<int, double> storeBytes, Func<int, bool>? missing = null)
     {
         var h = new DarlingSelfAlertTests.Harness { StoreGrowth = new StoreGrowthSettings(true, 5, 2) };
-        var firedAt = await ApplyHourlyAsync(
-            h, h.Build(), 73 - pageHour, hour => ReadingAt(pageHour + hour, at => SettledTable(pageHour, at), storeBytes), 500 * Gb);
+        double Table(int at) => SettledTable(pageHour, at);
+        StoreGrowthReading Reading(int at) => missing is null
+            ? ReadingAt(at, Table, storeBytes)
+            : new(new List<StoreGrowthSeries>
+            {
+                new("store", true, DaySizesAt(at, storeBytes, missing), LastDayRiseAt(at, storeBytes, missing)),
+                new("query_stats", false, DaySizesAt(at, Table, missing), LastDayRiseAt(at, Table, missing)),
+            });
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 73 - pageHour, hour => Reading(pageHour + hour), 500 * Gb);
         return (firedAt.Select(hour => pageHour + hour).ToList(), h.Deliverer.Outcomes.Select(o => o.DetailText ?? "").ToList());
+    }
+
+    /// <summary>The figure each page from <paramref name="pageHours"/> gives, as "hour (full in about N days)", after checking each reads
+    /// from its hour pages once, there.</summary>
+    private static async Task<List<string>> FiguresAsync(IEnumerable<int> pageHours, Func<int, double> storeBytes, Func<int, bool>? missing = null)
+    {
+        var figureAt = new List<string>();
+        foreach (var pageHour in pageHours)
+        {
+            var (firedAt, details) = await PagesFromAsync(pageHour, storeBytes, missing);
+            Assert.True(firedAt.SequenceEqual(new[] { pageHour }), $"read from hour {pageHour}, paged at hours {string.Join(", ", firedAt)}");
+            var at = details[0].IndexOf("full in about ", StringComparison.Ordinal);
+            if (at >= 0)
+            {
+                figureAt.Add($"{pageHour} ({details[0][at..details[0].IndexOf(" days", at, StringComparison.Ordinal)]} days)");
+            }
+            else
+            {
+                Assert.Contains("The store volume has 500 GB free. The days until it is full are left out because the store's growth over its last day is not shown to be a steady daily rate.", details[0]);
+            }
+        }
+
+        return figureAt;
     }
 
     [Fact]
@@ -904,6 +934,105 @@ public sealed class StoreGrowthJudgeTests
             Assert.Equal(new[] { 43 }, firedAt);
             Assert.Contains($"The store volume has 500 GB free. At that rate it is full in about {days} days.", details[0]);
         }
+    }
+
+    [Fact]
+    public async Task AFinishedStepThatSetTheStoresNewHigh_GivesNoDaysUntilFullOnAnObjectsPage()
+    {
+        /* #10915: the store, with a 5 GB floor and no older high, takes one 24 GB step at hour 0 that sets its new 14-day high, and goes on at
+           0.5 GB a day. In hours 43 to 46 the step's remainder in the last day's mean is under the floor, so the store does not cross,
+           while its growth is still mostly the step and its newest hours sit only 0.5 GB over the same hours a day before. The table's
+           settled page at each of those hours gives no days-until-full figure, as below an older high. */
+        static double Store(int hour) => 200.0 * Gb + 0.5 * Gb * hour / 24.0 + (hour >= 0 ? 24.0 * Gb : 0);
+        for (var hour = 43; hour <= 46; hour++)
+        {
+            var series = SeriesAt("store", true, hour, Store);
+            var line = StoreGrowthJudge.Judge(series, floorGb: 5);
+            Assert.NotNull(line);
+            Assert.False(line.Crossed);
+            Assert.True(line.GrowthBytes < 5 * Gb, $"hour {hour}: the store grew {line.GrowthBytes} bytes");
+            Assert.True(series.Sizes[0] > StoreGrowthJudge.PriorHigh(series.Sizes), $"hour {hour}: the store is not at a new high");
+            Assert.True(series.LastDayRise < StoreGrowthJudge.ClimbRiseShare * line.GrowthBytes, $"hour {hour}: the store's last day climbs");
+        }
+
+        var figureAt = await FiguresAsync(Enumerable.Range(43, 4), Store);
+
+        Assert.True(figureAt.Count == 0, $"days until full on the page at hours {string.Join(", ", figureAt)}");
+    }
+
+    [Fact]
+    public async Task AFinishedStepWithAnUnknownRise_GivesNoDaysUntilFullOnAnObjectsPage()
+    {
+        /* #10915: the #10900 store (a 24 GB step at hour 0 below its older high, 0.5 GB a day, a 5 GB floor) with the sweeps at hours 40 to 42
+           skipped. At hour 43 the newest 4 hours hold one sample, so the last day's rise is unknown, while the growth (under the floor) is
+           still mostly the step. The table's settled page there gives no days-until-full figure. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 24.0 * Gb : 0);
+        static bool Skipped(int hour) => hour is >= 40 and <= 42;
+        Assert.Null(LastDayRiseAt(43, Store, Skipped));
+
+        var figureAt = await FiguresAsync(new[] { 43 }, Store, Skipped);
+
+        Assert.True(figureAt.Count == 0, $"days until full on the page at hours {string.Join(", ", figureAt)}");
+    }
+
+    [Fact]
+    public async Task AStepUnderTheFloorInItsFirstDay_GivesNoDaysUntilFullOnAnObjectsPage_AlsoWhileTheNewestFourHoursStraddleIt()
+    {
+        /* #10915: below its older high, on 0.5 GB a day with a 5 GB floor, the store takes a 4.4 GB step at hour 0, so its growth never
+           reaches the floor. Through the step's first day the newest 4 hours sit the whole step over the same hours a day before, so the
+           climb check passes, while the day before is the usual 0.5 GB. At hours 0 to 2 those 4 hours straddle the step and read up to
+           six times its share of the day's growth. The table's settled page at each hour from 0 to 23 gives no days-until-full figure
+           from the part of the step taken in so far. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 4.4 * Gb : 0);
+        for (var hour = 0; hour <= 23; hour++)
+        {
+            var series = SeriesAt("store", true, hour, Store);
+            var line = StoreGrowthJudge.Judge(series, floorGb: 5);
+            Assert.NotNull(line);
+            Assert.False(line.Crossed);
+            Assert.True(series.LastDayRise >= StoreGrowthJudge.ClimbRiseShare * line.GrowthBytes, $"hour {hour}: the store's climb check fails");
+        }
+
+        var figureAt = await FiguresAsync(Enumerable.Range(0, 24), Store);
+
+        Assert.True(figureAt.Count == 0, $"days until full on the page at hours {string.Join(", ", figureAt)}");
+    }
+
+    [Fact]
+    public async Task AStoreHeldLevelBelowAnOlderHigh_IsNotTakingInAChange_AndGivesNoFigureOnAnyOfSixHourlyPages()
+    {
+        /* #10915: below its older high, the store grows 0.5 GB an hour and retention cuts 3 GB every 7 hours, so it holds level. Its day
+           means move by under 0.2 GB as the cuts fall across a day's edge, and its newest 4 hours jump about against the same hours a
+           day before. The table's settled page at each hour from 39 to 44 gives no days-until-full figure and never names a change being
+           taken in. */
+        static double Store(int hour) => (hour < -10 * 24 ? 300.0 : 200.0) * Gb + (hour % 7 + 7) % 7 * 0.5 * Gb;
+        var takingIn = new List<int>();
+        var said = 0;
+        var figureAt = new List<string>();
+        for (var pageHour = 39; pageHour <= 44; pageHour++)
+        {
+            var (firedAt, details) = await PagesFromAsync(pageHour, Store);
+            Assert.True(firedAt.SequenceEqual(new[] { pageHour }), $"read from hour {pageHour}, paged at hours {string.Join(", ", firedAt)}");
+            if (details[0].Contains("taking in a change", StringComparison.Ordinal))
+            {
+                takingIn.Add(pageHour);
+            }
+
+            var at = details[0].IndexOf("full in about ", StringComparison.Ordinal);
+            if (at >= 0)
+            {
+                figureAt.Add($"{pageHour} ({details[0][at..details[0].IndexOf(" days", at, StringComparison.Ordinal)]} days)");
+            }
+
+            if (details[0].Contains("The days until it is full are left out because the store's growth over its last day is not shown to be a steady daily rate.", StringComparison.Ordinal))
+            {
+                said++;
+            }
+        }
+
+        Assert.True(takingIn.Count == 0, $"taking in a change on the page at hours {string.Join(", ", takingIn)}");
+        Assert.True(figureAt.Count == 0, $"days until full on the page at hours {string.Join(", ", figureAt)}");
+        Assert.True(said >= 4, $"{said} of 6 pages say the store's growth is not a steady daily rate");
     }
 
     /// <summary>An object on 0.2 GB a day that runs away at <paramref name="gbADay"/> GB a day from hour 0, at a new high every hour after.</summary>
