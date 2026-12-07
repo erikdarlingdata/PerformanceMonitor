@@ -191,6 +191,7 @@ public sealed class DarlingMcpHeadroomTools
                         lookback_weeks_used = projection.LookbackWeeksUsed,
                         counted_hours = read.CpuHours.Count(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes),
                         cpu_count_changes = projection.CpuCountChanges.Select(c => new { changed_at_utc = Format(c.ChangedAtUtc), from = c.From, to = c.To }),
+                        cpu_count_changes_left_out = projection.CpuCountChangesLeftOut,
                         cpu_count_sentence = projection.CpuCountSentence,
                         level_step = step is null ? null : new
                         {
