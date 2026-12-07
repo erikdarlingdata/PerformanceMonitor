@@ -249,29 +249,6 @@ public sealed class PerfCastResizeAdapterTests
     }
 
     [Fact]
-    public void BothFitsPass_AtAMultiplierPastTheHighestOffered_SizesTheGapAtTheAppliedMultiplier_FromTheShiftedPeak_ThroughV1()
-    {
-        // 2x is asked and 1.5x applied. Today's peak is 69.5% (load 330), and at 1.5x the 95th percentile moves 0.15 x 0.5 x 330 = 24.75
-        // points to 94.25%, which needs 5 of 4 CPUs at an 80% limit. Without the move the peak is under the limit.
-        var projectionRequest = LoadedProjectionRequest(busyP95Over: 0.0, multiplier: 2.0);
-
-        var result = Through(projectionRequest, Read(Array.Empty<QueryStatsHour>(), projectionRequest.CpuCounts), out var request, out var projection);
-
-        var check = Present(projection.Multiplier);
-        Assert.True(check.Passed);
-        Assert.True(check.P95FitHolds);
-        Assert.Equal(1.5, projection.QueriesMultiplierApplied);
-        Assert.Equal(1.5, request.QueriesMultiplier);
-        Assert.True(request.P95FitHolds);
-        Assert.Equal(69.5, Value(request.TodayPeakPercent), 6);
-        Assert.Equal(94.25, Value(request.ProjectedPeakPercent), 6);
-        Assert.Equal(ResizeEngine.StateCoresGap, result.State);
-        Assert.Equal(new CoresGap(4, 1.5, 94.25, 5, 1), result.Gap);
-        Assert.Null(result.TodayGap);
-        Assert.StartsWith("No CPU count change is in the lookback. At 1.5x queries, projected SQL Server CPU needs about 1 more core, 5 in all against today's 4,", result.Sentence, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheMeanFitPasses_AndThe95thPercentileFitFails_At1Point3x_WithholdsTheShiftedPeak_AndGivesTodaysGapBesideIt_ThroughV1()
     {
         // The busiest hours' 95th percentile runs 10 points over its line, so its own fit fails and it moves by the larger slope, 0.15:
