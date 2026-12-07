@@ -300,4 +300,18 @@
     <WriteLinesToFile File="$(IntermediateOutputPath)left-out-test-files.txt" Overwrite="true" Lines="@(NamesViewerTestFile->'%(Identity): names the Viewer or WPF');@(UsesLeftOutTestFile->'%(Identity): uses %(Uses), declared in a left-out file')" />
     <Message Importance="high" Text="DarlingTestsWithoutViewer: left out @(NamesViewerTestFile->Count()) test files that name the Viewer or WPF and @(UsesLeftOutTestFile->Count()) that use a type one of those declares, compiling @(Compile->Count())." />
   </Target>
+
+  <!-- #10844: two source generators the SDK's framework packs hand every project that references them run on every compile of this
+       project and produce nothing it uses: the ASP.NET Core validation generator (ValidationsGenerator, from the AspNetCore
+       reference that comes in through the Service project) wrote validation code only for a call to AddValidation or a
+       [ValidatableType] class, and the WinForms analyzer assembly carries ApplicationConfigurationGenerator, which fills in
+       a WinForms Main from ApplicationConfiguration.Initialize. This is a WPF test exe with none of those, and the source
+       holds none of those names. Measured on windows-latest in run 47826111581, the two took 3.96 s and 2.93 s of the 9.0 s
+       the compile spends in generators. Removed by file name, so a pack that moves the files to another folder still matches. -->
+  <Target Name="LeaveOutUnusedGenerators" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <UnusedGenerator Include="@(Analyzer)" Condition="'%(Filename)%(Extension)' == 'Microsoft.Extensions.Validation.ValidationsGenerator.dll' Or '%(Filename)%(Extension)' == 'System.Windows.Forms.Analyzers.CSharp.dll'" />
+      <Analyzer Remove="@(UnusedGenerator)" />
+    </ItemGroup>
+  </Target>
 </Project>
