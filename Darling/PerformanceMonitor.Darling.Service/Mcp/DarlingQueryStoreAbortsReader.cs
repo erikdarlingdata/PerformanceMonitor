@@ -99,14 +99,53 @@ internal static class DarlingQueryStoreAbortsReader
         ),
         """;
 
-    /// <summary><see cref="TablePrefix"/> as the top read's split (#9276, <see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/>): two arms, each
+    /// <summary>The columns <see cref="TableSplitPrefix"/>'s <c>deduped</c> arms project, the ones <see cref="Tail"/> reads.</summary>
+    private const string TableSplitColumns =
+        "database_name, query_id, query_hash, execution_type_desc, execution_count, avg_duration_us, last_execution_time, 1 AS rn";
+
+    /// <summary>The database list ($5), repeated in every arm of <see cref="TableSplitPrefix"/>.</summary>
+    private const string TableSplitDatabases = "            AND   ($5::text[] IS NULL OR database_name = ANY($5))";
+
+    /// <summary>
+    /// <see cref="TablePrefix"/> as the top read's split (#9276, <see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/>): two arms, each
     /// with the <c>first_execution_time</c> floor that holds for its rows, for a store whose
-    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built. The same rows and parameters.</summary>
+    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built. The same rows and parameters.
+    /// <para>#10565: <c>failing</c> first finds the (database, query id) pairs with a non-Regular row in the window, through the same two arms with
+    /// <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/> added (the predicate of
+    /// <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExec"/>, so that index can serve it), and <c>deduped</c> reads the rows of those
+    /// pairs only, the raw read's #10417 shape. The tail keeps a group only when it holds an Aborted or Exception run, and every such run is a
+    /// non-Regular row of its pair inside the window, so a pair <c>failing</c> leaves out could not pass the tail. Each kept pair keeps all its
+    /// rows, the Regular ones too, because they are the denominator. Without this step the read fetched every row the server has in the window
+    /// to keep the few pairs with a failed run, which is the first call's cost on a larger store.</para>
+    /// <para>The pairs filter is an <c>IN</c>, which a NULL database name or query id never passes. The third arm keeps those rows: it reads
+    /// the one-floor window (<see cref="TablePrefix"/>'s) for rows with a NULL key, and its <c>EXISTS</c> is a one-time test, so it reads
+    /// nothing unless <c>failing</c> holds a NULL key. It may add NULL-key groups with no failed run, which the tail's HAVING drops.</para>
+    /// </summary>
     private static readonly string TableSplitPrefix = $$"""
-        WITH deduped AS (
+        WITH failing AS MATERIALIZED (
+            SELECT DISTINCT database_name AS failing_database_name, query_id AS failing_query_id
+            FROM (
         {{QueryStoreIntervalWide.IntervalStartSplitSql(
-            "database_name, query_id, query_hash, execution_type_desc, execution_count, avg_duration_us, last_execution_time, 1 AS rn",
-            "            AND   ($5::text[] IS NULL OR database_name = ANY($5))")}}
+            "database_name, query_id",
+            TableSplitDatabases + "\n            AND   " + QueryStoreRegressionBaseline.NonRegularPredicate)}}
+            ) AS f
+        ),
+        deduped AS (
+        {{QueryStoreIntervalWide.IntervalStartSplitSql(
+            TableSplitColumns,
+            TableSplitDatabases + "\n            AND   (database_name, query_id) IN (SELECT failing_database_name, failing_query_id FROM failing)")}}
+            UNION ALL
+            SELECT
+                {{TableSplitColumns}}
+            FROM query_store_interval_wide
+            WHERE EXISTS (SELECT 1 FROM failing WHERE failing_database_name IS NULL OR failing_query_id IS NULL)
+            AND   server_id = $1
+            AND   (database_name IS NULL OR query_id IS NULL)
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $3
+            AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.IntervalStartFirstExecMarginSql}}
+        {{TableSplitDatabases}}
         ),
         """;
 
