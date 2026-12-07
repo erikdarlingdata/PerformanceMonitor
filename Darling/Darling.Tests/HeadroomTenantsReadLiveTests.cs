@@ -191,7 +191,8 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
 
     /// <summary>#10893: an as_of 40 minutes past the hour. Server CPU is sampled each minute from the window's start to as_of, so the
     /// first hour holds 20 sampled minutes (not counted) and the last 40 (counted). Each database's statement CPU is a whole hour's at
-    /// half past every hour from the second hour on, and the last hour's is its 40 minutes', at 00:35.</summary>
+    /// half past every hour from the second hour on, and the last hour's is its 40 minutes', at as_of (00:40), so its interval lies
+    /// wholly inside that hour.</summary>
     private static async Task OffTheHourSeedAsync(NpgsqlConnection c, CancellationToken ct, DateTime asOf)
     {
         var start = asOf.AddDays(-LookbackDays);
@@ -209,7 +210,7 @@ FROM generate_series($3::timestamp, $4::timestamp, interval '1 hour') AS t",
             BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf));
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
-SELECT (extract(epoch FROM t)::bigint / 3600) * 10 + d.n, t + CASE WHEN t = $4::timestamp THEN interval '35 minutes' ELSE interval '30 minutes' END,
+SELECT (extract(epoch FROM t)::bigint / 3600) * 10 + d.n, t + CASE WHEN t = $4::timestamp THEN interval '40 minutes' ELSE interval '30 minutes' END,
        $1, $2, d.db, '0x0' || d.n::text, '0x1' || d.n::text,
        round(d.share * " + ServerPercentSql + @" / 100.0 * 8 * CASE WHEN t = $4::timestamp THEN 2400 ELSE 3600 END * 1000000)::bigint,
        1000, 10, CASE WHEN t = $4::timestamp THEN 2400 ELSE 3600 END
