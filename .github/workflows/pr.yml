@@ -16,9 +16,11 @@ name: PR CI
 # Only a pull request carrying the `merge-train` label does not run; the verdict job fails its `CI result`.
 # No `labeled` trigger: an unrelated label would cancel and restart the run.
 #
-# #7819: a push to dev runs the classes the nightly test map picks for the pushed commit's files, as a ready pull request does
-# (ci-plan.py rule 10), and sets `CI result` on the dev commit. The full suite runs on dev once an hour instead of on
-# every merge: the schedule below re-dispatches this workflow onto the dev ref (the nightly's pattern, see the redispatch job),
+# #7819, #10785: a push to dev builds (the jobs that save the build caches), runs the jobs that need no test leg and plans no test
+# legs, and sets `CI result` on the dev commit when those jobs pass. The pull request's own run already ran its classes on its
+# merge commit, and a push that ran legs filled runner slots in the busiest hours. The full suite runs on dev once an hour instead
+# of on every merge, and it is the only run that sets `CI full suite`, so a pushed workflow or plan script meets the whole suite
+# in the next hourly run (#10543): the schedule below re-dispatches this workflow onto the dev ref (the nightly's pattern, see the redispatch job),
 # and the dispatched run plans every area, sets `CI result` and a second status, `CI full suite`, on dev's tip, and skips when
 # that tip already carries a finished `CI full suite`. Branch protection on dev has `strict: false`, so two pull requests that
 # each pass alone can fail together; the hourly run is what catches that, within the hour and with a short commit range.
@@ -791,6 +793,12 @@ jobs:
   # #10591: the job needs the plan and takes restore-harness's `if:`, so the plan decides for both matrix entries. It used to run
   # its own skip and plan steps and write one job output from both entries, and a matrix job's output is the last entry to finish,
   # so the verdict job could pass with one test project never analyzed. A skipped job here is the plan saying nothing builds.
+  # #10783: this job keeps its own cache of the Release obj folders it builds with the analyzers on. The build jobs' caches hold
+  # Debug outputs made without the analyzers, so a build over them recompiled every project (closed #10788). A dev push run builds
+  # everything, as it always has, so every warning that reaches dev is still caught, then writes a manifest and saves the obj
+  # folders under this job's own key. A pull request restores the newest save, stamps the files unchanged since that build old
+  # (the build jobs' steps, notes on build-darling's restore step), and builds as before: a project the change reaches compiles
+  # with the analyzers on and a warning it raises still fails this job, and the rest skip their compile. A pull request never saves.
   analyzers:
     name: Analyzers and warnings ${{ matrix.project }}
     needs: plan
@@ -801,10 +809,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # #10783: cache_paths are the obj folders the project's -graph build writes, and manifest sits in one of them, so it
+          # is saved and restored with them. These are the build jobs' paths for the same project.
           - project: Darling.Tests
             path: Darling/Darling.Tests/Darling.Tests.csproj
+            cache_paths: |
+              Darling/*/obj
+              PerformanceMonitor.*/obj
+            manifest: Darling/Darling.Tests/obj/ci-build-cache.manifest
           - project: Lite.Tests
             path: Lite.Tests/Lite.Tests.csproj
+            cache_paths: |
+              Lite/obj
+              Lite.Tests/obj
+              PerformanceMonitor.*/obj
+            manifest: Lite.Tests/obj/ci-build-cache.manifest
     steps:
       # #6497: as in the build jobs, a runner that cannot start a process fails here in seconds.
       - name: Check the runner can start a process
@@ -821,6 +840,28 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
           reuse-image-sdk: true
 
+      # #10783: this job's own cache, restored before `dotnet restore` as in the build jobs (a restore that finds the cached
+      # project.assets.json current changes nothing, and one that finds a project file edited forces the rebuild that edit needs).
+      # The key holds the same inputs as the build jobs' keys and ends in the commit, so every dev push saves its own and a pull
+      # request takes the newest save of the same inputs. A pull request with other inputs misses and builds everything.
+      - name: Restore the cached ${{ matrix.project }} analyzer build outputs
+        id: build-cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ matrix.cache_paths }}
+          key: analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+          restore-keys: |
+            analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
+
+      - name: Set the files unchanged since the cached build to an old time
+        id: build-stamp
+        if: steps.build-cache.outputs.cache-matched-key != ''
+        shell: bash
+        env:
+          MANIFEST: ${{ matrix.manifest }}
+        run: python -I .github/scripts/ci-build-cache.py stamp "${MANIFEST}" --github-output "${GITHUB_OUTPUT}"
+
       # Locked mode and `set -euo pipefail`, as the build jobs' restore (LockedModeRestoreCoverageTests). The build jobs'
       # restore of the same project carries the lock file message, so a mismatch is explained there.
       - name: Restore ${{ matrix.project }}
@@ -834,14 +875,41 @@ jobs:
 
       # The build the build jobs ran before #10542: Release, with the analyzers, and Directory.Build.props turns every
       # warning into an error, so an analyzer warning fails this step.
+      # #10783: the two properties are the build jobs' (the notes on build-darling's build step say why). A build over the cache
+      # names the cached commit and a build that saves the cache names its own, so the saved outputs and a build over them agree
+      # and only the projects the change reaches compile. A build that misses and saves nothing keeps SourceLink as before.
       - name: Build ${{ matrix.project }} with analyzers
         shell: bash
         env:
           PROJECT: ${{ matrix.path }}
+          CACHED_COMMIT: ${{ steps.build-stamp.outputs.base_commit }}
+          SAVES_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         run: |
           set -euo pipefail
 
-          dotnet build "${PROJECT}" -c Release --no-restore -graph
+          args=()
+          if [ -n "${CACHED_COMMIT}" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${CACHED_COMMIT}")
+          elif [ "${SAVES_CACHE}" = "true" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${GITHUB_SHA}")
+          fi
+          dotnet build "${PROJECT}" -c Release --no-restore -graph "${args[@]}"
+
+      # Dev pushes save the obj folders and a manifest of the commit they were built from. A dev build restores nothing, so its
+      # outputs are a full build of that commit with the analyzers on. A pull request never saves.
+      - name: Write the manifest of this build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        shell: bash
+        env:
+          MANIFEST: ${{ matrix.manifest }}
+        run: python -I .github/scripts/ci-build-cache.py manifest "${MANIFEST}"
+
+      - name: Save the ${{ matrix.project }} analyzer build outputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ matrix.cache_paths }}
+          key: analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
 
   # #10053: the WPF smoke harness restore used to ride in the Lite.Tests build job, behind the plan job's harness_restore answer.
   # The build jobs now start with the plan job and decide without the plan's areas, which that answer reads, so the restore is
@@ -883,7 +951,7 @@ jobs:
     needs: [plan, build-darling, build-lite]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.legs != '0' }}
     runs-on: windows-latest
-    # The test step has 32 minutes (#10394): the 12 legs of a full run (a dev push) ran the step for 13.0 to 21.9 minutes
+    # The test step has 32 minutes (#10394): the 12 legs of a full run (they were a dev push's, and are now the hourly dispatch's, #10785) ran the step for 13.0 to 21.9 minutes
     # on run 47231139726 and 12.5 to 21.6 on run 47236376945, up to 88% of the old 25. 21.9 is 68% of 32, under the 70%
     # bar. The rest of the job (setup, the artifact fetch and the uploads) took 0.8 to 6.1 minutes on run 47236376945.
     # 47 keeps the 15 minutes beside the step that the old 25 and 40 had, so a step timeout still reaches the uploads.
@@ -1555,6 +1623,23 @@ jobs:
               exit 0
             fi
           fi
+          # #10785: a dev push runs no test legs, so its success says nothing about the tests a run of the same commit ran. The
+          # hourly dispatch on dev's tip can fail a test, and a push run of that commit (a rerun of a push run, or one that sat
+          # queued) can finish later with a success. Writing it would replace the failure, and the "dev is red" commit range
+          # stops at the last green `CI result`, so the range would come out short. The combined status endpoint returns the
+          # newest status per context. A failure whose target is another run stands. A failure whose target is this run (a rerun
+          # attempt of this same run, which has the same run id) is this run's own to clear. A push that fails still writes
+          # its failure, and if the read fails, write as before.
+          if [ "${state}" = "success" ] && [ "${EVENT_NAME}" = "push" ]; then
+            current=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${CI_RESULT_SHA}/status" \
+              --jq '.statuses[] | select(.context == "CI result") | "\(.state) \(.target_url)"' 2>/dev/null) || current=""
+            if [ "${current%% *}" = "failure" ] && [ "${current#* }" != "${TARGET_URL}" ]; then
+              echo "::notice title=CI result failure from another run stands::CI result on this commit is a failure from ${current#* }. This push run ran no test legs, so it posts no success over it."
+              echo "state=" >> "${GITHUB_OUTPUT}"
+              echo "failed=" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          fi
           if [ "${state}" = "failure" ] && [ "${PLAN_OUTCOME}" != "train-blocked" ]; then
             desc="CI failed: ${failed# }"
             echo "::error title=CI failed::${desc}"
@@ -1633,7 +1718,7 @@ jobs:
             if [ -n "${issue}" ] && [ "${FULL_SUITE}" = "true" ]; then
               gh issue close "${issue}" --repo "${GITHUB_REPOSITORY}" --comment "dev is green again at ${GITHUB_SHA} (the full suite passed): ${RUN_URL}"
             elif [ -n "${issue}" ]; then
-              echo "A green push run ran only the classes the map selected, so the dev is red issue waits for a green full run."
+              echo "A green push run ran no test legs, so the dev is red issue waits for a green full run."
             fi
             exit 0
           fi
