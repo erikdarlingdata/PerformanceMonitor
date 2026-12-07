@@ -127,7 +127,8 @@ public static class SqlLimitsJudge
         request = request with { ListEveryFile = true, CoresNeededAtTodaysQueries = passed && !check!.P95FitHolds && applied < 1d };
 
         // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
-        // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched
+        // databases per instance are the server's and stay, and the database count stays the whole instance's, as does a Managed
+        // Instance's storage, which the engine sums from InstanceFiles (#10566). The name is matched
         // trimmed, as the storage section and the reply's database field read it, and then exactly: on an MCP call
         // McpDatabaseNameFilter has already resolved the caller's spelling to the stored one.
         var narrowed = !string.IsNullOrWhiteSpace(databaseName);
@@ -144,7 +145,7 @@ public static class SqlLimitsJudge
                     string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
             }
 
-            request = request with { Files = files, IdentityColumns = identity };
+            request = request with { Files = files, IdentityColumns = identity, InstanceFiles = request.Files };
         }
         else if (request.Files.Count == 0 && facts.FilesLeftOutAsDropped)
         {
@@ -324,7 +325,8 @@ LIMIT 1";
 
     /// <summary>
     /// #10651: true when the database now under a name was created after that name's newest file rows were collected, so the rows may
-    /// be a dropped database's. A create date at the rows' own time is not after them. An unknown create date is never "after".
+    /// be a dropped database's. A create date at the rows' own time is not after them. An unknown create date is never "after". The
+    /// objective row's read time is compared the same way (#10878).
     /// </summary>
     public static bool FilesPredate(DateTime? createdAt, DateTime filesCollectedAt) =>
         createdAt is { } created && created > filesCollectedAt;
@@ -358,7 +360,8 @@ LIMIT 1";
     /// <summary>
     /// The edition or tier the reference is matched on. SQL Server: the stored edition text as it is. Azure SQL Database: the tier inside
     /// the collector's "Azure SQL Database (tier)" text (the service objective then picks the hardware row). Azure SQL Managed Instance:
-    /// null, because the store records no tier for it (its edition text is "SQL Azure").
+    /// the tier inside the collector's "Azure SQL Managed Instance (tier)" text (#10566), or null for a row whose tier was not read, whose
+    /// edition text is "SQL Azure".
     /// </summary>
     public static string? EditionTextFor(PerfCastPlatform platform, string? edition)
     {
@@ -367,6 +370,7 @@ LIMIT 1";
             case PerfCastPlatform.SqlServer:
                 return string.IsNullOrWhiteSpace(edition) ? null : edition.Trim();
             case PerfCastPlatform.AzureSqlDatabase:
+            case PerfCastPlatform.AzureSqlManagedInstance:
                 if (string.IsNullOrWhiteSpace(edition))
                     return null;
                 var open = edition.IndexOf('(');
@@ -598,8 +602,11 @@ LIMIT 1";
         // #10651: the objective row names its database only by name (no database_id or create date), so a database dropped and created
         // again under the same name pairs the new objective with the old files until the next size collection. The newest
         // database_protection row of that database carries sys.databases.create_date: files collected before it predate the database
-        // now under that name, so the engine claims no size crossing from them.
-        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && objectiveDbAt is { } filesOfDbAt)
+        // now under that name, so the engine claims no size crossing from them. An objective row read before that create date may be the
+        // dropped database's too (#10878), so the engine's sentences and size verdicts do not call it that database's. That comparison
+        // needs only the objective row's time, so it runs with no file rows of the database in reach too (a collection gap, or rows aged
+        // out), and only the files' comparison needs them.
+        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && (objectiveDbAt is not null || propertiesAt is not null))
         {
             await using var command = postgres.CreateCommand(CreateDateSql);
             command.CommandTimeout = commandTimeoutSeconds;
@@ -608,9 +615,15 @@ LIMIT 1";
             command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
             command.Parameters.AddWithValue(end);
             var created = await command.ExecuteScalarAsync(cancellationToken);
-            if (FilesPredate(created is DateTime createdAt ? createdAt : null, filesOfDbAt))
+            DateTime? createdAt = created is DateTime createdValue ? createdValue : null;
+            if (objectiveDbAt is { } filesOfDbAt && FilesPredate(createdAt, filesOfDbAt))
             {
                 info = info with { FilesPredateDatabase = true };
+            }
+
+            if (propertiesAt is { } objectiveReadAt && FilesPredate(createdAt, objectiveReadAt))
+            {
+                info = info with { ObjectivePredatesDatabase = true };
             }
         }
 
@@ -620,7 +633,10 @@ LIMIT 1";
             names.UnionWith(inventory.Databases);
         }
 
-        int? databaseCount = names.Count == 0 ? null : names.Count;
+        // #10566: a Managed Instance's tier caps user databases, so its count leaves the system databases and tempdb out. SQL Server's
+        // 32,767 counts every database.
+        var counted = platform == PerfCastPlatform.AzureSqlManagedInstance ? UserDatabaseCount(names) : names.Count;
+        int? databaseCount = names.Count == 0 ? null : counted;
 
         var identity = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
             postgres, serverId, DatabaseFilter.All, end.AddHours(-IdentityHoursBack), end, commandTimeoutSeconds,
@@ -670,6 +686,18 @@ LIMIT 1";
         }
         return links;
     }
+
+    /// <summary>
+    /// The user databases among <paramref name="names"/> (#10566): every name but master, model, msdb and tempdb, the databases a Managed
+    /// Instance's user database cap leaves out. A name is a system database only in its own case, as sys.databases names them.
+    /// </summary>
+    public static int UserDatabaseCount(IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        return names.Count(n => !SystemDatabaseNames.Contains(n));
+    }
+
+    private static readonly HashSet<string> SystemDatabaseNames = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
 
     /// <summary>
     /// True when a file's growth increment is 0 (FILEGROWTH = 0): growth_pct 0 for a percent growth file, auto_growth_mb 0 otherwise. A

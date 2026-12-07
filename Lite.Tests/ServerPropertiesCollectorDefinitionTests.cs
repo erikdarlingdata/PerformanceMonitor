@@ -205,6 +205,60 @@ public sealed class ServerPropertiesCollectorDefinitionTests
         Assert.Equal(-300, writer.Values[21]);
     }
 
+    /// <summary>
+    /// #10566: a Managed Instance's vCores are the mi_vcore_count output (21), sys.server_resource_stats.virtual_core_count, and its
+    /// edition text carries the tier the query read. The row goes to the payload's vcore_count slot.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_ManagedInstance_TakesVcoresFromServerResourceStats()
+    {
+        using var reader = new FakeCollectorDataReader(ManagedInstanceRow("Azure SQL Managed Instance (Business Critical)", 16));
+        var rows = await ServerPropertiesCollector.Instance.ReadAsync(reader, CollectorTestContext.Make(s_deltas), CancellationToken.None);
+
+        var row = Assert.Single(rows);
+        Assert.Equal(8, row.EngineEdition);
+        Assert.Equal("Azure SQL Managed Instance (Business Critical)", row.Edition);
+        Assert.Equal(16, row.VcoreCount);
+        Assert.Equal(64, row.CpuCount);
+
+        var writer = new RecordingCollectorRowWriter();
+        ServerPropertiesCollector.Instance.WritePayload(row, writer, CollectorTestContext.Make(s_deltas));
+        Assert.Equal(23, writer.Values.Count);
+        Assert.Equal("Azure SQL Managed Instance (Business Critical)", writer.Values[0]);
+        Assert.Equal(16, writer.Values[14]);
+    }
+
+    /// <summary>
+    /// #10566: a Managed Instance whose sys.server_resource_stats read was refused (or a row from a query without the output) keeps
+    /// SERVERPROPERTY('Edition') and no vCores, and a SQL Server row never takes vCores from the output.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_ManagedInstanceWithoutTheRead_HasNoVcores_AndSqlServerNeverTakesThem()
+    {
+        using var refused = new FakeCollectorDataReader(ManagedInstanceRow("SQL Azure", null));
+        var refusedRow = Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(refused, CollectorTestContext.Make(s_deltas), CancellationToken.None));
+        Assert.Equal("SQL Azure", refusedRow.Edition);
+        Assert.Null(refusedRow.VcoreCount);
+
+        using var older = new FakeCollectorDataReader(ManagedInstanceRow("SQL Azure", 16)[..21]);
+        Assert.Null(Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(older, CollectorTestContext.Make(s_deltas), CancellationToken.None)).VcoreCount);
+
+        var box = ManagedInstanceRow("Enterprise Edition: Core-based Licensing (64-bit)", 16);
+        box[5] = 3;
+        using var sqlServer = new FakeCollectorDataReader(box);
+        Assert.Null(Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(sqlServer, CollectorTestContext.Make(s_deltas), CancellationToken.None)).VcoreCount);
+    }
+
+    /// <summary>A 22-column main-query row of a Managed Instance: virtual_machine_type (19), database_name (20), mi_vcore_count (21).</summary>
+    private static object[] ManagedInstanceRow(string edition, int? vcores) => new object[]
+    {
+        "myinstance", edition, "12.0.2000.8", "RTM", DBNull.Value,
+        8, 64, 1, 415800L, 1, 64, true, false,
+        DBNull.Value,
+        new DateTime(2026, 6, 1), "Windows Server 2022", "Primary", 0, "UTC",
+        "HYPERVISOR", "master", vcores is { } v ? v : DBNull.Value,
+    };
+
     /// <summary>19-column main-query row; index 0 (server_name) is read past by the definition.</summary>
     private static object[] AzureRow(string? serviceObjective) => new object[]
     {

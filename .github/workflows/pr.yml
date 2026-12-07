@@ -106,6 +106,8 @@ jobs:
       harness_restore: ${{ steps.harness_restore.outputs.harness_restore }}
       # #10400: the CI quarantine decision of this run (JSON, empty when no entry is honored), decided once here for every leg.
       quarantine: ${{ steps.plan.outputs.quarantine }}
+      # #10859: true when the plan job cut every leg's slices once (ci-class-lists/leg-plan.json), so each leg reads its own part.
+      leg_plan: ${{ steps.legplan.outputs.leg_plan }}
     steps:
       # Depth 2: a pull request run checks out the merge commit, and the plan reads the pull request's own change as
       # HEAD^1..HEAD (the map selection below, #7728). A dev push checks out the pushed commit and reads the same range (#7819).
@@ -155,6 +157,28 @@ jobs:
           MAP_ERROR: ${{ steps.map.outputs.map_error || 'the nightly test map was not fetched' }}
         run: bash .github/scripts/ci-plan-run.sh
 
+      # #10859: every test leg used to read the test sources, pack and split the same classes again (about 20 s of each leg's setup, with
+      # the same answer on every leg). This step cuts every leg's slices and parts once, here, beside the build, from the class lists and
+      # the weights tables, and writes leg-plan.json into the folder the legs already download. The legs `needs:` the build, so this work
+      # is off their critical path. A step that fails leaves no file and says so, and each leg then cuts its own slices as before.
+      - name: Cut every leg's slices and parts once
+        id: legplan
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.legs != '0'
+        shell: bash
+        env:
+          LEGS: ${{ steps.plan.outputs.legs }}
+          AREAS: ${{ steps.plan.outputs.areas }}
+        run: |
+          set -uo pipefail
+          args=(-Areas "${AREAS}" -LegCount "${LEGS}")
+          if [ -f ci-class-lists/darling-classes.txt ]; then args+=(-OnlyDarlingClassesFile ci-class-lists/darling-classes.txt); fi
+          if [ -f ci-class-lists/lite-classes.txt ]; then args+=(-OnlyLiteClassesFile ci-class-lists/lite-classes.txt); fi
+          if pwsh -NoProfile -File ./.github/scripts/run-ci-leg.ps1 -DryRun -AllLegs -WriteLegPlan ci-class-lists/leg-plan.json "${args[@]}"; then
+            echo "leg_plan=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::warning title=Leg plan (#10859)::The plan job could not cut the legs once, so each leg cuts its own slices as before."
+          fi
+
       # #7734: the selected class lists go to the test legs as files, not as environment variables (a Windows variable holds
       # 32,767 characters, which stopped a selection at about 980 Darling classes). Written by the plan step; three days of retention.
       # The folder also holds script-tests.txt, which a plan of every area has (no class list), so it goes up on script_tests too.
@@ -162,7 +186,7 @@ jobs:
       # that plans every area, not for a pull request that plans every area for a product file (#10424). The script-tests job
       # downloads this folder for script-tests.txt, the test legs for the class lists (#10698).
       - name: Upload the class lists
-        if: steps.plan.outputs.class_lists == 'true' || steps.plan.outputs.script_tests == 'true'
+        if: steps.plan.outputs.class_lists == 'true' || steps.plan.outputs.script_tests == 'true' || steps.legplan.outputs.leg_plan == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: ci-class-lists
@@ -1080,7 +1104,7 @@ jobs:
       # out. The legs already run every Darling class (and for a Lite-only change the Guard and Lite-reads classes), with
       # the store. The step has its own timeout, so a hang still reaches the upload steps below.
       - name: Fetch the class lists
-        if: needs.plan.outputs.class_lists == 'true'
+        if: needs.plan.outputs.class_lists == 'true' || needs.plan.outputs.leg_plan == 'true'
         uses: actions/download-artifact@v8
         with:
           name: ci-class-lists
@@ -1094,6 +1118,7 @@ jobs:
           LEG_COUNT: ${{ needs.plan.outputs.legs }}
           AREAS: ${{ needs.plan.outputs.areas }}
           CLASS_LISTS: ${{ needs.plan.outputs.class_lists }}
+          LEG_PLAN: ${{ needs.plan.outputs.leg_plan }}
           QUARANTINE: ${{ needs.plan.outputs.quarantine }}
           START_PG: ${{ (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite') && 'true' || '' }}
           # #10674: Darling.Tests starts its collections longest first by this table, so a long class does not start late and run alone.
@@ -1116,6 +1141,8 @@ jobs:
             if (Test-Path -LiteralPath ci-class-lists/darling-classes.txt) { $listArgs.OnlyDarlingClassesFile = 'ci-class-lists/darling-classes.txt' }
             if (Test-Path -LiteralPath ci-class-lists/lite-classes.txt) { $listArgs.OnlyLiteClassesFile = 'ci-class-lists/lite-classes.txt' }
           }
+          # #10859: this leg's slices and parts were cut once by the plan job. A leg with no such file cuts its own.
+          if ($env:LEG_PLAN -eq 'true') { $listArgs.LegPlanFile = 'ci-class-lists/leg-plan.json' }
           ./.github/scripts/run-ci-leg.ps1 -Leg $env:LEG -LegCount $env:LEG_COUNT -Areas $env:AREAS @listArgs -CollectionScanDir . -NoTreeGuards
 
       - name: Stop PostgreSQL

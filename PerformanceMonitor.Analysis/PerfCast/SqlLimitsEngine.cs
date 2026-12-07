@@ -52,10 +52,26 @@ public static class SqlLimitsEngine
         var assumptions = new List<SqlLimitAssumption>();
         var e = request.Edition;
         PlatformLimitRow? row = null;
-        if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
+        if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance && string.IsNullOrWhiteSpace(e.Edition))
         {
+            // #10566: the collector reads the tier from sys.server_resource_stats. A row collected before that, or on an instance whose
+            // view could not be read, still has no tier.
             assumptions.Add(new("managed_instance_tier_not_recorded",
                 "The limits of this Azure SQL Managed Instance's service tier are not checked yet, because the store does not record its tier."));
+        }
+        else if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
+        {
+            row = PlatformLimitReference.Find(e.Platform, null, e.Edition);
+            if (row is null)
+            {
+                assumptions.Add(new("edition_not_in_reference",
+                    $"The reference table has no row for {Describe(e)}, so no edition or tier limit is stated."));
+            }
+            else
+            {
+                assumptions.Add(new("managed_instance_tier_scale_up",
+                    $"The vCore and instance storage limits are the most {row.ProductName} allows on scale-up, not the vCores and reserved storage this instance has today."));
+            }
         }
         else
         {
@@ -63,15 +79,19 @@ public static class SqlLimitsEngine
             if (row is null && e.Platform == PerfCastPlatform.AzureSqlDatabase
                 && PlatformLimitReference.NonVcoreObjectiveKind(e.ServiceObjective) is { } objectiveKind)
             {
+                // An objective read before the database now under that name was created may be a dropped database's (#10878).
                 assumptions.Add(new("service_objective_not_vcore", objectiveKind == "elastic pool"
-                    ? $"This database is in an elastic pool (service objective {e.ServiceObjective!.Trim()}), and the reference table holds single database limits only, so no tier limit is stated."
+                    ? e.ObjectivePredatesDatabase
+                        ? $"The service objective {e.ServiceObjective!.Trim()} is an elastic pool's and was read before the database now under that name was created, so it may be a dropped database's, and the reference table holds single database limits only, so no tier limit is stated."
+                        : $"This database is in an elastic pool (service objective {e.ServiceObjective!.Trim()}), and the reference table holds single database limits only, so no tier limit is stated."
                     : $"The service objective {e.ServiceObjective!.Trim()} is a DTU objective, and the reference table holds vCore limits only, so no tier limit is stated."));
             }
             else if (row is null && e.Platform == PerfCastPlatform.AzureSqlDatabase && PlatformLimitReference.HasTier(e.Platform, e.Edition))
             {
-                // The tier is known but its hardware is not: another hardware's caps are never borrowed.
+                // The tier is known but its hardware is not: another hardware's caps are never borrowed. The tier row is found from the
+                // server_properties objective only, so the sentence names that read: the files' own pairs may carry one (#10878).
                 assumptions.Add(new("service_objective_not_in_reference", string.IsNullOrWhiteSpace(e.ServiceObjective)
-                    ? $"The store has no service objective for this {e.Edition!.Trim()} database, so its hardware is not known and no tier limit is stated."
+                    ? $"The server properties name no service objective for this {e.Edition!.Trim()} database, so its hardware is not known and no tier limit is stated."
                     : $"The reference table has no row for the service objective {e.ServiceObjective.Trim()} in the {e.Edition!.Trim()} tier, so no tier limit is stated."));
             }
             else if (row is null)
@@ -81,7 +101,7 @@ public static class SqlLimitsEngine
             }
             else if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
             {
-                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles)));
+                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase)));
                 if (row.GenerallyAvailableCores is { } ga)
                 {
                     assumptions.Add(new("dc_series_preview",
@@ -107,12 +127,21 @@ public static class SqlLimitsEngine
             var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
             if (at >= 0)
             {
-                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: true, objectiveOlder: e.ObjectiveOlderThanFiles));
+                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: true, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase));
             }
         }
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
-        DatabasesPerInstance(request, findings, assumptions);
+        if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
+        {
+            ManagedInstanceUserDatabases(request, row, findings, assumptions);
+            ManagedInstanceStorage(request, row, findings, assumptions);
+        }
+        else
+        {
+            DatabasesPerInstance(request, findings, assumptions);
+        }
+
         IdentityColumns(request.IdentityColumns, findings);
 
         return new(row, findings, assumptions);
@@ -126,17 +155,27 @@ public static class SqlLimitsEngine
     /// <paramref name="objectiveOlder"/> (<see cref="SqlServerEditionInfo.ObjectiveOlderThanFiles"/>) says the objective was read before
     /// its database's newest files were sized, so the database may have been scaled since, and the sentence speaks of the objective the
     /// database had when it was read, never of what the database has today, at the top objective and below it (#10875). An objective
-    /// below the row's most vCores, or one whose vCores its name does not give, keeps the hedge on its vCores. Its data size is the row's:
-    /// every objective with less data than its hardware's largest has a row of its own, so an objective a family row matches allows that
-    /// row's data size too.
+    /// read before the database now under that name was created (<paramref name="objectivePredates"/>,
+    /// <see cref="SqlServerEditionInfo.ObjectivePredatesDatabase"/>) may be a dropped database's, so it is never credited to the database
+    /// and is spoken of in the past tense, older than the files or not (#10878). An objective below the row's most vCores, or one whose vCores its name does not give, keeps the hedge on its vCores. Its
+    /// data size is the row's: every objective with less data than its hardware's largest has a row of its own, so an objective a family
+    /// row matches allows that row's data size too.
     /// </summary>
-    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder)
+    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder, bool objectivePredates)
     {
         const string ScaledSince = " The database's files were sized after that read, so it may have been scaled since.";
         var objective = serviceObjective.Trim();
         var product = row.ProductName;
+        var dropped = $"The service objective {objective} was read before the database now under that name was created, so it may be a dropped database's.";
         if (row.MaxCores is { } maxCores && ObjectiveVcores(objective) == maxCores)
         {
+            if (objectivePredates)
+            {
+                return vcoresOnly
+                    ? $"{dropped} It had the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore limit was the vCores it had then."
+                    : $"{dropped} It had the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore and data size limits were the limits it had then.";
+            }
+
             if (objectiveOlder)
             {
                 return vcoresOnly
@@ -149,11 +188,18 @@ public static class SqlLimitsEngine
                 : $"The service objective {objective} already has the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore and data size limits are the limits it has today.";
         }
 
+        if (objectivePredates)
+        {
+            return vcoresOnly
+                ? $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective}. {dropped}"
+                : $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective}, and the data size limit is the most it allows, which the service objective {objective} allowed too. {dropped}";
+        }
+
         if (objectiveOlder)
         {
             return vcoresOnly
                 ? $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective} the database had when it was read.{ScaledSince}"
-                : $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective} the database had when it was read, and the data size limit is the most it allows, which the service objective {objective} allows too.{ScaledSince}";
+                : $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective} the database had when it was read, and the data size limit is the most it allows, which the service objective {objective} allowed too.{ScaledSince}";
         }
 
         return vcoresOnly
@@ -581,18 +627,21 @@ public static class SqlLimitsEngine
             if (others.Count > 0)
             {
                 // With no tier row (a DTU or elastic pool objective, or one the table has no row for) the connected database is not
-                // checked against a tier either, unless its own pair checked it (#10799). With no service objective recorded (null or
-                // blank) no objective is named, in the leading clause either (#10875).
+                // checked against a tier either, unless its own pair checked it (#10799). With no service objective in server_properties
+                // (null or blank) no objective is named, in the leading clause either (#10875), and the clause speaks of the server
+                // properties, not the store: the files' own pairs may still carry an objective (#10878).
                 var objectiveText = r.Edition.ServiceObjective?.Trim();
                 var noObjective = string.IsNullOrEmpty(objectiveText);
                 var ownUnchecked = own is not null && row is null && !ownLimits.Contains(own);
                 var leading = own is null
                     ? noObjective
-                        ? "The store records no service objective and not which database one describes"
-                        : $"The store does not record which database the service objective {objectiveText} describes"
+                        ? "The server properties record no service objective and not which database one describes"
+                        : $"The server properties do not record which database the service objective {objectiveText} describes"
                     : noObjective
-                        ? $"The store has no service objective for {own}, and one would describe {own} only"
-                        : $"The service objective {objectiveText} describes {own} only";
+                        ? $"The server properties name no service objective for {own}, and one would describe {own} only"
+                        : r.Edition.ObjectivePredatesDatabase
+                            ? $"The service objective {objectiveText} was read for {own} only, before the database now under that name was created (it may be a dropped database's)"
+                            : $"The service objective {objectiveText} describes {own} only";
                 var ownClause = noObjective
                     ? $"none is checked for {own} either"
                     : $"with no tier limit stated for {objectiveText}, none is checked for {own} either";
@@ -634,10 +683,15 @@ public static class SqlLimitsEngine
         var azure = row.Platform == PerfCastPlatform.AzureSqlDatabase;
         var product = row.ProductName;
         var objectiveCap = row.ObjectiveSizeCap;
+        // An objective read before the database now under that name was created may be a dropped database's (#10878), so a cap that is
+        // the objective's own is named as that objective's, never as the database's, and is not a verdict (unverified below).
+        var droppedObjective = azure && r.Edition.ObjectivePredatesDatabase;
         var basis = !azure
             ? $"the largest database {product} allows"
             : objectiveCap
-                ? $"the largest database the service objective {objective} allows"
+                ? droppedObjective
+                    ? $"the largest database the service objective {objective} allows, which may be a dropped database's"
+                    : $"the largest database the service objective {objective} allows"
                 : $"the most {product} allows on scale-up";
         string Phrase(string db, double size)
         {
@@ -645,9 +699,16 @@ public static class SqlLimitsEngine
             return !azure
                 ? $"The data files of {db} total {sizeShown} of the {capShown} {product} allows."
                 : objectiveCap
-                    ? $"The data files of {db} total {sizeShown} of the {capShown} the service objective {objective} allows."
+                    ? droppedObjective
+                        ? $"The data files of {db} total {sizeShown}, and {capShown} is what the service objective {objective} allows, which was read before the database now under that name was created, so it may be a dropped database's."
+                        : $"The data files of {db} total {sizeShown} of the {capShown} the service objective {objective} allows."
                     : $"The data files of {db} total {sizeShown}, and {capShown} is the most this tier, {product}, allows on scale-up.";
         }
+
+        // The cap a size note names is the one the finding holds: the objective's own, or the family row's on scale-up (#10878).
+        var capHeld = objectiveCap
+            ? $"the size cap of {(droppedObjective ? "the" : "its")} service objective {objective ?? "unknown"}"
+            : $"the size cap that is the most {product} allows on scale-up";
         foreach (var db in databases)
         {
             var size = Settled(db.Sum(f => f.SizeMb));
@@ -656,7 +717,7 @@ public static class SqlLimitsEngine
             if (azure && PredatesDatabase(r.Edition, db.Key))
             {
                 assumptions.Add(new("database_size_objective_unverified",
-                    $"The data files of {db.Key} were collected before the database now under that name was created, so they may be a dropped database's, and no size of the database and no crossing of the size cap of its service objective {objective ?? "unknown"} is claimed."));
+                    $"The data files of {db.Key} were collected before the database now under that name was created, so they may be a dropped database's, and no size of the database and no crossing of {capHeld} is claimed."));
                 findings.Add(new(
                     SqlLimitKind.DatabaseSize,
                     db.Key,
@@ -672,12 +733,14 @@ public static class SqlLimitsEngine
             }
 
             // A service objective read before these files may not be the one they were sized under (a scale-up in between raises the
-            // cap), so a size over it is an assumption rather than a crossing.
-            var unverified = azure && r.Edition.ObjectiveOlderThanFiles && size >= cap;
+            // cap), so a size over it is an assumption rather than a crossing. One read before the database now under that name was
+            // created may be a dropped database's (#10878), so its cap is unverified at every size, under it too.
+            var unverified = azure && (droppedObjective || (r.Edition.ObjectiveOlderThanFiles && size >= cap));
             if (unverified)
             {
-                assumptions.Add(new("database_size_objective_unverified",
-                    $"The data files of {db.Key} were sized after the service objective {objective ?? "unknown"} was read, so the database may have been scaled since, and no crossing of its size cap is claimed."));
+                assumptions.Add(new("database_size_objective_unverified", droppedObjective
+                    ? $"The data files of {db.Key} were sized after the service objective {objective ?? "unknown"} was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against {capHeld}."
+                    : $"The data files of {db.Key} were sized after the service objective {objective ?? "unknown"} was read, so the database may have been scaled since, and no crossing of {(objectiveCap ? "its size cap" : capHeld)} is claimed."));
             }
 
             findings.Add(new(
@@ -690,7 +753,7 @@ public static class SqlLimitsEngine
                 Phrase(db.Key, size),
                 row.SourceUrl,
                 row.CheckedOn,
-                null));
+                null) { Unverified = unverified });
         }
     }
 
@@ -719,7 +782,10 @@ public static class SqlLimitsEngine
             if (r.CoresNeeded is { } vcores)
             {
                 var neededVcores = CeilingOf(vcores);
-                var over = neededVcores > coreCap;
+                // An objective read before the database now under that name was created may be a dropped database's (#10888), so its
+                // family's cap may not be this database's: the need is kept and no verdict is given against it (Unverified).
+                var dropped = row.Platform == PerfCastPlatform.AzureSqlDatabase && r.Edition.ObjectivePredatesDatabase;
+                var over = !dropped && neededVcores > coreCap;
                 findings.Add(new(
                     SqlLimitKind.EditionCores,
                     CoresNeededSubject,
@@ -727,12 +793,14 @@ public static class SqlLimitsEngine
                     new("cores", coreCap, "cores", $"the most vCores {product} allows on scale-up"),
                     over,
                     Untested: false,
-                    over
-                        ? $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} that is the most {who} allows on scale-up."
-                        : $"{at}, CPU needs {N(neededVcores)} vCores, within the {N(coreCap)} that is the most {who} allows on scale-up.",
+                    dropped
+                        ? $"{at}, CPU needs {N(neededVcores)} vCores. The service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} was read before the database now under that name was created, so it may be a dropped database's, and the need is not checked against the {N(coreCap)} that is the most {product} allows on scale-up."
+                        : over
+                            ? $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} that is the most {who} allows on scale-up."
+                            : $"{at}, CPU needs {N(neededVcores)} vCores, within the {N(coreCap)} that is the most {who} allows on scale-up.",
                     row.SourceUrl,
                     row.CheckedOn,
-                    null));
+                    null) { Unverified = dropped });
             }
 
             return;
@@ -1205,6 +1273,100 @@ public static class SqlLimitsEngine
             $"The instance has {count.ToString("N0", Inv)} databases of the {cap.ToString("N0", Inv)} SQL Server allows.",
             engine.SourceUrl,
             engine.CheckedOn,
+            null));
+    }
+
+    /// <summary>
+    /// #10566: a Managed Instance's user databases against its tier's cap. <see cref="SqlLimitsRequest.DatabaseCount"/> is the user
+    /// databases on a Managed Instance (the reader leaves master, model, msdb and tempdb out), the count the resource limits page caps.
+    /// With no tier row nothing is stated, as for every other tier limit.
+    /// </summary>
+    private static void ManagedInstanceUserDatabases(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        if (row?.MaxUserDatabases is not { } cap)
+        {
+            return;
+        }
+
+        if (r.DatabaseCount is not { } count)
+        {
+            assumptions.Add(new("databases_not_counted",
+                $"No database count was collected, so the instance's user databases are not compared with the {N(cap)} {row.ProductName} allows."));
+            return;
+        }
+
+        if (r.DatabaseCountIsLowerBound)
+        {
+            assumptions.Add(new("databases_count_lower_bound",
+                $"At least {(count == 1 ? "1 user database is" : N(count) + " user databases are")} on the instance: the count is of the databases with collected file sizes, and the store holds no recent database states snapshot to count the offline and excluded ones, so the instance's user databases are not compared with the {N(cap)} {row.ProductName} allows."));
+            return;
+        }
+
+        findings.Add(new(
+            SqlLimitKind.DatabasesPerInstance,
+            "databases",
+            count,
+            new("user databases per instance", cap, "databases", $"the most user databases per instance {row.ProductName} allows"),
+            count >= cap,
+            Untested: false,
+            $"The instance has {(count == 1 ? "1 user database" : N(count) + " user databases")} of the {N(cap)} {row.ProductName} allows. System databases and tempdb are not counted.",
+            row.SourceUrl,
+            row.CheckedOn,
+            null));
+    }
+
+    /// <summary>The system databases a Managed Instance's user database cap leaves out, as the store names them (#10566).</summary>
+    private static readonly HashSet<string> ManagedInstanceSystemDatabases = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
+
+    /// <summary>
+    /// #10566: a Managed Instance's storage against the most its tier allows on scale-up. The resource limits page counts the data and log
+    /// files of the user and system databases in the instance storage size, so every collected data and log file is summed, tempdb's only
+    /// where the tier keeps it on the instance storage (<see cref="PlatformLimitRow.TempdbInInstanceStorage"/>). FILESTREAM containers are
+    /// left out, as a Managed Instance has no FILESTREAM. The files are the whole instance's (<see cref="SqlLimitsRequest.InstanceFiles"/>)
+    /// even when the request is narrowed to one database. When some user databases have no collected size (the user database count is
+    /// unknown, a lower bound, or above the user databases with files), the sum is a floor: it can cross the cap but never clears it, so
+    /// under the cap it is stated as an assumption, not as a finding. With no tier row, or no files, nothing is stated.
+    /// </summary>
+    private static void ManagedInstanceStorage(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        var instanceFiles = r.InstanceFiles ?? r.Files;
+        if (row?.MaxInstanceStorageMb is not { } cap || instanceFiles.Count == 0)
+        {
+            return;
+        }
+
+        var files = instanceFiles.Where(f => !f.IsFilestream
+            && (row.TempdbInInstanceStorage || !string.Equals(f.DatabaseName, "tempdb", StringComparison.Ordinal))).ToList();
+        if (files.Count == 0)
+        {
+            return;
+        }
+
+        var size = Settled(files.Sum(f => f.SizeMb));
+        var databases = files.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).Count();
+        var userDatabasesWithFiles = files.Select(f => f.DatabaseName).Where(n => !ManagedInstanceSystemDatabases.Contains(n))
+            .Distinct(StringComparer.Ordinal).Count();
+        var partial = r.DatabaseCount is not { } userDatabases || r.DatabaseCountIsLowerBound || userDatabasesWithFiles < userDatabases;
+        var (sizeShown, capShown) = MbShown(size, cap);
+        if (partial && size < cap)
+        {
+            assumptions.Add(new("instance_storage_partial",
+                $"The data and log files of the {(databases == 1 ? "1 database" : N(databases) + " databases")} with collected sizes total {sizeShown}, but not every user database's size was collected, so {sizeShown} is a floor of the instance's storage and it is not compared with the {capShown} {row.ProductName} allows on scale-up."));
+            return;
+        }
+
+        findings.Add(new(
+            SqlLimitKind.DatabaseSize,
+            "instance",
+            size,
+            new("instance storage", cap, "MB", $"the most instance storage {row.ProductName} allows on scale-up"),
+            size >= cap,
+            Untested: false,
+            $"The data and log files of the {(databases == 1 ? "1 database" : N(databases) + " databases")} with collected sizes total {sizeShown}, and {capShown} is the most instance storage this tier, {row.ProductName}, allows on scale-up.",
+            row.SourceUrl,
+            row.CheckedOn,
             null));
     }
 
