@@ -302,6 +302,13 @@ public sealed class FindQueriesByTextSampleIndexLiveTests
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
                 "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES (sha256('boundary_more'::text::bytea), 'SELECT * FROM dbo.Boundary_more WHERE Id = @p', timezone('UTC', now()))");
+
+            /* #10736: the join runs a span at a time inside the tool's time budget, and a store nobody has analyzed is planned as a few rows, which the
+               planner joins to the matched texts one text at a time (#9150, as PastTheCap_TheSampleReadIsTheJoin_AndListsTodaysRows does). Whether the
+               store had been analyzed by the time this read ran depended on autovacuum, so a slow run stopped on the budget and the reply said
+               "stopped" where the test wanted "ok". */
+            await DarlingMcpTestData.ExecAsync(c, ct, "ANALYZE collect.query_text_dim");
+            await DarlingMcpTestData.ExecAsync(c, ct, "ANALYZE query_stats");
         }
 
         var pastCap = JsonDocument.Parse(await RunTool(data, "dbo.Boundary_", tracker, 20, ct)).RootElement.GetProperty("sources").GetProperty("plan_cache");
