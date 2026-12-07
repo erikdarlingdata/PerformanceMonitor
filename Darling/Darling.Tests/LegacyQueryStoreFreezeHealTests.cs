@@ -1594,6 +1594,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
 
             var what = $"chunk {chunkStart:MM-dd HH:mm}..{chunkEnd:MM-dd HH:mm}, interval {interval}, source floor {floor:MM-dd HH:mm}, pending: {pending}";
+            Assert.Fail("PROBE " + what + " key " + (await MarkerAsync(connection, ct))!.BoundaryRewritten);
             Assert.True(
                 (await MarkerAsync(connection, ct))!.BoundaryRewritten is DateTime named && named <= day15,
                 $"the key names a day above the older boundary day, {what}");
