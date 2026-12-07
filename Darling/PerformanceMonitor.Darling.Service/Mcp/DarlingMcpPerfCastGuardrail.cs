@@ -16,20 +16,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// get_headroom_projection's guardrail (#10531): one store read of the server's newest checked cpu_p95 hours across its saved projections that
-/// have a decision (<see cref="PerfCastProjectionCheckStore.ReadLastCpuChecksAsync"/>), judged by the pure <see cref="PerfCastGuardrail"/>.
+/// get_headroom_projection's guardrail (#10531): <see cref="PerfCastGuardrailRead.ReadAsync"/>, the read the Viewer's PerfCast tab shares
+/// (#10653), at the tolerance the service's setting gives and the MCP read deadline.
 /// </summary>
 internal static class DarlingMcpPerfCastGuardrail
 {
     /// <summary>The guardrail for the server as it stood at <paramref name="asOfUtc"/> (the answer's as_of), each check's miss judged at the
     /// tolerance in force now, so the count and the sentence name the same tolerance.</summary>
-    internal static async Task<PerfCastGuardrailResult> ReadAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, PerfCastGuardrailSetting? setting, CancellationToken cancellationToken)
-    {
-        var tolerance = ToleranceOf(setting);
-        var lastMissed = await PerfCastProjectionCheckStore.ReadLastCpuChecksAsync(postgres, serverId, asOfUtc, tolerance, McpCommandDeadlines.ReadSeconds, cancellationToken);
-        return PerfCastGuardrail.Evaluate(lastMissed, tolerance);
-    }
+    internal static Task<PerfCastGuardrailResult> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, PerfCastGuardrailSetting? setting, CancellationToken cancellationToken) =>
+        PerfCastGuardrailRead.ReadAsync(postgres, serverId, asOfUtc, ToleranceOf(setting), McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>The tolerance in CPU points the setting gives, or the default with none.</summary>
     internal static double ToleranceOf(PerfCastGuardrailSetting? setting) =>
