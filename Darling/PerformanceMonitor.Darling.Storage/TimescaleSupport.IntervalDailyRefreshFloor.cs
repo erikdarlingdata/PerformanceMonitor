@@ -128,7 +128,7 @@ public static partial class TimescaleSupport
             return Array.Empty<DateTime>();
         }
 
-        var candidates = new SortedSet<DateTime>();
+        var candidates = new SortedSet<DateTime>(await ReadIntervalDailyPartialDaysAsync(connection, cancellationToken, utcNow));
         if (await ReadOldestBucketOfAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is DateTime oldest && oldest > oldest.Date)
         {
             candidates.Add(oldest.Date);

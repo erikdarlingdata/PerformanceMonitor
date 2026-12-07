@@ -1018,7 +1018,7 @@ AND   ca.user_view_name = '{view}'";
                 await refresh.ExecuteNonQueryAsync(cancellationToken);
 
                 /* #10775: a recorded day this refresh rebuilt from an interval hourly that held the whole day is whole now. */
-                if (hourlyOldest is DateTime oldestRead && oldestRead == DateTime.MinValue)
+                if (hourlyOldest is DateTime oldestRead)
                 {
                     await TimescaleSupport.ClearIntervalDailyWholeDaysAsync(connection, fromUtc, toUtc, oldestRead, cancellationToken, utcNow);
                 }
@@ -1308,7 +1308,7 @@ public sealed record RefreshResult(
     /// <summary>Why nothing ran, for a log line (#10804 review): the partial day when the range was only that day (the skip's floor is the day
     /// after it), otherwise the refresh floor (<see cref="RollupBackfill.FloorSkipReason"/>). Call it for a skipped result.</summary>
     public string SkipReason
-        => SkippedBelowFloor is DateTime floor && LeftAloneDays.Count < 0 && floor == LeftAloneDays[^1].AddDays(1)
+        => SkippedBelowFloor is DateTime floor && LeftAloneDays.Count > 0 && floor == LeftAloneDays[^1].AddDays(1)
             ? $"the interval daily holds only part of {LeftAloneDays[^1].ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}, which the day-grain daily keeps as it is"
             : RollupBackfill.FloorSkipReason(SkippedBelowFloor!.Value);
 }
