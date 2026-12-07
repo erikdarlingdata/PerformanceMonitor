@@ -1249,8 +1249,9 @@ OPTION(RECOMPILE);',
                 foreach (var (planId, planXml) in found)
                     plans[(databaseName, planId)] = planXml;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when ((ex is OperationCanceledException || ex is SqlException) && cancellationToken.IsCancellationRequested)
             {
+                /* A cancel or timeout SqlClient raises as a SqlException while the deadline is spent is the budget too. */
                 problems[databaseName] = "the budget ran out while this database was being read";
                 for (var j = i + 1; j < databases.Count; j++)
                     problems[databases[j].Key] = "the budget ran out before this database was read";
@@ -1258,7 +1259,7 @@ OPTION(RECOMPILE);',
             }
             catch (SqlException ex)
             {
-                problems[databaseName] = "the database could not be read (" + ex.Message.ReplaceLineEndings(" ") + ")";
+                problems[databaseName] = "the database could not be read (" + PerformanceMonitorLite.Mcp.McpQueryStoreLivePlans.Short(ex.Message) + ")";
             }
         }
 
