@@ -76,6 +76,51 @@ public sealed class PerfCastCeilingsEngineTests
         Assert.True(Assert.Single(covering.Consumers).Clears);
     }
 
+    /// <summary>#10885: a lookback from 11-16 14:30 to an as_of of 11-30 14:30, so the Monday 14:00 hours at each end are half hours and
+    /// 11-23 14:00 is whole. One matched hour at 95% of 8 CPUs, the only captured CPU one query's 3,000 s, and the 12-07 14:00 projected
+    /// hour at 95%.</summary>
+    private static CeilingsResult HalfHourBound(DateTime matched, bool window)
+    {
+        var start = new DateTime(2026, 11, 16, 14, 30, 0, DateTimeKind.Utc);
+        var end = new DateTime(2026, 11, 30, 14, 30, 0, DateTimeKind.Utc);
+        var hours = new List<CeilingHour> { new(Utc(12, 7, 13), 40.0), new(Utc(12, 7, 14), 95.0), new(Utc(12, 7, 15), 40.0) };
+        return CeilingsEngine.Compute(new CeilingsRequest(
+            hours, Limit, [new CeilingSplitHour(matched, 95.0, 5.0)], [new ConsumerHourSample(matched, "query", "0x01", "0x01", 3_000_000.0)],
+            1.0, 7, CpuCount: 8, WindowStartUtc: window ? start : null, WindowEndUtc: window ? end : null));
+    }
+
+    /// <summary>#10885: the bound for a half hour is 95% of 8 CPUs for 30 minutes, 13,680 s, so removing the query leaves 95 x 10,680 /
+    /// 13,680 = 74.2%, under the 80% limit, and it clears. A full hour's 27,360 s would leave 95 x 24,360 / 27,360 = 84.6%, which does not.
+    /// The last hour [14:00, 14:30] and the first hour [14:30, 15:00) are each cut by the window.</summary>
+    [Theory]
+    [InlineData(30)]
+    [InlineData(16)]
+    public void AHalfHourAtAWindowEdgeBoundsSqlServerCpuTimeAtTheHalfHour(int day)
+    {
+        var result = HalfHourBound(Utc(11, day, 14), window: true);
+
+        Assert.Equal(CeilingsEngine.StateCeilings, result.State);
+        Assert.Equal(Utc(12, 7, 14), result.CrossingUtc);
+        var query = Assert.Single(result.Consumers);
+        Assert.True(query.Clears, query.Sentence);
+        Assert.Null(query.CrossingUtc);
+    }
+
+    /// <summary>#10885: a whole hour inside the window, and the same half hour with no window given, each keep a full hour's 27,360 s, so
+    /// the removal leaves 84.6% and the crossing stays at 12-07 14:00.</summary>
+    [Theory]
+    [InlineData(23, true)]
+    [InlineData(30, false)]
+    public void AWholeHourOrNoWindowKeepsAFullHourOfSqlServerCpuTime(int day, bool window)
+    {
+        var result = HalfHourBound(Utc(11, day, 14), window);
+
+        Assert.Equal(Utc(12, 7, 14), result.CrossingUtc);
+        var query = Assert.Single(result.Consumers);
+        Assert.False(query.Clears, query.Sentence);
+        Assert.Equal(Utc(12, 7, 14), query.CrossingUtc);
+    }
+
     /// <summary>#10686: on an Azure SQL Database the split is of the database's CPU quota and the collector's placeholder 0 for other
     /// processes is not shown as a measured 0.</summary>
     [Fact]
