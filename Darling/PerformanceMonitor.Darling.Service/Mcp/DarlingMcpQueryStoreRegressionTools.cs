@@ -201,7 +201,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 gate = "Regular average CPU regressed by more than 25% and the rise in CPU per run times the recent runs added at least 1 s of CPU over the window (cost), or the recent Aborted (timeouts) or Exception (errors) rate per hour is at least twice the baseline's (or nonzero where the baseline had none) with at least 3 such runs",
                 /* #6128: every regression that passed the gate, whatever limit asked for; returned_count is this page. */
                 regression_count = Math.Max(rows[0].TotalCount, rows.Count),
-                returned_count = shown.Count(),
+                returned_count = shown.Count,
                 truncated,
                 regressions = shown.Select(r => RegressionRowJson(r, full_text, recentPlans)),
                 /* #6654: the dropped databases this read left out, in the words get_top_procedures_by_cpu uses. */
