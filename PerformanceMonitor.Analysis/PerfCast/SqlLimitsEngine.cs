@@ -732,11 +732,12 @@ public static class SqlLimitsEngine
                 continue;
             }
 
-            // A service objective read before these files may not be the one they were sized under (a scale-up in between raises the
-            // cap), so a size over it is an assumption rather than a crossing. A scale-down in between leaves a size under the cap a
-            // verdict: Azure refuses a downgrade unless the database's used space is smaller than the target's max size (Scale single
-            // database resources, #10895). One read before the database now under that name was created may be a dropped database's
-            // (#10878), so its cap is unverified at every size, under it too.
+            // ObjectiveOlderThanFiles: the objective was read before these files and they do not confirm it (#10895), so it may not be
+            // the one they were sized under (a scale-up in between raises the cap), and a size at or over it is an assumption rather than
+            // a crossing. A size under it stays a verdict against the objective read. Azure refuses a downgrade unless the database's
+            // used space is smaller than the target's max size (Scale single database resources), which bounds the size at the moment of
+            // a scale-down only, not growth after it. One read before the database now under that name was created may be a dropped
+            // database's (#10878), so its cap is unverified at every size, under it too.
             var unverified = azure && (droppedObjective || (r.Edition.ObjectiveOlderThanFiles && size >= cap));
             if (unverified)
             {
@@ -790,43 +791,40 @@ public static class SqlLimitsEngine
                 // family's cap may not be this database's, and the need is counted from that same properties row's vCores (an Azure SQL
                 // Database's CPU count is its vcore_count), so the need is not known either (#10895): no use and no verdict.
                 var dropped = azureDatabase && r.Edition.ObjectivePredatesDatabase;
-                // An objective read before the database's newest files were sized may not be the one it has now (#10895): a move to
-                // other hardware or another compute model of the tier, serverless to provisioned for one, changes the cap. A need over
-                // this family's cap but within the most any family of the tier allows is then no verdict. A need over every family's cap
-                // of the tier is a crossing on any of them, and one within this family's cap is judged as before.
-                var tierMost = azureDatabase && !dropped && r.Edition.ObjectiveOlderThanFiles && neededVcores > coreCap
-                    ? PlatformLimitReference.MostCoresInTier(row.Platform, row.Edition)
-                    : null;
-                var olderFamily = tierMost is { } most && neededVcores <= most;
-                var over = !dropped && !olderFamily && neededVcores > coreCap;
+                // An objective read before the database's newest files, which those files do not confirm (they name another objective, or
+                // settle nothing), may not be the one the database has now (#10895). The need is counted from that properties row's vCores
+                // too, and the CPU percent of every hour since a scale is a share of the new count, so neither the need nor the family's cap
+                // is known: no use and no verdict, at any need. A confirmed or newer objective keeps every verdict.
+                var stale = azureDatabase && !dropped && r.Edition.ObjectiveOlderThanFiles;
+                var over = !dropped && !stale && neededVcores > coreCap;
                 if (dropped)
                 {
                     assumptions.Add(new("edition_cores_objective_unverified",
-                        $"The cores needed are counted from the vCores of the service objective {objective}, which was read before the database now under that name was created, so it may be a dropped database's, and the need is not known and not checked against the {N(coreCap)} that is the most {product} allows on scale-up."));
+                        $"The cores needed are counted from the vCores of the service objective {objective}, which was read before the database now under that name was created, so it may be a dropped database's, and the need is not known and not checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."));
                 }
-                else if (olderFamily)
+                else if (stale)
                 {
                     assumptions.Add(new("edition_cores_objective_unverified",
-                        $"The service objective {objective} was read before the database's newest files were sized, so the database may have moved to other hardware of its tier since, which allows up to {N(tierMost!.Value)} vCores, and no crossing of the {N(coreCap)} that is the most {product} allows on scale-up is claimed."));
+                        $"The cores needed are counted from the vCores of the service objective {objective}, which was read before the database's newest files were sized and is not confirmed by them, so the database may have been scaled since, and the need is not known and not checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."));
                 }
 
                 findings.Add(new(
                     SqlLimitKind.EditionCores,
                     CoresNeededSubject,
-                    dropped ? 0d : neededVcores,
+                    dropped || stale ? 0d : neededVcores,
                     new("cores", coreCap, "cores", $"the most vCores {product} allows on scale-up"),
                     over,
                     Untested: false,
                     dropped
-                        ? $"{at}, the vCores CPU needs are not known: they are counted from the vCores of the service objective {objective}, which was read before the database now under that name was created, so it may be a dropped database's, and no need is checked against the {N(coreCap)} that is the most {product} allows on scale-up."
-                        : olderFamily
-                            ? $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} that is the most {product} allows on scale-up. The service objective {objective} was read before the database's newest files were sized, so the database may have moved to other hardware of its tier since, which allows up to {N(tierMost!.Value)}, and no crossing is claimed."
+                        ? $"{at}, the vCores CPU needs are not known: they are counted from the vCores of the service objective {objective}, which was read before the database now under that name was created, so it may be a dropped database's, and no need is checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."
+                        : stale
+                            ? $"{at}, the vCores CPU needs are not known: they are counted from the vCores of the service objective {objective}, which was read before the database's newest files were sized and is not confirmed by them, so the database may have been scaled since, and no need is checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."
                             : over
                                 ? $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} that is the most {who} allows on scale-up."
                                 : $"{at}, CPU needs {N(neededVcores)} vCores, within the {N(coreCap)} that is the most {who} allows on scale-up.",
                     row.SourceUrl,
                     row.CheckedOn,
-                    null) { Unverified = dropped || olderFamily, UseUnknown = dropped });
+                    null) { Unverified = dropped || stale, UseUnknown = dropped || stale });
             }
 
             return;

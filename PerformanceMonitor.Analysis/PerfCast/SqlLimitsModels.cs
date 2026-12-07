@@ -51,10 +51,13 @@ public enum SqlLimitKind
 /// server has its own service objective.
 /// </param>
 /// <param name="ObjectiveOlderThanFiles">
-/// On Azure SQL Database, true when the service objective was read before the file sizes it is checked against, so the database may
-/// have been scaled to another objective in between. A size at or over the cap is then reported as an assumption, not a crossing, and
-/// its finding gives no verdict (<see cref="SqlLimitFinding.Unverified"/>). So does a cores needed over the objective's family cap but
-/// within the most any family of its tier allows, because a move to other hardware or another compute model changes the cap (#10895).
+/// On Azure SQL Database, true when the service objective was read before the database's newest file rows and those rows do not confirm
+/// it (#10895): they name another objective, so the database was scaled after the read, or they settle nothing (no objective on some
+/// row, a build before V343 or a stamp that failed, or different objectives on different rows). File rows that all name the same
+/// objective, trimmed and case-insensitive, confirm it, and the flag is false. With the flag set a size at or over the cap is reported as
+/// an assumption, not a crossing, and its finding gives no verdict (<see cref="SqlLimitFinding.Unverified"/>). The cores needed are
+/// counted from that properties row's vCores (an Azure SQL Database's CPU count is its vcore_count), so they give neither a need nor a
+/// verdict at any need (<see cref="SqlLimitFinding.UseUnknown"/> and <see cref="SqlLimitFinding.Unverified"/>).
 /// </param>
 /// <param name="FilesPredateDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after its newest file rows were
