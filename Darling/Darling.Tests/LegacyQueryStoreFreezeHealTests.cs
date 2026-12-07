@@ -1393,8 +1393,22 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// daily's), the marker has no key. Answers the hashes of the legacy day 15, the damaged day 15 and the corrected day 16.
     /// </summary>
     private static async Task<((long Rows, string Hash) Legacy15, (long Rows, string Hash) Damaged15, (long Rows, string Hash) Corrected16)> OlderBuildWithATwiceSeenDay16Async(
-        NpgsqlConnection connection, CancellationToken ct)
+        NpgsqlConnection connection, CancellationToken ct, int? chunkDays = null, int[]? extraTwiceSeenDays = null)
     {
+        if (chunkDays is int days)
+        {
+            /* A wider chunk interval for the interval hourly's materialization, set before any chunk exists (it applies to new chunks only). */
+            await using var width = new NpgsqlCommand($"SELECT set_chunk_time_interval('{await MaterializationAsync(connection, IntervalHourly, ct)}'::regclass, make_interval(days => $1))", connection);
+            width.Parameters.AddWithValue(days);
+            await width.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var extra in extraTwiceSeenDays ?? [])
+        {
+            /* The seed holds the day's 06:30 interval once: a second snapshot of it makes the legacy daily count it twice. */
+            await InsertRowAsync(connection, D0.AddDays(extra).AddHours(6).AddMinutes(45), 30_000 + extra, ct, intervalN: 1000 + extra, firstExecution: D0.AddDays(extra).AddHours(6).AddMinutes(30));
+        }
+
         await SeedDeeperLegacyAsync(connection, ct);
         var day15 = D0.AddDays(15);
         var day16 = D0.AddDays(16);
@@ -1541,68 +1555,76 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
         });
 
     /// <summary>
-    /// #10637 (the production drop path): retention drops chunks of the interval hourly's materialization (<c>drop_chunks</c>), whose
-    /// invalidation starts at the dropped chunk's start and runs to its end, not at the oldest bucket the chunk held. The chunk that
-    /// holds the older boundary day goes (the raw table loses the same rows), and the pass must leave every day above the older
-    /// boundary day alone: day 16 and the new boundary day keep their corrected rows. Whether the start lies below F (an overlap
-    /// the read must still see) or inside the heal's range, the named day is never above day 15. The start and the chunk interval
-    /// are in the failure message, and the day the key names must not be above the older boundary day.
+    /// #10637 (the production drop path): retention drops chunks of the interval hourly with <c>drop_chunks</c>. Measured on the live
+    /// store: the invalidation it logs in the hypertable log starts at the dropped chunk's START and ends at its end (one entry per
+    /// dropped chunk), not at the oldest bucket the chunk held, and the interval hourly's chunks are 10 days wide. So the start can lie
+    /// days below the older floor, even below F. The chunk that holds the older boundary day goes (the raw table loses the same rows),
+    /// and the pass must name a day that is not above the older boundary day (day 15) and leave the new boundary day, which holds a
+    /// twice-seen interval, as it is. The damaged day 15 is not repaired here: its start sits below it, and no log names the day.
     /// </summary>
     [Fact]
     public Task ARetentionDropChunks_NeverAimsTheRewriteAboveTheOlderBoundaryDay()
-        => RunLiveAsync("retention drop_chunks", async (connection, ct) =>
+        => RunLiveAsync("retention drop_chunks", (connection, ct) => DropChunksNeverAimsAboveTheOlderBoundaryDayAsync(connection, null, ct));
+
+    /// <summary>
+    /// #10637 (an overlap): the dropped chunk starts below F and runs past it (a 30-day chunk), and its end holds the older floor, so
+    /// the new boundary is far above. The pending entry starts below F, which the read of entries that start in [F, the floor) missed:
+    /// the pass took the new boundary day as the one-time day and rewrote it from the legacy daily. The entry overlaps the range, so
+    /// the read sees it, and its day (below F) is named with no rewrite.
+    /// </summary>
+    [Fact]
+    public Task ADropThatStartsBelowFAndRunsIntoTheRange_LeavesTheNewBoundaryDayAlone()
+        => RunLiveAsync("drop starting below F", (connection, ct) => DropChunksNeverAimsAboveTheOlderBoundaryDayAsync(connection, 30, ct));
+
+    private static async Task DropChunksNeverAimsAboveTheOlderBoundaryDayAsync(NpgsqlConnection connection, int? chunkDays, CancellationToken ct)
+    {
+        var (_, _, _) = await OlderBuildWithATwiceSeenDay16Async(connection, ct, chunkDays, extraTwiceSeenDays: [24, 34]);
+        var day15 = D0.AddDays(15);
+        var mat = await MaterializationAsync(connection, IntervalHourly, ct);
+
+        string interval;
+        DateTime chunkStart;
+        DateTime chunkEnd;
+        await using (var chunk = new NpgsqlCommand(
+            "SELECT c.range_start, c.range_end, (SELECT d.time_interval::text FROM timescaledb_information.dimensions AS d WHERE format('%I.%I', d.hypertable_schema, d.hypertable_name) = $1 LIMIT 1) "
+            + "FROM timescaledb_information.chunks AS c WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = $1 AND c.range_start <= $2::timestamp AND c.range_end > $2::timestamp", connection))
         {
-            var (_, damaged15, corrected16) = await OlderBuildWithATwiceSeenDay16Async(connection, ct);
-            var day15 = D0.AddDays(15);
-            var day16 = D0.AddDays(16);
-            var mat = await MaterializationAsync(connection, IntervalHourly, ct);
+            chunk.Parameters.AddWithValue(mat);
+            chunk.Parameters.AddWithValue(day15.AddHours(6));
+            await using var reader = await chunk.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            chunkStart = reader.GetDateTime(0);
+            chunkEnd = reader.GetDateTime(1);
+            interval = reader.GetString(2);
+        }
 
-            string interval;
-            DateTime chunkStart;
-            DateTime chunkEnd;
-            await using (var chunk = new NpgsqlCommand(
-                "SELECT c.range_start, c.range_end, (SELECT d.time_interval::text FROM timescaledb_information.dimensions AS d WHERE format('%I.%I', d.hypertable_schema, d.hypertable_name) = $1 LIMIT 1) "
-                + "FROM timescaledb_information.chunks AS c WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = $1 AND c.range_start <= $2::timestamp AND c.range_end > $2::timestamp", connection))
-            {
-                chunk.Parameters.AddWithValue(mat);
-                chunk.Parameters.AddWithValue(day15.AddHours(6));
-                await using var reader = await chunk.ExecuteReaderAsync(ct);
-                Assert.True(await reader.ReadAsync(ct));
-                chunkStart = reader.GetDateTime(0);
-                chunkEnd = reader.GetDateTime(1);
-                interval = reader.GetString(2);
-            }
+        await using (var raw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+        {
+            raw.Parameters.AddWithValue(chunkEnd);
+            await raw.ExecuteNonQueryAsync(ct);
+        }
 
-            var day17 = D0.AddDays(17);
-            var before17 = await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct);
-            await using (var raw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
-            {
-                raw.Parameters.AddWithValue(chunkEnd);
-                await raw.ExecuteNonQueryAsync(ct);
-            }
+        /* The retention path: drop_chunks on the interval hourly (a continuous aggregate), not on its materialization. */
+        await using (var drop = new NpgsqlCommand($"SELECT count(*) FROM drop_chunks('collect.{IntervalHourly}'::regclass, older_than => $1::timestamp)", connection))
+        {
+            drop.Parameters.AddWithValue(chunkEnd);
+            Assert.True((long)(await drop.ExecuteScalarAsync(ct))! > 0);
+        }
 
-            /* The retention path: drop_chunks on the interval hourly (a continuous aggregate), not on its materialization. */
-            var beforeDrop = await PendingInvalidationsAsync(connection, ct);
-            await using (var drop = new NpgsqlCommand($"SELECT count(*) FROM drop_chunks('collect.{IntervalHourly}'::regclass, older_than => $1::timestamp)", connection))
-            {
-                drop.Parameters.AddWithValue(chunkEnd);
-                Assert.True((long)(await drop.ExecuteScalarAsync(ct))! > 0);
-            }
+        var floor = (await FloorAsync(connection, IntervalHourly, ct))!.Value;
+        var boundary = floor == floor.Date ? floor.AddDays(-1) : floor.Date;
+        var legacyBoundary = await DailyHashAsync(connection, LegacyDaily, boundary, boundary.AddDays(1), ct);
+        var correctedBoundary = await DailyHashAsync(connection, CorrectedDaily, boundary, boundary.AddDays(1), ct);
+        Assert.NotEqual(legacyBoundary, correctedBoundary);
+        var what = $"chunk {chunkStart:MM-dd HH:mm}..{chunkEnd:MM-dd HH:mm}, interval {interval}, source floor {floor:MM-dd HH:mm}, pending: {await PendingInvalidationsAsync(connection, ct)}";
 
-            var pending = $"{await PendingInvalidationsAsync(connection, ct)} (before the drop: {beforeDrop})";
-            var floor = await FloorAsync(connection, IntervalHourly, ct);
-            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+        await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
 
-            var what = $"chunk {chunkStart:MM-dd HH:mm}..{chunkEnd:MM-dd HH:mm}, interval {interval}, source floor {floor:MM-dd HH:mm}, pending: {pending}";
-            Assert.Fail("PROBE " + what + " key " + (await MarkerAsync(connection, ct))!.BoundaryRewritten);
-            Assert.True(
-                (await MarkerAsync(connection, ct))!.BoundaryRewritten is DateTime named && named <= day15,
-                $"the key names a day above the older boundary day, {what}");
-            Assert.True(
-                damaged15 == await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)
-                || (await MarkerAsync(connection, ct))!.BoundaryRewritten == day15,
-                $"day 15 changed without being named, {what}");
-            Assert.True(corrected16 == await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct), $"day 16 was rewritten, {what}");
-            Assert.True(before17 == await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct), $"day 17 was rewritten, {what}");
-        });
+        Assert.True(
+            (await MarkerAsync(connection, ct))!.BoundaryRewritten is DateTime named && named <= day15,
+            $"the key names a day above the older boundary day, {what}");
+        Assert.True(
+            correctedBoundary == await DailyHashAsync(connection, CorrectedDaily, boundary, boundary.AddDays(1), ct),
+            $"the new boundary day {boundary:MM-dd} was rewritten, {what}");
+    }
 }
