@@ -8,6 +8,9 @@ A source the scan cannot read used to be skipped, so the scan reported success w
     collections are not in the output;
   - a folder of readable sources prints its collection lines and exits 0.
 CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/."""
+import contextlib
+import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -15,12 +18,29 @@ import tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 script = os.path.normpath(os.path.join(here, "..", "darling-shard-pack.py"))
+spec = importlib.util.spec_from_file_location("dsp", script)
+M = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
+spec.loader.exec_module(M)
 failures = []
 
 
-def collections(tests_dir):
-    done = subprocess.run([sys.executable, "-I", script, "collections", "--tests-dir", tests_dir], capture_output=True, text=True, timeout=120)
-    return done.returncode, done.stdout, done.stderr
+def collections(tests_dir, real_repo=False):
+    """(exit code, stdout, stderr) of `collections --tests-dir tests_dir`. In process, with REPO_ROOT on the fixture's parent, so
+    the scan does not read the thousands of sources of this checkout's two test projects each time. real_repo runs the command
+    as CI does, a child process over this checkout."""
+    if real_repo:
+        done = subprocess.run([sys.executable, "-I", script, "collections", "--tests-dir", tests_dir], capture_output=True, text=True, timeout=120)
+        return done.returncode, done.stdout, done.stderr
+    out, err = io.StringIO(), io.StringIO()
+    saved = M.REPO_ROOT
+    M.REPO_ROOT = os.path.dirname(tests_dir)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = M.main(["collections", "--tests-dir", tests_dir])
+    finally:
+        M.REPO_ROOT = saved
+    return rc, out.getvalue(), err.getvalue()
 
 
 def write(path, text):
@@ -70,6 +90,10 @@ with tempfile.TemporaryDirectory() as root:
     rc, out, err = collections(dir_case)
     if not (rc != 0 and "Unreadable.cs" in err):
         failures.append(f"FAIL an unreadable source (a folder named .cs): exit {rc}, stderr {err[-300:]!r}")
+    # The same through the command line, as a leg runs it: a non-zero exit code and the file's name on stderr.
+    rc, out, err = collections(dir_case, real_repo=True)
+    if not (rc != 0 and "Unreadable.cs" in err):
+        failures.append(f"FAIL an unreadable source through the command line: exit {rc}, stderr {err[-300:]!r}")
 
     # A source another process holds open with no sharing, the way a build holds one on Windows.
     if os.name == "nt":

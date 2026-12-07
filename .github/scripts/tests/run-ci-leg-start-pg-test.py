@@ -63,7 +63,13 @@ def attempt(root, code, throw=False):
     with open(driver, "w", encoding="utf-8") as f:
         f.write(DRIVER)
     argv = [pwsh, "-NoProfile", "-File", driver, leg_script, scripts, tmp] + (["-Throw"] if throw else [])
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    # Output goes to files, not pipes: the stub inherits the driver's pipe handles on Windows, so reading a pipe to its end would
+    # wait for the stub and hide a trap that did not.
+    out_file = os.path.join(root, f"out{label}.txt")
+    with open(out_file, "w", encoding="utf-8") as sink:
+        done = subprocess.run(argv, stdout=sink, stderr=subprocess.STDOUT, timeout=120)
+    with open(out_file, encoding="utf-8", errors="replace") as f:
+        done.stdout, done.stderr = f.read(), ""
     ran_file = os.path.join(scripts, "ran.txt")
     recorded = ""
     if os.path.exists(ran_file):
