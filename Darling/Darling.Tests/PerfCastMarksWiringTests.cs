@@ -187,6 +187,43 @@ FROM generate_series(-59, 0) AS d",
     }
 
     [Fact]
+    public async Task AFileWithANullName_RaisesNoKey_AndTheReadAndThePassStillAnswer()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CrossingServerAsync(c, ct, BoxId, Box);
+            /* A data file reaching its volume's limit as FullDb does, collected with no logical file name. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
+     used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT $5::bigint * 1000 + 500 + d, $3::timestamp + d * interval '1 day', $1, $2, $4, 1, NULL, 'ROWS',
+       1000 + 10 * d, 1000 + 10 * d, -1, 'E:\', 150, 64
+FROM generate_series(-59, 0) AS d",
+                BoxId, Box, DarlingMcpTestData.Naive(Now.AddHours(-18)), "NullNameDb", (long)Interlocked.Increment(ref s_sizeIdBase));
+        }, async (postgres, _, ct) =>
+        {
+            var root = Parse(await ReadAsync(postgres, Box, ct));
+            Assert.Equal(CpuKey, root.GetProperty("cpu").GetProperty("problem_key").GetString());
+            var nameless = FileNamed(root, "NullNameDb");
+            Assert.Equal("", nameless.GetProperty("file_name").GetString());
+            Assert.True(nameless.GetProperty("status").GetString() is "at_limit" or "full_by", nameless.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, nameless.GetProperty("problem_key").ValueKind);
+            Assert.Equal(JsonValueKind.Null, nameless.GetProperty("highlighted").ValueKind);
+            Assert.Equal(FullKey, FileNamed(root, "FullDb").GetProperty("problem_key").GetString());
+
+            var raised = await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (BoxId, Box, Box), Now, ct);
+            Assert.Equal(new[] { CpuKey, FullKey }, raised.Keys.Order(StringComparer.Ordinal).ToArray());
+
+            /* The pass reads that server and records both sightings, with no failure. */
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, FullKey, null, Now.AddDays(-8), ct);
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal((2, 0, 0), (pass.Seen, pass.Checked, pass.Failed));
+        });
+    }
+
+    [Fact]
     public async Task AHiddenMarkKeepsTheNumbers_ThePassBringsItBackOnDay7_AndASecondDismissalStaysDismissed()
     {
         await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, _, ct) =>
