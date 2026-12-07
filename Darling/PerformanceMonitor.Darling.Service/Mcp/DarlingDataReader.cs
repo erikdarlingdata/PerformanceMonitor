@@ -4498,7 +4498,8 @@ internal static partial class DarlingDataReader
         }
 
         var selfKeysReady = await QueryStoreSelfKeys.ReadyAsync(connection, transaction, McpCommandDeadlines.ReadSeconds, cancellationToken);
-        await using var command = new NpgsqlCommand(QueryStoreWindowProbeSql(rowsSql, selfKeysReady), connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        var probeSql = QueryStoreWindowProbeSql(rowsSql, selfKeysReady);
+        await using var command = new NpgsqlCommand(probeSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
         AddInt(command, serverId);
         AddTimestamp(command, plan.ReadStart);
         AddTimestamp(command, endUtc);
