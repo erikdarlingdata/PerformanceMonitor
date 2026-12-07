@@ -322,6 +322,11 @@ internal static class DarlingQueryStoreAbortsReader
             }
 
             gateDecided = true;
+            if (DarlingDataReader.TestOnlyTableReadFault.Value is { } injectFault)
+            {
+                throw injectFault();
+            }
+
             var splitBuilt = await QueryStoreBackgroundIndexes.IsBuiltAsync(
                 connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var sql = await QueryStoreSelfKeys.WithStoredTextKeyTestWhenReadyAsync(

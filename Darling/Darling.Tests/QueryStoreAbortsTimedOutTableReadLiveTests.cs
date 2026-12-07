@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// rows. The answer must not be a measured zero: the window held failed runs the read never counted. The timeout is forced, not raced:
 /// another session holds an ACCESS EXCLUSIVE lock on the wide table while the read runs under a 1 s <c>lock_timeout</c>, and the lock is
 /// released at the read scope's first warning (the fallback's), so the probe that follows reads the table.
-/// <para>#10565: the same window under a pending batch cleared before the probe, and on a PostgreSQL target.</para>
+/// <para>#10565: the same window under a fault after the gate, under a pending batch cleared before the probe, and on a PostgreSQL target.</para>
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Each fact works inside its own ScratchPostgres database. */
 public sealed class QueryStoreAbortsTimedOutTableReadLiveTests
@@ -154,6 +154,34 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
         Assert.False(hints.TryGetProperty("effective_start", out _), hints.GetRawText());
         Assert.False(hints.TryGetProperty("truncation_note", out _), hints.GetRawText());
     }
+
+    /// <summary>#10565: a fault after the gate chose the table (the table read itself, not the gate's floor read the lock above fails), forced
+    /// by the reader's held fault hook, still answers unavailable.</summary>
+    [Fact]
+    public Task AFaultAfterTheGateChoseTheTable_IsNotAMeasuredZero() => RunLiveAsync(withFailures: true, async (_, source, ct) =>
+    {
+        JsonElement answer;
+        ReadFallback? fallback;
+        DarlingDataReader.TestOnlyTableReadFault.Value = () => new InvalidOperationException("injected table read fault");
+        try
+        {
+            using var scope = ReadScope.Open(null);
+            answer = await AbortsAsync(source, ct);
+            fallback = scope.Fallback;
+        }
+        finally
+        {
+            DarlingDataReader.TestOnlyTableReadFault.Value = null;
+        }
+
+        /* The gate chose the table and the read after it faulted: FallbackRaw, not GateFailed. */
+        Assert.Equal(ReadFallback.FallbackRaw, fallback);
+        var text = answer.GetRawText();
+        Assert.False(answer.TryGetProperty("queries", out JsonElement _), text);
+        Assert.DoesNotContain("this is a measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("unavailable", answer.GetProperty("status").GetString());
+        AssertOnlyMeasuredHints(answer);
+    });
 
     /// <summary>#10565: a pending batch sends the window to raw, which holds none of it. The test clears the pending row at the tool's held
     /// hook, after the read and before the measured-zero probe (a replay landing there). The probe reads raw, the tier the read used, so the
