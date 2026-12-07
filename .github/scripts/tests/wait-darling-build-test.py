@@ -122,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
         if nxt is None:
             return False
         status, headers = nxt if isinstance(nxt, tuple) else (nxt, {})
-        self.send(status, b'{"message":"scripted failure"}', headers)
+        self.send(status, b'{"message":"scripted failure"}', dict(headers, **{"Content-Type": "application/json"}))
         return True
 
     def do_GET(self):

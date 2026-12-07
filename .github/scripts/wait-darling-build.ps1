@@ -20,6 +20,13 @@
   polled with If-None-Match, and an answer of 304 is not counted, so only the changes count. The job's state is read with one counted
   call at most every -JobCheckSeconds. A leg's typical count is under 10. The count and the last X-RateLimit-Remaining are logged.
 
+  Transient answers: an answer of 5xx or 429, a 403 that says the rate limit is used up (X-RateLimit-Remaining 0 or a Retry-After) and a
+  network exception are logged in one line and the call is made again after -PollSeconds, or after the Retry-After seconds (at most
+  -MaxRetryAfterSeconds). The wait gives up, with the last error in the message, after -MaxTransient of them in a row or -GiveUpSeconds of
+  nothing but them. Any other answer that is not 200 or 304 (a 404, a 401) fails the wait at once. The download is tried up to
+  -DownloadAttempts times, -DownloadPauseSeconds apart, again on a network exception, a 5xx or a SHA-256 mismatch (#10889). The count of
+  transient errors is logged beside the count of calls.
+
   -OnPoll is a script block called once a poll: the leg uses it to print its Lite processes' output while it waits.
 #>
 param(
@@ -41,6 +48,12 @@ param(
     [double] $PollSeconds = 5,
     [double] $JobCheckSeconds = 30,
     [double] $GraceSeconds = 120,
+    [int] $MaxTransient = 6,
+    [double] $GiveUpSeconds = 180,
+    [double] $MaxRetryAfterSeconds = 60,
+    [double] $ApiTimeoutSeconds = 60,
+    [int] $DownloadAttempts = 3,
+    [double] $DownloadPauseSeconds = 5,
     [scriptblock] $OnPoll = $null
 )
 
@@ -50,6 +63,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $script:counted = 0
 $script:remaining = 'unknown'
+$script:transient = 0
+$script:failStreak = 0
+$script:failingSince = $null
 
 # A response header by name, '' when the answer has none (indexing a missing key of the headers dictionary can throw).
 function Get-Header($response, [string] $name) {
@@ -57,18 +73,58 @@ function Get-Header($response, [string] $name) {
     return ''
 }
 
-# One REST call. An answer of 304 to a conditional request is not counted by GitHub, so it is not counted here. Any other status that is
-# not 200 stops the wait: a failed listing is not a build that is not there yet.
+# One REST call. An answer of 304 to a conditional request is not counted by GitHub, so it is not counted here. A transient failure (see
+# the header) comes back with Transient set, for Invoke-ApiPolling to try again. Any other status that is not 200 stops the wait: a
+# failed listing is not a build that is not there yet.
 function Invoke-Api([string] $path, [string] $etag = '') {
     $headers = @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
     if ($etag) { $headers['If-None-Match'] = $etag }
-    $response = Invoke-WebRequest -Uri "$($ApiUrl.TrimEnd('/'))$path" -Headers $headers -SkipHttpErrorCheck -UseBasicParsing
+    try {
+        $response = Invoke-WebRequest -Uri "$($ApiUrl.TrimEnd('/'))$path" -Headers $headers -SkipHttpErrorCheck -UseBasicParsing -TimeoutSec ([int]$ApiTimeoutSeconds)
+    }
+    catch {
+        return [pscustomobject]@{ Transient = $true; Error = "GET $path failed: $($_.Exception.Message)"; RetryAfter = 0; Status = 0; Body = $null; ETag = '' }
+    }
     $status = [int]$response.StatusCode
     if ($status -ne 304) { $script:counted++ }
     $left = Get-Header $response 'X-RateLimit-Remaining'
     if ($left) { $script:remaining = $left }
-    if ($status -ne 200 -and $status -ne 304) { throw "GET $path answered $status : $("$($response.Content)".Substring(0, [math]::Min(200, "$($response.Content)".Length)))" }
-    return [pscustomobject]@{ Status = $status; Body = $(if ($status -eq 200) { "$($response.Content)" | ConvertFrom-Json } else { $null }); ETag = (Get-Header $response 'ETag') }
+    if ($status -ne 200 -and $status -ne 304) {
+        $text = "GET $path answered $status : $("$($response.Content)".Substring(0, [math]::Min(200, "$($response.Content)".Length)))"
+        $retryAfter = Get-Header $response 'Retry-After'
+        if ($status -ge 500 -or $status -eq 429 -or ($status -eq 403 -and ($left -eq '0' -or $retryAfter))) {
+            $seconds = 0.0
+            if (-not [double]::TryParse($retryAfter, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref] $seconds)) { $seconds = 0.0 }
+            return [pscustomobject]@{ Transient = $true; Error = $text; RetryAfter = $seconds; Status = $status; Body = $null; ETag = '' }
+        }
+        throw $text
+    }
+    return [pscustomobject]@{ Transient = $false; Error = ''; RetryAfter = 0; Status = $status; Body = $(if ($status -eq 200) { "$($response.Content)" | ConvertFrom-Json } else { $null }); ETag = (Get-Header $response 'ETag') }
+}
+
+# Invoke-Api that goes on after a transient failure: one log line, a pause (the Retry-After seconds, at most -MaxRetryAfterSeconds, else
+# -PollSeconds), then the same call again. It throws after -MaxTransient failures in a row or -GiveUpSeconds of nothing but failures,
+# with the last error in the message. Any answer that is not a failure, a 304 included, ends the run of failures.
+function Invoke-ApiPolling([string] $path, [string] $etag = '') {
+    while ($true) {
+        $answer = Invoke-Api $path $etag
+        if (-not $answer.Transient) {
+            $script:failStreak = 0
+            $script:failingSince = $null
+            return $answer
+        }
+        $script:transient++
+        $script:failStreak++
+        if ($null -eq $script:failingSince) { $script:failingSince = [System.Diagnostics.Stopwatch]::StartNew() }
+        $failingFor = [int]$script:failingSince.Elapsed.TotalSeconds
+        if ($script:failStreak -ge $MaxTransient -or $script:failingSince.Elapsed.TotalSeconds -ge $GiveUpSeconds) {
+            throw "gave up after $($script:failStreak) transient failures in a row over $failingFor s, the last: $($answer.Error)"
+        }
+        $pause = $PollSeconds
+        if ($answer.RetryAfter -gt 0) { $pause = [math]::Min($answer.RetryAfter, $MaxRetryAfterSeconds) }
+        Write-Host "Darling build wait: transient failure $($script:failStreak) of $MaxTransient ($($answer.Error)), trying again in $pause s"
+        Start-Sleep -Milliseconds ([int]($pause * 1000))
+    }
 }
 
 function ConvertTo-UtcTime($value) {
@@ -80,7 +136,7 @@ function ConvertTo-UtcTime($value) {
 function Find-BuildJob {
     $page = 1
     while ($true) {
-        $answer = Invoke-Api "/repos/$Repository/actions/runs/$RunId/jobs?filter=latest&per_page=100&page=$page"
+        $answer = Invoke-ApiPolling "/repos/$Repository/actions/runs/$RunId/jobs?filter=latest&per_page=100&page=$page"
         $found = @($answer.Body.jobs | Where-Object { $_.name -ceq $BuildJobName })
         if ($found.Count -gt 0) { return $found[0] }
         if ($page * 100 -ge [int]$answer.Body.total_count) { throw "run $RunId lists no job named '$BuildJobName' (filter=latest, $($answer.Body.total_count) jobs)" }
@@ -107,7 +163,7 @@ try {
         if ($OnPoll) { & $OnPoll }
         # The build job's state, no more often than every -JobCheckSeconds (the first look is the listing above).
         if ($lastJobCheck.Elapsed.TotalSeconds -ge $JobCheckSeconds) {
-            $job = (Invoke-Api "/repos/$Repository/actions/jobs/$jobId").Body
+            $job = (Invoke-ApiPolling "/repos/$Repository/actions/jobs/$jobId").Body
             $lastJobCheck.Restart()
         }
         if ($job.status -eq 'completed') {
@@ -116,7 +172,7 @@ try {
             }
             if ($null -eq $succeededAt) { $succeededAt = [System.Diagnostics.Stopwatch]::StartNew() }
         }
-        $answer = Invoke-Api "/repos/$Repository/actions/runs/$RunId/artifacts?name=$ArtifactName&per_page=100" $etag
+        $answer = Invoke-ApiPolling "/repos/$Repository/actions/runs/$RunId/artifacts?name=$ArtifactName&per_page=100" $etag
         if ($answer.Status -eq 200) { $artifacts = @($answer.Body.artifacts); $etag = $answer.ETag }
         # Only an artifact made after this build job started: an earlier attempt's is listed until the new build overwrites it.
         $jobStart = ConvertTo-UtcTime $job.started_at
@@ -131,25 +187,53 @@ try {
         Start-Sleep -Milliseconds ([int]($PollSeconds * 1000))
     }
     $waited = [int]$startedAt.Elapsed.TotalSeconds
-    Write-Host "Darling build wait: the artifact was listed after $waited s, $script:counted counted API calls so far, last X-RateLimit-Remaining $script:remaining"
+    Write-Host "Darling build wait: the artifact was listed after $waited s, $script:counted counted API calls so far, $script:transient transient errors, last X-RateLimit-Remaining $script:remaining"
 
     $stage = 'downloading the build'
     if ("$($artifact.digest)" -notmatch '^sha256:([0-9a-fA-F]{64})$') { throw "the artifact's digest '$($artifact.digest)' is not sha256:<64 hex digits>" }
     $wantHash = $Matches[1]
-    $zip = Join-Path ([System.IO.Path]::GetTempPath()) "darling-build-$([guid]::NewGuid().ToString('N')).zip"
     $downloadWatch = [System.Diagnostics.Stopwatch]::StartNew()
-    try {
-        # Invoke-WebRequest drops the Authorization header when the answer redirects to another host (the blob store), which is what
-        # the redirect needs: the signed URL carries its own credential.
-        $script:counted++
-        Invoke-WebRequest -Uri $artifact.archive_download_url -Headers @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json' } -OutFile $zip -UseBasicParsing
-        $size = (Get-Item -LiteralPath $zip).Length
-        $gotHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-        if ($gotHash -ne $wantHash) { throw "the downloaded $ArtifactName zip has SHA-256 $gotHash, but its digest says $wantHash" }
-        $stage = 'unpacking the build'
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $Root)
+    # Up to -DownloadAttempts tries, each into a temp file of its own. A network exception, a 5xx and a SHA-256 mismatch are tried
+    # again, any other status (a 404 for an expired artifact) is not.
+    $attempt = 0
+    $unpackedOk = $false
+    while (-not $unpackedOk) {
+        $attempt++
+        $stage = 'downloading the build'
+        $zip = Join-Path ([System.IO.Path]::GetTempPath()) "darling-build-$([guid]::NewGuid().ToString('N')).zip"
+        $retryReason = $null
+        try {
+            try {
+                # Invoke-WebRequest drops the Authorization header when the answer redirects to another host (the blob store), which is what
+                # the redirect needs: the signed URL carries its own credential.
+                $script:counted++
+                Invoke-WebRequest -Uri $artifact.archive_download_url -Headers @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json' } -OutFile $zip -UseBasicParsing -TimeoutSec 600
+            }
+            catch {
+                $httpStatus = 0
+                if ($null -ne $_.Exception.Response) { $httpStatus = [int]$_.Exception.Response.StatusCode }
+                if ($httpStatus -gt 0 -and $httpStatus -lt 500) { throw }
+                $retryReason = "the download failed: $($_.Exception.Message)"
+            }
+            if ($null -eq $retryReason) {
+                $size = (Get-Item -LiteralPath $zip).Length
+                $gotHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+                if ($gotHash -ne $wantHash) { $retryReason = "the downloaded $ArtifactName zip has SHA-256 $gotHash, but its digest says $wantHash" }
+                else {
+                    $stage = 'unpacking the build'
+                    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $Root)
+                    $unpackedOk = $true
+                }
+            }
+        }
+        finally { if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue } }
+        if (-not $unpackedOk) {
+            $script:transient++
+            if ($attempt -ge $DownloadAttempts) { throw "$retryReason (gave up after $attempt download attempts)" }
+            Write-Host "Darling build wait: download attempt $attempt of $DownloadAttempts failed ($retryReason), trying again in $DownloadPauseSeconds s"
+            Start-Sleep -Milliseconds ([int]($DownloadPauseSeconds * 1000))
+        }
     }
-    finally { if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue } }
     Write-Host "Darling build download: $([math]::Round($size / 1MB, 1)) MB in $([math]::Round($downloadWatch.Elapsed.TotalSeconds, 1)) s (download, SHA-256 check and unpack)"
 
     $stage = 'checking the build'
@@ -164,11 +248,11 @@ try {
     foreach ($file in $RequiredFiles) {
         if (-not (Test-Path -LiteralPath (Join-Path $Root $file))) { throw "the fetched Darling build has no $file" }
     }
-    Write-Host "Darling build in place: $script:counted counted API calls, last X-RateLimit-Remaining $script:remaining, $([int]$startedAt.Elapsed.TotalSeconds) s in all"
+    Write-Host "Darling build in place: $script:counted counted API calls, $script:transient transient errors, last X-RateLimit-Remaining $script:remaining, $([int]$startedAt.Elapsed.TotalSeconds) s in all"
     exit 0
 }
 catch {
     Write-Host "::error title=Darling build::Darling.Tests not run: the Darling build was not fetched ($stage): $($_.Exception.Message)"
-    Write-Host "Darling build wait: $script:counted counted API calls, last X-RateLimit-Remaining $script:remaining, $([int]$startedAt.Elapsed.TotalSeconds) s"
+    Write-Host "Darling build wait: $script:counted counted API calls, $script:transient transient errors, last X-RateLimit-Remaining $script:remaining, $([int]$startedAt.Elapsed.TotalSeconds) s"
     exit 1
 }
