@@ -649,7 +649,8 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
     /// match read ran out of its timeout, was refused, or was still running when the spans were done (#10916), so each span tested its texts
     /// against the pattern. One server's <see cref="SampleReadProbe"/> can follow spans that tested their texts while the match read ran: the spans
     /// read after it came back were read by the digests. A match read that came back when the budget had no time left for a span read by its
-    /// digests says <see cref="SampleReadPlain"/>, as every span read tested its texts.</summary>
+    /// digests, or that found no text after a span had found rows by testing its texts, says <see cref="SampleReadPlain"/>, as every span read
+    /// tested its texts.</summary>
     public const string SampleReadProbe = "probe";
 
     /// <inheritdoc cref="SampleReadProbe"/>
