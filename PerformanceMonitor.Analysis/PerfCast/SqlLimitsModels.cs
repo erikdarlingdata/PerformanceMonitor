@@ -175,6 +175,22 @@ public sealed record SqlLimitsRequest(
     /// proves the Next-gen General Purpose option (#10905).
     /// </summary>
     public int? InstanceVcores { get; init; }
+
+    /// <summary>
+    /// On an Azure SQL Managed Instance, the user databases the newest <c>database_states</c> snapshot lists, or null with no snapshot.
+    /// They coexisted at the snapshot's time, so over the classic General Purpose cap they prove the Next-gen General Purpose option
+    /// (#10905). <see cref="DatabaseCount"/> adds the databases whose file rows are newer than the snapshot, so a database dropped and
+    /// another created after it reads one more than the instance ever held at once, and that count never proves the option.
+    /// </summary>
+    public int? SnapshotUserDatabaseCount { get; init; }
+
+    /// <summary>
+    /// True when every file of the instance's storage sum (<see cref="InstanceFiles"/>, else <see cref="Files"/>) comes from one collection
+    /// run, so the sizes coexisted. Only then can the sum prove the Next-gen General Purpose option (#10905): each database's newest rows
+    /// can be days apart, and one database's older, larger size added to another's newer growth can read over a cap the instance never
+    /// reached.
+    /// </summary>
+    public bool FilesFromOneRun { get; init; }
 }
 
 /// <summary>
