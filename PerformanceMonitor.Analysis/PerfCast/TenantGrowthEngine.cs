@@ -303,7 +303,7 @@ public static class TenantGrowthEngine
                     : "No tenant database has a growth measured, so the growth the tenants add is not known."
                 : medianGrowth > 0
                     ? string.Create(CultureInfo.InvariantCulture, $"They add {addedGrowth!.Value / BytesPerMb:0.##} MB a day of growth, like {growthWho}{upperGrowthWords}.")
-                    : string.Create(CultureInfo.InvariantCulture, $"They add no growth, since {growthWho} is not growing, at {medianGrowth / BytesPerMb:0.##} MB a day{upperGrowthWords}."),
+                    : string.Create(CultureInfo.InvariantCulture, $"They add no growth, since {growthWho}{(template is null ? "," : "")} is not growing, at {medianGrowth / BytesPerMb:0.##} MB a day{upperGrowthWords}."),
         };
         if (template is null && withoutSize.Count > 0)
         {
