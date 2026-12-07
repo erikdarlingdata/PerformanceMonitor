@@ -479,6 +479,69 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         }, dropParentDayAfterChild: day);
     }
 
+    /// <summary>#10809 item 1: the repair line names only what ran. The newer part waits on a concurrent refresh (55P03), and during the wait
+    /// the interval daily's days below the partial day D are dropped, so the older part's floor read lands past D and the older part is
+    /// skipped. The line the repair prints for that result says it re-materialized from the day after D, names the part below as left as it
+    /// is, and does not claim the window's own start. The rows agree: the days below D keep their transaction ids, the days above D do not.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_WhenTheOlderPartIsSkipped_TheRepairLineDoesNotClaimIt()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            await PinMergeRefreshOffAsync(connection, ct);
+            var before = await XminByDayAsync(connection, Child, ct);
+            var relation = await ResolveAsync(connection, Child, ct);
+
+            await using var other = new NpgsqlConnection(ScratchConnectionString.Value);
+            await other.OpenAsync(ct);
+            var hold = await other.BeginTransactionAsync(ct);
+            await using (var lockChild = new NpgsqlCommand($"LOCK TABLE {relation} IN SHARE MODE", other, hold))
+            {
+                await lockChild.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var timeout = new NpgsqlCommand("SET lock_timeout = '100ms'", connection))
+            {
+                await timeout.ExecuteNonQueryAsync(ct);
+            }
+
+            var parentRelation = await ResolveAsync(connection, Parent, ct);
+            var waits = 0;
+            var to = D0.AddDays(Days);
+            var result = await RollupBackfill.RunSliceResultAtAsync(
+                connection, Child, D0, to, PartialDayNotice(day), RetentionClock, ct, concurrentRefreshAttempts: 3, force: true,
+                concurrentWait: _ =>
+                {
+                    waits++;
+                    if (waits > 1)
+                    {
+                        return;
+                    }
+
+                    hold.Rollback();
+                    using var drop = new NpgsqlCommand($"DELETE FROM {parentRelation} WHERE bucket < $1", other);
+                    drop.Parameters.AddWithValue(day);
+                    drop.ExecuteNonQuery();
+                });
+
+            Assert.Equal(1, waits);
+            Assert.False(result.Skipped);
+            Assert.Equal(day.AddDays(1), result.RefreshedFrom);
+            Assert.Equal(new[] { day }, result.LeftAloneDays);
+
+            var line = PerformanceMonitor.Darling.Service.DarlingCliCommands.RepairOkLine(Child, D0, to, result.RefreshedFrom, result.LeftAloneDays);
+            Assert.Contains($"re-materialized {day.AddDays(1):yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC", line, StringComparison.Ordinal);
+            Assert.DoesNotContain($"re-materialized {D0:yyyy-MM-dd}", line, StringComparison.Ordinal);
+            Assert.Contains($"{D0:yyyy-MM-dd HH:mm} .. {day.AddDays(1):yyyy-MM-dd HH:mm} UTC lies below its refresh floor and was left as it is", line, StringComparison.Ordinal);
+
+            var after = await XminByDayAsync(connection, Child, ct);
+            Assert.Equal(before[D0], after[D0]);
+            Assert.Equal(before[day], after[day]);
+            Assert.NotEqual(before[day.AddDays(1)], after[day.AddDays(1)]);
+        }, dropParentDayAfterChild: day);
+    }
+
     /// <summary>#10720 item 3: the corrected hourly keeps 90 days and reads the 7-day interval hourly, so a forced repair over the days the
     /// interval hourly no longer holds must not empty them.</summary>
     [Fact]
