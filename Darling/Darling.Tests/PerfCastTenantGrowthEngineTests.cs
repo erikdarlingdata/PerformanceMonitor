@@ -133,6 +133,36 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Contains("over the 655 hours both measured", share.Sentence);
         Assert.Contains("10 hours with database CPU but no counted server CPU hour", share.Sentence);
         Assert.Contains("7 counted server CPU hours with no database CPU collected", share.Sentence);
+        Assert.Contains("The CPU not tied to a database moves with the checked line.", share.Sentence);
+        Assert.DoesNotContain("compiles", share.Sentence);
+    }
+
+    [Fact]
+    public void Share_OverAHundredPercent_SaysTheMeasuresDoNotCompare_AndTheProjectionFollowsTheLine()
+    {
+        // The CPU tied to databases is 8 times the hour's factor (weights 15 and tempdb's 1, at half a point each), and the server's
+        // CPU two thirds of that, so the databases' CPU is 1.5 times the server's.
+        var dbs = FiveWithTempdb();
+        var server = Hours().Select(h => new CpuHourSample(h, 60, 8.0 * Factor(h) / 1.5, 8.0 * Factor(h) / 1.5 + 5)).ToList();
+        var result = Run(dbs, 1, server: server);
+
+        var share = result.Share!;
+        Assert.Equal(150.0, share.SharePercent!.Value, 6);
+        Assert.Contains("is 150% of server CPU over the 672 hours both measured", share.Sentence);
+        Assert.Contains("the two measures do not compare hour for hour on this server", share.Sentence);
+        Assert.Contains("The projection follows the checked line, not the share.", share.Sentence);
+        Assert.DoesNotContain("compiles", share.Sentence);
+    }
+
+    [Fact]
+    public void NoCpuCount_InTheWindow_OffersNoCpu_AndSaysSo()
+    {
+        var dbs = FiveWithTempdb();
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, Server(dbs), [], AsOf, 2));
+
+        Assert.Null(result.Cpu);
+        Assert.Contains("no CPU count was collected in this window", result.CpuNotOfferedReason);
+        Assert.NotNull(result.Storage);
     }
 
     [Fact]
@@ -206,5 +236,55 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(500 * Mb * 2, storage.UpperAddedSizeBytes);
         Assert.Equal(3.0 * Mb * 2, storage.AddedGrowthBytesPerDay!.Value, 6);
         Assert.Contains("with no size measured: bravo.", storage.Sentence);
+    }
+
+    [Fact]
+    public void Storage_WithATemplate_NamesOnlyTheTemplate_InItsLists()
+    {
+        var dbs = Five.Select(d => Db(d.Name, d.Weight, size: d.Name == "bravo" ? null : d.Weight * 100 * Mb, growth: d.Name == "bravo" ? null : d.Weight * Mb)).ToList();
+        var result = Run(dbs, 2, "delta");
+
+        var storage = result.Storage!;
+        Assert.Equal(200 * Mb * 2, storage.AddedSizeBytes);
+        Assert.Empty(storage.DatabasesWithoutSize);
+        Assert.Empty(storage.DatabasesWithoutGrowth);
+        Assert.DoesNotContain("bravo", storage.Sentence);
+    }
+
+    [Fact]
+    public void Storage_TakesItsOwnMedianAndNinetiethPercentile_ByEachMeasure()
+    {
+        // CPU order: bravo, delta, alpha, echo, charlie (the CPU tenant is alpha). Size order: alpha, charlie, bravo, echo, delta.
+        // Growth order: bravo, delta, charlie, echo, alpha.
+        var sizes = new Dictionary<string, long> { ["alpha"] = 100, ["bravo"] = 300, ["charlie"] = 200, ["delta"] = 500, ["echo"] = 400 };
+        var growths = new Dictionary<string, double> { ["alpha"] = 5, ["bravo"] = 1, ["charlie"] = 3, ["delta"] = 2, ["echo"] = 4 };
+        var dbs = Five.Select(d => Db(d.Name, d.Weight, size: sizes[d.Name] * Mb, growth: growths[d.Name] * Mb)).ToList();
+        var result = Run(dbs, 2);
+
+        Assert.Equal("alpha", result.Tenant!.DatabaseName);
+        var storage = result.Storage!;
+        Assert.Equal(300 * Mb * 2, storage.AddedSizeBytes);
+        Assert.Equal(500 * Mb * 2, storage.UpperAddedSizeBytes);
+        Assert.Equal(3.0 * Mb * 2, storage.AddedGrowthBytesPerDay!.Value, 6);
+        Assert.Equal(5.0 * Mb * 2, storage.UpperAddedGrowthBytesPerDay!.Value, 6);
+        Assert.Contains("like bravo, the median database by size", storage.Sentence);
+        Assert.Contains("like delta, the database at the 90th percentile by size", storage.Sentence);
+        Assert.Contains("like charlie, the median database by growth", storage.Sentence);
+        Assert.Contains("like alpha, the database at the 90th percentile by growth", storage.Sentence);
+        Assert.DoesNotContain("busiest tenth", storage.Sentence);
+    }
+
+    [Fact]
+    public void Storage_CountsANegativeMedianGrowthAsZero_AndSaysTheMedianIsNotGrowing()
+    {
+        // Growth order: alpha -3, delta -2, bravo -1, charlie 4, echo 5 MB a day. The median is bravo, the 90th percentile echo.
+        var growths = new Dictionary<string, double> { ["alpha"] = -3, ["bravo"] = -1, ["charlie"] = 4, ["delta"] = -2, ["echo"] = 5 };
+        var dbs = Five.Select(d => Db(d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: growths[d.Name] * Mb)).ToList();
+        var result = Run(dbs, 2);
+
+        var storage = result.Storage!;
+        Assert.Equal(0.0, storage.AddedGrowthBytesPerDay!.Value, 9);
+        Assert.Equal(5.0 * Mb * 2, storage.UpperAddedGrowthBytesPerDay!.Value, 6);
+        Assert.Contains("They add no growth, since bravo, the median database by growth, is not growing", storage.Sentence);
     }
 }

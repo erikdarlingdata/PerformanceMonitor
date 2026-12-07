@@ -78,8 +78,8 @@ public sealed record TenantCpuCheck(
 /// CPU tied to databases, in percent of today's CPUs, carried in <see cref="LoadHourSample.BatchRequestsPerSecond"/>: the wiring
 /// passes them as <see cref="CpuProjectionRequest.LoadHours"/> and a multiplier as <see cref="CpuProjectionRequest.QueriesMultiplier"/>,
 /// so the CPU engine fits the checked line and moves each projected hour's mean by the line's slope times the multiplier less 1 times
-/// the hour-of-the-week median of the CPU tied to databases, and its 95th percentile and band by the 95th percentile's own slope. The
-/// part of server CPU not tied to a database moves with it along the line, in proportion.
+/// the hour-of-the-week median of the CPU tied to databases, and its 95th percentile by that percentile's own slope. The part of
+/// server CPU not tied to a database moves with it along the line.
 /// </summary>
 public sealed record TenantCpuGrowth(
     double AttributedMeanPercent,
@@ -91,10 +91,12 @@ public sealed record TenantCpuGrowth(
 /// <summary>
 /// The storage growth adding the tenants makes (#10528), for the storage section. The tenant for storage is the median database by
 /// size now among the databases with a size, and the upper edge the database at the 90th percentile; growth per day takes the
-/// median and 90th percentile databases by growth among those with a growth. With a template, the template alone.
+/// median and 90th percentile databases by growth among those with a growth. With a template, the template alone, for both.
 /// <paramref name="AddedSizeBytes"/> and <paramref name="AddedGrowthBytesPerDay"/> are the tenants times the tenant's, and the
-/// Upper fields the tenants times the upper edge's. A field is null when no database (or the template) has that measure.
-/// <paramref name="DatabasesWithoutSize"/> and <paramref name="DatabasesWithoutGrowth"/> name the databases left out.
+/// Upper fields the tenants times the upper edge's. A negative growth counts as 0, since a new tenant like a shrinking database adds
+/// none. A field is null when no database (or the template) has that measure. <paramref name="DatabasesWithoutSize"/> and
+/// <paramref name="DatabasesWithoutGrowth"/> name the databases left out: the tenant databases without that measure, or with a
+/// template, the template alone when it lacks it.
 /// </summary>
 public sealed record TenantStorageGrowth(
     long? AddedSizeBytes,
