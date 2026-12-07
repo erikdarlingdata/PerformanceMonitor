@@ -6690,10 +6690,11 @@ internal sealed class DarlingSelfAlertEvaluator
             }
             if (freeBytes is long free && store.GrowthBytes > 0)
             {
-                if (verdict.TakingIn || store.Stepped)
+                if (verdict.TakingIn || store.Stepped || store.Held)
                 {
                     /* #10868: the store's growth holds the part of a change taken in so far, so free space over it is not a count of days. That
-                       holds too when the store's own line is a change that has ended, although an object pages (#10881). */
+                       holds too when the store's own line is a change that has ended, although an object pages (#10881), and when it is held
+                       at an unknown rate (#10897). */
                     text.Append(CultureInfo.InvariantCulture,
                         $"The store volume has {StoreGrowthReader.FormatGb(free)} free. The days until it is full are left out while a day mean is still taking in a change. ");
                 }

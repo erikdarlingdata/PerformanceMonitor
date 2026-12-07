@@ -663,6 +663,34 @@ public sealed class StoreGrowthJudgeTests
     }
 
     [Fact]
+    public void ASettledObjectThatPagesWhileTheStoreIsHeldAtAnUnknownRise_GivesNoDaysUntilFull()
+    {
+        /* #10897: at hour 31, with hours 29 to 31 missing, the store's straddling step grows two days running over its line with an unknown
+           rise, so it is held. A table at a new high on its third day of 6 GB a day pages with a settled rate. The store's growth is not
+           shown to be a daily rate, so the days until full are left out. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 24.0 * Gb : 0);
+        static double Table(int hour) => 100.0 * Gb + (hour >= -48 ? 6.0 * Gb * (hour + 48) / 24.0 : 0);
+        static bool Gap(int hour) => hour is >= 29 and <= 31;
+        var verdict = StoreGrowthJudge.Judge(
+            new StoreGrowthReading(new List<StoreGrowthSeries>
+            {
+                new("store", true, DaySizesAt(31, Store, Gap), LastDayRiseAt(31, Store, Gap)),
+                new("query_stats", false, DaySizesAt(31, Table, Gap), LastDayRiseAt(31, Table, Gap)),
+            }),
+            new StoreGrowthSettings(true, 5, 2));
+
+        var store = verdict.Store;
+        Assert.NotNull(store);
+        Assert.False(store.Crossed);
+        Assert.True(store.Held);
+        var table = Assert.Single(verdict.Objects);
+        Assert.False(table.TakingIn);
+        var detail = DarlingSelfAlertEvaluator.BuildStoreGrowthDetail(verdict, 500 * Gb);
+        Assert.DoesNotContain("full in about", detail);
+        Assert.Contains("The days until it is full are left out", detail);
+    }
+
+    [Fact]
     public async Task AStraddlingStepOnAStoreThatDropsOnceADay_DoesNotPage_AtAnyPhaseOfTheDrop()
     {
         /* #10881: the store below its older high, with a 5 GB floor, climbs 12 GB through each day and drops it once a day, and takes one
