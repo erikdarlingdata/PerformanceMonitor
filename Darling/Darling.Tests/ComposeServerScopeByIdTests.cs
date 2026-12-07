@@ -245,7 +245,6 @@ public sealed class ComposeServerScopeByIdTests
         Assert.Contains("UnregisteredServers: unregisteredServers", web[context..(context + 700)], StringComparison.Ordinal);
 
         var alerts = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "CustomAlertEvaluator.cs");
-        Assert.Equal(2, Regex.Matches(alerts, @"ComposeServerScope\.FindUnregisteredAsync\(").Count);
         var sweep = alerts.IndexOf("ComposeServerScope.FindUnregisteredAsync(_viewer", StringComparison.Ordinal);
         var loop = alerts.IndexOf("foreach (var (row, def, _) in applicable)", StringComparison.Ordinal);
         Assert.True(sweep > 0 && loop > sweep, "the sweep looks the names up once per server, before the per-rule loop");

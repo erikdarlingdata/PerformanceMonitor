@@ -85,6 +85,38 @@ public sealed class ViewerAlertRulesTests
         Assert.Equal(9, (double)root["predicate"]!["warnThreshold"]!);
     }
 
+    // #10165: the form has no box for labelBy, so an edit carries the stored one only while it still means something.
+    private const string LabelByRule =
+        "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"max\",\"unit\":\"ms\",\"hours\":1,\"labelBy\":\"wait_type\"},"
+        + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1}}";
+
+    [Theory]
+    [InlineData("wait_time_ms", "max", true)]
+    [InlineData("wait_time_ms", "min", true)]
+    [InlineData("signal_wait_time_ms", "max", false)]
+    [InlineData("wait_time_ms", "avg", false)]
+    [InlineData("signal_wait_pct", "max", false)]
+    public void AnEdit_KeepsLabelByOnlyForTheSameMeasureWithMaxOrMin(string measureKey, string aggregate, bool kept)
+    {
+        Assert.Null(AlertRuleEditorModel.Validate(LabelByRule));
+
+        var form = Form(measureKey) with { Aggregate = aggregate };
+        var refusal = AlertRuleEditorModel.TryBuild(LabelByRule, form, out var built);
+
+        var metric = JsonNode.Parse(built)!["metric"]!.AsObject();
+        Assert.Equal(kept, metric["labelBy"] is not null);
+        if (kept)
+        {
+            Assert.Equal("wait_type", (string?)metric["labelBy"]);
+        }
+
+        if (measureKey != "signal_wait_pct")
+        {
+            /* The dropped labelBy leaves a rule the validator accepts, which an avg rule with labelBy kept would not be. */
+            Assert.Null(refusal);
+        }
+    }
+
     private const string ScopeRuleHead =
         "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"unit\":\"ms\",\"hours\":1},\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1000},\"scope\":";
 
