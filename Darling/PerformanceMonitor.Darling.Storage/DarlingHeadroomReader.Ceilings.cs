@@ -59,17 +59,11 @@ ORDER BY hour_utc";
     private const string CeilingsRollupPlaceholder = "$ROLLUP$";
 
     /// <summary>
-    /// A raw row's CPU in milliseconds inside the window (#10892). A row holds the CPU of its sample interval, [collection_time minus
-    /// sample_interval_seconds, collection_time], so a row collected just after the window start ($2) holds CPU from before it: only the
-    /// part of the interval at or after $2 counts, its delta times that part over the interval. A row whose interval starts at or after $2,
-    /// and a row with a NULL or negative interval, counts whole. The window end needs no cut, as a row collected at or before as_of holds
-    /// no CPU after it.
+    /// A raw row's CPU in milliseconds inside the window and inside its hour (#10892, #10899), by the rule the tenants and consumers share
+    /// (<see cref="PerfCastRawCpu.SumMs"/>): a row collected just after the window start ($2) counts only the part of its interval at or
+    /// after $2, and a row in a last hour that as_of cuts short counts only the part inside that hour.
     /// </summary>
-    private const string CeilingsRawCpuMs = @"sum(s.delta_worker_time * CASE
-            WHEN s.sample_interval_seconds > 0 AND s.collection_time - make_interval(secs => s.sample_interval_seconds) < $2
-            THEN extract(epoch FROM s.collection_time - $2) / NULLIF(s.sample_interval_seconds, 0)
-            ELSE 1
-        END)::double precision / 1000.0";
+    private static string CeilingsRawCpuMs => PerfCastRawCpu.SumMs("s.");
 
     /// <summary>
     /// One kind's CPU per UTC hour (worker time in microseconds summed and turned to milliseconds) at the hours in $4 inside [$2, $3], from
@@ -109,8 +103,8 @@ ORDER BY 1, 3, 2";
     /// the read stays on the crossing hours' rows. A row collected at as_of ($3) is in and one after it is out (#10677): rows are instants,
     /// read to as_of inclusive. A row at $2 stays in, as the rollup's bucket holds it at an on-the-hour start. The raw filters are the hourly
     /// rollups' own (#10686): a NULL delta or a zero sample interval is left out and a negative delta counts, as the io hourlies sum it, so
-    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. A row whose sample interval starts before $2
-    /// counts only its part inside the window (<see cref="CeilingsRawCpuMs"/>).
+    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. A row whose sample interval starts before $2,
+    /// or before the start of a last hour that as_of cuts short, counts only its part inside the window and that hour (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawPerHour(string relation, string key, string filter) => $@"
     SELECT
@@ -126,13 +120,15 @@ ORDER BY 1, 3, 2";
     AND   s.collection_time <= $3
     AND   s.delta_worker_time IS NOT NULL
     AND   s.sample_interval_seconds IS DISTINCT FROM 0
+    AND   {PerfCastRawCpu.Counts("s.")}
     AND   {filter}
     GROUP BY h.hour_utc, {key}";
 
     /// <summary>
     /// The raw rows of one kind in one time range (<paramref name="time"/>), at the hours in $4: one range scan, its rows keyed by
     /// collection_time's hour. The edges of a stitched read, never one raw scan per edge hour. A row whose sample interval starts before
-    /// the window start $2 counts only its part inside the window (<see cref="CeilingsRawCpuMs"/>).
+    /// the window start $2, or before the start of a last hour that as_of cuts short, counts only its part inside the window and that hour
+    /// (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawRange(string relation, string key, string filter, string time) => $@"
     SELECT
@@ -145,6 +141,7 @@ ORDER BY 1, 3, 2";
     AND   date_trunc('hour', s.collection_time) IN (SELECT h.hour_utc FROM hours AS h)
     AND   s.delta_worker_time IS NOT NULL
     AND   s.sample_interval_seconds IS DISTINCT FROM 0
+    AND   {PerfCastRawCpu.Counts("s.")}
     AND   {filter}
     GROUP BY 1, 2";
 

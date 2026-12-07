@@ -177,15 +177,94 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', 'p_tenant', '0x0b', $6, $6, 1, 300)",
     {
         await WithStoreAsync(async (c, ct) =>
         {
-            /* At the window start (exclusive), a second inside it, at as_of (inclusive) and a second after it. */
+            /* At the window start (exclusive), a second inside it over a 1 s interval (wholly inside), at as_of (inclusive) and a second
+               after it. */
             await StatementAsync(c, ct, "db_a", Day.AddMinutes(30), 1_000_000);
-            await StatementAsync(c, ct, "db_a", Day.AddMinutes(30).AddSeconds(1), 2_000_000, hash: "0x02");
+            await StatementAsync(c, ct, "db_a", Day.AddMinutes(30).AddSeconds(1), 2_000_000, intervalSeconds: 1, hash: "0x02");
             await StatementAsync(c, ct, "db_a", Day.AddHours(5).AddMinutes(30), 3_000_000, hash: "0x03");
             await StatementAsync(c, ct, "db_a", Day.AddHours(5).AddMinutes(30).AddSeconds(1), 5_000_000, hash: "0x04");
         }, async (postgres, _, ct) =>
         {
             var read = await ReadAsync(postgres, ct);
             Assert.Equal(new double?[] { 2000, null, null, null, null, 3000 }, CpuOf(read, "db_a"));
+        });
+    }
+
+    /* #10899: an edge hour counts only the part of each row's interval inside the window and inside that hour, the ceilings' rule. */
+
+    [Fact]
+    public async Task The_first_hour_counts_only_the_part_of_a_row_s_interval_after_the_window_start()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* The window starts at 00:30. Collected at 00:35 over 900 s, so its interval is (00:20, 00:35]: 5 of its 15 minutes are inside. */
+            await StatementAsync(c, ct, "db_a", Day.AddMinutes(35), 9_000_000, intervalSeconds: 900);
+            /* Wholly inside the first hour: counts whole. */
+            await StatementAsync(c, ct, "db_b", Day.AddMinutes(50), 3_000_000, intervalSeconds: 300);
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            Assert.Equal(3000, CpuOf(read, "db_a")[0]!.Value, 6);
+            Assert.Equal(3000, CpuOf(read, "db_b")[0]!.Value, 6);
+        });
+    }
+
+    [Fact]
+    public async Task The_last_hour_counts_only_the_part_of_a_long_delta_after_a_missed_poll_inside_that_hour()
+    {
+        /* as_of 05:40, so the last hour is the 40 minutes [05:00, 05:40). One CPU busy for the 59 minutes (04:41, 05:40] after a missed
+           poll: 40 of its 59 minutes are inside the last hour, 2,400 s of its 3,540 s. Counted whole the hour read 59 minutes of CPU in 40. */
+        var asOf = new DateTime(2026, 11, 30, 5, 40, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(5).AddMinutes(40), 3_540_000_000, intervalSeconds: 3540);
+            /* A whole hour's row whose interval reaches into the hour before counts whole, as it is not an edge hour. */
+            await StatementAsync(c, ct, "db_a", Day.AddHours(3).AddMinutes(10), 3_000_000_000, intervalSeconds: 3000, hash: "0x02");
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct, asOf: asOf);
+            var cpu = CpuOf(read, "db_a");
+            Assert.Equal(2_400_000, cpu[5]!.Value, 6);
+            Assert.Equal(3_000_000, cpu[3]!.Value, 6);
+            /* The gap facts still name both hours with an interval over half an hour. */
+            Assert.Equal(new[] { Day.AddHours(3), Day.AddHours(5) }.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Utc)), read.Collector.GapHoursUtc);
+        });
+    }
+
+    [Fact]
+    public async Task A_window_of_whole_hours_counts_every_row_whole()
+    {
+        /* as_of 05:00 and a 5 hour lookback: the window (00:00, 05:00] has no edge inside an hour. The last hour holds only the row stamped
+           at as_of, which counts whole. */
+        var asOf = new DateTime(2026, 11, 30, 5, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(1).AddMinutes(10), 3_000_000);
+            await StatementAsync(c, ct, "db_a", Day.AddHours(3).AddMinutes(10), 5_000_000, intervalSeconds: 3000, hash: "0x02");
+            await StatementAsync(c, ct, "db_a", Day.AddHours(5), 1_000_000, hash: "0x03");
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct, asOf: asOf);
+            Assert.Equal(new double?[] { null, 3000, null, 5000, null, 1000 }, CpuOf(read, "db_a"));
+        });
+    }
+
+    [Fact]
+    public async Task The_consumer_read_counts_only_the_part_of_a_row_s_interval_after_the_window_start()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* The window starts at 00:30. 0x01 collected at 00:35 over 900 s has 5 of its 15 minutes inside, 0x02 is wholly inside. */
+            await StatementAsync(c, ct, "db_a", Day.AddMinutes(35), 9_000_000, intervalSeconds: 900);
+            await StatementAsync(c, ct, "db_a", Day.AddMinutes(50), 3_000_000, intervalSeconds: 300, hash: "0x02");
+        }, async (postgres, _, ct) =>
+        {
+            var query = PerfCastConsumerReader.ReadsOver(Unmeasured).Single(r => r.Kinds.Contains("query"));
+            var end = DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified);
+            var rows = await query.Read(postgres, ServerId, end - Lookback, end, 30, ct);
+            var first = rows.Single(r => r.HourOfWeek == PerfCastConsumerReader.HourOfWeek(Day) && r.Name == "0x01");
+            Assert.Equal(3000, first.Value, 6);
+            Assert.Equal(0.5, first.Share!.Value, 6);
         });
     }
 

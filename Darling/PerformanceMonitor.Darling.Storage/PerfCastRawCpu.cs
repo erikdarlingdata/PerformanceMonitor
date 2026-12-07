@@ -1,0 +1,48 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>
+/// The one rule every PerfCast raw CPU read counts a <c>query_stats</c> or <c>procedure_stats</c> row by (#10892, #10899): the ceilings, the
+/// tenants and the consumers. A row holds the CPU of its sample interval, (collection_time minus sample_interval_seconds, collection_time],
+/// and lands in the UTC hour of its collection_time. Its statement binds $2 to the window start and $3 to as_of.
+/// </summary>
+internal static class PerfCastRawCpu
+{
+    /// <summary>
+    /// Where the counted part of a row's interval starts: the window start $2, and in a last hour that as_of cuts short (as_of past its hour
+    /// floor) the later of $2 and that hour's start. So an edge hour counts only the part of each row's interval inside the window and
+    /// inside that hour, and a long delta after a missed poll in the last hour keeps only its part inside that hour. Every whole hour keeps
+    /// only the $2 cut, and an as_of on the hour has no last-hour cut.
+    /// </summary>
+    private static string CountedFrom(string p) =>
+        $"greatest($2::timestamp, CASE WHEN $3::timestamp > date_trunc('hour', $3::timestamp) AND date_trunc('hour', {p}collection_time) = date_trunc('hour', $3::timestamp) THEN date_trunc('hour', {p}collection_time) ELSE $2::timestamp END)";
+
+    /// <summary>
+    /// The part of a row's delta to count, over the row's columns with prefix <paramref name="p"/> ("s." or ""): 1 when the interval starts at
+    /// or after <see cref="CountedFrom"/>, else the part of the interval from there to collection_time over the whole interval. A row with a
+    /// NULL, zero or negative interval counts whole. Every raw arm keeps collection_time at or after $2 and at or before $3, so the part is
+    /// in [0, 1].
+    /// </summary>
+    internal static string Part(string p) => $@"CASE
+            WHEN {p}sample_interval_seconds > 0 AND {p}collection_time - make_interval(secs => {p}sample_interval_seconds) < {CountedFrom(p)}
+            THEN extract(epoch FROM {p}collection_time - {CountedFrom(p)}) / NULLIF({p}sample_interval_seconds, 0)
+            ELSE 1
+        END";
+
+    /// <summary>The rows a raw arm reads, over prefix <paramref name="p"/>: a row with a positive interval only when it is collected after
+    /// <see cref="CountedFrom"/>. A row collected exactly at the window start, or exactly at the start of a last hour that as_of cuts short,
+    /// holds no CPU inside that hour, so it is left out rather than read as a measured zero. A row with a NULL or negative interval stays.</summary>
+    internal static string Counts(string p) =>
+        $"({p}collection_time > {CountedFrom(p)} OR {p}sample_interval_seconds IS NULL OR {p}sample_interval_seconds <= 0)";
+
+    /// <summary>The summed counted CPU in milliseconds (worker time in microseconds) of the rows with prefix <paramref name="p"/>, each
+    /// row's delta times its <see cref="Part"/>.</summary>
+    internal static string SumMs(string p) => $"sum({p}delta_worker_time * {Part(p)})::double precision / 1000.0";
+}
