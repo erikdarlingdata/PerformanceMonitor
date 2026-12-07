@@ -146,7 +146,7 @@ internal static class DarlingMcpHeadroomLimits
             string? findingsNote = cuts.Count == 0
                 ? null
                 : string.Create(Inv,
-                    $"{listed.Count:N0} of {total:N0} findings {(listed.Count == 1 ? "is" : "are")} listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes of the reply" : "")}. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
+                    $"{listed.Count:N0} of {total:N0} findings {(listed.Count == 1 ? "is" : "are")} listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass their share of the reply, at most {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes and less beside long cpu, maintenance and ceilings sections" : "")}. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
 
             return Render(listed, findingsNote);
         }

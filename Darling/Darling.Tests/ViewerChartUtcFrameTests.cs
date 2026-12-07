@@ -134,10 +134,12 @@ public sealed class ViewerChartUtcFrameTests
             {
                 utcAxes++;
                 var arguments = ArgumentsAt(code, axis.Index + axis.Length - 1);
+                // DisplayZoneFor is the display zone on a named server's clock (#10653: the PerfCast chart draws on its selected server's).
                 if (!arguments.Contains("ViewerTimeHelper.CurrentDisplayZone", StringComparison.Ordinal)
-                    && !arguments.Contains("ViewerTimeHelper.FleetWideZone", StringComparison.Ordinal))
+                    && !arguments.Contains("ViewerTimeHelper.FleetWideZone", StringComparison.Ordinal)
+                    && !arguments.Contains("ViewerTimeHelper.DisplayZoneFor", StringComparison.Ordinal))
                 {
-                    offenders.Add($"{file}: DateTimeTicksBottomUtc without ViewerTimeHelper.CurrentDisplayZone or ViewerTimeHelper.FleetWideZone");
+                    offenders.Add($"{file}: DateTimeTicksBottomUtc without ViewerTimeHelper.CurrentDisplayZone, ViewerTimeHelper.FleetWideZone or ViewerTimeHelper.DisplayZoneFor");
                 }
             }
         }

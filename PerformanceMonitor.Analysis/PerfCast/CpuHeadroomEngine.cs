@@ -591,6 +591,12 @@ public static class CpuHeadroomEngine
             assumptions.Add(new("today_use", "No CPU hour was counted in the 24 hours before the as-of time, so today's use is not shown."));
         }
 
+        /* The headroom hours are judged at the multiplier the date was judged at, so the ceilings' crossing is reached_at_utc (#10686). A
+           multiplier under the rounded-up reach has no date, though at or past the unrounded reach its hours cross: there they are judged
+           at the hundredth under the reach, which is under the unrounded reach, so no hour crosses, as no date is given. */
+        double headroomMultiplier = peakToday >= limitPercent || !growthHolds ? 1.0
+            : reachedAt is double given && reachedAtUtc is null && multiplier < given && FirstHourOver(multiplier) is not null ? Math.Round(given - 0.01, 2)
+            : multiplier;
         var headroom = new PerfCastHeadroom(state, "queries", reachedAt, Math.Round(highestOffered, 2), reachedAtUtc, headroomSentence);
         var summary = new PerfCastSummary(subject, todayUse, limit, headroom, assumptions, lowConfidence, quietSentence);
 
@@ -608,7 +614,15 @@ public static class CpuHeadroomEngine
             summary,
             !thin)
         {
+            // #10533: the hours FirstHourOver judged reached_at_utc on, unrounded, and the clock the hours of the week are keyed on. Under the
+            // limit today with growth holding, the hours are at the multiplier applied, so a quiet answer is judged at the queries asked
+            // for, except under the rounded-up reach with no date, where they are at the hundredth under the reach and do not cross.
+            HeadroomMultiplier = headroomMultiplier,
+            HeadroomHours = peakHours.Select(h => new CeilingHour(h, p95Model.Predict(h) + P95Shift(h, headroomMultiplier))).ToList(),
+            HourOfWeek = h => HourOfWeek(clock.Local(h)),
             CpuCountChangesLeftOut = changesLeftOut,
+            // #10686: the hours the fit used, so the ceilings attribute a crossing over the hours the projection was fit on.
+            FitHoursUtc = used.Select(h => h.HourUtc).ToHashSet(),
         };
     }
 
