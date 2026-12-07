@@ -277,7 +277,8 @@ public sealed class PerfCastTabFollowupRenderTests
 
     /// <summary>
     /// #10888: an Azure SQL Database size against a service objective read before the database now under that name was created shows its
-    /// measured size and "not checked", never "not reached", and the cores needed against that objective's family the same.
+    /// measured size and "not checked", never "not reached". The cores needed against that objective's family show "not measured" and
+    /// "not checked", never the 12 cores counted from that objective's vCores (#10895).
     /// </summary>
     [Fact]
     public void ASizeAndCoresNeededAgainstADroppedDatabasesObjective_ShowNotChecked()
@@ -301,8 +302,9 @@ public sealed class PerfCastTabFollowupRenderTests
             Assert.Equal("1,048,576 MB", sizeRow.TodayUse);
             Assert.Equal("not checked", sizeRow.State);
             var coresRow = Rows(tab).Single(r => r.Headroom == cores.Summary.Headroom.Sentence);
-            Assert.Equal("12 cores", coresRow.TodayUse);
+            Assert.Equal("not measured", coresRow.TodayUse);
             Assert.Equal("not checked", coresRow.State);
+            Assert.DoesNotContain(Rows(tab), r => r.TodayUse.Contains("12 cores", StringComparison.Ordinal));
         });
     }
 

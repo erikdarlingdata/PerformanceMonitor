@@ -59,17 +59,12 @@ ORDER BY hour_utc";
     private const string CeilingsRollupPlaceholder = "$ROLLUP$";
 
     /// <summary>
-    /// A raw row's CPU in milliseconds inside the window (#10892). A row holds the CPU of its sample interval, [collection_time minus
-    /// sample_interval_seconds, collection_time], so a row collected just after the window start ($2) holds CPU from before it: only the
-    /// part of the interval at or after $2 counts, its delta times that part over the interval. A row whose interval starts at or after $2,
-    /// and a row with a NULL or negative interval, counts whole. The window end needs no cut, as a row collected at or before as_of holds
-    /// no CPU after it.
+    /// A raw row's CPU in milliseconds inside the window and inside its hour (#10892, #10899), by the rule the tenants and consumers share
+    /// (<see cref="PerfCastRawCpu.SumMs"/>): with a window start ($2) inside its hour, a row in that hour counts only the part of its
+    /// interval at or after $2, a row in a last hour that as_of cuts short counts only the part inside that hour, and a row in a whole
+    /// hour counts whole.
     /// </summary>
-    private const string CeilingsRawCpuMs = @"sum(s.delta_worker_time * CASE
-            WHEN s.sample_interval_seconds > 0 AND s.collection_time - make_interval(secs => s.sample_interval_seconds) < $2
-            THEN extract(epoch FROM s.collection_time - $2) / NULLIF(s.sample_interval_seconds, 0)
-            ELSE 1
-        END)::double precision / 1000.0";
+    private static string CeilingsRawCpuMs => PerfCastRawCpu.SumMs("s.");
 
     /// <summary>
     /// One kind's CPU per UTC hour (worker time in microseconds summed and turned to milliseconds) at the hours in $4 inside [$2, $3], from
@@ -107,10 +102,14 @@ ORDER BY 1, 3, 2";
     /// <summary>
     /// The raw rows of one kind at the hours in $4 (collection_time's hour), each hour its own range on collection_time inside [$2, $3], so
     /// the read stays on the crossing hours' rows. A row collected at as_of ($3) is in and one after it is out (#10677): rows are instants,
-    /// read to as_of inclusive. A row at $2 stays in, as the rollup's bucket holds it at an on-the-hour start. The raw filters are the hourly
+    /// read to as_of inclusive. With a window start inside its hour, a row at $2 with a positive interval holds no CPU inside the window,
+    /// so it is left out, not read as a measured zero (<see cref="PerfCastRawCpu.Counts"/>), and a row at $2 with a NULL or negative
+    /// interval stays in. With an on-the-hour start, a row at $2 is in a whole hour and counts whole, as the rollup's bucket counts it,
+    /// since a bucket holds no per-row interval. The raw filters are the hourly
     /// rollups' own (#10686): a NULL delta or a zero sample interval is left out and a negative delta counts, as the io hourlies sum it, so
-    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. A row whose sample interval starts before $2
-    /// counts only its part inside the window (<see cref="CeilingsRawCpuMs"/>).
+    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. In an edge hour, a row whose sample interval
+    /// starts before a window start inside that hour, or before the start of a last hour that as_of cuts short, counts only its part
+    /// inside the window and that hour, and a whole hour counts each row whole (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawPerHour(string relation, string key, string filter) => $@"
     SELECT
@@ -126,13 +125,15 @@ ORDER BY 1, 3, 2";
     AND   s.collection_time <= $3
     AND   s.delta_worker_time IS NOT NULL
     AND   s.sample_interval_seconds IS DISTINCT FROM 0
+    AND   {PerfCastRawCpu.Counts("s.")}
     AND   {filter}
     GROUP BY h.hour_utc, {key}";
 
     /// <summary>
     /// The raw rows of one kind in one time range (<paramref name="time"/>), at the hours in $4: one range scan, its rows keyed by
     /// collection_time's hour. The edges of a stitched read, never one raw scan per edge hour. A row whose sample interval starts before
-    /// the window start $2 counts only its part inside the window (<see cref="CeilingsRawCpuMs"/>).
+    /// the window start $2, or before the start of a last hour that as_of cuts short, counts only its part inside the window and that hour
+    /// (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawRange(string relation, string key, string filter, string time) => $@"
     SELECT
@@ -145,6 +146,7 @@ ORDER BY 1, 3, 2";
     AND   date_trunc('hour', s.collection_time) IN (SELECT h.hour_utc FROM hours AS h)
     AND   s.delta_worker_time IS NOT NULL
     AND   s.sample_interval_seconds IS DISTINCT FROM 0
+    AND   {PerfCastRawCpu.Counts("s.")}
     AND   {filter}
     GROUP BY 1, 2";
 
@@ -267,11 +269,17 @@ ORDER BY 1, 3, 2";
                    PerfCastConsumerReader.Hourly reads it, so a crossing hour past raw retention still lists its consumers. Its whole
                    hours are those PlanHourly gives with no floor or ceiling, [the first whole hour at or after start, end's hour), and
                    the raw rows read only the partial hours at the edges, [start, that first hour) and [end's hour, end], so the hours
-                   match the split's window. */
+                   match the split's window. A window with no whole hour (inside one clock hour) reads the raw rows alone, so the
+                   upper raw arm never starts before the window start. */
                 var startHour = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Unspecified);
-                relation = "collect." + ioHourly + " AS f";
-                rollupFrom = startHour == DateTime.SpecifyKind(start, DateTimeKind.Unspecified) ? startHour : startHour.AddHours(1);
-                rollupTo = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+                var from = startHour == DateTime.SpecifyKind(start, DateTimeKind.Unspecified) ? startHour : startHour.AddHours(1);
+                var to = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+                if (to > from)
+                {
+                    relation = "collect." + ioHourly + " AS f";
+                    rollupFrom = from;
+                    rollupTo = to;
+                }
             }
 
             var sql = relation is null ? rawSql : stitchedSql.Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);

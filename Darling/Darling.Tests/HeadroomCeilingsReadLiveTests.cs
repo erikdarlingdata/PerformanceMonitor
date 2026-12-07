@@ -265,6 +265,49 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 99, $3::timestamp + in
     }
 
     [Fact]
+    public async Task ARowCollectedExactlyAtTheWindowStartWithAnIntervalIsNotAConsumerSample()
+    {
+        /* #10899: a window starting 20 minutes into its first hour. Collected at the window start over 900 s, every second of its interval
+           is before the window, so the hour has no consumer row at all, not a measured zero. */
+        var start = From.AddMinutes(20);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, From);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 98, $3::timestamp, $1, $2, 'db', '0xC01', '0xC01', 9000000, 9000000, 10, 900)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(start));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(postgres, BoxId, start, AsOf, [From], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, ct);
+            Assert.DoesNotContain(read.Consumers, x => x.HourUtc == From);
+        });
+    }
+
+    [Fact]
+    public async Task TheLastHourCountsOnlyThePartOfALongDeltaInsideThatHour()
+    {
+        /* #10899: as_of 14:40, so the last hour is the 40 minutes [14:00, 14:40). One CPU busy for the 59 minutes before as_of after a missed
+           poll: 40 of its 59 minutes are inside the last hour, 2,400 s of its 3,540 s. */
+        var hour = new DateTime(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);
+        var end = hour.AddMinutes(40);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, hour);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 97, $3::timestamp, $1, $2, 'db', '0xC02', '0xC02', 3540000000, 3540000000, 10, 3540)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(end));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(postgres, BoxId, From, end, [hour], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, ct);
+            var listed = Assert.Single(read.Consumers, x => !x.Rest);
+            Assert.Equal("0xC02", listed.Key);
+            Assert.Equal(2_400_000.0, listed.CpuMs, 6);
+        });
+    }
+
+    [Fact]
     public async Task TwoProceduresWhoseNamesShareTheirFirst128CharactersStayTwoConsumers()
     {
         var matched = new DateTime(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);

@@ -351,6 +351,25 @@ LIMIT 1";
         createdAt is { } created && created > filesCollectedAt;
 
     /// <summary>
+    /// #10895: true when an Azure SQL Database's service objective read at <paramref name="objectiveReadAt"/> may not be the one its newest
+    /// files, collected at <paramref name="filesCollectedAt"/>, were sized under. An objective read at or after the files is never stale.
+    /// One read before them is confirmed when every file row of that run names it (trimmed, case-insensitive), and then it is not stale.
+    /// File rows that all name another objective say the database was scaled in between, and rows with no objective on some row (a build
+    /// before V343, or a stamp that failed) or with different objectives settle nothing, so in both cases the older objective is stale.
+    /// </summary>
+    public static bool ObjectiveStale(string? propertiesObjective, IEnumerable<string?> fileObjectives, DateTime objectiveReadAt, DateTime filesCollectedAt)
+    {
+        ArgumentNullException.ThrowIfNull(fileObjectives);
+        if (objectiveReadAt >= filesCollectedAt)
+            return false;
+        var objective = propertiesObjective?.Trim();
+        if (string.IsNullOrEmpty(objective))
+            return true;
+        var stamped = fileObjectives.Select(o => o?.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return stamped is not [{ Length: > 0 } filesObjective] || !string.Equals(filesObjective, objective, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Where an engine edition runs, from Microsoft's <c>SERVERPROPERTY('EngineEdition')</c> values (<see cref="EngineEditionSourceUrl"/>,
     /// checked <see cref="EngineEditionCheckedOn"/>): 2 Standard (Standard, Standard Developer, Web and Business Intelligence), 3 Enterprise
     /// (Enterprise, Enterprise Developer, Developer and Evaluation) and 4 Express are SQL Server, 5 is SQL Database and 8 is Azure SQL
@@ -605,15 +624,20 @@ LIMIT 1";
         // Databases can hold different stamps, so the files' time is the newest of the files kept.
         DateTime? filesAt = files.Count == 0 ? null : DateTime.SpecifyKind(files.Max(r => r.CollectedAt), DateTimeKind.Utc);
 
-        // The objective and the files are each the newest at or before as_of, read on their own schedules. The objective describes one
-        // database, so its time is compared with that database's own files: files of it collected after the objective row may have been
-        // sized under a newer objective, so the engine does not claim a size crossing from that pair. Another database's newer files say
-        // nothing about this objective.
-        var objectiveDbAt = info.DatabaseName is { } objectiveDb
-            ? files.Where(r => string.Equals(r.File.DatabaseName, objectiveDb, StringComparison.Ordinal)).Select(r => (DateTime?)r.CollectedAt).Max()
-            : null;
+        // The objective and the files are each the newest at or before as_of, read on their own schedules: server_properties is an on-load
+        // snapshot re-read daily and the files are read hourly, so the objective row is older than the files on most reads. The objective
+        // describes one database, so it is checked against that database's own newest files, which carry the database's service objective
+        // stamped in their own run (V343, #10597). Files that all name the properties row's objective (trimmed, case-insensitive) confirm it,
+        // so it is not stale. Files that all name another objective say the database was scaled after the properties read, so it is stale.
+        // Files with no objective on some row (a build before V343, or a stamp that failed), or whose rows name different objectives, settle
+        // nothing, and then an objective row older than them is taken as stale (#10895). Another database's newer files say nothing about
+        // this objective.
+        var objectiveDbFiles = info.DatabaseName is { } objectiveDb
+            ? files.Where(r => string.Equals(r.File.DatabaseName, objectiveDb, StringComparison.Ordinal)).ToList()
+            : new List<(DatabaseFileSize File, DateTime CollectedAt)>();
+        DateTime? objectiveDbAt = objectiveDbFiles.Count == 0 ? null : objectiveDbFiles.Max(r => r.CollectedAt);
         if (platform == PerfCastPlatform.AzureSqlDatabase && objectiveDbAt is { } sizedAt && propertiesAt is { } objectiveAt
-            && objectiveAt < DateTime.SpecifyKind(sizedAt, DateTimeKind.Utc))
+            && ObjectiveStale(serviceObjective, objectiveDbFiles.Select(r => r.File.ServiceObjective), objectiveAt, DateTime.SpecifyKind(sizedAt, DateTimeKind.Utc)))
         {
             info = info with { ObjectiveOlderThanFiles = true };
         }
