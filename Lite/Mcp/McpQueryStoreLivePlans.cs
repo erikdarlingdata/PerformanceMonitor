@@ -44,13 +44,7 @@ internal static class McpQueryStoreLivePlans
     /// <summary>The fetch against the monitored server a call resolved to.</summary>
     internal static LiveQueryStorePlanFetch ForServer(ServerManager serverManager, string storageName) =>
         Override ?? ((planIds, budget, cancellationToken) =>
-        {
-            var server = serverManager.GetEnabledServers().Find(s =>
-                string.Equals(RemoteCollectorService.GetServerNameForStorage(s), storageName, StringComparison.OrdinalIgnoreCase))
-                ?? throw new InvalidOperationException("no connection details for this server");
-            var connectionString = serverManager.CredentialResolver.GetConnectionString(server);
-            return LocalDataService.FetchQueryStorePlansAsync(connectionString, planIds, budget, cancellationToken);
-        });
+            McpPlanTools.FetchLiveQueryStorePlansAsync(serverManager, storageName, planIds, budget, cancellationToken));
 
     /// <summary>
     /// Fills in the plan text of every entry that has none, from one live fetch inside <paramref name="budget"/>, passed through the
