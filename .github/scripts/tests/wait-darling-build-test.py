@@ -10,7 +10,7 @@ run id of its own, and each case's artifacts and job state change on a timeline 
   digest     the zip does not match the artifact's digest: exit 1, nothing unpacked
   stale      an artifact created before the build job started (an earlier attempt's) is never taken: with only that one listed the
              wait fails, and with a new one listed too the new one is unpacked
-  no digest  an artifact with a null digest is not taken
+  no digest  an artifact listed with a null digest is not taken until its digest is there
   origin     a build made for another workspace or commit fails the wait
 
 Each check fails on a script without it (the change's own proof was run by hand, with the check taken out of a copy of the script).
@@ -251,12 +251,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     check("stale then new: exit code", code == 0, f"exit {code}: {text[-400:]}")
     check("stale then new: the new build is the one unpacked", unpacked(root) and read(root, REQUIRED[3]) == "new build", "unpacked the stale build or nothing")
 
-    # no digest: an artifact with a null digest is not taken (the digest is what the download is checked against).
-    case = Case(106, [(0, job("completed", "success"))], [(0, [(1, FRESH, None)])], {1: new_zip})
+    # no digest: an artifact listed with a null digest is not taken, the wait goes on until the digest is there (the download is
+    # checked against it).
+    case = Case(106, [(0, job("in_progress")), (0.5, job("completed", "success"))],
+                [(0, [(1, FRESH, None)]), (1.2, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
     root = os.path.join(tmp, "nodigest")
     os.makedirs(root)
     code, text = run(case, root)
-    check("no digest: nonzero exit and not taken", code is not None and code != 0 and not unpacked(root), f"exit {code}: {text[-300:]}")
+    check("no digest: waited for the digest", code == 0 and unpacked(root), f"exit {code}: {text[-300:]}")
 
     # origin: the build says another workspace.
     other = make_zip("other workspace", workspace="C:/elsewhere")
