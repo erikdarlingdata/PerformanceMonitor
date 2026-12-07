@@ -96,7 +96,8 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
            plus the failed run, oldest first. The step row, the second copy, the run 20 days back and the other server's
            rows are not read. */
         var job = Assert.Single(read.Jobs);
-        Assert.Equal(IndexJob, job.JobName);
+        /* The job comes back under the name it was asked by, the name its runs matched (#10632). */
+        Assert.Equal("NIGHTLY INDEX WORK", job.JobName);
         Assert.Equal(15, job.Runs.Count);
         Assert.Single(job.Runs, r => r.Outcome == MaintenanceRunOutcome.Failed);
         var succeeded = job.Runs.Where(r => r.Outcome == MaintenanceRunOutcome.Succeeded).ToList();
@@ -496,7 +497,7 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         foreach (var tag in new[] { job, "  sauvegarde COMPLÈTE " })
         {
             var read = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, CollationServerId, [tag], AsOf, 14, 30, ct);
-            Assert.Equal(job, Assert.Single(read.Jobs).JobName);
+            Assert.Equal(1, Assert.Single(read.Jobs, j => j.JobName == tag.Trim()).Runs.Count);
             Assert.True(await DarlingPerfCastMaintenanceReader.RanInLastDaysAsync(dataSource, CollationServerId, tag, AsOf, 7, 30, ct));
         }
     }

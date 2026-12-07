@@ -111,25 +111,28 @@ ORDER BY p.collection_time";
     /// edges widened by <see cref="LocalBoundPadHours"/> (start exclusive, end inclusive), $5 the <c>collection_time</c>
     /// floor. A name matches through the store's own <c>lower()</c> on both sides (#10632), the rule the tag table's unique
     /// index keys on, so a name matches in every store collation: a C collation store folds only ASCII and a Turkish one
-    /// folds I to a dotless i, where an invariant lowercase in .NET does neither. The caller keeps the rows whose UTC start
-    /// is in the lookback. A row stored twice (the same instance id, job and start) comes back once.
+    /// folds I to a dotless i, where an invariant lowercase in .NET does neither. Each row comes back with the name it
+    /// matched, and the caller keys the run by that name, so no second rule decides which tag a run is for. The caller keeps
+    /// the rows whose UTC start is in the lookback. A row stored twice (the same instance id, job and start) comes back once
+    /// per name.
     /// </summary>
     public const string RunsSql = @"
-SELECT DISTINCT ON (jh.job_id, jh.instance_id, jh.run_datetime)
-    jh.job_name,
+SELECT DISTINCT ON (n.name, jh.job_id, jh.instance_id, jh.run_datetime)
+    n.name,
     jh.run_datetime,
     jh.run_duration_seconds,
     jh.run_status
 FROM job_history AS jh
+JOIN unnest($2::text[]) AS n (name)
+  ON lower(jh.job_name) = lower(n.name)
 WHERE jh.server_id = $1
 AND   jh.collection_time >= $5
 AND   jh.step_id = 0
-AND   lower(jh.job_name) = ANY (SELECT lower(n.name) FROM unnest($2::text[]) AS n (name))
 AND   jh.run_datetime > $3
 AND   jh.run_datetime <= $4
 AND   jh.run_status BETWEEN 0 AND 3
 AND   jh.run_duration_seconds IS NOT NULL
-ORDER BY jh.job_id, jh.instance_id, jh.run_datetime";
+ORDER BY n.name, jh.job_id, jh.instance_id, jh.run_datetime";
 
     /* The data files of the size read: $1 server_id, $2 the window start (exclusive) and $3 the as-of instant (inclusive),
        naive UTC. Only data files count, and tempdb does not, because its size follows workload. The whole-database row an
@@ -252,7 +255,7 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
 
     /// <summary>Reads the tagged jobs' runs over the <paramref name="lookbackDays"/> days up to
     /// <paramref name="asOfUtc"/>, each with the server's total data size at its start, and what the server's job history
-    /// says.</summary>
+    /// says. Each job comes back under the trimmed name it was asked by, the name its runs matched (#10632).</summary>
     public static async Task<PerfCastMaintenanceRead> ReadAsync(
         NpgsqlDataSource dataSource, int serverId, IReadOnlyCollection<string> jobNames, DateTime asOfUtc, int lookbackDays,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -339,11 +342,12 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
             ClockAtUtc(clocks, startUtc).ToServerLocal(startUtc), ClockAtUtc(clocks, asOf).ToServerLocal(asOf));
     }
 
-    /// <summary>The named jobs' outcome rows whose UTC start is in the lookback, by job name. No name, no read.</summary>
+    /// <summary>The named jobs' outcome rows whose UTC start is in the lookback, by the trimmed name each matched (#10632).
+    /// No name, no read.</summary>
     private static async Task<Dictionary<string, (string Name, List<(DateTime StartLocal, DateTime StartUtc, long Seconds, MaintenanceRunOutcome Outcome)> Runs)>> ReadRunsAsync(
         NpgsqlDataSource dataSource, int serverId, IReadOnlyCollection<string> jobNames, Lookback lookback, int timeout, CancellationToken ct)
     {
-        var runsByJob = new Dictionary<string, (string Name, List<(DateTime StartLocal, DateTime StartUtc, long Seconds, MaintenanceRunOutcome Outcome)> Runs)>(StringComparer.OrdinalIgnoreCase);
+        var runsByJob = new Dictionary<string, (string Name, List<(DateTime StartLocal, DateTime StartUtc, long Seconds, MaintenanceRunOutcome Outcome)> Runs)>(StringComparer.Ordinal);
         var names = jobNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).Distinct(StringComparer.Ordinal).ToArray();
         if (names.Length == 0) return runsByJob;
 
