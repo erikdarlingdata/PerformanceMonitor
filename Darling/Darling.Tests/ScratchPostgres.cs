@@ -66,10 +66,6 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// </summary>
     public bool TimescaleEnabled { get; private set; }
 
-    /// <summary>True for a clone of the store template whose scheduler was never started (#10745): no job worker can run in it, so
-    /// the drop skips <see cref="QuiesceTimescaleJobsAsync"/>.</summary>
-    private bool _noScheduler;
-
     private ScratchPostgres(string adminConnectionString, string databaseName, string connectionString, string unpinnedConnectionString)
     {
         UnpinnedConnectionString = unpinnedConnectionString;
@@ -123,11 +119,12 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// this process migrated once (see <see cref="GetTemplateAsync"/>), so the test's own <c>MigrateAsync</c> is a no-op:
     /// the same schema, journal and jobs at about half the cost. Pass this when the test applies part of the ladder,
     /// stages a store shape before migrating, asserts what <c>MigrateAsync</c> applied or never migrates at all.</param>
-    /// <param name="scheduler">Start TimescaleDB's scheduler in a clone of the template (#10745). Off by default: a clone's scheduler
-    /// ran the store's policy jobs against the test's own seeded rows (the interference <c>stop_background_workers()</c> exists
-    /// to end), and starting it and quiescing it at the drop cost about 240 ms of a store's measured 1.9 s. Pass this when the test needs
-    /// a job to run on its own: a job the scheduler must launch, a worker it must see, a run the scheduler must write to
-    /// <c>job_stats</c>. A store made with <paramref name="emptyStore"/> always has a scheduler, because its <c>CREATE EXTENSION</c> starts one.</param>
+    /// <param name="scheduler">Start TimescaleDB's scheduler in a clone of the template at once (#10745). TimescaleDB's launcher starts
+    /// a scheduler in every database that allows connections whenever it next wakes (each <c>CREATE DATABASE</c> and <c>DROP DATABASE</c>
+    /// on the cluster wakes it), so every clone gets one and its policy jobs run whatever this says. Off by default, which skips the wait
+    /// on the launcher at create (#7430). Pass this when the test needs a job to run promptly: a job the scheduler must launch, a worker
+    /// it must see, a run the scheduler must write to <c>job_stats</c>. Every drop of a TimescaleDB clone quiesces its jobs first (#5480),
+    /// whatever this says. A store made with <paramref name="emptyStore"/> always has a scheduler, because its <c>CREATE EXTENSION</c> starts one.</param>
     /// <param name="cCollation">Create the database with <c>LC_COLLATE</c> and <c>LC_CTYPE</c> <c>C</c>, the collation a managed store is
     /// initialised with (<c>--locale=C</c>), so a test of text order sees byte order wherever the cluster's own default is a
     /// locale (#7550). The database is unmigrated, as with <paramref name="emptyStore"/>.</param>
@@ -160,13 +157,12 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         }
 
         clone.TimescaleEnabled = template.TimescaleEnabled;
-        clone._noScheduler = template.TimescaleEnabled && !scheduler;
         if (template.TimescaleEnabled && scheduler)
         {
             try
             {
-                /* CREATE EXTENSION is what tells TimescaleDB's launcher to start a database's scheduler, and a clone never
-                   runs it: its scheduler would otherwise not start, so its jobs would never run. */
+                /* The launcher starts a scheduler in every clone when it next wakes (#10745). This starts it now, for a test that
+                   needs a job to run promptly instead of after the launcher's next poll. */
                 await using var connection = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(Unpooled(clone.ConnectionString));
                 await connection.OpenAsync(cancellationToken);
                 await using var start = new NpgsqlCommand("SELECT _timescaledb_functions.start_background_workers()", connection);
@@ -654,7 +650,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         {
             try
             {
-                await DropAsync(_adminConnectionString, DatabaseName, quiesce: !_noScheduler);
+                await DropAsync(_adminConnectionString, DatabaseName);
                 return;
             }
             catch (Exception ex) when (attempt < DropAttempts)
