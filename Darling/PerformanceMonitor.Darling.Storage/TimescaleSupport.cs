@@ -9247,6 +9247,49 @@ AND   j.hypertable_name = '{relation}'";
         => DateTime.SpecifyKind(utcNow - HourlyRefreshStartSpan, DateTimeKind.Unspecified);
 
     /// <summary>
+    /// #10567: the oldest <paramref name="column"/> value of <c>collect.<paramref name="relation"/></c> that
+    /// <paramref name="filter"/> admits (no filter when empty), the same value as
+    /// <c>(SELECT min(column) FROM collect.relation WHERE filter)</c>, read one chunk at a time. The walk takes the
+    /// relation's chunks from the catalog in range order (a continuous aggregate's chunks sit under its
+    /// materialization hypertable), takes the minimum inside each chunk's own range, and stops at the first chunk
+    /// that holds a row, so an oldest-row read costs about one chunk's probe however many chunks the relation has.
+    /// A range bound is never taken as the answer: a chunk can be empty or start late, and an empty chunk only moves
+    /// the walk to the next one. When the walk finds no row at all (no chunk, every chunk empty, a relation that is
+    /// not a hypertable, or rows the catalog walk does not reach), the plain <c>min</c> answers, so the value is
+    /// always the plain statement's value.
+    ///
+    /// <para>A real-time continuous aggregate (<c>materialized_only = false</c>, the baseline aggregates) is not
+    /// walked: each probe through its view also aggregates the raw rows above its watermark, so a walk reads more
+    /// rows than the plain <c>min</c>. It gets the plain <c>min</c>.</para>
+    /// </summary>
+    internal static string OldestRowSql(string relation, string column, string filter)
+    {
+        var filterAnd = filter.Length == 0 ? string.Empty : $" AND {filter}";
+        var filterWhere = filter.Length == 0 ? string.Empty : $" WHERE {filter}";
+
+        /* Recursive, so the walk stops by construction: each step reads the next chunk only while the step before
+           found no row. A join to the chunk list under ORDER BY ... LIMIT 1 is not lazy, because the planner sorts
+           above the join and probes every chunk first. */
+        string Probe(string step) => $"(SELECT min({column}) FROM collect.{relation} WHERE {column} >= {step}.lo AND {column} < {step}.hi{filterAnd})";
+        return $"COALESCE((WITH RECURSIVE chunk_ranges AS ("
+            + $"SELECT ch.range_start AT TIME ZONE 'UTC' AS lo, ch.range_end AT TIME ZONE 'UTC' AS hi"
+            + $" FROM timescaledb_information.chunks AS ch"
+            + $" LEFT JOIN timescaledb_information.continuous_aggregates AS ca ON ca.view_schema = 'collect' AND ca.view_name = '{relation}'"
+            + $" WHERE ch.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, 'collect')"
+            + $" AND ch.hypertable_name = COALESCE(ca.materialization_hypertable_name, '{relation}')"
+            + $" AND ca.materialized_only IS DISTINCT FROM false),"
+            + $" walk (lo, hi, mn) AS ("
+            + $"SELECT first_chunk.lo, first_chunk.hi, {Probe("first_chunk")}"
+            + $" FROM (SELECT cr.lo, cr.hi FROM chunk_ranges AS cr ORDER BY cr.lo LIMIT 1) AS first_chunk"
+            + $" UNION ALL"
+            + $" SELECT next_chunk.lo, next_chunk.hi, {Probe("next_chunk")}"
+            + $" FROM walk CROSS JOIN LATERAL (SELECT cr.lo, cr.hi FROM chunk_ranges AS cr WHERE cr.lo > walk.lo ORDER BY cr.lo LIMIT 1) AS next_chunk"
+            + $" WHERE walk.mn IS NULL)"
+            + $" SELECT walk.mn FROM walk WHERE walk.mn IS NOT NULL LIMIT 1),"
+            + $" (SELECT min({column}) FROM collect.{relation}{filterWhere}))";
+    }
+
+    /// <summary>
     /// Is it safe to arm <paramref name="relation"/>'s retention policy — i.e. does EVERY tier below it already
     /// cover everything this relation holds? Emits the source's oldest row followed by one
     /// <c>min(bucket)</c> column per coverage relation, in <paramref name="coverageRelations"/> order.
@@ -9379,7 +9422,7 @@ AND   j.hypertable_name = '{relation}'";
         /* The FIRST column stays one shared, unfiltered source_oldest — the empty-store check
            (MeasureRetentionCoverageAsync reads column 0 only for that) must see every row regardless of
            any slot's own filter. */
-        var sourceOldest = $"(SELECT min({sourceTimeColumn}) FROM collect.{relation}) AS source_oldest";
+        var sourceOldest = $"{OldestRowSql(relation, sourceTimeColumn, string.Empty)} AS source_oldest";
 
         /* Per-slot source filter (#4300, #4423) applies ONLY to query_stats and procedure_stats — the two
            relations whose successors bake IntervalHonestSourceFilter (or an equivalent WHERE) into their
@@ -9451,24 +9494,21 @@ AND   j.hypertable_name = '{relation}'";
             var successorFilter = legacy is not null
                 ? MaterializationHoleSourceFilterFor((dailyLegacy is not null ? DailyAggregates : HourlyAggregates).Single(a => a.View == c).CreateSql)
                 : string.Empty;
-            var successorFloorWhere = successorFilter.Length == 0 ? string.Empty : $" WHERE {successorFilter}";
             var subquery = legacy is not null
                 ? $"(SELECT CASE{Environment.NewLine}"
                 + $"                WHEN l.mx IS NULL THEN LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"                WHEN {LegacySuccessorHoleExistsSql(
                         relation, sourceTimeColumn, successorFilter, legacy, c,
-                        fromExpr: $"time_bucket({width}, (SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere}))",
+                        fromExpr: $"time_bucket({width}, {OldestRowSql(relation, sourceTimeColumn, successorFilter)})",
                         toExpr: $"COALESCE((SELECT min(sa.bucket) FROM collect.{c} AS sa WHERE sa.bucket > l.mx), time_bucket({width}, {RetentionArmSafetyHorizonPlaceholder})) - {width}",
                         bucketWidthLiteral: width)}{Environment.NewLine}"
                 + $"                THEN NULL{Environment.NewLine}"
                 + $"                ELSE LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"           END{Environment.NewLine}"
-                + $"     FROM (SELECT min(bucket) AS mn, max(bucket) AS mx FROM collect.{legacy}) l{Environment.NewLine}"
-                + $"     CROSS JOIN (SELECT min(bucket) AS mn FROM collect.{c}) s)"
-                : $"(SELECT min(bucket) FROM collect.{c})";
-            var slotFilter = SlotSourceFilterFor(c);
-            var slotFilterWhere = slotFilter.Length == 0 ? string.Empty : $" WHERE {slotFilter}";
-            var slotSourceOldest = $"    (SELECT min({sourceTimeColumn}) FROM collect.{relation}{slotFilterWhere}) AS source_oldest_{i}";
+                + $"     FROM (SELECT {OldestRowSql(legacy, "bucket", string.Empty)} AS mn, (SELECT max(bucket) FROM collect.{legacy}) AS mx) l{Environment.NewLine}"
+                + $"     CROSS JOIN (SELECT {OldestRowSql(c, "bucket", string.Empty)} AS mn) s)"
+                : $"(SELECT {OldestRowSql(c, "bucket", string.Empty)})";
+            var slotSourceOldest = $"    {OldestRowSql(relation, sourceTimeColumn, SlotSourceFilterFor(c))} AS source_oldest_{i}";
             return $"{slotSourceOldest},{Environment.NewLine}    {subquery} AS coverage_oldest_{i}";
         });
 
@@ -13980,8 +14020,9 @@ LEFT JOIN LATERAL (
     /// MATERIALIZED (#1759). A continuous aggregate created <c>WITH NO DATA</c> over existing history serves only what
     /// was materialized, so its floor, not the age ladder, decides whether it can answer a window.
     ///
-    /// <para><c>min(bucket)</c> is deliberately the SAME expression <see cref="RetentionArmSafetySql"/> gates arming
-    /// on. Routing and arming must agree about what a rollup covers, or the router would serve a window the arming
+    /// <para><c>min(bucket)</c> is deliberately the SAME value <see cref="RetentionArmSafetySql"/> gates arming on
+    /// (the gate reads it one chunk at a time through <see cref="OldestRowSql"/>, #10567, and falls back to this plain
+    /// <c>min</c>). Routing and arming must agree about what a rollup covers, or the router would serve a window the arming
     /// gate considers uncovered (or the reverse). A view is named only when <see cref="RollupAvailability"/> proved it
     /// present: a relation is resolved at PARSE time, so no in-statement <c>to_regclass</c> test could keep this off a
     /// view that does not exist. Only the background drain, and a probe measuring a view with no floor to serve, run
