@@ -329,10 +329,11 @@ ORDER BY d.database_name, d.file_name";
 
     /// <summary>
     /// $1 server_id, $2 database_name, $3 window start (exclusive), $4 as_of (inclusive). The create date (UTC) of the database now
-    /// under that name, from its newest <c>database_protection</c> row in the window (#10651). A row with no create date is skipped.
+    /// under that name, from its newest <c>database_protection</c> row in the window (#10651), and that row's collection time (#10928).
+    /// A row with no create date is skipped.
     /// </summary>
     public const string CreateDateSql = @"
-SELECT create_date
+SELECT create_date, collection_time
 FROM database_protection
 WHERE server_id = $1
 AND   database_name = $2
@@ -354,7 +355,7 @@ LIMIT 1";
     /// #10895: true when an Azure SQL Database's service objective read at <paramref name="objectiveReadAt"/> may not be the one its newest
     /// files, collected at <paramref name="filesCollectedAt"/>, were sized under. An objective read at or after the files is never stale.
     /// One read before them is confirmed when every file row of that run names it (trimmed, case-insensitive), and then it is not stale.
-    /// File rows that all name another objective say the database was scaled in between or was dropped and created again under that name
+    /// File rows that all name another objective say the database was scaled in between, or another database now has that name
     /// (#10928), and rows with no objective on some row (a build
     /// before V343, or a stamp that failed) or with different objectives settle nothing, so in both cases the older objective is stale.
     /// </summary>
@@ -629,8 +630,8 @@ LIMIT 1";
         // snapshot re-read daily and the files are read hourly, so the objective row is older than the files on most reads. The objective
         // describes one database, so it is checked against that database's own newest files, which carry the database's service objective
         // stamped in their own run (V343, #10597). Files that all name the properties row's objective (trimmed, case-insensitive) confirm it,
-        // so it is not stale. Files that all name another objective say the database was scaled after the properties read, or was dropped
-        // and created again under that name (the create date below tells the two apart, #10928), so it is stale.
+        // so it is not stale. Files that all name another objective say the database was scaled after the properties read, or another
+        // database now has that name (the create date below tells a scale from a drop and create, #10928), so it is stale.
         // Files with no objective on some row (a build before V343, or a stamp that failed), or whose rows name different objectives, settle
         // nothing, and then an objective row older than them is taken as stale (#10895). Another database's newer files say nothing about
         // this objective. A stale row carries the one objective the files name, if any, and the engine judges the size against that
@@ -664,8 +665,17 @@ LIMIT 1";
             command.Parameters.AddWithValue(createdDb);
             command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
             command.Parameters.AddWithValue(end);
-            var created = await command.ExecuteScalarAsync(cancellationToken);
-            DateTime? createdAt = created is DateTime createdValue ? createdValue : null;
+            DateTime? createdAt = null;
+            DateTime? createdReadAt = null;
+            await using (var createdReader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                if (await createdReader.ReadAsync(cancellationToken))
+                {
+                    createdAt = createdReader.GetDateTime(0);
+                    createdReadAt = createdReader.GetDateTime(1);
+                }
+            }
+
             if (objectiveDbAt is { } filesOfDbAt && FilesPredate(createdAt, filesOfDbAt))
             {
                 info = info with { FilesPredateDatabase = true };
@@ -676,11 +686,15 @@ LIMIT 1";
                 info = info with { ObjectivePredatesDatabase = true };
             }
 
-            // #10928: a create date at or before both reads says neither predates the database now under that name, so files that name
-            // another objective say it was scaled. With no create date, or one after either read, a drop and a create in between reads
-            // the same, and the engine says either may have happened.
-            if (createdAt is { } createdOn && objectiveDbAt is { } filesSized && propertiesAt is { } objectiveRead
-                && !FilesPredate(createdOn, filesSized) && !FilesPredate(createdOn, objectiveRead))
+            // #10928: a create date at or before both reads, from a row collected at or after both, says neither read predates the
+            // database now under that name, so files that name another objective say it was scaled. The protection row is collected on
+            // its own schedule, so one collected before either read holds the create date of whatever database had the name then, and a
+            // drop and a create after it read the same as a scale. With no create date, one after either read, or one from a row
+            // collected before either read, the engine says the database was scaled or another database now has that name.
+            if (createdAt is { } createdOn && createdReadAt is { } createdCollected && objectiveDbAt is { } filesSized
+                && propertiesAt is { } objectiveRead
+                && !FilesPredate(createdOn, filesSized) && !FilesPredate(createdOn, objectiveRead)
+                && createdCollected >= filesSized && createdCollected >= objectiveRead)
             {
                 info = info with { CreateDateBeforeReads = true };
             }
