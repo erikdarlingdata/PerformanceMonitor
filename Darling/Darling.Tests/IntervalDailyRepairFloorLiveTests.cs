@@ -338,6 +338,86 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         }, dropParentDayAfterChild: day);
     }
 
+    /// <summary>#10720 item 4, the review of #10754: the day-grain daily's refresh splits around the partial day D and refreshes the newer
+    /// part first. A stop between the two parts then leaves the older part undone, which the coverage floor reads as short, and never the
+    /// newer part undone behind a floor that reads as covered. The refresh writes each part in its own transactions, so every row of the
+    /// newer part carries an earlier transaction id than every row of the older part, and D keeps its own row untouched.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_AroundThePartialDay_RefreshesTheNewerPartFirst()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var partialBefore = (await XminByDayAsync(connection, Child, ct))[day];
+            var result = await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), PartialDayNotice(day), RetentionClock, ct);
+            Assert.False(result.Skipped);
+            Assert.Equal(D0, result.RefreshedFrom);
+
+            var after = await XminByDayAsync(connection, Child, ct);
+            Assert.Equal(partialBefore, after[day]);
+            var older = after.Where(d => d.Key < day).Select(d => d.Value).ToList();
+            var newer = after.Where(d => d.Key > day).Select(d => d.Value).ToList();
+            Assert.NotEmpty(older);
+            Assert.NotEmpty(newer);
+            Assert.True(newer.Max() < older.Min(),
+                $"the newer part must be written before the older one: the newer part's last transaction is {newer.Max()}, the older part's first is {older.Min()}");
+        }, dropParentDayAfterChild: day);
+    }
+
+    /// <summary>#10720 item 4, the review of #10754: a lock retry reads the partial day again, as it reads the floor again. The first
+    /// attempt answers 55P03, the interval hourly's retention moves its oldest bucket into the middle of a later day D2 during the wait,
+    /// and the retry finds that D2 is the partial day the day-grain daily holds. It plans the range again around D2, says so, and leaves
+    /// D2's row untouched while the days either side are refreshed. A retry that kept the first read would refresh D2 from the partial day.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_RetriedAfterAConcurrentRefresh_ReadsThePartialDayAgain()
+    {
+        var moved = D0.AddDays(8);
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var before = await XminByDayAsync(connection, Child, ct);
+            var relation = await ResolveAsync(connection, Child, ct);
+
+            await using var other = new NpgsqlConnection(ScratchConnectionString.Value);
+            await other.OpenAsync(ct);
+            var hold = await other.BeginTransactionAsync(ct);
+            await using (var lockChild = new NpgsqlCommand($"LOCK TABLE {relation} IN ACCESS EXCLUSIVE MODE", other, hold))
+            {
+                await lockChild.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var timeout = new NpgsqlCommand("SET lock_timeout = '100ms'", connection))
+            {
+                await timeout.ExecuteNonQueryAsync(ct);
+            }
+
+            var notices = new List<string>();
+            var waits = 0;
+            await RollupBackfill.RunSliceResultAtAsync(
+                connection, Child, D0.AddDays(7), D0.AddDays(10), new RefreshDisclosure(notices.Add), RetentionClock, ct, concurrentRefreshAttempts: 3, force: true,
+                concurrentWait: _ =>
+                {
+                    waits++;
+                    if (waits > 1)
+                    {
+                        return;
+                    }
+
+                    hold.Rollback();
+                    RetainFromAsync(other, moved.AddHours(10), ct).GetAwaiter().GetResult();
+                });
+
+            Assert.Equal(1, waits);
+            Assert.Equal(moved.AddHours(10), await OldestAsync(connection, Hourly, ct));
+            var notice = Assert.Single(notices);
+            Assert.Contains(moved.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), notice, StringComparison.Ordinal);
+
+            var after = await XminByDayAsync(connection, Child, ct);
+            Assert.Equal(before[moved], after[moved]);
+            Assert.NotEqual(before[moved.AddDays(-1)], after[moved.AddDays(-1)]);
+            Assert.NotEqual(before[moved.AddDays(1)], after[moved.AddDays(1)]);
+        });
+    }
+
     /// <summary>#10720 item 3: the corrected hourly keeps 90 days and reads the 7-day interval hourly, so a forced repair over the days the
     /// interval hourly no longer holds must not empty them.</summary>
     [Fact]
@@ -708,6 +788,25 @@ FROM generate_series(0, 23) AS h CROSS JOIN generate_series(0, 1) AS q", connect
     }
 
     /// <summary>Per day: the row count and a hash of the rows' text, read from the aggregate's materialization.</summary>
+    /// <summary>The highest transaction id that wrote a row of each day of <paramref name="view"/>: a refresh that rewrites a day gives it a
+    /// newer id, and a day it leaves alone keeps its old one. Ids count up for the session's own writes, so they order the parts of one
+    /// refresh.</summary>
+    private static async Task<IReadOnlyDictionary<DateTime, long>> XminByDayAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    {
+        var relation = await ResolveAsync(connection, view, ct);
+        await using var read = new NpgsqlCommand(
+            $"SELECT date_trunc('day', t.bucket), max(t.xmin::text::bigint) FROM {relation} AS t WHERE t.server_id = $1 GROUP BY 1 ORDER BY 1", connection);
+        read.Parameters.AddWithValue(ServerId);
+        var result = new Dictionary<DateTime, long>();
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            result[reader.GetDateTime(0)] = reader.GetInt64(1);
+        }
+
+        return result;
+    }
+
     private static async Task<IReadOnlyDictionary<DateTime, (long Rows, string Hash)>> SnapshotAsync(
         NpgsqlConnection connection, string view, CancellationToken ct)
     {
