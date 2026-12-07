@@ -69,8 +69,7 @@ def make_scan(folder):
                                 cwd=repo, capture_output=True, text=True, timeout=400)
         check(f"the {suite} collection scan finishes", waited.returncode == 0, (waited.stdout + waited.stderr)[-300:])
     if failures:
-        print("
-".join(failures))
+        print("\n".join(failures))
         sys.exit(1)
 
 

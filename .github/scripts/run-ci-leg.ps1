@@ -234,6 +234,7 @@ function Get-WeightedNames([string] $weightsFile, [string] $prefix) {
 # #10859: a leg that lists both suites starts the listings at once (Start-ClassListings) and leaves each result here by exe and
 # arguments. A listing nobody started (the quarantine's -method- listings) runs here, one at a time as before.
 $script:listedRaw = @{}
+$script:listingReport = ''
 function Get-ListingKey([string] $exe, [string[]] $extra) { return "$exe|$($extra -join ' ')" }
 function Get-ListedClasses([string] $exe, [string[]] $extra) {
     if (-not (Test-Path -LiteralPath $exe)) { throw "no built test executable at $exe - the build artifact was not unpacked" }
@@ -261,13 +262,21 @@ function Start-ClassListings {
     }
     if ($runLite -and (Test-Path -LiteralPath 'Lite.Tests/bin/Release') -and (Test-Path -LiteralPath $liteExe)) { $wanted += , @($liteExe, @()) }
     if ($wanted.Count -lt 2) { return }
+    $groupWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $done = @($wanted | ForEach-Object -ThrottleLimit $wanted.Count -Parallel {
         $exe = $_[0]
         $extra = [string[]]$_[1]
+        $one = [System.Diagnostics.Stopwatch]::StartNew()
         $lines = @(& $exe -list classes/json @extra)
-        [pscustomobject]@{ Exe = $exe; Extra = $extra; Exit = $LASTEXITCODE; Lines = $lines }
+        [pscustomobject]@{ Exe = $exe; Extra = $extra; Exit = $LASTEXITCODE; Lines = $lines; Ms = [int]$one.Elapsed.TotalMilliseconds }
     })
+    $wallMs = [int]$groupWatch.Elapsed.TotalMilliseconds
     foreach ($one in $done) { $script:listedRaw[(Get-ListingKey $one.Exe $one.Extra)] = [pscustomobject]@{ Exit = $one.Exit; Lines = $one.Lines } }
+    # What decides whether starting the listings together is worth keeping: each listing's own time, the wall time of the group and
+    # the sum. A group that takes about the longest listing gains, one that takes about the sum gains nothing.
+    $parts = @($done | ForEach-Object { "$([System.IO.Path]::GetFileNameWithoutExtension($_.Exe))$(if ($_.Extra.Count) { ' ' + ($_.Extra -join ' ') }) $($_.Ms) ms" })
+    $sumMs = [int](($done | Measure-Object -Property Ms -Sum).Sum)
+    $script:listingReport = "class listings started together: $($parts -join ', '), wall $wallMs ms, sum $sumMs ms"
 }
 
 # #10400 the CI quarantine's helpers (Get-QuarantineArgs), here so the dry run below can use them too.
@@ -779,6 +788,7 @@ Start-ClassListings
 if ($runDarling) { $darlingClasses = @(Get-DarlingClasses) }
 if ($runLite) { $liteClasses = @(Get-LiteClasses) }
 Write-SetupPhase 'listing the classes' $phaseWatch
+if ($script:listingReport) { Write-Host "  setup phase (#10859): $($script:listingReport)" }
 # #10859: the plan job's cut, when it made one for this run. The self-test leg runs its own small lists and cuts them here.
 $phaseWatch.Restart()
 $legPlan = if ($LegPlanFile -and -not $isSelfTestLeg) { Read-LegPlan $LegPlanFile } else { $null }
