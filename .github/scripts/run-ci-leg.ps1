@@ -34,9 +34,12 @@
   run or a hash and has no weights-file path, so the Lite chunk loop is here). Both write the per-test timing
   xml and the runner log under TestResults/, named by the 0-based shard (Leg-1) and the part (below).
 
-  #10889: a leg has two stages. Stage L lists Lite, takes the leg's Lite slice and starts the Lite process. Wait-DarlingBuild is next (stage 1:
-  returns at once, the Darling build output is in place. Stage 2 waits for the Darling build there). Stage D lists Darling, takes its slice
-  and starts the Darling processes. The stage gap line says how long after stage L started stage D started.
+  #10889: a leg has two stages. It starts when the plan and the Lite build are done, so it has the Lite build and not the Darling one.
+  Stage L lists Lite, takes the leg's Lite slice and starts the Lite process. Wait-DarlingBuild is next: with no Darling build output in
+  place it runs wait-darling-build.ps1, which waits for the run's Darling build job and its artifact, downloads it, checks its SHA-256 and
+  origin and unpacks it (the Lite processes run meanwhile, and their output is printed while it waits). Stage D then lists Darling, takes
+  its slice and starts the Darling processes. A Darling build that failed, or any throw in stage D, fails the leg after its Lite
+  processes ended and the Lite M phase ran. The stage gap line says how long after stage L started stage D started.
 
   #10541: a leg runs its slices as several test processes, in two phases. A collection declared DisableParallelization runs
   alone inside its process, so in one process it left the other three collection threads idle, and the Lite slice waited for
@@ -53,8 +56,9 @@
   darling-timing-<shard>-<part>-<chunk>-a<attempt>.xml, lite-timing-<shard>-<part>-<chunk>-a<attempt>.xml and
   <suite>-runner-<shard>-<part>.log. The leg fails when any process fails, or when a process given classes reports no test.
 
-  Leg 1 also runs the whole-tree guards (areas all and darling): the whole Darling suite once more with no
-  DARLING_TEST_PG* set, the run build.yml's darling-tree-guards job made, about half a minute. Under -Areas lite the legs
+  Leg 1 also runs the whole-tree guards (areas all and darling), after Wait-DarlingBuild: the whole Darling suite once more with no
+  DARLING_TEST_PG* set (stripped from that process's own environment only, the Lite processes already run with them),
+  the run build.yml's darling-tree-guards job made, about half a minute. Under -Areas lite the legs
   already run the Guard and Lite-reads classes it would have run, so the step is skipped.
 
   -DryRun       print the slice and what would run, run no test and start no PostgreSQL. With no built assembly the
@@ -984,21 +988,24 @@ function Wait-Parts([object[]] $groups) {
 # Runs the given parts at once and waits for every one of them.
 function Invoke-Parts([string] $phase, [object[]] $specs) { Wait-Parts @(Start-Parts $phase $specs) }
 
-# #10889 stage 1: the place where the leg gets the Darling build. Stage 1 returns at once, because the legs start after both builds and
-# the Darling build output is already in place, as it always was. Stage 2 (#10889) fills this in: it waits for the Darling build job
-# and its artifact (and exits 1 after the Lite results are saved when that job failed), downloads the artifact, checks its SHA-256
-# and the Darling origin file and ci-collections-darling.txt. Stage D below lists the Darling classes only after this returns, and
-# the Lite processes started in stage L run meanwhile.
+# #10889: the leg gets the Darling build here. A leg starts after the plan and the Lite build, and the Darling build is the run's
+# artifact: wait-darling-build.ps1 waits for the Darling build job and its artifact (ci-test-build-darling), downloads it, checks its
+# SHA-256 against the artifact's digest, unpacks it and checks the origin file and the required files. It prints the Lite processes'
+# output while it waits (-OnPoll). With the build output already in place (a local run, a re-run in the same checkout) nothing is
+# fetched. With no output and no run to fetch it from, Get-DarlingClasses fails the leg with its usual message. A failed wait throws: the
+# stage D handler below fails the leg after the Lite processes ended and their M phase ran.
 function Wait-DarlingBuild {
     if (-not $runDarling) { return }
-    if (Test-Path -LiteralPath $darlingDll) { Write-Host 'Darling build (#10889 stage 1): the build output is in place, nothing to wait for'; return }
-    # No build output: Get-DarlingClasses fails the leg with its usual message (a dry run reads the weights table).
+    if (Test-Path -LiteralPath $darlingDll) { Write-Host 'Darling build (#10889): the build output is in place, nothing to fetch'; return }
+    if (-not $env:GH_TOKEN -or -not $env:RUN_ID) { Write-Host 'Darling build (#10889): no build output, and GH_TOKEN and RUN_ID are not both set, so there is nothing to fetch it from'; return }
+    $global:LASTEXITCODE = 0
+    & (Join-Path $scripts 'wait-darling-build.ps1') -Root (Get-Location).Path -OnPoll { if ($liteStarted) { foreach ($run in $liteStarted.Runs) { Receive-PartOutput $run } } }
+    if ($LASTEXITCODE -ne 0) { throw "the Darling build was not fetched (wait-darling-build.ps1 exit $LASTEXITCODE)" }
 }
 
 # ---- the leg's two stages (#10889) ----------------------------------------------------------------------------------------
 # Stage L lists Lite, takes this leg's Lite slice (the plan job's, or its own cut) and starts the Lite main and P process. Wait-DarlingBuild
-# is next (stage 2 puts the wait for the Darling build there). Stage D lists Darling, takes its slice and starts the Darling main and P
-# processes. Then every process is waited for and the M phases run: Darling M, then Lite M. Each suite is cut on its own
+# is next. Stage D lists Darling, takes its slice and starts the Darling main and P processes. Then every process is waited for and the M phases run: Darling M, then Lite M. Each suite is cut on its own
 # (Get-SuiteSlice), so the Lite partition does not depend on the Darling class list.
 $legPlan = $null
 $stageLStart = Get-Date
@@ -1033,18 +1040,6 @@ Wait-PostgresStart
 $testEnv = @(& (Join-Path $scripts 'start-test-pg.ps1') -Mode Env -Root (Get-Location).Path)
 if ($testEnv.Count -eq 0) { throw 'start-test-pg.ps1 -Mode Env printed nothing' }
 
-# Whole-tree guards (leg 1): the whole Darling suite, no store, as build.yml's darling-tree-guards job ran it.
-if ($Leg -eq 1 -and $runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) {
-    Invoke-Piece 'Whole-tree guards' {
-        $saved = @{}
-        foreach ($n in (Get-ChildItem Env: | Where-Object { $_.Name -like 'DARLING_TEST_*' }).Name) { $saved[$n] = [Environment]::GetEnvironmentVariable($n); Remove-Item "Env:$n" }
-        try {
-            & $darlingExe -trx "TestResults/$ResultPrefix-treeguards.trx" -xml "TestResults/darling-timing-treeguards-a$RunAttempt.xml" -longRunning 300 | Tee-Object -FilePath 'TestResults/darling-runner-treeguards.log' -Append
-        }
-        finally { foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) } }
-    }
-}
-
 if ($runDarling) { foreach ($line in $testEnv) { $kv = $line -split '=', 2; [Environment]::SetEnvironmentVariable($kv[0], $kv[1]) } }
 $litePartLabel = "Lite.Tests slice $Leg of $LegCount"
 $liteStarted = $null
@@ -1060,36 +1055,64 @@ if ($null -ne $liteSlice) {
     }
 }
 
-Wait-DarlingBuild
-
-# Stage D.
-$stageDStart = Get-Date
-Write-Host "stage gap (#10889): stage D started $([math]::Round(($stageDStart - $stageLStart).TotalSeconds, 1)) s after stage L started"
-$phaseWatch.Restart()
-Start-ClassListings 'darling'
-if ($runDarling) {
-    $darlingClasses = @(Get-DarlingClasses)
-    Write-SetupPhase 'stage D: listing the Darling classes' $phaseWatch
-    if ($script:listingReport) { Write-Host "  setup phase (#10859): $($script:listingReport)" }
-}
 $darlingFinal = $null
 $darlingStarted = $null
-if ($runDarling) {
-    $plannedDarling = if ($legPlan) { Use-LegPlan $legPlan $darlingClasses @() $shard @('darling') } else { $null }
-    $darlingSlice = if ($plannedDarling) { $plannedDarling.darling.Slice } else { Get-SuiteSlice 'darling' $darlingClasses $shard "leg-$Leg" }
-    Write-Slice "Darling.Tests slice, leg $Leg" $darlingSlice $darlingClasses.Count
-    if ($darlingSlice.Classes.Count -gt 0) {
-        $phaseWatch.Restart()
-        $darlingSplit = if ($plannedDarling) { $plannedDarling.darling.Split } else { Split-Slice $darlingSlice.Classes 'darling' }
-        Write-SetupPhase 'splitting the Darling slice into its processes' $phaseWatch
-        Write-Parts "Darling.Tests parts, leg $Leg" $darlingSplit
-        $darlingLabel = "Darling.Tests slice $Leg of $LegCount"
-        $darlingStarted = Start-Parts 'concurrent phase (Darling, stage D)' @((New-PartSpec 'darling' 'main' $darlingSplit.Main "$darlingLabel, main part"), (New-PartSpec 'darling' 'p' $darlingSplit.P "$darlingLabel, P part"))
-        $darlingFinal = New-PartSpec 'darling' 'm' $darlingSplit.M "$darlingLabel, M part"
+try {
+    Wait-DarlingBuild
+
+    # Whole-tree guards (leg 1): the whole Darling suite, no store, as build.yml's darling-tree-guards job ran it. They need the Darling
+    # exe, so they come after Wait-DarlingBuild, with the Lite processes already running. DARLING_TEST_* is stripped from the guards'
+    # own process environment only: the Lite processes read it, and a process-wide strip would take it from them.
+    if ($Leg -eq 1 -and $runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) {
+        Invoke-Piece 'Whole-tree guards' {
+            $guardLog = 'TestResults/darling-runner-treeguards.log'
+            $start = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $darlingExe).Path)
+            foreach ($a in @('-trx', "TestResults/$ResultPrefix-treeguards.trx", '-xml', "TestResults/darling-timing-treeguards-a$RunAttempt.xml", '-longRunning', '300')) { $start.ArgumentList.Add($a) }
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.WorkingDirectory = (Get-Location).Path
+            foreach ($n in @($start.Environment.Keys | Where-Object { $_ -like 'DARLING_TEST_*' })) { [void]$start.Environment.Remove($n) }
+            $guards = [System.Diagnostics.Process]::Start($start)
+            while ($null -ne ($line = $guards.StandardOutput.ReadLine())) { Write-Host $line; Add-Content -LiteralPath $guardLog -Value $line }
+            $guards.WaitForExit()
+            $global:LASTEXITCODE = $guards.ExitCode
+        }
     }
-    else { Write-EmptySlice 'darling' $shard }
+
+    # Stage D.
+    $stageDStart = Get-Date
+    Write-Host "stage gap (#10889): stage D started $([math]::Round(($stageDStart - $stageLStart).TotalSeconds, 1)) s after stage L started"
+    $phaseWatch.Restart()
+    Start-ClassListings 'darling'
+    if ($runDarling) {
+        $darlingClasses = @(Get-DarlingClasses)
+        Write-SetupPhase 'stage D: listing the Darling classes' $phaseWatch
+        if ($script:listingReport) { Write-Host "  setup phase (#10859): $($script:listingReport)" }
+    }
+    if ($runDarling) {
+        $plannedDarling = if ($legPlan) { Use-LegPlan $legPlan $darlingClasses @() $shard @('darling') } else { $null }
+        $darlingSlice = if ($plannedDarling) { $plannedDarling.darling.Slice } else { Get-SuiteSlice 'darling' $darlingClasses $shard "leg-$Leg" }
+        Write-Slice "Darling.Tests slice, leg $Leg" $darlingSlice $darlingClasses.Count
+        if ($darlingSlice.Classes.Count -gt 0) {
+            $phaseWatch.Restart()
+            $darlingSplit = if ($plannedDarling) { $plannedDarling.darling.Split } else { Split-Slice $darlingSlice.Classes 'darling' }
+            Write-SetupPhase 'splitting the Darling slice into its processes' $phaseWatch
+            Write-Parts "Darling.Tests parts, leg $Leg" $darlingSplit
+            $darlingLabel = "Darling.Tests slice $Leg of $LegCount"
+            $darlingStarted = Start-Parts 'concurrent phase (Darling, stage D)' @((New-PartSpec 'darling' 'main' $darlingSplit.Main "$darlingLabel, main part"), (New-PartSpec 'darling' 'p' $darlingSplit.P "$darlingLabel, P part"))
+            $darlingFinal = New-PartSpec 'darling' 'm' $darlingSplit.M "$darlingLabel, M part"
+        }
+        else { Write-EmptySlice 'darling' $shard }
+    }
+    Write-Host "leg setup (#10625): stage D, listing, cutting and splitting the Darling classes took $([int]((Get-Date) - $stageDStart).TotalSeconds) s, setup in all $([int]$setupWatch.Elapsed.TotalSeconds) s"
 }
-Write-Host "leg setup (#10625): stage D, listing, cutting and splitting the Darling classes took $([int]((Get-Date) - $stageDStart).TotalSeconds) s, setup in all $([int]$setupWatch.Elapsed.TotalSeconds) s"
+catch {
+    # #10889: a failed Darling build, a digest or origin mismatch, a failed listing: the Lite processes started above are still waited
+    # for below, and the Lite M phase runs, so their results are saved. Darling's M part is dropped with the rest of Darling.
+    $darlingFinal = $null
+    $failed.Add("Darling.Tests not run ($($_.Exception.Message))")
+    Write-Host "::error title=Darling.Tests not run::$($_.Exception.Message)"
+}
 
 Wait-Parts @($liteStarted, $darlingStarted)
 # The M classes after every process above has ended, one process at a time, so each runs with nothing else on the runner: Darling M, then Lite M.
