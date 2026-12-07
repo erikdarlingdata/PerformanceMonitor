@@ -25,7 +25,7 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// <item><see cref="Executions"/>: the summed executions (raw <c>delta_execution_count</c>, rollup <c>execution_count_sum</c>).</item>
 /// <item><see cref="CollectedMinutes"/>: the minutes of the hour the collections cover, at most 60. Raw: each collection's
 /// <c>sample_interval_seconds</c> counted once per collection time. Rollup: the largest <c>sample_interval_seconds_sum</c> of one query
-/// group in the hour, the coverage of a query present in every collection.</item>
+/// group in the hour, the coverage of a query present in every collection. Null where no row of the hour carries an interval.</item>
 /// </list>
 /// A negative delta is not collected: a raw row whose worker time or executions is negative is left out of that sum, and a rollup group
 /// whose <c>worker_time_min</c> or <c>execution_count_min</c> is negative is left out of that sum. An hour with only such rows gives null.
@@ -99,11 +99,12 @@ GROUP BY 1";
     private static string Over(string sql, string relation, string covered) =>
         sql.Replace(RollupFromPlaceholder, relation, StringComparison.Ordinal).Replace(RollupCoveredPlaceholder, covered, StringComparison.Ordinal);
 
+    /* Collected minutes are capped at 60 with a CASE, not least(): least() skips a NULL, so an hour with no interval would read 60. */
     private static string Hourly(string arms) => $@"
 SELECT hour_utc,
        sum(worker_us)::double precision / 1000000.0 AS cpu_seconds,
        sum(execs)::double precision AS executions,
-       least(60.0, sum(covered_s)::double precision / 60.0) AS collected_minutes
+       CASE WHEN sum(covered_s) >= 3600 THEN 60.0::double precision ELSE sum(covered_s)::double precision / 60.0 END AS collected_minutes
 FROM ({arms}
 ) AS arms
 GROUP BY hour_utc

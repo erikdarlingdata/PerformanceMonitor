@@ -236,6 +236,23 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 10 + 3, $3, $1, $2, 'db_one'
     }
 
     [Fact]
+    public async Task AnHourWhoseCollectionsCarryNoInterval_HasNoCollectedMinutes()
+    {
+        /* Rows written before the interval column carry none: the hour's CPU and executions are read, its minutes are not known. */
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(4), 1);
+                await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE collect.query_stats SET sample_interval_seconds = NULL");
+            },
+            async (postgres, ct) =>
+            {
+                var read = await ReadAsync(postgres, ct);
+                Assert.Equal(new QueryStatsHour(Hour(4), 12, 60, null), read.QueryHours.Single(h => h.HourUtc == Hour(4)));
+            });
+    }
+
+    [Fact]
     public async Task ANegativeDelta_IsNotCollected_ForItsRow()
     {
         /* 20:00: one collection's 0x..02 worker time is negative, so 2 s of 12 is left out. 21:00: every worker time is negative, so the
