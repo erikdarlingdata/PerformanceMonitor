@@ -1647,9 +1647,9 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// second. Returns the legacy day 15 and 16 and the marker.
     /// </summary>
     private static async Task<((long Rows, string Hash) Legacy15, (long Rows, string Hash) Legacy16, QueryStoreDailyCopyMarker Stopped)> StopAPassOwingBothDaysAsync(
-        NpgsqlConnection connection, string connectionString, CancellationToken ct)
+        NpgsqlConnection connection, string connectionString, CancellationToken ct, int[]? earlyRowDays = null)
     {
-        var (legacy15, _, _) = await OlderBuildWithATwiceSeenDay16Async(connection, ct, earlyRowDays: [16]);
+        var (legacy15, _, _) = await OlderBuildWithATwiceSeenDay16Async(connection, ct, earlyRowDays: earlyRowDays ?? [16]);
         var day15 = D0.AddDays(15);
         var day16 = D0.AddDays(16);
         var legacy16 = await DailyHashAsync(connection, LegacyDaily, day16, day16.AddDays(1), ct);
@@ -1764,6 +1764,58 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
             var done = (await MarkerAsync(connection, ct))!;
             Assert.Null(done.BoundaryRewrite);
             Assert.Null(done.NewBoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10779 (the stored digest as the before digest): the stop of <see cref="StopAPassOwingBothDaysAsync"/> with no row on day 16
+    /// before the retention cut, so the resumed pass's cut leaves day 16 as it is. The second slot already holds day 16 with the digest the
+    /// stopped pass read before its cut, and that digest is this cut's before digest. After the cut day 16 reads it again, so the second
+    /// slot is cleared on that pass and day 16 is never rewritten from the legacy daily (which counts its twice-seen interval twice).
+    /// The first slot keeps day 15, which the pass rewrites.
+    /// </summary>
+    [Fact]
+    public Task AResumedPassThatCuts_ClearsTheSecondSlot_WhenTheCutLeavesTheBoundaryDayAsItIs()
+        => RunLiveAsync("resumed cut leaves the boundary day", async (connection, connectionString, ct) =>
+        {
+            var (legacy15, legacy16, stopped) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct, earlyRowDays: []);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            Assert.NotNull(stopped.NewBoundaryDigest);
+            var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.NotEqual(legacy16, corrected16);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            var afterFirst = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(day15, afterFirst.BoundaryRewritten);
+            Assert.Null(afterFirst.BoundaryRewrite);
+            Assert.Null(afterFirst.NewBoundaryRewrite);
+            Assert.Null(afterFirst.NewBoundaryDigest);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct, maxBatches: 1000);
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10779: the contrast of <see cref="AResumedPassThatCuts_ClearsTheSecondSlot_WhenTheCutLeavesTheBoundaryDayAsItIs"/>. Day 16 holds a
+    /// row before the retention cut, so the resumed pass's cut changes it and it no longer reads the stored digest: the second slot stays
+    /// owed after that pass, and the pass after it rewrites day 16 from the legacy daily.
+    /// </summary>
+    [Fact]
+    public Task AResumedPassThatCuts_KeepsTheSecondSlotOwed_WhenTheCutChangesTheBoundaryDay()
+        => RunLiveAsync("resumed cut changes the boundary day", async (connection, connectionString, ct) =>
+        {
+            var (_, legacy16, _) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct);
+            var day16 = D0.AddDays(16);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+            Assert.NotEqual(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(day16, (await MarkerAsync(connection, ct))!.NewBoundaryRewrite);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct, maxBatches: 1000);
+            Assert.Equal(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
         });
 
     /// <summary>The marker keeps the second owed day and its digest through a write and a read, and drops the digest when it has no
