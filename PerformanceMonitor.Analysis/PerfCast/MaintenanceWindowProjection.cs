@@ -29,7 +29,8 @@ public enum MaintenanceJobKind
 
 /// <summary>One Agent job the user tags as maintenance, and its window (#10527). <see cref="JobName"/> matches job
 /// history's job name, case-insensitive through the store's <c>lower()</c>, with leading and trailing white space
-/// ignored. The engine meets a tag and its runs by the exact trimmed name the store hands the runs back under (#10632).
+/// ignored. The engine meets a tag and its runs by the exact trimmed name the store hands the runs back under, and a tag
+/// with no history under that name by a history no tag claims that matches it ignoring case (#10632).
 /// The name is the key, so a job
 /// dropped and recreated under the same name keeps its tag and its runs pool across the two job ids, which is accepted.
 /// <see cref="MustFinishBy"/> is a time of day on the server's local clock, the clock job history records run starts
@@ -281,19 +282,30 @@ public static class MaintenanceWindowProjection
             throw new ArgumentOutOfRangeException(nameof(dataMultiplier), dataMultiplier, "The data multiplier must be above 0.");
         }
 
-        /* A tag and its runs meet by the exact trimmed name (#10632). The store matches a run to a tag by its own lower()
-           and hands each run back under the tag name it matched, so a second case rule here would join two tags that the
-           store keeps apart (two names that differ only by a capital outside ASCII on a C collation store), and a run
-           that matched two tags would count twice in one fit. */
+        /* A tag and its runs meet by the exact trimmed name first (#10632). The store matches a run to a tag by its own
+           lower() and hands each run back under the tag name it matched, so an ignore-case rule here would join two tags
+           that the store keeps apart (two names that differ only by a capital outside ASCII on a C collation store), and
+           a run that matched two tags would count twice in one fit. A tag with no history under its exact name takes the
+           histories that match it ignoring case and that no tag has claimed, each history going to one tag at most, so a
+           caller that passes job history's own spelling still meets its tag. */
         var byName = histories
             .GroupBy(h => h.JobName.Trim(), StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.SelectMany(h => h.Runs).ToList(), StringComparer.Ordinal);
+        var distinctTags = tags.Select(t => t with { JobName = t.JobName.Trim() })
+            .GroupBy(t => t.JobName, StringComparer.Ordinal).Select(g => g.First()).ToList();
+        var claimed = distinctTags.Select(t => t.JobName).Where(byName.ContainsKey).ToHashSet(StringComparer.Ordinal);
 
         var jobs = new List<MaintenanceJobProjection>();
-        foreach (var tag in tags.Select(t => t with { JobName = t.JobName.Trim() })
-                     .GroupBy(t => t.JobName, StringComparer.Ordinal).Select(g => g.First()))
+        foreach (var tag in distinctTags)
         {
-            var runs = byName.TryGetValue(tag.JobName, out var found) ? found : new List<MaintenanceWindowRun>();
+            if (!byName.TryGetValue(tag.JobName, out var runs))
+            {
+                var loose = byName.Keys
+                    .Where(k => !claimed.Contains(k) && string.Equals(k, tag.JobName, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                claimed.UnionWith(loose);
+                runs = loose.SelectMany(k => byName[k]).ToList();
+            }
             jobs.Add(ProjectJob(tag, runs, facts, dataMultiplier));
         }
 
