@@ -67,9 +67,16 @@ public static class TenantGrowthEngine
             template = candidates.FirstOrDefault(d => string.Equals(d.DatabaseName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
             if (template is null)
             {
-                return RefusedResult(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"The template database {request.TemplateDatabaseName} matches no tenant database on this server. The tenant databases are: {string.Join(", ", candidates.Select(d => d.DatabaseName))}."));
+                // A database whose every file the size read left out, with no statement CPU, is on the server but cannot stand for the tenants.
+                var leftOut = request.SizeInventory?.DatabasesLeftOut.FirstOrDefault(n => string.Equals(n, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
+                string names = NamesOf(candidates.Select(d => d.DatabaseName).ToList());
+                return RefusedResult(leftOut is not null
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template database {leftOut} is on this server, but it has no statement CPU and no file size in the window (every file of it was left out of the size read: no recent sample, no used size, or not in its database's latest size collection), so it cannot stand for the tenants. The tenant databases are: {names}.")
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template database {request.TemplateDatabaseName} matches no tenant database on this server. The tenant databases are: {names}.")) with { TemplateMismatch = true };
             }
         }
 

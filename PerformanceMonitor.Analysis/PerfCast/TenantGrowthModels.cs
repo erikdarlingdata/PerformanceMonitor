@@ -124,8 +124,9 @@ public sealed record TenantStorageGrowth(
 
 /// <summary>
 /// The tenant unit for one server (#10528). <paramref name="RefusalReason"/> is set, and every other field null, when the request
-/// is refused: tenants under 1, no tenant database, or a template that matches no database (the reason names the databases that
-/// exist). <paramref name="Tenant"/> is the median database by mean CPU (or the template) and <paramref name="UpperTenant"/> the
+/// is refused: tenants under 1, no tenant database, or a template that matches no tenant database (the reason names up to
+/// <see cref="TenantGrowthEngine.SentenceNamesShown"/> of the tenant databases, or says the template's database has no statement CPU
+/// and no file size in the window), the last with <see cref="TemplateMismatch"/> true. <paramref name="Tenant"/> is the median database by mean CPU (or the template) and <paramref name="UpperTenant"/> the
 /// busiest tenth's, both null when no tenant database has a counted CPU hour. <paramref name="Cpu"/> is null, with
 /// <paramref name="CpuNotOfferedReason"/> saying why, when the tenant unit is not offered for CPU. Storage is offered either way.
 /// </summary>
@@ -137,4 +138,8 @@ public sealed record TenantGrowthResult(
     TenantCpuCheck? Check,
     TenantCpuGrowth? Cpu,
     string? CpuNotOfferedReason,
-    TenantStorageGrowth? Storage);
+    TenantStorageGrowth? Storage)
+{
+    /// <summary>True when the refusal is a template that matches no tenant database: the request is wrong, not the server's data.</summary>
+    public bool TemplateMismatch { get; init; }
+}

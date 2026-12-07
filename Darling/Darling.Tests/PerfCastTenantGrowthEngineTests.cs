@@ -337,4 +337,26 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.DoesNotContain("db299", storage.Sentence);
         Assert.True(storage.Sentence.Length < 2000, storage.Sentence.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
+
+    [Fact]
+    public void An_unknown_template_among_300_databases_names_10_and_counts_the_rest_inside_the_reply_budget()
+    {
+        // #10787: names 120 characters long, so 300 of them alone pass the 32,768 byte reply budget.
+        var dbs = Enumerable.Range(0, 300).Select(i => new TenantDatabaseInput($"db{i:000}" + new string('x', 115), false, [], 100 * Mb, Mb)).ToList();
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "zulu"));
+        Assert.Contains("and 290 more", result.RefusalReason);
+        Assert.Contains("db009", result.RefusalReason);
+        Assert.DoesNotContain("db010", result.RefusalReason);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(result.RefusalReason!) < 32_768, result.RefusalReason!.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void A_template_whose_every_file_was_left_out_says_it_has_no_cpu_or_size_in_the_window()
+    {
+        var dbs = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "Bravo", new TenantSizeInventory(3, ["bravo"])));
+        Assert.Contains("The template database bravo is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
+        Assert.DoesNotContain("matches no tenant database", result.RefusalReason);
+        Assert.Contains("The tenant databases are: alpha.", result.RefusalReason);
+    }
 }

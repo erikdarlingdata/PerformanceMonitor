@@ -249,6 +249,33 @@ FROM generate_series(0, 19) AS g",
     }
 
     [Fact]
+    public async Task The_rollup_alone_with_an_as_of_inside_an_hour_never_reads_that_hour_s_bucket()
+    {
+        // #10787: as_of 05:30, and CPU stamped at 05:45. The 05:00 bucket holds it, so the rollup alone stops at 05:00.
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(3).AddMinutes(20), 2_000_000);
+            await StatementAsync(c, ct, "db_a", Day.AddHours(5).AddMinutes(45), 9_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedIoHourly());
+                await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
+            }
+
+            var rollup = await ReadAsync(postgres, ct);
+            Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, rollup.CpuSource);
+            Assert.Equal(new double?[] { null, null, null, 2000, null, null }, CpuOf(rollup, "db_a"));
+            /* The window (00:30, 05:30] touches 00:00 to 05:00. The 00:00 bucket starts before the window and the 05:00 bucket ends after
+               as_of, so the rollup serves 01:00 to 04:00. */
+            Assert.Equal(4, rollup.Collector.RollupHours);
+            Assert.Equal(0, rollup.Collector.RawHours);
+        });
+    }
+
+    [Fact]
     public async Task A_stitched_read_takes_each_hour_from_one_tier_and_counts_an_hour_on_the_ceiling_once()
     {
         await WithStoreAsync(async (c, ct) =>
