@@ -234,12 +234,14 @@ public sealed record SqlLimitFinding(
     public bool UseUnknown { get; init; }
 
     /// <summary>
-    /// True when the use was measured but the limit it is read against is not known to be this database's or server's (#10888): an Azure
-    /// SQL Database size against a service objective read before the database now under that name was created, at any size, or read
-    /// before the files were sized and not confirmed by them, at or over its cap, and the cores needed against the family of an objective
-    /// read before that create date, or read before the files and not confirmed by them (with <see cref="UseUnknown"/> beside it, because
-    /// the need is counted from that objective's vCores, #10895). <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
-    /// <see cref="PerfCastHeadroomState.NoDate"/>, no verdict, with the use kept as today's use, unless <see cref="UseUnknown"/> is set too.
+    /// True when the finding gives no verdict, because the limit it would be judged against is not known to be this database's or
+    /// server's (#10888): an Azure SQL Database size against a service objective read before the database now under that name was
+    /// created, or read before the files were sized and not confirmed by them when the files name no objective of their own that the
+    /// reference table has a row for (#10906), at any size, and the cores needed against an objective read before that create date, or
+    /// read before the files and not confirmed by them (#10895). <see cref="Crossed"/> is false and is not a verdict. Alone, it keeps
+    /// <see cref="Used"/> as the measured use, and the summary's state is <see cref="PerfCastHeadroomState.NoDate"/> with that use as
+    /// today's use. With <see cref="UseUnknown"/> beside it (the cores needed, counted from that objective's vCores) nothing was
+    /// measured, and <see cref="UseUnknown"/> decides the use and the state.
     /// </summary>
     public bool Unverified { get; init; }
 }
