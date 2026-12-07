@@ -233,8 +233,24 @@ public static class WaitPileupEvaluator
         var collections = perCollection.Keys.OrderBy(t => t).ToList();
         var runsAscending = runs.OrderBy(t => t).ToList();
         var empty = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        /* Each collection goes to its nearest run first, then each judged run takes the nearest collection it owns. A run whose nearest
+           collection belongs to a neighbour still finds its own next-nearest one (#10751): runs at T and T+200 ms with collections at
+           T+20 ms and T+450 ms give T+20 to the first run and T+450 to the second, rather than leaving the second with nothing. */
+        var owned = new Dictionary<DateTime, List<DateTime>>();
+        foreach (var collection in collections)
+        {
+            var owner = NearestRun(runsAscending, collection);
+            if (!owned.TryGetValue(owner, out var list))
+            {
+                list = [];
+                owned[owner] = list;
+            }
+
+            list.Add(collection);
+        }
+
         var matched = used
-            .Select(r => NearestCollection(collections, r, tolerance) is { } c && NearestRun(runsAscending, c) == r ? c : (DateTime?)null)
+            .Select(r => owned.TryGetValue(r, out var own) ? NearestCollection(own, r, tolerance) : null)
             .ToList();
         var usedCounts = matched.Select(c => c is { } t ? perCollection[t] : empty).ToList();
 
