@@ -699,4 +699,133 @@ FROM generate_series(-27, -1) AS k",
             Assert.DoesNotContain("files_not_collected", keys);
         });
     }
+
+    /// <summary>A 128-character name of 2-byte characters (<paramref name="fill"/>), which the reply escapes to 6 bytes each, distinct by
+    /// <paramref name="n"/>.</summary>
+    private static string Escaped(char fill, int n) => n.ToString("00", CultureInfo.InvariantCulture) + new string(fill, 126);
+
+    /// <summary>One size row a day at 18:00 for the 60 days before as_of of one file, growing 10 MB a day to 1,000 MB with 150 MB free on
+    /// an escaped 256-character volume, so a data file is full in about 15 days.</summary>
+    private static Task EscapedFileAsync(NpgsqlConnection c, CancellationToken ct, long idBase, string database, int fileId, string file, string type) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
+     used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT $1::bigint * 100 + 60 + d, $2::timestamp + d * interval '1 day', $3, $4, $5, $6, $7, $8,
+       1000 + 10 * d, 1000 + 10 * d, -1, $9, 150, 64
+FROM generate_series(-59, 0) AS d",
+            idBase, DarlingMcpTestData.Naive(AsOf.AddHours(-6)), BoxId, BoxServer, database, fileId, file, type, "D:\\" + new string('\u0436', 252) + "\\");
+
+    /* #10677: one of each kind with every name escaped. One database holds one data file that reaches its volume's limit, 5 log, 5
+       FILESTREAM and 5 full-text files (left out of storage, 3 reasons of 5), and one identity column, all named in 128 2-byte
+       characters on a 256-character escaped volume, on SQL Server 2022 Express. Storage at one file and limits at one file, one database
+       and one identity column pass SectionsBytes together, so the cut goes on to no entry of either kind and to fewer left_out names. */
+    private static async Task SeedOneOfEachEscapedAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        var from = AsOf.AddDays(-28);
+        var database = Escaped('\u0434', 1);
+        await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+        await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 4);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, 'Express Edition (64-bit)', '16.0.4135.4', 4, 4, 1, 4)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer);
+        await EscapedFileAsync(c, ct, 81000000000, database, 1, Escaped('\u0444', 1), "ROWS");
+        var leftOut = new[] { ("LOG", '\u043b'), ("FILESTREAM", '\u0441'), ("FULLTEXT", '\u0442') };
+        for (var g = 0; g < leftOut.Length; g++)
+        {
+            for (var n = 1; n <= 5; n++)
+            {
+                int fileId = 2 + g * 5 + n;
+                await EscapedFileAsync(c, ct, 81000000000 + fileId, database, fileId, Escaped(leftOut[g].Item2, n), leftOut[g].Item1);
+            }
+        }
+
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, $5)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, database);
+        await DarlingMcpTestData.ExecAsync(c, ct, @"
+INSERT INTO collect.identity_capacity
+(collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, data_type, type_precision, last_value, seed_value, increment_value, percent_used)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::numeric, 60)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, database, Escaped('\u0448', 1), Escaped('\u0442', 1), Escaped('\u0446', 1),
+            (int.MaxValue / 100L * 60).ToString(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task OneOfEachKindWithEscapedNames_IsCutToNoEntry_InsideTheSectionsBytes_AndKeepsEveryCount()
+    {
+        await WithStoreAsync(SeedOneOfEachEscapedAsync, async (postgres, ct) =>
+        {
+            int offset = 0;
+            int pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                var storage = root.GetProperty("storage");
+                var limits = root.GetProperty("limits");
+                int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
+                var size = string.Create(CultureInfo.InvariantCulture,
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(storage)} with {storage.GetProperty("files").GetArrayLength()} files, limits {Size(limits)} with {Findings(limits).Count} findings");
+                TestContext.Current.TestOutputHelper?.WriteLine(size);
+                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                Assert.True(Size(storage) + Size(limits) <= DarlingMcpHeadroomTools.SectionsBytes, size + $", over the {DarlingMcpHeadroomTools.SectionsBytes}-byte sections budget");
+
+                /* Every count is kept: one projected file, and 3 left-out reasons of 5 files each. */
+                Assert.Equal(1, storage.GetProperty("files_total").GetInt32());
+                Assert.Equal(1, storage.GetProperty("files_reaching_limit").GetInt32());
+                var reasons = storage.GetProperty("left_out").EnumerateArray().ToList();
+                Assert.Equal(3, reasons.Count);
+                Assert.All(reasons, r => Assert.Equal(5, r.GetProperty("count").GetInt32()));
+                if (storage.GetProperty("files").GetArrayLength() == 0)
+                {
+                    Assert.Contains("and fewer here, because the storage and limits sections together would pass", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
+                    /* A cut to no file names the budget and keeps the state and low confidence of the file it would list. */
+                    Assert.Contains("20,480 bytes", storage.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+                    Assert.DoesNotContain("every file is left out", storage.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+                    Assert.NotEqual("no_data", storage.GetProperty("state").GetString());
+                    Assert.False(storage.GetProperty("low_confidence").GetBoolean(), size);
+                }
+
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    break;
+                }
+
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 30, "paging does not end");
+            }
+        });
+    }
+
+    /* #10677: with no counted CPU hour the reply has no limits section, so a storage cut names the storage section alone. 25 data files
+       of escaped 128-character names that each reach their volume's limit pass SectionsBytes on their own. */
+    [Fact]
+    public async Task TheStorageOnlyReply_CutsItsFilesToTheSectionsBytes_AndItsNoteNamesTheStorageSectionAlone()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            for (var n = 1; n <= DarlingMcpHeadroomTools.StorageFilesShownMost; n++)
+            {
+                await EscapedFileAsync(c, ct, 82000000000 + n, Escaped('\u0434', n), 1, Escaped('\u0444', n), "ROWS");
+            }
+        }, async (postgres, ct) =>
+        {
+            var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, cancellationToken: ct);
+            var root = Parse(json);
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            var storage = root.GetProperty("storage");
+            int size = System.Text.Encoding.UTF8.GetByteCount(storage.GetRawText());
+            Assert.True(size <= DarlingMcpHeadroomTools.SectionsBytes, $"storage {size} bytes");
+            Assert.Equal(DarlingMcpHeadroomTools.StorageFilesShownMost, storage.GetProperty("files_total").GetInt32());
+            Assert.InRange(storage.GetProperty("files").GetArrayLength(), 0, DarlingMcpHeadroomTools.StorageFilesShownMost - 1);
+            var note = storage.GetProperty("files_note").GetString();
+            Assert.Contains("the storage section would pass its share of the reply", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("limits", note, StringComparison.Ordinal);
+            Assert.False(root.TryGetProperty("limits", out _));
+        });
+    }
 }

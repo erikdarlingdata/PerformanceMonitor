@@ -547,6 +547,37 @@ FROM generate_series(-59, 0) AS d",
         });
     }
 
+    /* #10690: only cpu:crossed carries a reason, and 25 unmarked files of 128-character databases pass the storage and limits sections'
+       budget on their own. Leaving the reasons out frees nothing in storage, and the reply fits with the reason, so it stays. */
+    [Fact]
+    public async Task ACpuMarkReason_Stays_WhenTheSectionsPassTheirBudgetAndNoListedFileHasAReason()
+    {
+        var databases = Enumerable.Range(1, DarlingMcpHeadroomTools.StorageFilesShownMost).Select(n => string.Create(CultureInfo.InvariantCulture, $"{n:00}{new string('d', 126)}")).ToList();
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, Box, 90);
+            foreach (var database in databases)
+            {
+                await FileAsync(c, ct, BoxId, Box, database, 1000m, 10m, 150m);
+            }
+        }, async (postgres, _, ct) =>
+        {
+            const string reason = "planned upgrade";
+            await MarkAsync(postgres, Box, CpuKey, reason, Now.AddDays(-1), ct);
+            var json = await ReadAsync(postgres, Box, ct);
+            var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+            Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"{bytes} bytes");
+            var root = Parse(json);
+            var storage = root.GetProperty("storage");
+            /* The sections passed their budget: storage lists fewer than every file reaching its limit. */
+            Assert.Equal(databases.Count, storage.GetProperty("files_reaching_limit").GetInt32());
+            Assert.InRange(storage.GetProperty("files").GetArrayLength(), 0, databases.Count - 1);
+            Assert.Equal(reason, root.GetProperty("cpu").GetProperty("mark").GetProperty("reason").GetString());
+            string? marksNote = root.TryGetProperty("marks_note", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+            Assert.NotEqual(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+        });
+    }
+
     [Fact]
     public async Task AFailedMarksRead_LeavesEveryProblemHighlighted_WithANote_AndTheReadStillAnswers()
     {
