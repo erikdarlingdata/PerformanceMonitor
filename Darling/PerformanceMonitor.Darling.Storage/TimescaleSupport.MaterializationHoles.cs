@@ -862,6 +862,15 @@ ORDER BY c.bucket";
                     continue;
                 }
 
+                /* #10634: a repair's refresh can create chunks of an off-grid aggregate (the CPU hourly rollups) at TimescaleDB's default
+                   width when the ensure sweep's width step failed for it. A width that cannot be set skips this target this pass and the
+                   next pass retries. Nothing happens when the width is set or the view is not off the grid. */
+                if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, target.View, "the hole repair", cancellationToken))
+                {
+                    skipped++;
+                    continue;
+                }
+
                 scanned++;
 
                 /* #4186 round-3 H1: the seam window's holes are scanned, capped and walked SEPARATELY from

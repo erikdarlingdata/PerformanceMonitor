@@ -52,6 +52,10 @@ public static class StoreSessionNames
     public const string TimescaleReprobe = Slash + "timescale-reprobe";
     public const string CompressionHealth = Slash + "compression-health";
     public const string RetentionReevaluate = Slash + "retention-reevaluate";
+
+    // #10580: the Query Store corrected daily copy's long-batch step, a task of its own outside the hourly tick.
+    public const string QueryStoreLongBatch = Slash + "qs-copy-long-batch";
+
     public const string StoreConverge = Slash + "store-converge";
     public const string RoleProvisioning = Slash + "role-provisioning";
     public const string PgIoHourly = Slash + "pg-io-hourly";
