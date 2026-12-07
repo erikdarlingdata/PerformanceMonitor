@@ -90,7 +90,10 @@ public sealed class McpPlanCorrectionTools
                         /* #5244: a filtered empty is a verdict about the chosen database only, the same words as Darling's twin. */
                         /* #10845: under a query_id the empty answer names the filter, whatever the tuning snapshot holds, as on Darling's twin. */
                         query_id is long emptyQueryId
-                            ? NoQueryIdRowsMessage(emptyQueryId, database)
+                            ? database != null
+                                ? NoQueryIdRowsMessage(emptyQueryId, database)
+                                /* With every database chosen the server-wide sentence follows, as it does without a query_id. */
+                                : NoQueryIdRowsMessage(emptyQueryId, database) + " " + McpEngineCapability.PlanCorrectionNoRowsMessage(serverManager, resolved.ServerId)
                         : database != null
                             ? $"No plan correction data found{McpBlockingTools.ForChosenDatabase(database)}."
                             : McpEngineCapability.PlanCorrectionNoRowsMessage(serverManager, resolved.ServerId),

@@ -193,6 +193,15 @@ public sealed class PlanCorrectionBudgetLiveTests
                 Assert.Equal(25, doc.RootElement.GetProperty("recommendations_returned").GetInt32());
             }
 
+            /* With no plan correction row left for the server, a query_id over every database is the empty answer: the query_id
+               sentence, then the server-wide sentence the same call without a query_id gives. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM plan_correction WHERE server_id = $1", ServerId);
+            var serverWide = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, cancellationToken: ct)).RootElement;
+            Assert.Equal("empty", serverWide.GetProperty("status").GetString());
+            var noRows = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: 42, cancellationToken: ct)).RootElement;
+            Assert.Equal("empty", noRows.GetProperty("status").GetString());
+            Assert.Equal("No plan correction rows matched query_id 42 in the window. " + serverWide.GetProperty("message").GetString(), noRows.GetProperty("message").GetString());
+
             bodySucceeded = true;
         }
         finally

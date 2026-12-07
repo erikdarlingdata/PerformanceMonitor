@@ -239,6 +239,15 @@ public sealed class PlanCorrectionBudgetTests : IClassFixture<SharedDuckDbFixtur
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
             Assert.Equal("No plan correction rows matched query_id 42 for the database no_such_db in the window.", doc.RootElement.GetProperty("message").GetString());
         }
+
+        /* With no plan correction row left for the server, a query_id over every database is the empty answer: the query_id sentence,
+           then the server-wide sentence the same call without a query_id gives. */
+        await ExecAsync("DELETE FROM plan_correction WHERE server_id = $1", _serverId);
+        var serverWide = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName)).RootElement;
+        Assert.Equal("empty", serverWide.GetProperty("status").GetString());
+        var noRows = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: 42)).RootElement;
+        Assert.Equal("empty", noRows.GetProperty("status").GetString());
+        Assert.Equal("No plan correction rows matched query_id 42 in the window. " + serverWide.GetProperty("message").GetString(), noRows.GetProperty("message").GetString());
     }
 
     private async Task<string> SeedAsync()

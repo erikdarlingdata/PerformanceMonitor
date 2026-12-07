@@ -158,7 +158,10 @@ public sealed class DarlingMcpPlanCorrectionTools
                     ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty",
                         /* #10845: under a query_id the empty answer names the filter, whatever the tuning snapshot holds. */
                         queryId is long emptyQueryId
-                            ? NoQueryIdRowsMessage(emptyQueryId, databaseFilter)
+                            ? !databaseFilter.IsAll
+                                ? NoQueryIdRowsMessage(emptyQueryId, databaseFilter)
+                                /* With every database chosen the server-wide sentence follows, as it does without a query_id. */
+                                : NoQueryIdRowsMessage(emptyQueryId, databaseFilter) + " " + PerformanceMonitor.Collectors.PlanCorrectionCollector.NoRowsMessage(await DarlingMcpPvsTools.ReadTargetAsync(postgres, resolved.ServerId, cancellationToken))
                         : !databaseFilter.IsAll
                             ? $"No plan correction data found{DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)}."
                             /* #7813: the version decides the sentence, read from the registry the way the PVS tool reads it. */
