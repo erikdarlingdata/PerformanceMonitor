@@ -169,8 +169,9 @@ internal static class StoreGrowthJudge
         var crossed = overLine && (atNewHigh || (grewBefore && climbing != false));
         var dayBefore = DayGrowth(series.Sizes, 1);
         /* #10871: below an older high the line crosses only on the day before, so with no growth value for that day the rate is unknown,
-           not usual. The evaluator keeps its state, as it does for a missing last day or baseline. */
-        var held = overLine && !crossed && dayBefore is null;
+           not usual. The evaluator keeps its state, as it does for a missing last day or baseline. A last day known to be flat would not
+           cross whatever the day before did, so it is not held (#10881). */
+        var held = overLine && !crossed && dayBefore is null && climbing != false;
         /* A day mean takes in a change over the 24 hours after it. The growth is a daily rate only when the day before grew too and carried
            at least half of the last day's growth (a steady climb that starts at a day's edge shows half its rate in that first day). A usual
            day before, a smaller unrelated one, or one with no growth value leaves the growth as possibly the part taken in so far (#10868,

@@ -574,6 +574,23 @@ public sealed class StoreGrowthJudgeTests
     }
 
     [Fact]
+    public void AFlatLastDayBelowAnOlderHigh_WithNoGrowthForTheDayBefore_IsNotHeld()
+    {
+        /* #10881: the straddling step at hour 31, with the day 48 to 72 hours back thinned to no value. The last day is flat, so the line
+           would not cross whatever the day before did, and an unknown day before does not hold a standing alert open. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 24.0 * Gb : 0);
+        var series = SeriesAt("store", true, 31, Store);
+        series.Sizes[2] = null;
+
+        var line = StoreGrowthJudge.Judge(series, floorGb: 16);
+
+        Assert.NotNull(line);
+        Assert.True(line.GrowthBytes >= 16 * Gb, $"the last day grew {line.GrowthBytes} bytes");
+        Assert.False(line.Crossed);
+        Assert.False(line.Held);
+    }
+
+    [Fact]
     public void ABelowHighClimbWithNoRiseForItsLastDay_StillCrosses_ButIsNotADailyRate()
     {
         /* #10881: a table purged below an older high climbs 6 GB a day, judged at hour 60 with its last day's rise and without it (a half of
