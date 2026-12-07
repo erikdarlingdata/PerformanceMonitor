@@ -74,7 +74,7 @@ public sealed class DarlingMcpHeadroomTools
         "Each hour of the week's 95th percentile and mean are that hour's medians over the lookback weeks, falling back to the hour of the day, then every hour. No trend line: a trend needs 8 weeks and this read uses at most 4. " +
         "The band is around the hourly 95th percentile: each lookback week is predicted from the others, the residuals' 10th and 90th percentiles give the 80% band and the 2.5th and 97.5th the 95% band, widened for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule. cpu.guardrail trips when 3 or more of the last 5 cpu_p95 hours checked against what happened, as known at as_of (checks written by then of hours ended by then), over the server's saved projections with a decision and a measured band (each hour once, missed when any check of it missed), fell outside their 80% band by more than perfCast.guardrailToleranceCpuPoints (default 2), judged from actual and saved band at the tolerance in force now (a zero-width measured band can miss). Tripped, guardrail.tripped and low_confidence are true and the hours carry only the 95% band (lower_80 and upper_80 null, as guardrail.band_shown says), or none when cpu.band_measured is false (band_shown none, guardrail.sentence saying no band is shown). Under 5 checks it is not tripped, its sentence giving the count. It never hides the projection. Under 2 lookback weeks, under 14 days of 12 or more used hours, or used hours in under 20 of the 24 hours of the day (a collector missing the same hours daily) give no band: cpu.band_measured false, band fields null, low confidence. History whose last counted hour ends over 1 day before as_of (a stopped collector) is low confidence too, the stale_history assumption naming the gap. Hours of the week and of the day, and days, are the server's local clock when its UTC offset was captured, else UTC, where a daylight saving change in the lookback can flatten a daily peak by up to half its height (the utc_hours assumption). On the local clock each hour takes the offset in effect at it, so a daylight saving change keeps a daily peak in its local hour (the local_hours assumption counts the hours on each clock source when only some fall under a capture whose time zone resolves, and names any projected hour under an older capture on the other source). Hours are whole UTC hours, so after a part-hour offset change (a 30-minute daylight saving change, as on Lord Howe Island) each hour on one side spans parts of two local hours and a local peak can split over two (the part_hour_offset_change assumption). " +
         "A level step is a window of 5 or more days, after 5 or more baseline days, whose weekday-adjusted daily level differs from the rest by at least 5 points and 25% of the rest's level, with no CPU count change within a day of its edges. By default every week is used and an unresolved step makes the answer low confidence, keeping its hours. level_shift since_step refits from the step's start (its end once it has ended), exclude leaves its window out, and keep_both uses every week and widens the band to cover both levels. " +
-        "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A failing server is not offered it, and the answer says why. A passing one is offered it up to its highest hourly load over its typical weekly peak load (the measured_load_only assumption), no hour projected past it, a higher ask clamped to it (an assumption says so). The hourly mean moves along that fit, the hourly 95th percentile along its own fit against load, or the larger slope of the two when its own fit fails the same check (the queries_multiplier assumption). multiplier_check carries slope (the mean's), p95_slope (moving the 95th percentile, its band and headroom), p95_fit_holds, and in_sample_fit_error_points and busy_hour_fit_error_points (the fit's mean miss in CPU points on each of those two sets). With p95_fit_holds false the 95th percentile, band and peak move by p95_slope above 1x and stay at today's below it (drop not known), with no reach with growth, its date or quiet answer past today's queries (a quiet answer then needs no multiplier over 1x applied), and the sentence says why. Where the mean's line crosses the 95th percentile's at a multiplier, the mean is held at it, and an hour whose own mean is over its 95th percentile keeps it. Load hours whose collections carry no sample interval are skipped and those with no finite Batch Requests/sec left out, each counted in an assumption (non_finite_load_hours for the second). " +
+        "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A failing server is not offered it, and the answer says why. A passing one is offered it up to its highest hourly load over its typical weekly peak load (the measured_load_only assumption), no hour projected past it, a higher ask clamped to it (an assumption says so). The hourly mean moves along that fit, the hourly 95th percentile along its own fit against load, or the larger slope of the two when its own fit fails the same check (the queries_multiplier assumption). multiplier_check carries slope (the mean's), p95_slope (moving the 95th percentile, its band and headroom), p95_fit_holds, p95_fit_failure (the part of that check that failed: slope, busiest_hours or both, null when it holds or was not checked), and in_sample_fit_error_points and busy_hour_fit_error_points (the fit's mean miss in CPU points on each of those two sets). With p95_fit_holds false the 95th percentile, band and peak move by p95_slope above 1x and stay at today's below it (drop not known), with no reach with growth, its date or quiet answer past today's queries (a quiet answer then needs no multiplier over 1x applied), and the sentence says why. Where the mean's line crosses the 95th percentile's at a multiplier, the mean is held at it, and an hour whose own mean is over its 95th percentile keeps it. Load hours whose collections carry no sample interval are skipped and those with no finite Batch Requests/sec left out, each counted in an assumption (non_finite_load_hours for the second). " +
         "The limit is 80% of today's CPUs. With lookahead_days under 7, the peak, state, reached_at_multiplier, reached_at_utc and quiet answer are judged on the days asked only (no date past the lookahead), the sentence naming the peak within them, not a weekly peak. cpu.headroom.state, reached_at_utc and the sentence agree. reached_at_today: the projected weekly peak at today's queries is at or over the limit (the only state with reached_at_multiplier 1.0), reached_at_utc its first such hour. reached_with_growth: the peak reaches the limit at reached_at_multiplier (1.01 or more), within what the server offers, reached_at_utc the first hour over the limit at the multiplier applied, null while that is under reached_at_multiplier. State and reached_at_utc compare the same unrounded projection with the limit, and not_reached and quiet carry no date. The sentence gives the date as MM-dd HH:mm UTC and any peak at the multiplier applied, as projected_weekly_peak_percent is. A quiet server (outer band under half the limit at every multiplier offered) gets one plain sentence and no hours, but never on a low confidence answer or with cpu.guardrail tripped. " +
         "today_use_percent is the highest hourly 95th percentile of the counted hours in the 24 hours before as_of, null with an assumption when there are none. " +
         "cpu.days lists each projected day's peak hour in date order, days cut at the server's local midnight, and include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
@@ -222,6 +222,7 @@ public sealed class DarlingMcpHeadroomTools
             PerfCastProblemMark? MarkOf(string? key) => key is not null && marks.TryGetValue(key, out var m) ? m : null;
             var cpuMark = MarkOf(cpuKey);
             bool withReasons = true;
+            bool reasonsLeftOut = false;
             var storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons);
             object? storageNode = null;
             object? limitsNode = null;
@@ -294,6 +295,8 @@ public sealed class DarlingMcpHeadroomTools
                             // The slope that moves the projected 95th percentile and headroom, and whether its own fit holds.
                             p95_slope = Math.Round(check.P95Slope, 4),
                             p95_fit_holds = check.P95FitHolds,
+                            // The part of that fit's check that failed (#10852): slope, busiest_hours or both, null when it holds or was not run.
+                            p95_fit_failure = check.P95FitFailure == P95FitFailure.None ? null : Snake(check.P95FitFailure.ToString()),
                             // The fit's mean miss in CPU points, numbers and never error text.
                             in_sample_fit_error_points = Math.Round(check.InSampleError, 2),
                             busy_hour_fit_error_points = Math.Round(check.BusyHourError, 2),
@@ -309,7 +312,7 @@ public sealed class DarlingMcpHeadroomTools
                     },
                     storage = storageNode,
                     storage_note = storage.Note,
-                    marks_note = withReasons ? marksNote : ReasonsLeftOutNote,
+                    marks_note = reasonsLeftOut ? ReasonsLeftOutNote : marksNote,
                     limits_status = limits.Status,
                     limits = limitsNode,
                     limits_note = limits.Note,
@@ -341,15 +344,15 @@ public sealed class DarlingMcpHeadroomTools
                before storage and limits list fewer. */
             int sectionsBytes = SectionsBytes;
             int storageShown = storage.Shown;
-            void FitToReply()
+            int shortest = Math.Min(1, left);
+            void FitToReply(int replyBytes)
             {
                 sectionsBytes = SectionsBytes;
                 ceilingsNode = ceilingsSection.Node;
                 resizeNode = resizeSection.Node;
                 (storageNode, limitsNode, storageShown) = FitSections(storage, limits, sectionsBytes);
-                int shortest = Math.Min(1, left);
-                for (int over = Encoding.UTF8.GetByteCount(Reply(shortest)) - McpResponseBudget.DefaultBytes; over > 0;
-                     over = Encoding.UTF8.GetByteCount(Reply(shortest)) - McpResponseBudget.DefaultBytes)
+                for (int over = Encoding.UTF8.GetByteCount(Reply(shortest)) - replyBytes; over > 0;
+                     over = Encoding.UTF8.GetByteCount(Reply(shortest)) - replyBytes)
                 {
                     int before = Bytes(storageNode) + Bytes(limitsNode);
                     sectionsBytes = before - over;
@@ -390,22 +393,40 @@ public sealed class DarlingMcpHeadroomTools
 
             /* #10531: a reason shows up to MarkReasonShown characters, and a non-ASCII one serializes at up to 6 bytes a character. The reply
                is fitted with every mark's reason and again without them, and the reasons stay only when both fits list the same files,
-               left_out names, limits findings, ceilings consumers and older CPU count changes and the answer with them fits the budget at its shortest page.
-               Otherwise they are left out and marks_note says so, so a reason, on cpu:crossed or on a listed file, never costs a listed
-               problem, and one that frees nothing stays (#10690, #10677). */
-            FitToReply();
-            var fit = McpResponseBudget.FitPrefix(left, Reply);
+               left_out names, limits findings, ceilings consumers and older CPU count changes and the answer with them fits its budget at its
+               shortest page. Otherwise they are left out and marks_note says so, so a reason, on cpu:crossed or on a listed file, never costs
+               a listed problem, and one that frees nothing stays (#10690, #10677). #10836: a reply with any mark keeps room for that note,
+               whether or not a mark has a reason. noteRoom is what the note adds to the reply, measured from Reply. Every fit with the plain
+               marks_note runs at the reply budget less noteRoom and the fit with the note at the whole budget, so the two pass their budgets
+               by the same bytes at every step, and the reply with the note lists what the plain fit lists and the reply for the same marks
+               with no reason lists. */
+            int noteRoom = 0;
+            if (marks.Count > 0)
+            {
+                reasonsLeftOut = true;
+                int withNote = Encoding.UTF8.GetByteCount(Reply(shortest));
+                reasonsLeftOut = false;
+                noteRoom = withNote - Encoding.UTF8.GetByteCount(Reply(shortest));
+            }
+
+            int plainBytes = McpResponseBudget.DefaultBytes - Math.Max(noteRoom, 0);
+            FitToReply(plainBytes);
+            var fit = McpResponseBudget.FitPrefix(left, Reply, plainBytes);
             if (marks.Values.Any(m => !string.IsNullOrEmpty(m.Reason)))
             {
                 var fitWith = fit;
                 string listedWith = Listed();
                 withReasons = false;
                 storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons: false);
-                FitToReply();
-                var fitWithout = McpResponseBudget.FitPrefix(left, Reply);
+                FitToReply(plainBytes);
                 bool reasonsCost = !string.Equals(Listed(), listedWith, StringComparison.Ordinal)
-                    || Encoding.UTF8.GetByteCount(fitWith.Json) > McpResponseBudget.DefaultBytes;
-                fit = reasonsCost ? fitWithout : fitWith;
+                    || Encoding.UTF8.GetByteCount(fitWith.Json) > plainBytes;
+                if (reasonsCost)
+                {
+                    reasonsLeftOut = true;
+                    FitToReply(plainBytes + noteRoom);
+                    fit = McpResponseBudget.FitPrefix(left, Reply, plainBytes + noteRoom);
+                }
             }
 
             return fit.Json;
@@ -428,7 +449,8 @@ public sealed class DarlingMcpHeadroomTools
     /// section, which takes at most <see cref="DarlingMcpHeadroomMaintenance.SectionBytes"/>, the ceilings section, which takes at most
     /// <see cref="DarlingMcpHeadroomCeilings.SectionBytes"/>, the resize section, which takes at most
     /// <see cref="DarlingMcpHeadroomResizeSection.SectionBytes"/>, and the CPU node without its days. The three at their caps take 15,360
-    /// bytes, so beside them this share (20,480 + 15,360 = 35,840) passes the 32,768-byte reply budget, and get_headroom_projection cuts
+    /// bytes, so beside them this share (20,480 + 15,360 = 35,840) passes the 32,768-byte reply budget (less the room a reply with a mark
+    /// keeps for the marks_note that says reasons are left out, #10836), and get_headroom_projection cuts
     /// storage and limits further, by what the page of one day or hour passes it, down to no entry, until that page fits: the fixed caps
     /// leave 17,408 bytes for the CPU node, the tenants section, storage and limits at their floor and one day. The CPU days and hours page in what is left.
     /// </summary>

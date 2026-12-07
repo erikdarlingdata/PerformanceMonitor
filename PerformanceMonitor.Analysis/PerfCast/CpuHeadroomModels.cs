@@ -139,6 +139,8 @@ public sealed record CpuLevelStep(
 /// 95th percentile's own slope when its fit passes the same check (<paramref name="P95FitHolds"/>), else the larger of that
 /// slope and <paramref name="Slope"/>. With <paramref name="P95FitHolds"/> false there is no reach with growth, no date
 /// from growth and no quiet answer past today's queries, and below 1x the 95th percentile and its band do not move (#10796).
+/// <paramref name="P95FitFailure"/> names which part of that fit's check failed (#10852), and is None when it holds or the check did
+/// not run.
 /// </summary>
 public sealed record QueriesMultiplierCheck(
     bool Passed,
@@ -151,7 +153,44 @@ public sealed record QueriesMultiplierCheck(
     double HighestMultiplier,
     string Sentence,
     double P95Slope,
-    bool P95FitHolds);
+    bool P95FitHolds,
+    P95FitFailure P95FitFailure = P95FitFailure.None);
+
+/// <summary>
+/// Which part of the hourly 95th percentile's own fit check failed (#10852): <see cref="Slope"/> when its slope against the load is not
+/// above 0, <see cref="BusiestHours"/> when its error on the busiest 20% passes the limit times its floored in-sample error, <see cref="Both"/>
+/// when both fail. <see cref="P95FitFailureWords.Words"/> gives the reason phrase every weak fit sentence uses.
+/// </summary>
+public enum P95FitFailure
+{
+    None,
+    Slope,
+    BusiestHours,
+    Both,
+}
+
+/// <summary>The reason phrase for a weak hourly 95th percentile fit (#10852), shared by the headroom and resize sentences so they name
+/// the same reason.</summary>
+public static class P95FitFailureWords
+{
+    /// <summary>The phrase for <paramref name="failure"/> against <paramref name="label"/>'s load. None gives the busiest hours'
+    /// words, so a caller that does not carry the reason keeps them.</summary>
+    public static string Words(P95FitFailure failure, CpuLoadLabel label) => failure switch
+    {
+        P95FitFailure.Slope => $"the hourly 95th percentile does not rise with {label.Load}",
+        P95FitFailure.Both => $"the hourly 95th percentile does not rise with {label.Load}, and its own fit misses the busiest 20%",
+        _ => $"the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%",
+    };
+
+    /// <summary>The failure of a fit whose slope rises or not and whose busiest hours pass or not.</summary>
+    public static P95FitFailure Of(bool slopeRises, bool busiestHoursHold) => (slopeRises, busiestHoursHold) switch
+    {
+        (true, true) => P95FitFailure.None,
+        (false, true) => P95FitFailure.Slope,
+        (true, false) => P95FitFailure.BusiestHours,
+        _ => P95FitFailure.Both,
+    };
+}
 
 /// <summary>
 /// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty apart from

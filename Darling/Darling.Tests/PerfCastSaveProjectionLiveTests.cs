@@ -576,8 +576,35 @@ ORDER BY hour_start, kind, rank");
             Assert.Equal(1.09, projection.GetProperty("multipliers").GetProperty("queries_applied").GetDouble(), 6);
             var detail = projection.GetProperty("detail");
             Assert.True(detail.GetProperty("multiplier_check").GetProperty("passed").GetBoolean());
+            // The 95th percentile is the mean on every hour, so its own fit holds and no part of its check failed (#10852).
+            Assert.True(detail.GetProperty("multiplier_check").GetProperty("p95_fit_holds").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, detail.GetProperty("multiplier_check").GetProperty("p95_fit_failure").ValueKind);
             Assert.Equal(JsonValueKind.Null, detail.GetProperty("decision").ValueKind);
             Assert.True(detail.GetProperty("what_if").GetBoolean());
+        });
+    }
+
+    [Fact]
+    public async Task AFallingNinetyFifthPercentile_IsSavedWithTheSlopeAsThePartOfItsFitCheckThatFailed()
+    {
+        /* #10852: batch requests run 10 + 5h per second at hour h, 54 minutes at 5 + h% and 6 at 60 - h%, so the hourly mean (10.5 + 0.8h)
+           rises 0.16 points per batch request/sec and holds, and the hourly 95th percentile (60 - h) falls 0.2 on a line that predicts its
+           busiest hours. Its fit fails on its slope alone. */
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, "CASE WHEN extract(minute FROM t) < 54 THEN 5 + extract(hour FROM t)::int ELSE 60 - extract(hour FROM t)::int END");
+            await CountsAndMemoryAsync(c, ct);
+            await LoadAsync(c, ct, "10 + 5 * extract(hour FROM t)::int");
+        }, async (postgres, _, ct) =>
+        {
+            var saved = Parse(await SaveAsync(postgres, ct));
+            Assert.Equal("saved", saved.GetProperty("status").GetString());
+
+            var read = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, saved.GetProperty("projection_id").GetInt64(), Now, ct));
+            var check = read.GetProperty("projection").GetProperty("detail").GetProperty("multiplier_check");
+            Assert.True(check.GetProperty("passed").GetBoolean(), check.ToString());
+            Assert.False(check.GetProperty("p95_fit_holds").GetBoolean(), check.ToString());
+            Assert.Equal("slope", check.GetProperty("p95_fit_failure").GetString());
         });
     }
 

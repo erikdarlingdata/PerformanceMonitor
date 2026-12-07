@@ -200,6 +200,7 @@ internal static class DarlingMcpHeadroomResizeSection
                 cpu_not_counted = result.HoursLeftOut.CpuNotCounted,
                 no_cpu_count = result.HoursLeftOut.NoCpuCount,
                 cpu_count_change = result.HoursLeftOut.CpuCountChange,
+                query_crosses_change = result.HoursLeftOut.QueryCrossesChange,
             },
         };
     }

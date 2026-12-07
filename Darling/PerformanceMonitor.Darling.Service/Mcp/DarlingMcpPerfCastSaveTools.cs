@@ -283,6 +283,7 @@ public sealed class DarlingMcpPerfCastSaveTools
                 slope = check.Slope,
                 p95_slope = check.P95Slope,
                 p95_fit_holds = check.P95FitHolds,
+                p95_fit_failure = check.P95FitFailure == P95FitFailure.None ? null : JsonNamingPolicy.SnakeCaseLower.ConvertName(check.P95FitFailure.ToString()),
                 in_sample_fit_error_points = check.InSampleError,
                 busy_hour_fit_error_points = check.BusyHourError,
                 highest_load = check.HighestLoad,

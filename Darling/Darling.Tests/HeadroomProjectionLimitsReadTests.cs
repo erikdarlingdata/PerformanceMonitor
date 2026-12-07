@@ -627,6 +627,64 @@ FROM generate_series(-27, -1) AS k",
         });
     }
 
+    /* #10836: the fixture and mark above. Where the reason is left out, marks_note says so in the room a reply with a mark keeps for it,
+       so the reply lists the same files, left_out names, limits findings, ceilings consumers, resize section and number of days as the
+       reply for the same mark with no reason. */
+    [Fact]
+    public async Task ADroppedCpuMarkReason_ListsWhatTheSameMarkWithNoReasonLists_InTheRoomKeptForItsNote()
+    {
+        var reason = new string('ж', 80);
+        await WithStoreAsync(SeedEverySectionAtItsCapAsync, async (postgres, ct) =>
+        {
+            await TagLongJobsAsync(postgres, ct);
+            var marked = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, BoxServer, "cpu:crossed", null, AsOf.AddDays(-1), null, ct));
+            Assert.Equal("marked", marked.GetProperty("status").GetString());
+            await using var connection = await postgres.OpenConnectionAsync(ct);
+
+            async Task<JsonElement> ReadAsync(int lookahead, string markReason)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_problem_marks SET reason = NULLIF($1, '') WHERE problem_key = 'cpu:crossed'", markReason);
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookahead_days: lookahead, as_of: AsOfText, cancellationToken: ct);
+                Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
+                return Parse(json);
+            }
+
+            static string Listed(JsonElement root) => string.Join("\n", root.GetProperty("storage").GetRawText(), root.GetProperty("limits").GetRawText(),
+                root.GetProperty("ceilings").GetRawText(), root.GetProperty("resize").GetRawText());
+
+            int dropped = 0;
+            foreach (int pad in new[] { 0, 200, 400, 600, 800, 1000, 1200, 1400, 1600 })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_problem_marks SET marked_by = 'mcp' || repeat('x', $1) WHERE problem_key = 'cpu:crossed'", pad);
+                for (int lookahead = 21; lookahead <= DarlingMcpHeadroomTools.MaxLookaheadDays; lookahead++)
+                {
+                    var withReason = await ReadAsync(lookahead, reason);
+                    if (withReason.GetProperty("cpu").GetProperty("mark").GetProperty("reason").ValueKind != JsonValueKind.Null)
+                    {
+                        continue;
+                    }
+
+                    dropped++;
+                    Assert.Equal(DarlingMcpHeadroomTools.ReasonsLeftOutNote, withReason.GetProperty("marks_note").GetString());
+                    var noReason = await ReadAsync(lookahead, "");
+                    var plain = System.Text.Json.Nodes.JsonNode.Parse(withReason.GetRawText())!.AsObject();
+                    plain["marks_note"] = noReason.GetProperty("marks_note").ValueKind == JsonValueKind.String ? noReason.GetProperty("marks_note").GetString() : null;
+                    int noteBytes = System.Text.Encoding.UTF8.GetByteCount(withReason.GetRawText()) - System.Text.Encoding.UTF8.GetByteCount(plain.ToJsonString(McpHelpers.JsonOptions));
+                    var at = string.Create(CultureInfo.InvariantCulture, $"marked_by pad {pad}, lookahead {lookahead}, the note {noteBytes} bytes");
+                    Assert.True(Listed(noReason) == Listed(withReason), at + ": the reply with the reason left out lists other entries than the same mark with no reason");
+                    Assert.True(noReason.GetProperty("cpu").GetProperty("days").GetArrayLength() == withReason.GetProperty("cpu").GetProperty("days").GetArrayLength(),
+                        at + string.Create(CultureInfo.InvariantCulture,
+                            $": {withReason.GetProperty("cpu").GetProperty("days").GetArrayLength()} days with the reason left out, {noReason.GetProperty("cpu").GetProperty("days").GetArrayLength()} with no reason"));
+                }
+            }
+
+            Assert.True(dropped > 0, "at no marked_by pad and lookahead is the reason left out, so the fixture does not reach the note's room");
+        });
+    }
+
     /* #10534: the fixture above with the CPU count flipping between 8 and 4 every 4 hours, so the resize section compares the newest change
        with more than 100 older ones behind it, cut to its own 4,096 bytes. The 8-CPU hours run at half the percent, so every hour uses the
        same cores as in the fixture above and the Wednesday 14:00 hours, on 4 CPUs as today is, still cross. Beside every other section at

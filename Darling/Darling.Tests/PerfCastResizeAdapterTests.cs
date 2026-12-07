@@ -249,6 +249,33 @@ public sealed class PerfCastResizeAdapterTests
     }
 
     [Fact]
+    public void AProjectionOnTheCpuTiedToDatabases_NamesThatLoad_InTheWeakFitSentence_ThroughV1()
+    {
+        // #10836: the tenants' request carries the CPU tied to databases as its load, and the resize sentence names the fit against it.
+        var projectionRequest = LoadedProjectionRequest(busyP95Over: 10.0, multiplier: 1.3) with { LoadLabel = CpuLoadLabel.DatabaseCpu };
+
+        var result = Through(projectionRequest, Read(Array.Empty<QueryStatsHour>(), projectionRequest.CpuCounts), out var request, out _);
+
+        Assert.Same(CpuLoadLabel.DatabaseCpu, request.LoadLabel);
+        Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
+        Assert.Contains("the hourly 95th percentile's own fit against the CPU tied to databases misses the busiest 20%", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AQueryHoursCoveredStart_IsCarriedOntoItsCpuHour()
+    {
+        // #10836: a delta collected at 05:30 over 60 minutes covers from 04:30, and the engine places the hour over that whole time.
+        var projectionRequest = LoadedProjectionRequest(busyP95Over: 10.0, multiplier: 1.0);
+        var hour = Start.AddHours(5);
+        var read = Read(new[] { new QueryStatsHour(hour, 10.0, 100.0, 60.0, hour.AddMinutes(-30)) }, projectionRequest.CpuCounts);
+
+        Through(projectionRequest, read, out var request, out _);
+
+        Assert.Equal(hour.AddMinutes(-30), request.Hours.Single(h => h.HourUtc == hour).QueryFromUtc);
+        Assert.Null(request.Hours.Single(h => h.HourUtc == hour.AddHours(1)).QueryFromUtc);
+    }
+
+    [Fact]
     public void TheMeanFitPasses_AndThe95thPercentileFitFails_At1Point3x_WithholdsTheShiftedPeak_AndGivesTodaysGapBesideIt_ThroughV1()
     {
         // The busiest hours' 95th percentile runs 10 points over its line, so its own fit fails and it moves by the larger slope, 0.15:
@@ -271,6 +298,31 @@ public sealed class PerfCastResizeAdapterTests
         Assert.Null(result.Gap);
         Assert.Equal(new CoresGap(4, 1.0, 79.5, 4, 0), result.TodayGap);
         Assert.Contains("The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AFlat95thPercentile_NamesItsSlope_InTheNotSizedSentence_ThroughV1()
+    {
+        // #10852: the mean rises with load and its fit passes, while the hourly 95th percentile sits at 70% at every load, so its own fit
+        // predicts its busiest hours and fails only on its slope. The request carries that reason, and the resize sentence names it.
+        var load = Enumerable.Range(0, 28 * 24)
+            .Select(i => new LoadHourSample(Start.AddHours(i), i == 3 * 24 + 23 ? 495.0 : 100.0 + 10.0 * (i % 24))).ToList();
+        var cpu = load.Select(l => new CpuHourSample(l.HourUtc, 60, 10.0 + 0.1 * l.BatchRequestsPerSecond, 70.0)).ToList();
+        var projectionRequest = new CpuProjectionRequest(
+            cpu, new List<CpuCountSample> { new(Start, 4) }, load, AsOf, LookaheadDays: 28, QueriesMultiplier: 1.3, AllowQuiet: false);
+
+        var result = Through(projectionRequest, Read(Array.Empty<QueryStatsHour>(), projectionRequest.CpuCounts), out var request, out var projection);
+
+        var check = Present(projection.Multiplier);
+        Assert.True(check.Passed);
+        Assert.False(check.P95FitHolds);
+        Assert.Equal(P95FitFailure.Slope, request.P95FitFailure);
+        Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
+        Assert.Contains(
+            "The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile does not rise with batch requests, so its projected peak at 1.3x queries is not known.",
+            result.Sentence,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("busiest 20%", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]

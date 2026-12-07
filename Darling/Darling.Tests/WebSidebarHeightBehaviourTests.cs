@@ -89,7 +89,10 @@ public sealed class WebSidebarHeightBehaviourTests
             File.WriteAllText(Path.Combine(dir, "wrapper.html"), wrapper);
 
             var psi = new ProcessStartInfo(browser) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            foreach (var arg in new[] { "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--user-data-dir=" + Path.Combine(dir, "profile"), new Uri(Path.Combine(dir, "wrapper.html")).AbsoluteUri })
+            /* #10853: on a Windows account that runs elevated with UAC on, Chrome and Edge otherwise hand off to a de-elevated copy of themselves
+               and the started process exits with code 0 at once, which the wait below reads as a browser that drew nothing. --do-not-de-elevate
+               keeps the started process as the browser that draws and reports. */
+            foreach (var arg in new[] { "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--do-not-de-elevate", "--user-data-dir=" + Path.Combine(dir, "profile"), new Uri(Path.Combine(dir, "wrapper.html")).AbsoluteUri })
             {
                 psi.ArgumentList.Add(arg);
             }

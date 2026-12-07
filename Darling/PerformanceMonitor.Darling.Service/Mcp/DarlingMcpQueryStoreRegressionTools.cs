@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -47,7 +48,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     private const int QueryTextPreviewLength = 240;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_store_regressions"), Description("Finds queries whose Query Store performance got WORSE: recent window (hours_back) vs a fixed 7-day baseline before it. get_query_store_top ranks EXPENSIVE, this ranks CHANGED. Gated: average CPU regressed over 25%. Timeouts or errors that rose also qualify (regression_reason). duration_regression_percent and severity are null, not 0%, when their baseline is 0. additional_duration_ms is the ranking key. empty: no regression, or nothing yet in the baseline window. unavailable: no baseline exists yet. not_collected: this server's engine cannot run Query Store. <<GUIDE>> Finds queries whose Query Store performance got WORSE, by comparing each (database, query_id) group's per-execution cost inside a recent window against its baseline - a FIXED 7-day lookback ending at that window's start (before this it was every capture EVER collected before the window, so its cost tracked how much history the store still retained rather than the window asked for, and the comparison period silently grew on a server with more retention). baseline_start and baseline_end name the period the baseline asks for. cost_baseline_start and failure_baseline_start say where the cost baseline and the timeouts and errors baseline really start, effective_start is the later of the two, and truncation_note says how far back each comparison reaches, so read them to know what was compared. A store that starts inside the baseline holds only part of it, and one that starts at or after baseline_end has a baseline with no hours, so timeouts and errors are flagged on recent runs alone, and cost only against an interval that ran before baseline_end and was collected after it. A regression against something older than the baseline lookback is not caught. Returns baseline vs recent duration and CPU with the regression percent for each (logical reads are not reported), and beside them the Aborted (timeouts, cancels) and Exception (errors) runs of the same query: for each group the run count, the CPU and duration per execution, and the count per hour, for the baseline and the recent window (the two differ in length, so compare the per-hour figures), the execution-count-weighted extra duration (the ranking key: a 5 ms regression executed a million times outranks a 5-second one executed twice), the plan counts on both sides, and a duration-driven severity band. get_query_store_top answers what is EXPENSIVE; the most expensive query is usually the one that always was. This answers what CHANGED. Rows are kept where Regular average CPU regressed by more than 25% and the query added at least 1 s of CPU over the recent window (its recent runs times the rise in its CPU per run), so a few runs of a cheap query are not listed while one run of a job that got much more expensive is (regression_reason cost), or where the Aborted rate per hour (timeouts) or the Exception rate per hour (errors) in the recent window is at least twice the baseline's, or nonzero where the baseline had none, with at least 3 such runs in the recent window - so a query whose timeouts rose is listed even if its Regular CPU fell, and one 30 s timeout among a thousand fast runs, which barely moves an average, is not hidden. regression_reason is cost, timeouts, errors or a comma-separated combination. Failure-only rows are listed after the cost rows and take at most a third of the limit (more only if cost rows leave room), so a flood of errors cannot push the cost rows out; their severity is HIGH when the rate is at least five times the baseline's (or the baseline had none) and MEDIUM otherwise, never CRITICAL. Cost compares Regular runs only: the daily totals hold no other kind, and blending Aborted runs in would hide them. The Aborted and Exception figures are read live from the per-interval table (or the raw tier), not from the daily totals. A regression percent whose BASELINE side is 0 has no denominator and is returned as null, with the reason under undefined_percents - never as 0, which would read as no change when the truth is the largest possible one; compare the two absolute figures instead. The ranking key is the absolute, execution-weighted duration delta, which exists whether or not a ratio does, so a null percent never sorts as 0. severity is banded from the duration percent (CRITICAL over 100%, HIGH over 50%, MEDIUM over 25%, else LOW) and is null when that percent is. A cost row that added under 1 minute of duration over the window (additional_duration_ms) AND under 1 second per run (recent_duration_ms minus baseline_duration_ms) reads LOW whatever its percent, and stays listed. Both sides are WEIGHTED per execution (the summed cost divided by the summed executions, so a busy interval counts for what it ran; an older build averaged the interval averages instead, which is not the true cost per execution), over Regular executions only, and the baseline's closed days come from the per-day totals the analysis engine keeps (collect.plan_regression_daily), with the days at its edges read live, so a call no longer re-reads a week of Query Store rows. Reads the per-interval tables when they hold the window, and the raw tier otherwise; history_source says which served. Past the raw tier's retention the cost baseline is read from query_store_interval_latest (kept 15 days, so a full baseline at hours_back 168) and the timeouts and errors baseline from query_store_interval_wide (kept 10 days, so a shorter one), and each per-hour rate divides by the hours from its own start.")]
+    [McpServerTool(Name = "get_query_store_regressions"), Description("Finds queries whose Query Store performance got WORSE: recent window (hours_back) vs a fixed 7-day baseline before it. get_query_store_top ranks EXPENSIVE, this ranks CHANGED. Gated: average CPU regressed over 25%. Timeouts or errors that rose also qualify (regression_reason). duration_regression_percent and severity are null, not 0%, when their baseline is 0. additional_duration_ms is the ranking key. empty: no regression, or nothing yet in the baseline window. unavailable: no baseline exists yet. not_collected: this server's engine cannot run Query Store. <<GUIDE>> Finds queries whose Query Store performance got WORSE, by comparing each (database, query_id) group's per-execution cost inside a recent window against its baseline - a FIXED 7-day lookback ending at that window's start (before this it was every capture EVER collected before the window, so its cost tracked how much history the store still retained rather than the window asked for, and the comparison period silently grew on a server with more retention). baseline_start and baseline_end name the period the baseline asks for. cost_baseline_start and failure_baseline_start say where the cost baseline and the timeouts and errors baseline really start, effective_start is the later of the two, and truncation_note says how far back each comparison reaches, so read them to know what was compared. A store that starts inside the baseline holds only part of it, and one that starts at or after baseline_end has a baseline with no hours, so timeouts and errors are flagged on recent runs alone, and cost only against an interval that ran before baseline_end and was collected after it. A regression against something older than the baseline lookback is not caught. Returns baseline vs recent duration and CPU with the regression percent for each (logical reads are not reported), and beside them the Aborted (timeouts, cancels) and Exception (errors) runs of the same query: for each group the run count, the CPU and duration per execution, and the count per hour, for the baseline and the recent window (the two differ in length, so compare the per-hour figures), the execution-count-weighted extra duration (the ranking key: a 5 ms regression executed a million times outranks a 5-second one executed twice), the plan counts on both sides, and a duration-driven severity band. get_query_store_top answers what is EXPENSIVE; the most expensive query is usually the one that always was. This answers what CHANGED. Rows are kept where Regular average CPU regressed by more than 25% and the query added at least 1 s of CPU over the recent window (its recent runs times the rise in its CPU per run), so a few runs of a cheap query are not listed while one run of a job that got much more expensive is (regression_reason cost), or where the Aborted rate per hour (timeouts) or the Exception rate per hour (errors) in the recent window is at least twice the baseline's, or nonzero where the baseline had none, with at least 3 such runs in the recent window - so a query whose timeouts rose is listed even if its Regular CPU fell, and one 30 s timeout among a thousand fast runs, which barely moves an average, is not hidden. regression_reason is cost, timeouts, errors or a comma-separated combination. Failure-only rows are listed after the cost rows and take at most a third of the limit (more only if cost rows leave room), so a flood of errors cannot push the cost rows out; their severity is HIGH when the rate is at least five times the baseline's (or the baseline had none) and MEDIUM otherwise, never CRITICAL. Cost compares Regular runs only: the daily totals hold no other kind, and blending Aborted runs in would hide them. The Aborted and Exception figures are read live from the per-interval table (or the raw tier), not from the daily totals. A regression percent whose BASELINE side is 0 has no denominator and is returned as null, with the reason under undefined_percents - never as 0, which would read as no change when the truth is the largest possible one; compare the two absolute figures instead. The ranking key is the absolute, execution-weighted duration delta, which exists whether or not a ratio does, so a null percent never sorts as 0. severity is banded from the duration percent (CRITICAL over 100%, HIGH over 50%, MEDIUM over 25%, else LOW) and is null when that percent is. A cost row that added under 1 minute of duration over the window (additional_duration_ms) AND under 1 second per run (recent_duration_ms minus baseline_duration_ms) reads LOW whatever its percent, and stays listed. Both sides are WEIGHTED per execution (the summed cost divided by the summed executions, so a busy interval counts for what it ran; an older build averaged the interval averages instead, which is not the true cost per execution), over Regular executions only, and the baseline's closed days come from the per-day totals the analysis engine keeps (collect.plan_regression_daily), with the days at its edges read live, so a call no longer re-reads a week of Query Store rows. Reads the per-interval tables when they hold the window, and the raw tier otherwise; history_source says which served. Past the raw tier's retention the cost baseline is read from query_store_interval_latest (kept 15 days, so a full baseline at hours_back 168) and the timeouts and errors baseline from query_store_interval_wide (kept 10 days, so a shorter one), and each per-hour rate divides by the hours from its own start. Each row carries compiled_parameters (parameter name to the plan's ParameterCompiledValue text exactly as SQL Server writes it, such as (42) or N'abc', never converted) and compiled_parameters_plan_id, taken from the plan that (database, query_id) group ran under last in the recent window (a tie goes to the higher plan_id), so the query can be run with those values. compiled_parameters is null when that plan has no parameter list, is not stored or is withheld, or gives one parameter two values, and compiled_parameters_plan_id still names the plan then. A null compiled_parameters_plan_id means no plan for the group was in reach of the window. It is also null on every row when the recent-plan read failed, and then compiled_parameters_note says the read failed. The plan lookup reads the raw snapshots (kept for the query_store retention, 30 days by default), then 10 days of query_store_interval_wide, so a row from further back than both can have a null compiled_parameters_plan_id even though Query Store had a plan. A local variable of a procedure is in the query text's list but not in the plan's ParameterList, so it has no entry and no value. mcp.dataDetail applies: maskLiterals replaces the values, metadataOnly withholds them, and the names stay.")]
     public static Task<string> GetQueryStoreRegressions(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -162,7 +163,12 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             var failureBaselineStart = tableSpans is not null ? McpHelpers.FormatEffectiveStart(tableSpans.FailureStart) : notice.EffectiveStart;
 
             var truncated = rows.Count > limit;
-            var shown = rows.Take(limit);
+            var shown = rows.Take(limit).ToList();
+
+            /* #10842: each shown row's compiled parameters, from the plan its group ran under last in the recent window. One store read for
+               the page. A failed read costs the field, never the rows: the field is null and compiled_parameters_note says the read failed
+               (#10848 review), so a null is not read as "the plan has no parameter list". */
+            var (recentPlans, recentPlansFailed) = await ReadRecentPlansAsync(postgres, resolved.ServerId, shown, start, end, logger, cancellationToken);
 
             var json = JsonSerializer.Serialize(new
             {
@@ -196,9 +202,11 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 gate = "Regular average CPU regressed by more than 25% and the rise in CPU per run times the recent runs added at least 1 s of CPU over the window (cost), or the recent Aborted (timeouts) or Exception (errors) rate per hour is at least twice the baseline's (or nonzero where the baseline had none) with at least 3 such runs",
                 /* #6128: every regression that passed the gate, whatever limit asked for; returned_count is this page. */
                 regression_count = Math.Max(rows[0].TotalCount, rows.Count),
-                returned_count = shown.Count(),
+                returned_count = shown.Count,
                 truncated,
-                regressions = shown.Select(r => RegressionRowJson(r, full_text)),
+                regressions = shown.Select(r => RegressionRowJson(r, full_text, recentPlans)),
+                /* #10848 review: why every row's compiled_parameters is null when the recent-plan read failed; null otherwise. */
+                compiled_parameters_note = recentPlansFailed ? RecentPlanReadFailedNote : null,
                 /* #6654: the dropped databases this read left out, in the words get_top_procedures_by_cpu uses. */
                 databases_left_out = DatabasesLeftOut.Named(leftOut),
                 databases_left_out_count = DatabasesLeftOut.Count(leftOut),
@@ -263,7 +271,9 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     /// <summary>One regression row. The Regular figures are always there. Each of the Aborted and Exception groups always carries its
     /// counts, so a 0 reads as none; its CPU and duration per execution are left out of a side with no runs (there is no figure to
     /// show), and its runs per hour only on a row whose reason names it, where they are the figure the reason was judged on (#5506).</summary>
-    private static Dictionary<string, object?> RegressionRowJson(DarlingQueryStoreRegressionReader.RegressionRow r, bool full_text)
+    private static Dictionary<string, object?> RegressionRowJson(
+        DarlingQueryStoreRegressionReader.RegressionRow r, bool full_text,
+        Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>? recentPlans = null)
     {
         var row = new Dictionary<string, object?>
         {
@@ -302,7 +312,51 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         row["last_execution_time"] = r.LastExecutionTime?.ToString("o");
         row["query_text"] = full_text ? r.QueryTextSample : McpHelpers.TruncateStatement(r.QueryTextSample, QueryTextPreviewLength);
         row["query_text_truncated"] = !full_text && r.QueryTextSample.Length > QueryTextPreviewLength;
+        /* #10861 item A: a group that HAS a recent plan names it whether or not values came out of it, so a null plan id means only "no
+           plan for the group in reach of the window", never "a plan with no parameter list". */
+        RecentQueryStorePlan? recent = null;
+        var hasRecent = recentPlans is not null && recentPlans.TryGetValue((r.DatabaseName, r.QueryId), out recent);
+        var compiled = hasRecent ? CompiledParameters(recent!) : null;
+        row["compiled_parameters"] = compiled?.Values;
+        row["compiled_parameters_plan_id"] = hasRecent ? recent!.PlanId : null;
         return row;
+    }
+
+    /// <summary>
+    /// #10842: the compiled parameter values of a group's recent plan (<see cref="PlanInputComparison.CompiledValues"/>, the reader every
+    /// plan compare uses), as parameter name to the <c>ParameterCompiledValue</c> text exactly as the plan writes it, with the plan's id.
+    /// Null for a plan that is not stored or was withheld by the statement filter, one with no parameter list, and one that gives a
+    /// parameter two values. A procedure's local variable is not in a plan's <c>ParameterList</c>, so it has no entry.
+    /// </summary>
+    internal static (Dictionary<string, string?> Values, long PlanId)? CompiledParameters(RecentQueryStorePlan plan)
+    {
+        var values = PlanInputComparison.CompiledValues(plan.PlanXml);
+        if (values is not { Count: > 0 })
+            return null;
+        return (values.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal), plan.PlanId);
+    }
+
+    /// <summary>
+    /// #10848 review: the <c>compiled_parameters_note</c> of a call whose recent-plan read threw. No exception text: it goes to the log.
+    /// Lite's twin emits the same key.
+    /// </summary>
+    internal const string RecentPlanReadFailedNote = "compiled_parameters is null on every row: the recent-plan read failed. See the service log.";
+
+    /// <summary>The recent plans of the page's groups, or null with <c>Failed</c> set when the read threw (the rows still return).</summary>
+    private static async Task<(Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>? Plans, bool Failed)> ReadRecentPlansAsync(
+        NpgsqlDataSource postgres, int serverId, List<DarlingQueryStoreRegressionReader.RegressionRow> shown,
+        DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await DarlingStoredPlanReader.ReadRecentQueryStorePlansAsync(
+                postgres, serverId, shown.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), start, end, cancellationToken), false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "#10842 the recent-plan read failed; compiled_parameters is null on every row");
+            return (null, true);
+        }
     }
 
     private static void AddGroup(Dictionary<string, object?> row, string name, DarlingQueryStoreRegressionReader.RunGroup? g, bool reasonNamesIt)
