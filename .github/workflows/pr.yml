@@ -844,8 +844,8 @@ jobs:
 
       # #10783: this job's own cache, restored before `dotnet restore` as in the build jobs (a restore that finds the cached
       # project.assets.json current changes nothing, and one that finds a project file edited forces the rebuild that edit needs).
-      # The key holds the same inputs as the build jobs' keys and ends in the commit, so every dev push saves its own and a pull
-      # request takes the newest save of the same inputs. A pull request with other inputs misses and builds everything.
+      # The key holds the build jobs' inputs plus the root .editorconfig (the note above this job says why, so keep it) and ends in the
+      # commit, so every dev push saves its own and a pull request takes the newest save of the same inputs. A pull request with other inputs misses and builds everything.
       - name: Restore the cached ${{ matrix.project }} analyzer build outputs
         id: build-cache
         if: github.event_name == 'pull_request'
