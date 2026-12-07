@@ -1058,20 +1058,38 @@ public sealed partial class DarlingWorker
     /// open" and the pass reported only the last of those. A connection that is still Open is left alone, a failed reopen is logged
     /// and never thrown (the next step's own catch decides what that costs, and the next check tries again), and cancellation
     /// propagates.
+    ///
+    /// <para>#10645: the reopen has its own bound, <paramref name="reopenTimeout"/> (<see cref="s_retentionReopenTimeout"/> unless a
+    /// test passes a shorter one), linked to the pass token. A reopen that reaches it is the same outcome as one that fails: logged,
+    /// not thrown, the connection left closed, and the next step's own catch and the next check decide what that costs. Only the pass's
+    /// own cancel and shutdown still propagate.</para>
     /// </summary>
-    internal static async Task ReopenPassConnectionAsync(NpgsqlConnection connection, string step, ILogger logger, CancellationToken cancellationToken)
+    internal static async Task ReopenPassConnectionAsync(
+        NpgsqlConnection connection, string step, ILogger logger, CancellationToken cancellationToken, TimeSpan? reopenTimeout = null)
     {
         if (connection.State == System.Data.ConnectionState.Open)
         {
             return;
         }
 
-        if (await TimescaleSupport.ReopenBrokenConnectionAsync(
-                connection, logger, cancellationToken,
-                "Retention re-evaluation: the store connection is closed and could not be reopened, so the steps after it fail; the next step tries the reopen again (#10429): {Message}"))
+        var bound = reopenTimeout ?? s_retentionReopenTimeout;
+        using var reopenBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        reopenBudget.CancelAfter(bound);
+        try
+        {
+            if (await TimescaleSupport.ReopenBrokenConnectionAsync(
+                    connection, logger, reopenBudget.Token,
+                    "Retention re-evaluation: the store connection is closed and could not be reopened, so the steps after it fail; the next step tries the reopen again (#10429): {Message}"))
+            {
+                logger.LogWarning(
+                    "Retention re-evaluation: {Step} left the store connection closed; it was reopened so the steps after it still run (#10429).", step);
+            }
+        }
+        catch (OperationCanceledException) when (reopenBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(
-                "Retention re-evaluation: {Step} left the store connection closed; it was reopened so the steps after it still run (#10429).", step);
+                "Retention re-evaluation: the store connection that {Step} left closed was not reopened within {BoundSeconds:0.#} s, so the steps after it fail; the next step tries the reopen again (#10645).",
+                step, bound.TotalSeconds);
         }
     }
 
