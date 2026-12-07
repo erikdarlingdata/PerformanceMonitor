@@ -16,9 +16,11 @@ name: PR CI
 # Only a pull request carrying the `merge-train` label does not run; the verdict job fails its `CI result`.
 # No `labeled` trigger: an unrelated label would cancel and restart the run.
 #
-# #7819: a push to dev runs the classes the nightly test map picks for the pushed commit's files, as a ready pull request does
-# (ci-plan.py rule 10), and sets `CI result` on the dev commit. The full suite runs on dev once an hour instead of on
-# every merge: the schedule below re-dispatches this workflow onto the dev ref (the nightly's pattern, see the redispatch job),
+# #7819, #10785: a push to dev builds (the jobs that save the build caches), runs the jobs that need no test leg and plans no test
+# legs, and sets `CI result` on the dev commit when those jobs pass. The pull request's own run already ran its classes on its
+# merge commit, and a push that ran legs filled runner slots in the busiest hours. The full suite runs on dev once an hour instead
+# of on every merge, and it is the only run that sets `CI full suite`, so a pushed workflow or plan script meets the whole suite
+# in the next hourly run (#10543): the schedule below re-dispatches this workflow onto the dev ref (the nightly's pattern, see the redispatch job),
 # and the dispatched run plans every area, sets `CI result` and a second status, `CI full suite`, on dev's tip, and skips when
 # that tip already carries a finished `CI full suite`. Branch protection on dev has `strict: false`, so two pull requests that
 # each pass alone can fail together; the hourly run is what catches that, within the hour and with a short commit range.
@@ -883,7 +885,7 @@ jobs:
     needs: [plan, build-darling, build-lite]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.legs != '0' }}
     runs-on: windows-latest
-    # The test step has 32 minutes (#10394): the 12 legs of a full run (a dev push) ran the step for 13.0 to 21.9 minutes
+    # The test step has 32 minutes (#10394): the 12 legs of a full run (they were a dev push's, and are now the hourly dispatch's, #10785) ran the step for 13.0 to 21.9 minutes
     # on run 47231139726 and 12.5 to 21.6 on run 47236376945, up to 88% of the old 25. 21.9 is 68% of 32, under the 70%
     # bar. The rest of the job (setup, the artifact fetch and the uploads) took 0.8 to 6.1 minutes on run 47236376945.
     # 47 keeps the 15 minutes beside the step that the old 25 and 40 had, so a step timeout still reaches the uploads.
@@ -1555,6 +1557,23 @@ jobs:
               exit 0
             fi
           fi
+          # #10785: a dev push runs no test legs, so its success says nothing about the tests a run of the same commit ran. The
+          # hourly dispatch on dev's tip can fail a test, and a push run of that commit (a rerun of a push run, or one that sat
+          # queued) can finish later with a success. Writing it would replace the failure, and the "dev is red" commit range
+          # stops at the last green `CI result`, so the range would come out short. The combined status endpoint returns the
+          # newest status per context. A failure whose target is another run stands. A failure whose target is this run (a rerun
+          # attempt of this same run, which has the same run id) is this run's own to clear. A push that fails still writes
+          # its failure, and if the read fails, write as before.
+          if [ "${state}" = "success" ] && [ "${EVENT_NAME}" = "push" ]; then
+            current=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${CI_RESULT_SHA}/status" \
+              --jq '.statuses[] | select(.context == "CI result") | "\(.state) \(.target_url)"' 2>/dev/null) || current=""
+            if [ "${current%% *}" = "failure" ] && [ "${current#* }" != "${TARGET_URL}" ]; then
+              echo "::notice title=CI result failure from another run stands::CI result on this commit is a failure from ${current#* }. This push run ran no test legs, so it posts no success over it."
+              echo "state=" >> "${GITHUB_OUTPUT}"
+              echo "failed=" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          fi
           if [ "${state}" = "failure" ] && [ "${PLAN_OUTCOME}" != "train-blocked" ]; then
             desc="CI failed: ${failed# }"
             echo "::error title=CI failed::${desc}"
@@ -1633,7 +1652,7 @@ jobs:
             if [ -n "${issue}" ] && [ "${FULL_SUITE}" = "true" ]; then
               gh issue close "${issue}" --repo "${GITHUB_REPOSITORY}" --comment "dev is green again at ${GITHUB_SHA} (the full suite passed): ${RUN_URL}"
             elif [ -n "${issue}" ]; then
-              echo "A green push run ran only the classes the map selected, so the dev is red issue waits for a green full run."
+              echo "A green push run ran no test legs, so the dev is red issue waits for a green full run."
             fi
             exit 0
           fi
