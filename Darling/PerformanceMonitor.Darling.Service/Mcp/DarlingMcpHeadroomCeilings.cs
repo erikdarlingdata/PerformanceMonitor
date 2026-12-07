@@ -66,7 +66,7 @@ internal static class DarlingMcpHeadroomCeilings
     /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).</summary>
     internal sealed record CeilingsFit(
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
-        DateTime? AsOfUtc = null);
+        DateTime? AsOfUtc = null, string? ServerName = null);
 
     /// <summary>The most links one consumer lists, newest sighting first. links_left_off counts the rest.</summary>
     internal const int LinksPerConsumer = 3;
@@ -74,10 +74,12 @@ internal static class DarlingMcpHeadroomCeilings
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> NoLinks =
         new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal);
 
-    /// <summary><see cref="ReadAsync"/> with the engine's answer kept beside the node.</summary>
+    /// <summary><see cref="ReadAsync"/> with the engine's answer kept beside the node. <paramref name="storedServerName"/> is the
+    /// registry's name each link passes as server_name (the display name when null).</summary>
     internal static async Task<CeilingsSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int lookaheadDays,
-        CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, int? engineEdition = null)
+        CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, int? engineEdition = null,
+        string? storedServerName = null)
     {
         ArgumentNullException.ThrowIfNull(projection);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -128,7 +130,7 @@ internal static class DarlingMcpHeadroomCeilings
             }
 
             var result = CeilingsEngine.Compute(request);
-            var withLinks = await ReadLinksAsync(postgres, serverId, start, end, result, commandTimeoutSeconds, logger, cancellationToken, token);
+            var withLinks = await ReadLinksAsync(postgres, serverId, storedServerName ?? serverName, start, end, result, commandTimeoutSeconds, logger, cancellationToken, token);
             return new(Fitted(withLinks, SectionBytes), withLinks);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -161,7 +163,7 @@ internal static class DarlingMcpHeadroomCeilings
         int lookbackHours = (int)Math.Round((end - start).TotalHours);
         int coveredHours = floor >= end ? 0 : (int)Math.Floor((end - floor).TotalHours);
         return string.Create(Inv,
-            $"Spill links read raw query_stats, which this store holds from {Format(floor)}, so they cover the last {coveredHours} of the section's {lookbackHours} hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.");
+            $"Spill links reach back only to {Format(floor)}, the oldest raw query_stats row get_query_trend still shows a spill from on this store, so they cover the last {coveredHours} of the section's {lookbackHours} hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.");
     }
 
     /// <summary>
@@ -171,7 +173,7 @@ internal static class DarlingMcpHeadroomCeilings
     /// cancellation propagates.
     /// </summary>
     private static async Task<CeilingsFit> ReadLinksAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CeilingsResult result, int commandTimeoutSeconds,
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime start, DateTime end, CeilingsResult result, int commandTimeoutSeconds,
         ILogger? logger, CancellationToken cancellationToken, CancellationToken token)
     {
         var hashes = result.Consumers
@@ -190,9 +192,16 @@ internal static class DarlingMcpHeadroomCeilings
                 await seam(token);
             }
 
-            var links = await DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, token);
+            var read = await DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, token);
             var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, TestOnlyRollupsOf.Value, token);
-            return new(result, links, SpillReachNote(spillFloor, start, end), AsOfUtc: end);
+            /* A spill older than the spill reach links to an answer that does not hold it, so it is not linked, and the note says so. */
+            var links = spillFloor is not { } floor
+                ? read
+                : read.ToDictionary(
+                    p => p.Key,
+                    p => (IReadOnlyList<CeilingConsumerLink>)p.Value.Where(l => l.Source != DarlingHeadroomReader.SpillLinkSource || l.SeenUtc >= floor).ToList(),
+                    StringComparer.Ordinal);
+            return new(result, links, SpillReachNote(spillFloor, start, end), AsOfUtc: end, ServerName: serverName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -263,7 +272,7 @@ internal static class DarlingMcpHeadroomCeilings
             return [];
         }
 
-        return links.Take(LinksPerConsumer).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc)).ToList();
+        return links.Take(LinksPerConsumer).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName)).ToList();
     }
 
     /// <summary>
@@ -291,8 +300,11 @@ internal static class DarlingMcpHeadroomCeilings
         : consumer.Kind == DarlingHeadroomReader.QueryKind && fit.Links.TryGetValue(consumer.Key, out var links) ? Math.Max(links.Count - LinksPerConsumer, 0)
         : 0;
 
-    /// <summary>One link as the reply carries it: the source, the tool that reads it, and only argument names that tool takes.</summary>
-    private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc)
+    /// <summary>One link as the reply carries it: the source, the tool that reads it, and only argument names that tool takes. Every link
+    /// names the server, since a store with more than one target refuses a call without one. A plan correction link asks for the tool's
+    /// largest page (<see cref="McpHelpers.MaxTop"/>): the tool takes no query id and lists one row per open recommendation, newest
+    /// capture first, so a smaller page can end before the consumer's row.</summary>
+    private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName)
     {
         var tool = link.Source switch
         {
@@ -307,9 +319,9 @@ internal static class DarlingMcpHeadroomCeilings
             tool,
             args = tool switch
             {
-                ForcedPlansTool => (object)new { database_name = link.DatabaseName, query_id = link.QueryId, hours_back = hoursBack, as_of = asOf },
-                PlanCorrectionsTool => new { database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf },
-                _ => new { query_hash = queryHash, database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf },
+                ForcedPlansTool => (object)new { server_name = serverName, database_name = link.DatabaseName, query_id = link.QueryId, hours_back = hoursBack, as_of = asOf },
+                PlanCorrectionsTool => new { server_name = serverName, database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf, limit = McpHelpers.MaxTop },
+                _ => new { server_name = serverName, query_hash = queryHash, database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf },
             },
         };
     }

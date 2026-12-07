@@ -38,7 +38,9 @@ public static partial class DarlingHeadroomReader
     /// (database, query_id), so each reaches a hash through collect.query_store_text, whose query_hash the Query Store collector fills in
     /// the same CONVERT(varchar(64), ..., 1) form query_stats keys its query_hash by. A text row whose hash is NULL is not filled yet and
     /// names no consumer. Spills read collect.query_stats by its own query_hash. One row per source, database and query id, newest
-    /// sighting first. A row without a database names no tool argument and is left out.
+    /// sighting first, except plan corrections, whose tool takes no query id: one row per database, so two query ids of one hash (other SET
+    /// options) give one link. A plan correction row without a recommendation name is a database state row get_plan_corrections does not
+    /// list, so it links nothing. A row without a database names no tool argument and is left out.
     /// </summary>
     internal const string CeilingsLinksSql = @"
 SELECT t.query_hash, 'forced_plan' AS source, f.database_name, f.query_id, max(f.collection_time) AS seen
@@ -53,7 +55,7 @@ AND   f.collection_time < $4
 AND   t.query_hash = ANY($2::text[])
 GROUP BY t.query_hash, f.database_name, f.query_id
 UNION ALL
-SELECT t.query_hash, 'plan_correction', p.database_name, p.query_id, max(p.collection_time)
+SELECT t.query_hash, 'plan_correction', p.database_name, NULL::bigint, max(p.collection_time)
 FROM collect.plan_correction AS p
 JOIN collect.query_store_text AS t
   ON  t.server_id = p.server_id
@@ -62,8 +64,9 @@ JOIN collect.query_store_text AS t
 WHERE p.server_id = $1
 AND   p.collection_time >= $3
 AND   p.collection_time < $4
+AND   p.recommendation_name IS NOT NULL
 AND   t.query_hash = ANY($2::text[])
-GROUP BY t.query_hash, p.database_name, p.query_id
+GROUP BY t.query_hash, p.database_name
 UNION ALL
 SELECT s.query_hash, 'spill', s.database_name, NULL::bigint, max(s.collection_time)
 FROM collect.query_stats AS s
@@ -127,7 +130,8 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
     /// notice decides a raw route's (<see cref="ComposeStoreAvailability.BuildRetentionNotice"/>): a store with no rollups (plain PostgreSQL)
     /// never drops raw by age, so it reaches the whole lookback. On a store with rollups the oldest raw row the coverage probe measured decides,
     /// and where it measured none, the raw tier's retention (<see cref="TimescaleSupport.RawRetentionSpan"/>) back from <paramref name="nowUtc"/>,
-    /// since retention drops rows by age.
+    /// since retention drops rows by age. It is never older than the oldest window start get_query_trend still serves from raw
+    /// (<see cref="DurationTrendRouting.ShouldUseRawTier"/>), since its hourly tier carries no spills.
     /// </summary>
     public static async Task<DateTime?> ReadSpillReachFloorAsync(
         NpgsqlDataSource postgres, DateTime start, DateTime nowUtc,
@@ -152,9 +156,20 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
             return null;
         }
 
+        var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         var floor = coverage.RawOldestOf("query_stats") is { } oldest
             ? DateTime.SpecifyKind(oldest, DateTimeKind.Utc)
-            : DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc) - TimescaleSupport.RawRetentionSpan;
+            : now - TimescaleSupport.RawRetentionSpan;
+
+        /* A spill link calls get_query_trend, which serves a window from raw only when its start passes ShouldUseRawTier (the hourly tier
+           carries no spills), so the reach is also that boundary, one hour inside it for the link's whole hours back. Raw rows a paused purge
+           kept past it are no reach either. */
+        var trendRawFloor = now - TimescaleSupport.RawRetentionSpan + DurationTrendRouting.RawTierMargin + TimeSpan.FromHours(1);
+        if (trendRawFloor > floor)
+        {
+            floor = trendRawFloor;
+        }
+
         return floor > DateTime.SpecifyKind(start, DateTimeKind.Utc) ? floor : null;
     }
 }
