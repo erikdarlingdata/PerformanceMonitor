@@ -19,8 +19,10 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>One size series of the store: the whole store or one object. <see cref="Sizes"/>[k] is the mean of the hourly sizes in the 24 hours
 /// that end k days before the newest whole-store sample (index 0 is the last 24 hours), or null when that day has fewer than
-/// <see cref="StoreGrowthJudge.MinDaySamples"/> samples. A mean does not depend on where one sample lands on a compressed table's sawtooth (#10789).</summary>
-internal sealed record StoreGrowthSeries(string Name, bool IsStore, long?[] Sizes);
+/// <see cref="StoreGrowthJudge.MinDaySamples"/> samples. A mean does not depend on where one sample lands on a compressed table's sawtooth (#10789).
+/// <see cref="LastDayRise"/> is the mean of the last day's newest 12 hours less the mean of its oldest 12 (see
+/// <see cref="StoreGrowthJudge.LastDayRise"/>), or null when either half has no sample.</summary>
+internal sealed record StoreGrowthSeries(string Name, bool IsStore, long?[] Sizes, long? LastDayRise = null);
 
 /// <summary>What one read of <c>collect.store_metrics</c> found: the whole store and each object, one mean size per day.</summary>
 internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Series);
@@ -28,8 +30,8 @@ internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Serie
 /// <summary>One line the Store Growth alert judged: the last day's growth and the object's own typical day, both in bytes.
 /// <see cref="BaselineBytes"/> is null when fewer than <see cref="StoreGrowthJudge.MinBaselineDays"/> daily values exist. <see cref="TakingIn"/>
 /// is true when the line crossed and its growth is not shown to be a daily rate yet: unless the day before grew too (see
-/// <see cref="StoreGrowthJudge.GrewTheDayBefore"/>) and by at least half the last day's growth. A usual day before, a smaller unrelated one,
-/// or one with no growth value leaves it taking in (#10868, #10871). A day mean takes a change in over the 24 hours after it, so the last
+/// <see cref="StoreGrowthJudge.GrewTheDayBefore"/>) and by at least half the last day's growth, and, below an older high, the last day is
+/// known to climb (#10881). A usual day before, a smaller unrelated one, or one with no growth value leaves it taking in (#10868, #10871). A day mean takes a change in over the 24 hours after it, so the last
 /// day's mean then may hold only part of the change. <see cref="Held"/> is true when the line did not cross
 /// but would have on every test except the day before, and that day has no growth value: the rate is unknown, not usual (#10871).</summary>
 internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false);
@@ -73,12 +75,24 @@ internal static class StoreGrowthJudge
     /// <summary>A day with fewer hourly samples than this (half of 24) is a missing day: its mean would rest on too few points.</summary>
     internal const int MinDaySamples = 12;
 
+    /// <summary>Below an older high, a line still climbs when its <see cref="StoreGrowthSeries.LastDayRise"/> is at least this share of the
+    /// last day's growth. A steady climb shows half (its newest 12 hours sit half a day's growth over its oldest 12), and a step that ended
+    /// before the last day began shows none (#10881).</summary>
+    internal const double ClimbRiseShare = 0.25;
+
     private const double BytesPerGb = 1024.0 * 1024.0 * 1024.0;
 
     /// <summary>One day's size from the mean and the count of its hourly samples, or null when the day has fewer than
     /// <see cref="MinDaySamples"/> samples.</summary>
     internal static long? DaySize(double meanBytes, long samples) =>
         samples >= MinDaySamples ? (long)Math.Round(meanBytes, MidpointRounding.AwayFromZero) : null;
+
+    /// <summary>The last day's rise: the mean of its samples in the 12 hours up to the newest whole-store sample less the mean of its samples
+    /// in the 12 hours before, or null when either half has no sample. Means, so a sawtooth's teeth cancel as in <see cref="DaySize"/>.</summary>
+    internal static long? LastDayRise(double? newestHalfMeanBytes, double? oldestHalfMeanBytes) =>
+        newestHalfMeanBytes is double newest && oldestHalfMeanBytes is double oldest
+            ? (long)Math.Round(newest - oldest, MidpointRounding.AwayFromZero)
+            : null;
 
     /// <summary>The signed change over one day: the size at <paramref name="day"/> days back minus the size one day further back. Null when
     /// either day is missing.</summary>
@@ -130,9 +144,10 @@ internal static class StoreGrowthJudge
 
     /// <summary>A line crosses when the last day grew by at least <see cref="BaselineMultiple"/> times its typical day and by at least the floor,
     /// and either the last day's size is above every day of the <see cref="BaselineDays"/> before it or the day before also grew (see
-    /// <see cref="GrewTheDayBefore"/>). A table that climbs and drops on a sawtooth is back at a size it has held before and does not grow two
-    /// days running, so it does not fire. A table that runs away is at a new high, or, when it starts below an older high (after a purge,
-    /// a truncate or a cut in retention), grows two days running.</summary>
+    /// <see cref="GrewTheDayBefore"/>) while the last day still climbs (see <see cref="ClimbRiseShare"/>). A table that climbs and drops on a
+    /// sawtooth is back at a size it has held before and does not grow two days running, so it does not fire. A table that runs away is at a
+    /// new high, or, when it starts below an older high (after a purge, a truncate or a cut in retention), grows two days running and is
+    /// still growing.</summary>
     internal static StoreGrowthLine? Judge(StoreGrowthSeries series, int floorGb)
     {
         if (DayGrowth(series.Sizes, 0) is not long growth)
@@ -147,7 +162,11 @@ internal static class StoreGrowthJudge
             && (floorGb <= 0 || growth >= floorGb * BytesPerGb);
         var atNewHigh = PriorHigh(series.Sizes) is long high && series.Sizes[0] > high;
         var grewBefore = baseline is long gb && GrewTheDayBefore(series.Sizes, gb, floorGb);
-        var crossed = overLine && (atNewHigh || grewBefore);
+        /* #10881: a one-off step that straddles a day boundary puts part of itself in the day before's mean and the rest in the last day's,
+           so day means alone read it as growth two days running. Its last day is flat, while a climb's newest 12 hours sit over its oldest
+           12. Null when a half of the last day has no sample: the line crosses as before, but its growth is not shown to be a daily rate. */
+        bool? climbing = series.LastDayRise is long rise ? rise > 0 && rise >= ClimbRiseShare * growth : null;
+        var crossed = overLine && (atNewHigh || (grewBefore && climbing != false));
         var dayBefore = DayGrowth(series.Sizes, 1);
         /* #10871: below an older high the line crosses only on the day before, so with no growth value for that day the rate is unknown,
            not usual. The evaluator keeps its state, as it does for a missing last day or baseline. */
@@ -155,8 +174,8 @@ internal static class StoreGrowthJudge
         /* A day mean takes in a change over the 24 hours after it. The growth is a daily rate only when the day before grew too and carried
            at least half of the last day's growth (a steady climb that starts at a day's edge shows half its rate in that first day). A usual
            day before, a smaller unrelated one, or one with no growth value leaves the growth as possibly the part taken in so far (#10868,
-           #10871). */
-        var settled = grewBefore && dayBefore is long before && before * 2 >= growth;
+           #10871). Below an older high it also needs a last day known to climb (#10881). */
+        var settled = grewBefore && dayBefore is long before && before * 2 >= growth && (atNewHigh || climbing == true);
         var takingIn = crossed && !settled;
         return new StoreGrowthLine(series.Name, series.IsStore, growth, baseline, crossed, takingIn, held);
     }
@@ -208,7 +227,9 @@ internal static class StoreGrowthReader
 
     /// <summary>Anchors are the newest whole-store sample and every 24 hours before it. Each anchor's day is the samples after the anchor
     /// before it and up to the anchor itself, read through <c>idx_store_metrics_time</c> and grouped per object (name and kind) into a mean and a count.
-    /// The days tile the 16 days with no overlap, so every row is read once. The lump kinds ('other', 'system') are not objects.</summary>
+    /// The days tile the 16 days with no overlap, so every row is read once. The lump kinds ('other', 'system') are not objects. The last
+    /// day (k = 0) also gives the mean of its newest 12 hours and of its oldest 12, two filtered aggregates over the same rows, for
+    /// <see cref="StoreGrowthSeries.LastDayRise"/> (#10881).</summary>
     internal static readonly string Sql = $@"
 WITH latest AS (
     SELECT metric_time AS t0
@@ -225,7 +246,9 @@ SELECT a.k,
        CASE WHEN m.object_kind = '{StoreSelfMetrics.StoreObjectKind}' THEN NULL ELSE m.object_name END AS object_name,
        avg(m.total_bytes)::double precision AS mean_bytes,
        count(*) AS samples,
-       m.object_kind
+       m.object_kind,
+       (avg(m.total_bytes) FILTER (WHERE a.k = 0 AND m.metric_time > a.t - interval '12 hours'))::double precision AS newest_half_mean,
+       (avg(m.total_bytes) FILTER (WHERE a.k = 0 AND m.metric_time <= a.t - interval '12 hours'))::double precision AS oldest_half_mean
 FROM anchors a
 JOIN collect.store_metrics m
   ON m.metric_time > a.t - interval '24 hours' AND m.metric_time <= a.t
@@ -240,6 +263,7 @@ GROUP BY 1, 2, 3, 6";
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         /* Keyed by kind as well as name, so two objects of different kinds that share a name are two series, never one blended mean. */
         var series = new Dictionary<(string Name, bool IsStore, string Kind), long?[]>();
+        var rises = new Dictionary<(string Name, bool IsStore, string Kind), long?>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -254,9 +278,17 @@ GROUP BY 1, 2, 3, 6";
             }
 
             sizes[k] = StoreGrowthJudge.DaySize(reader.GetDouble(3), reader.GetInt64(4));
+            if (k == 0)
+            {
+                rises[key] = StoreGrowthJudge.LastDayRise(
+                    reader.IsDBNull(6) ? null : reader.GetDouble(6),
+                    reader.IsDBNull(7) ? null : reader.GetDouble(7));
+            }
         }
 
-        return new StoreGrowthReading(series.Select(e => new StoreGrowthSeries(e.Key.Name, e.Key.IsStore, e.Value)).ToList());
+        return new StoreGrowthReading(series
+            .Select(e => new StoreGrowthSeries(e.Key.Name, e.Key.IsStore, e.Value, rises.GetValueOrDefault(e.Key)))
+            .ToList());
     }
 
     /// <summary>A size in GB to one decimal. A size above zero that would round to 0 reads "under 0.1 GB", so a typical day that is not 0

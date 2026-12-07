@@ -122,11 +122,30 @@ public sealed class StoreGrowthJudgeTests
     /// <summary>Day sizes at <paramref name="hoursAfter"/> hours after an event, from a series given in hours after that event.</summary>
     private static long?[] DaySizesAt(int hoursAfter, Func<int, double> bytesAtHour) => DaySizes(h => bytesAtHour(hoursAfter - h));
 
+    /// <summary>The last day's rise at <paramref name="hoursAfter"/> hours after an event, as the read takes it: the mean of the 12 hours up to
+    /// the newest sample less the mean of the 12 before.</summary>
+    private static long? LastDayRiseAt(int hoursAfter, Func<int, double> bytesAtHour)
+    {
+        var newest = 0.0;
+        var oldest = 0.0;
+        for (var h = 0; h < 12; h++)
+        {
+            newest += bytesAtHour(hoursAfter - h) / 12;
+            oldest += bytesAtHour(hoursAfter - 12 - h) / 12;
+        }
+
+        return StoreGrowthJudge.LastDayRise(newest, oldest);
+    }
+
+    /// <summary>One series at <paramref name="hoursAfter"/> hours after an event, with its day sizes and its last day's rise, as the read gives it.</summary>
+    private static StoreGrowthSeries SeriesAt(string name, bool isStore, int hoursAfter, Func<int, double> bytesAtHour) =>
+        new(name, isStore, DaySizesAt(hoursAfter, bytesAtHour), LastDayRiseAt(hoursAfter, bytesAtHour));
+
     private static StoreGrowthReading ReadingAt(int hoursAfter, Func<int, double> objectBytes, Func<int, double> storeBytes) =>
         new(new List<StoreGrowthSeries>
         {
-            new("store", true, DaySizesAt(hoursAfter, storeBytes)),
-            new("query_stats", false, DaySizesAt(hoursAfter, objectBytes)),
+            SeriesAt("store", true, hoursAfter, storeBytes),
+            SeriesAt("query_stats", false, hoursAfter, objectBytes),
         });
 
     [Fact]
@@ -350,9 +369,9 @@ public sealed class StoreGrowthJudgeTests
         static double Store(int h) => 400.0 * Gb + 2.0 * Gb * h / 24.0 + First(h) + Second(h);
         return new(new List<StoreGrowthSeries>
         {
-            new("store", true, DaySizesAt(hour, Store)),
-            new("query_stats", false, DaySizesAt(hour, First)),
-            new("query_plans", false, DaySizesAt(hour, Second)),
+            SeriesAt("store", true, hour, Store),
+            SeriesAt("query_stats", false, hour, First),
+            SeriesAt("query_plans", false, hour, Second),
         });
     }
 
@@ -467,7 +486,7 @@ public sealed class StoreGrowthJudgeTests
 
     /// <summary>A reading of the store line alone at <paramref name="hour"/>.</summary>
     private static StoreGrowthReading StoreOnlyAt(int hour, Func<int, double> storeBytes) =>
-        new(new List<StoreGrowthSeries> { new("store", true, DaySizesAt(hour, storeBytes)) });
+        new(new List<StoreGrowthSeries> { SeriesAt("store", true, hour, storeBytes) });
 
     [Fact]
     public async Task AOneOffStepBelowAnOlderHigh_ThatStraddlesADayBoundary_DoesNotPage()
@@ -494,5 +513,24 @@ public sealed class StoreGrowthJudgeTests
 
         var first = Assert.Single(firedAt);
         Assert.InRange(first, 24, 47);
+    }
+
+    [Fact]
+    public void ABelowHighClimbWithNoRiseForItsLastDay_StillCrosses_ButIsNotADailyRate()
+    {
+        /* #10881: a table purged below an older high climbs 6 GB a day, judged at hour 60 with its last day's rise and without it (a half of
+           the last day with no sample). With it, the line crosses and its growth is a daily rate. Without it, the line crosses as before,
+           but nothing shows the last day still climbs, so it is taking in and gives no days until full. */
+        static double Purged(int hour) => hour < -7 * 24 ? 100.0 * Gb : hour < 0 ? 50.0 * Gb : 50.0 * Gb + 6.0 * Gb * hour / 24.0;
+
+        var known = StoreGrowthJudge.Judge(SeriesAt("query_stats", false, 60, Purged), floorGb: 2);
+        var unknown = StoreGrowthJudge.Judge(new StoreGrowthSeries("query_stats", false, DaySizesAt(60, Purged)), floorGb: 2);
+
+        Assert.NotNull(known);
+        Assert.True(known.Crossed);
+        Assert.False(known.TakingIn);
+        Assert.NotNull(unknown);
+        Assert.True(unknown.Crossed);
+        Assert.True(unknown.TakingIn);
     }
 }

@@ -316,6 +316,23 @@ public sealed class StoreGrowthAlertLiveTests
     }
 
     [Fact]
+    public async Task TheLastDaysRise_IsTheMeanOfItsNewestTwelveHours_LessTheMeanOfItsOldestTwelve()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        /* #10881: the store climbs 2 GB a day, so its last day's newest 12 hours sit 1 GB over its oldest 12. The object grew 1.2 GB a day
+           until a flat last day, so its rise is 0. */
+        var reading = await SeedAndReadAsync(ConnectionString!, ct, Store(Days(16, 2.0, 2.0)), Dimension("query_plan_dim", Days(16, 1.2, 0.0)));
+
+        var store = reading.Series.Single(s => s.IsStore).LastDayRise;
+        var flat = reading.Series.Single(s => s.Name == "query_plan_dim").LastDayRise;
+        Assert.NotNull(store);
+        Assert.InRange(store!.Value, (long)(0.99 * Gb), (long)(1.01 * Gb));
+        Assert.NotNull(flat);
+        Assert.InRange(flat!.Value, -(long)(0.01 * Gb), (long)(0.01 * Gb));
+    }
+
+    [Fact]
     public async Task TwoObjectsOfDifferentKindsWithOneName_AreTwoSeries_NotOneBlendedMean()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
