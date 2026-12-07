@@ -8,6 +8,9 @@ Run: python -I .github/scripts/tests/run-ci-leg-plan-test.py
   - a class the plan does not know (new since the tables were made) runs on exactly one leg, the one its name hashes to, so no class
     runs twice or never;
   - a plan for another commit or another leg count fails the leg, and a missing file cuts as before.
+The runs share one collection scan made up front the way a build job makes it (ci-collections-scan.py, read through -CollectionScanDir), so
+no run scans the test sources again (that scan was about 23 s of each run's 25 s), and independent runs go four at a time (#10859). One run
+of the `all` pass has no scan folder and must cut leg 1 as the scan-folder run does, so the leg's own scan stays covered.
 Each of these runs for -Areas all, lite and darling: the lite and darling scopes narrow the other suite to the classes that read the
 area's files, and the plan's legs must still cover each class of every listed suite once.
 The dry run reads the class lists from the weights tables when no test assembly is built, and from the built listing when one is, in
@@ -20,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 here = os.path.dirname(os.path.abspath(__file__))
 scripts = os.path.normpath(os.path.join(here, ".."))
@@ -31,7 +35,9 @@ if not pwsh:
     sys.exit(0)
 
 LEGS = 3
+WORKERS = 4  # the CI runner has 4 cores
 failures = []
+scan_dir = None  # the build jobs' scan of both suites, made once in the main block below
 
 
 def check(name, ok, detail=""):
@@ -39,9 +45,33 @@ def check(name, ok, detail=""):
         failures.append(f"FAIL {name}: {detail}")
 
 
-def run(areas, *extra):
-    return subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", str(LEGS), "-Areas", areas, "-DryRun", *extra],
+def run(areas, *extra, scan=True):
+    scan_args = ["-CollectionScanDir", scan_dir] if scan else []
+    return subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", str(LEGS), "-Areas", areas, "-DryRun", *scan_args, *extra],
                           cwd=repo, capture_output=True, text=True, timeout=900)
+
+
+def run_together(jobs):
+    """Each (areas, extra args, scan) job as its own process, WORKERS at a time, results in the order given."""
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        futures = [pool.submit(run, areas, *extra, scan=scan) for areas, extra, scan in jobs]
+        return [f.result() for f in futures]
+
+
+def make_scan(folder):
+    """The scan each build job makes beside its compile: both suites at once, then waited for. Returns the folder holding the two files."""
+    for suite, tests in (("darling", "Darling/Darling.Tests"), ("lite", "Lite.Tests")):
+        started = subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-collections-scan.py"), "start", suite, tests, "--out-dir", folder],
+                                 cwd=repo, capture_output=True, text=True, timeout=300)
+        check(f"the {suite} collection scan starts", started.returncode == 0, (started.stdout + started.stderr)[-300:])
+    for suite in ("darling", "lite"):
+        waited = subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-collections-scan.py"), "wait", suite, "--out-dir", folder, "--timeout", "300"],
+                                cwd=repo, capture_output=True, text=True, timeout=400)
+        check(f"the {suite} collection scan finishes", waited.returncode == 0, (waited.stdout + waited.stderr)[-300:])
+    if failures:
+        print("
+".join(failures))
+        sys.exit(1)
 
 
 def read_groups(text):
@@ -98,13 +128,46 @@ def exercise(areas):
             # The area's own suite is whole. The other suite holds only the classes that read the area's files (Darling under lite also its Guard ones).
             check(f"[{areas}] the {suite} plan holds classes", len(flat) > (100 if areas == "all" or areas == suite else 0), str(len(flat)))
 
+        # Every run below needs only the plan file, so they go together: each leg's own cut and its read of the plan, and for the `all` pass
+        # the runs of the checks after this loop (a plan missing a class, the refused plans, a missing file, a leg's own scan).
+        jobs = []
+        for k in range(1, LEGS + 1):
+            jobs.append((areas, ("-Leg", str(k)), True))
+            jobs.append((areas, ("-Leg", str(k), "-LegPlanFile", plan_path), True))
+        extra_jobs = []
+        victims = {}
+        if areas == "all":
+            # A class the plan does not know: drop one class of each suite from the plan, as a class added after the tables were made is.
+            # The legs together must still run it exactly once.
+            thin = json.loads(json.dumps(plan))
+            for suite in ("darling", "lite"):
+                victim = next((c for leg in thin[suite]["legs"] for c in leg), None)
+                if victim is None:
+                    continue
+                thin[suite]["legs"] = [[c for c in leg if c != victim] for leg in thin[suite]["legs"]]
+                victims[suite] = victim
+            thin_path = os.path.join(folder, "thin-plan.json")
+            with open(thin_path, "w", encoding="utf-8") as f:
+                json.dump(thin, f)
+            for k in range(1, LEGS + 1):
+                extra_jobs.append((areas, ("-Leg", str(k), "-LegPlanFile", thin_path), True))
+            # A plan for another commit, another leg count or another area is refused, and a missing file cuts as before.
+            for what, change in (("commit", {"sha": "0" * 40}), ("leg count", {"legCount": LEGS + 1}), ("areas", {"areas": "lite"})):
+                bad_path = os.path.join(folder, f"bad-{what.replace(' ', '-')}.json")
+                with open(bad_path, "w", encoding="utf-8") as f:
+                    json.dump({**plan, **change}, f)
+                extra_jobs.append((areas, ("-Leg", "1", "-LegPlanFile", bad_path), True))
+            extra_jobs.append((areas, ("-Leg", "1", "-LegPlanFile", os.path.join(folder, "no-such-plan.json")), True))
+            # The leg's own scan of the test sources (no scan folder) cuts leg 1 as the build job's scan does.
+            extra_jobs.append((areas, ("-Leg", "1"), False))
+        results = run_together(jobs + extra_jobs)
+
         # Each leg's own cut equals the plan's leg, and reading the plan gives the same slice and parts as that cut.
         own, planned = {}, {}
         for k in range(1, LEGS + 1):
-            cut = run(areas, "-Leg", str(k))
+            cut, read = results[2 * (k - 1)], results[2 * (k - 1) + 1]
             check(f"[{areas}] leg {k} cuts its own slice", cut.returncode == 0, f"exit {cut.returncode}: {(cut.stdout + cut.stderr)[-400:]}")
             own[k] = slice_and_parts(cut.stdout)
-            read = run(areas, "-Leg", str(k), "-LegPlanFile", plan_path)
             check(f"[{areas}] leg {k} reads the plan", read.returncode == 0, f"exit {read.returncode}: {(read.stdout + read.stderr)[-400:]}")
             planned[k] = slice_and_parts(read.stdout)
             for suite in ("darling", "lite"):
@@ -121,25 +184,13 @@ def exercise(areas):
             check(f"[{areas}] the {suite} legs' own cuts together are the plan's classes", sorted(cut_all) == sorted(c for leg in plan[suite]["legs"] for c in leg),
                   f"{len(cut_all)} cut, {sum(len(leg) for leg in plan[suite]['legs'])} in the plan")
 
-        # The unknown-class and refused-plan checks below do not depend on the areas, so only the `all` pass runs them (each is a pwsh run).
+        # The unknown-class, refused-plan and own-scan checks below do not depend on the areas, so only the `all` pass has them (their runs went above).
         if areas != "all":
             return
-
-        # A class the plan does not know: drop one class of each suite from the plan, as a class added after the tables were made is.
-        # The legs together must still run it exactly once.
-        for suite in ("darling", "lite"):
-            victim = next((c for leg in plan[suite]["legs"] for c in leg), None)
-            if victim is None:
-                continue
-            plan[suite]["legs"] = [[c for c in leg if c != victim] for leg in plan[suite]["legs"]]
-            plan.setdefault("_victims", {})[suite] = victim
-        victims = plan.pop("_victims")
-        thin_path = os.path.join(folder, "thin-plan.json")
-        with open(thin_path, "w", encoding="utf-8") as f:
-            json.dump(plan, f)
+        later = results[len(jobs):]
+        thin_runs, refused_runs, missing, direct = later[:LEGS], later[LEGS:LEGS + 3], later[LEGS + 3], later[LEGS + 4]
         seen = {"darling": [], "lite": []}
-        for k in range(1, LEGS + 1):
-            read = run(areas, "-Leg", str(k), "-LegPlanFile", thin_path)
+        for k, read in enumerate(thin_runs, 1):
             check(f"[{areas}] leg {k} reads a plan with a class missing", read.returncode == 0, f"exit {read.returncode}: {(read.stdout + read.stderr)[-400:]}")
             slices, _ = slice_and_parts(read.stdout)
             for suite in seen:
@@ -149,21 +200,17 @@ def exercise(areas):
             check(f"[{areas}] no {suite} class runs twice with a class missing from the plan", len(seen[suite]) == len(set(seen[suite])), "a repeat")
             every = {c for k in own for c in own[k][0].get(suite, ())}
             check(f"[{areas}] every {suite} class still runs with a class missing from the plan", set(seen[suite]) == every, f"{len(set(seen[suite]))} of {len(every)}")
-
-        # A plan for another commit, another leg count or another area is refused, and a missing file cuts as before.
-        with open(plan_path, encoding="utf-8") as f:
-            good = json.load(f)
-        for what, change in (("commit", {"sha": "0" * 40}), ("leg count", {"legCount": LEGS + 1}), ("areas", {"areas": "lite"})):
-            bad_path = os.path.join(folder, f"bad-{what.replace(' ', '-')}.json")
-            with open(bad_path, "w", encoding="utf-8") as f:
-                json.dump({**good, **change}, f)
-            refused = run(areas, "-Leg", "1", "-LegPlanFile", bad_path)
+        for what, refused in zip(("commit", "leg count", "areas"), refused_runs):
             check(f"[{areas}] a plan for another {what} fails the leg", refused.returncode != 0, f"exit {refused.returncode}: {(refused.stdout + refused.stderr)[-300:]}")
-        missing = run(areas, "-Leg", "1", "-LegPlanFile", os.path.join(folder, "no-such-plan.json"))
         check(f"[{areas}] a missing plan file cuts as before", missing.returncode == 0 and slice_and_parts(missing.stdout)[0] == own[1][0],
               f"exit {missing.returncode}: {(missing.stdout + missing.stderr)[-300:]}")
+        check(f"[{areas}] a leg's own scan of the test sources cuts the slice and parts the build job's scan gives", direct.returncode == 0 and slice_and_parts(direct.stdout) == own[1],
+              f"exit {direct.returncode}: {(direct.stdout + direct.stderr)[-300:]}")
 
 
+scan_holder = tempfile.TemporaryDirectory()
+scan_dir = scan_holder.name
+make_scan(scan_dir)
 for areas in ("all", "lite", "darling"):
     exercise(areas)
 
@@ -174,7 +221,7 @@ with tempfile.TemporaryDirectory() as folder:
         lite_known = next(iter(json.load(f)["classes"])).replace("+", ".").split(".")[-1]
     only_new = os.path.join(folder, "only-new-plan.json")
     made = subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", "2", "-Areas", "classes", "-DryRun", "-AllLegs",
-                           "-OnlyDarlingClasses", "BrandNewClassNoTableKnowsTests", "-OnlyLiteClasses", lite_known, "-WriteLegPlan", only_new],
+                           "-CollectionScanDir", scan_dir, "-OnlyDarlingClasses", "BrandNewClassNoTableKnowsTests", "-OnlyLiteClasses", lite_known, "-WriteLegPlan", only_new],
                           cwd=repo, capture_output=True, text=True, timeout=900)
     check("a plan whose Darling picks are all new is still written", made.returncode == 0 and os.path.isfile(only_new),
           f"exit {made.returncode}: {(made.stdout + made.stderr)[-400:]}")
