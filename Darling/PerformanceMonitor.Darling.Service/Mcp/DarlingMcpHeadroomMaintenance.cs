@@ -59,6 +59,10 @@ internal static class DarlingMcpHeadroomMaintenance
     /// <summary>The status word of a server whose engine has no Agent job history, tagged or not.</summary>
     internal const string StatusNotCollected = "not_collected";
 
+    /// <summary>The sentence after the engine's reason when a server's engine has no Agent job history, in this section and in
+    /// <c>get_maintenance_jobs</c> (#10750).</summary>
+    internal const string NotProjectedSentence = "No maintenance window is projected for this server.";
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     private static string Snake(string name) => JsonNamingPolicy.SnakeCaseLower.ConvertName(name);
@@ -66,7 +70,8 @@ internal static class DarlingMcpHeadroomMaintenance
     /// <summary>
     /// Reads and builds the section over the <paramref name="lookbackDays"/> days ending at <paramref name="windowEnd"/> (naive UTC). The
     /// engine is asked first through the job history collector's capability check, the one <c>get_job_history</c> answers
-    /// <c>not_collected</c> from. Only the caller's own cancellation propagates: the section's deadline gives <see cref="StatusFailed"/>.
+    /// <c>not_collected</c> from. That read failing gives <see cref="StatusFailed"/> like the section's other reads (#10750). Only the
+    /// caller's own cancellation propagates: the section's deadline gives <see cref="StatusFailed"/>.
     /// </summary>
     internal static async Task<HeadroomMaintenanceSection> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, ILogger? logger, CancellationToken cancellationToken)
@@ -76,12 +81,13 @@ internal static class DarlingMcpHeadroomMaintenance
         section.CancelAfter(deadline);
         try
         {
-            /* A registry read that fails makes no claim, so the section is read as on a SQL Server target. */
-            var reasons = await DarlingEngineCapability.NotCollectedReasonsAsync(postgres, [(serverId, serverName)], "job_history", section.Token);
+            /* #10750: a registry read that fails throws to the catch below and answers failed, as any other read in the section does. With
+               no claim the section would go down the SQL Server path and tell an engine with no SQL Agent to tag an Agent job. */
+            var reasons = await DarlingEngineCapability.NotCollectedReasonsOrThrowAsync(postgres, [(serverId, serverName)], "job_history", section.Token);
             if (reasons.TryGetValue(serverId, out var reason))
             {
                 return new HeadroomMaintenanceSection(StatusNotCollected, null,
-                    $"{reason} No maintenance window is projected for this server. The CPU, storage and limits sections are unaffected.");
+                    $"{reason} {NotProjectedSentence} The CPU, storage and limits sections are unaffected.");
             }
 
             var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);

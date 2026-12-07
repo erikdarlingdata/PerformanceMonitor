@@ -43,6 +43,19 @@ public sealed class IntervalDailyRepairFloorLiveTests
     private static readonly string Hourly = TimescaleSupport.QueryStoreStatsIntervalHourlyView;
     private static readonly string Parent = TimescaleSupport.QueryStoreStatsIntervalDailyView;
     private static readonly string Child = TimescaleSupport.QueryStoreStatsDayGrainDailyView;
+    private static readonly string CorrectedHourly = TimescaleSupport.QueryStoreStatsCorrectedHourlyView;
+    private static readonly string CorrectedDaily = TimescaleSupport.QueryStoreStatsCorrectedDailyView;
+
+    /// <summary>What <see cref="ChangeRawRowAsync"/> adds to one raw row's execution count.</summary>
+    private const long ChangedBy = 4987;
+
+    /// <summary>The scratch database's connection string, for a test that needs a second session.</summary>
+    private static readonly System.Threading.AsyncLocal<string?> ScratchConnectionString = new();
+
+    /// <summary>The clock a repair runs as of when the test needs it to run: its retention cutoff (7 days less the one-day margin for the
+    /// interval hourly, 12 for the interval daily) falls before every source chunk left in the store, so no chunk counts as droppable
+    /// (#10720 item 6). Without it the wall clock is months past the fixed anchor day, every chunk is droppable, and the floor skips the repair.</summary>
+    private static readonly DateTime RetentionClock = D0.AddDays(5);
 
     /// <summary>The source's oldest day starts at midnight: the hourly holds days D0+5 on, the interval daily also holds D0 to D0+4.</summary>
     private static readonly DateTime WholeEdge = D0.AddDays(5);
@@ -221,6 +234,251 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         });
     }
 
+    /// <summary>
+    /// The two floors meet on the corrected hourly and the unmarked corrected daily (#10720 item 3 and item 6). Both read the interval
+    /// hourly, whose chunks sit months behind the wall clock here, so each is one the retention can drop. The source's oldest day is the
+    /// lower edge and the droppable chunk's end the higher one, and a repair over days the corrected view holds is skipped at the higher
+    /// edge. A day deleted from the view first stays deleted, which a refresh that ran would have put back from the source.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForcedRepair_OfTheCorrectedViews_OverDaysOfASourceChunkTheRetentionCanDrop_IsSkipped_AndLeavesThemAsTheyAre(bool daily)
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var view = daily ? CorrectedDaily : CorrectedHourly;
+            var day = D0.AddDays(7);
+            await using (var delete = new NpgsqlCommand($"DELETE FROM {await ResolveAsync(connection, view, ct)} WHERE bucket = $1", connection))
+            {
+                delete.Parameters.AddWithValue(day);
+                Assert.True(await delete.ExecuteNonQueryAsync(ct) > 0, "the bucket must be held before it is deleted");
+            }
+
+            var tampered = await SnapshotAsync(connection, view, ct);
+            var result = await RollupBackfill.RepairResultAsync(connection, view, D0.AddDays(5), D0.AddDays(10), Silent(), ct);
+
+            Assert.True(result.Skipped, "a range of days in a chunk the retention can drop is left out by the floor");
+            AssertSame(tampered, await SnapshotAsync(connection, view, ct), "a repair of a corrected view over days of a chunk the retention can drop");
+        });
+    }
+
+    /// <summary>#10720 item 2: with no interval daily row for the hourly's partial first day D, the interval daily repair builds D from the
+    /// hours the hourly still holds. The day-grain daily already holds D whole, and a forced repair of it must not read the partial D as
+    /// whole: the range is split around D and the other days are rebuilt as before.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverAPartialDayTheIntervalDailyBuilt_KeepsTheDayItHolds()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var childBefore = await SnapshotAsync(connection, Child, ct);
+            Assert.True(childBefore.ContainsKey(day));
+            Assert.False((await SnapshotAsync(connection, Parent, ct)).ContainsKey(day));
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            Assert.Equal(28L, (await SnapshotAsync(connection, Parent, ct))[day].Rows);   // the partial day, hours 10 to 23
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "a repair of the day-grain daily over the partial day");
+        }, dropParentDayAfterChild: day);
+    }
+
+    /// <summary>#10692 item 3 and #10720 item 2 together: the day-grain daily's refresh skips the partial day D, and a refresh that skips
+    /// everything it was asked for is reported as skipped, so the hole repair, the partial-daily heal and the daily-child repair do not count
+    /// or chain it. A range inside D runs nothing and names D's next day as the floor. A range that starts in D and runs past it starts at
+    /// the day after D, and the part of D below it is not claimed as refreshed.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverOnlyThePartialDay_IsReportedAsSkipped_AndARangePastItStartsAfterIt()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var childBefore = await SnapshotAsync(connection, Child, ct);
+            Assert.True(childBefore.ContainsKey(day));
+
+            var inside = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), Silent(), RetentionClock, ct);
+            Assert.True(inside.Skipped, "a range wholly inside the partial day runs nothing");
+            Assert.Equal(day.AddDays(1), inside.SkippedBelowFloor);
+            AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "a repair over only the partial day");
+
+            var past = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(3), Silent(), RetentionClock, ct);
+            Assert.False(past.Skipped);
+            Assert.Equal(day.AddDays(1), past.RefreshedFrom);
+        }, dropParentDayAfterChild: day);
+    }
+
+    /// <summary>#10720 item 3: the corrected hourly keeps 90 days and reads the 7-day interval hourly, so a forced repair over the days the
+    /// interval hourly no longer holds must not empty them.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheCorrectedHourly_OverDaysTheIntervalHourlyNoLongerHolds_KeepsThem()
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var before = await SnapshotAsync(connection, CorrectedHourly, ct);
+            Assert.Equal(Days, before.Count);
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, CorrectedHourly, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            AssertSame(before, await SnapshotAsync(connection, CorrectedHourly, ct), "a repair of the corrected hourly over the whole range");
+        });
+    }
+
+    /// <summary>#10720 item 3: a corrected daily with no copy marker has no floor of its own, and keeps the days its 7-day source lost.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfAnUnmarkedCorrectedDaily_OverDaysTheIntervalHourlyNoLongerHolds_KeepsThem()
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            Assert.Null(await TimescaleSupport.ReadQueryStoreDailyCopyMarkerAsync(connection, ct));
+            var before = await SnapshotAsync(connection, CorrectedDaily, ct);
+            Assert.Equal(Days, before.Count);
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, CorrectedDaily, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            AssertSame(before, await SnapshotAsync(connection, CorrectedDaily, ct), "a repair of the corrected daily over the whole range");
+        });
+    }
+
+    /// <summary>#10720 item 7: the clamp must not skip the days above the floor. One raw row on a day the hourly holds changes, and a forced
+    /// repair of the hourly and the interval daily puts the new value in the interval daily for that day while every day below the floor
+    /// stays as it was.</summary>
+    [Fact]
+    public async Task ForcedRepair_OverTheDaysAboveTheFloor_RebuildsThemFromTheChangedSource()
+    {
+        var day = D0.AddDays(7);
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var before = await SnapshotAsync(connection, Parent, ct);
+            var sumBefore = await SumExecutionCountAsync(connection, Parent, day, ct);
+            await ChangeRawRowAsync(connection, day, ct);
+
+            await RollupBackfill.RepairAsync(connection, Hourly, day, day.AddDays(1), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+
+            Assert.Equal(sumBefore + ChangedBy, await SumExecutionCountAsync(connection, Parent, day, ct));
+            var after = await SnapshotAsync(connection, Parent, ct);
+            AssertSame(before.Where(d => d.Key != day).ToDictionary(d => d.Key, d => d.Value),
+                after.Where(d => d.Key != day).ToDictionary(d => d.Key, d => d.Value), "the days other than the changed day");
+        });
+    }
+
+    /// <summary>#10720 item 7: the day-grain daily's floor is not always the end of time. After the interval daily takes the changed value
+    /// for a day above its floor, a forced repair of the day-grain daily over the whole range puts that value in it.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverTheDaysAboveTheFloor_RebuildsThemFromTheChangedSource()
+    {
+        var day = D0.AddDays(7);
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var before = await SnapshotAsync(connection, Child, ct);
+            await ChangeRawRowAsync(connection, day, ct);
+            await RollupBackfill.RepairAsync(connection, Hourly, day, day.AddDays(1), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+
+            var after = await SnapshotAsync(connection, Child, ct);
+            Assert.NotEqual(before[day], after[day]);
+            AssertSame(before.Where(d => d.Key != day).ToDictionary(d => d.Key, d => d.Value),
+                after.Where(d => d.Key != day).ToDictionary(d => d.Key, d => d.Value), "the days other than the changed day");
+        });
+    }
+
+    /// <summary>#10720 item 7: a forced repair of the interval daily waits out a concurrent refresh of it (its materialization is locked and
+    /// the session gives up a lock wait at once, so the first attempt answers 55P03). During the wait the interval hourly's retention
+    /// drops three more days and the lock is released. The retry reads the floor again, so the days the retention dropped keep the rows the
+    /// interval daily holds. A retry on the floor read before the wait would refresh them from an empty source.</summary>
+    [Fact]
+    public async Task ForcedRepair_RetriedAfterAConcurrentRefresh_ReadsTheFloorAgain()
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var before = await SnapshotAsync(connection, Parent, ct);
+            var relation = await ResolveAsync(connection, Parent, ct);
+
+            await using var other = new NpgsqlConnection(ScratchConnectionString.Value);
+            await other.OpenAsync(ct);
+            var hold = await other.BeginTransactionAsync(ct);
+            await using (var lockParent = new NpgsqlCommand($"LOCK TABLE {relation} IN ACCESS EXCLUSIVE MODE", other, hold))
+            {
+                await lockParent.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var timeout = new NpgsqlCommand("SET lock_timeout = '100ms'", connection))
+            {
+                await timeout.ExecuteNonQueryAsync(ct);
+            }
+
+            var waits = 0;
+            await RollupBackfill.RunSliceResultAtAsync(
+                connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct, concurrentRefreshAttempts: 3, force: true,
+                concurrentWait: _ =>
+                {
+                    waits++;
+                    if (waits > 1)
+                    {
+                        return;
+                    }
+
+                    hold.Rollback();
+                    RetainFromAsync(other, WholeEdge.AddDays(3), ct).GetAwaiter().GetResult();
+                });
+            Assert.Equal(1, waits);
+            Assert.Equal(WholeEdge.AddDays(3), await OldestAsync(connection, Hourly, ct));
+
+            AssertSame(before, await SnapshotAsync(connection, Parent, ct), "a retry after a concurrent refresh and a retention drop");
+        });
+    }
+
+    /// <summary>#10720 item 7, the marked corrected daily: its floor is the copy marker's, raised to the interval hourly's oldest day
+    /// (#10626). The first attempt answers 55P03, retention drops three more days of the interval hourly during the wait, and the retry
+    /// reads the marker's floor again, so those days keep the rows the corrected daily holds. A retry on the floor read before the
+    /// wait would refresh them from an empty source.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfAMarkedCorrectedDaily_RetriedAfterAConcurrentRefresh_ReadsTheFloorAgain()
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            await LegacyQueryStoreHourlyFreezeTests.WriteMarkerAsync(
+                connection, new QueryStoreDailyCopyMarker(D0, D0, D0, QueryStoreDailyCopyMarker.Done), ct);
+            Assert.NotNull(await TimescaleSupport.ReadQueryStoreDailyCopyMarkerAsync(connection, ct));
+            var before = await SnapshotAsync(connection, CorrectedDaily, ct);
+            Assert.Equal(Days, before.Count);
+            var relation = await ResolveAsync(connection, CorrectedDaily, ct);
+
+            await using var other = new NpgsqlConnection(ScratchConnectionString.Value);
+            await other.OpenAsync(ct);
+            var hold = await other.BeginTransactionAsync(ct);
+            await using (var lockDaily = new NpgsqlCommand($"LOCK TABLE {relation} IN ACCESS EXCLUSIVE MODE", other, hold))
+            {
+                await lockDaily.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var timeout = new NpgsqlCommand("SET lock_timeout = '100ms'", connection))
+            {
+                await timeout.ExecuteNonQueryAsync(ct);
+            }
+
+            var waits = 0;
+            await RollupBackfill.RunSliceResultAtAsync(
+                connection, CorrectedDaily, D0, D0.AddDays(Days), Silent(), RetentionClock, ct, concurrentRefreshAttempts: 3, force: true,
+                concurrentWait: _ =>
+                {
+                    waits++;
+                    if (waits > 1)
+                    {
+                        return;
+                    }
+
+                    hold.Rollback();
+                    RetainFromAsync(other, WholeEdge.AddDays(3), ct).GetAwaiter().GetResult();
+                });
+            Assert.Equal(1, waits);
+            Assert.Equal(WholeEdge.AddDays(3), await OldestAsync(connection, Hourly, ct));
+
+            AssertSame(before, await SnapshotAsync(connection, CorrectedDaily, ct), "a retry of a marked corrected daily after a retention drop");
+        });
+    }
+
     private static RefreshDisclosure Silent() => new(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
 
     private static void AssertSame(IReadOnlyDictionary<DateTime, (long Rows, string Hash)> before, IReadOnlyDictionary<DateTime, (long Rows, string Hash)> after, string what)
@@ -236,7 +494,7 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
     /// retention does (its chunks, and the rows a chunk's width leaves), and hands the body a store whose interval daily holds days its
     /// source does not.</summary>
     private static async Task RunAsync(DateTime sourceEdge, Func<NpgsqlConnection, CancellationToken, Task> body,
-        bool oneDayParentChunks = false, DateTime? parentWithoutDay = null)
+        bool oneDayParentChunks = false, DateTime? parentWithoutDay = null, DateTime? dropParentDayAfterChild = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -246,6 +504,7 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
+        ScratchConnectionString.Value = scratch.ConnectionString;
         var bodySucceeded = false;
         try
         {
@@ -266,6 +525,8 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
             }
 
             await RefreshAsync(connection, Hourly, D0, D0.AddDays(Days), ct);
+            await RefreshAsync(connection, CorrectedHourly, D0, D0.AddDays(Days), ct);
+            await RefreshAsync(connection, CorrectedDaily, D0, D0.AddDays(Days), ct);
             if (parentWithoutDay is DateTime without)
             {
                 await RefreshAsync(connection, Parent, D0, without, ct);
@@ -277,21 +538,15 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
             }
 
             await RefreshAsync(connection, Child, D0, D0.AddDays(Days), ct);
-
-            /* Retention: the chunks below the edge go from raw and from the hourly (drop_chunks on a continuous aggregate takes its
-               materialization), and the daily keeps what it built. A chunk that straddles the edge keeps its rows, so what is left of
-               raw below the edge is deleted and the hourly refreshed over it: the hourly then holds nothing below the edge. */
-            await DropChunksAsync(connection, "query_store_stats", sourceEdge, ct);
-            await DropChunksAsync(connection, Hourly, sourceEdge, ct);
-            await using (var trim = new NpgsqlCommand(
-                "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time < $2", connection))
+            if (dropParentDayAfterChild is DateTime parentDay)
             {
-                trim.Parameters.AddWithValue(ServerId);
-                trim.Parameters.AddWithValue(sourceEdge);
-                await trim.ExecuteNonQueryAsync(ct);
+                /* The interval daily holds no row for the day while the day-grain daily built from it still does. */
+                await using var remove = new NpgsqlCommand($"DELETE FROM {await ResolveAsync(connection, Parent, ct)} WHERE bucket = $1", connection);
+                remove.Parameters.AddWithValue(parentDay);
+                await remove.ExecuteNonQueryAsync(ct);
             }
 
-            await RefreshAsync(connection, Hourly, D0, sourceEdge.Date.AddDays(1), ct);
+            await RetainFromAsync(connection, sourceEdge, ct);
 
             Assert.Equal(sourceEdge >= D0.AddDays(Days) ? null : sourceEdge, await OldestAsync(connection, Hourly, ct));
 
@@ -302,6 +557,24 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
+    }
+
+    /// <summary>Retention: the chunks below the edge go from raw and from the hourly (drop_chunks on a continuous aggregate takes its
+    /// materialization), and the daily keeps what it built. A chunk that straddles the edge keeps its rows, so what is left of
+    /// raw below the edge is deleted and the hourly refreshed over it: the hourly then holds nothing below the edge.</summary>
+    private static async Task RetainFromAsync(NpgsqlConnection connection, DateTime sourceEdge, CancellationToken ct)
+    {
+        await DropChunksAsync(connection, "query_store_stats", sourceEdge, ct);
+        await DropChunksAsync(connection, Hourly, sourceEdge, ct);
+        await using (var trim = new NpgsqlCommand(
+            "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time < $2", connection))
+        {
+            trim.Parameters.AddWithValue(ServerId);
+            trim.Parameters.AddWithValue(sourceEdge);
+            await trim.ExecuteNonQueryAsync(ct);
+        }
+
+        await RefreshAsync(connection, Hourly, D0, sourceEdge.Date.AddDays(1), ct);
     }
 
     /// <summary>Migrates, enables TimescaleDB, builds every aggregate with its real policy, then stops the scheduler
@@ -366,6 +639,26 @@ FROM generate_series(0, 23) AS h CROSS JOIN generate_series(0, 1) AS q", connect
         await using var drop = new NpgsqlCommand($"SELECT count(*) FROM drop_chunks('collect.{relation}'::regclass, older_than => $1::timestamp)", connection);
         drop.Parameters.AddWithValue(olderThan);
         await drop.ExecuteScalarAsync(ct);
+    }
+
+    private static async Task<long> SumExecutionCountAsync(NpgsqlConnection connection, string view, DateTime day, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(
+            $"SELECT coalesce(sum(execution_count), 0)::bigint FROM {await ResolveAsync(connection, view, ct)} WHERE server_id = $1 AND date_trunc('day', bucket) = $2", connection);
+        read.Parameters.AddWithValue(ServerId);
+        read.Parameters.AddWithValue(day);
+        return (long)(await read.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>Raises the execution count of one raw row of <paramref name="day"/> (hour 3, first query) by <see cref="ChangedBy"/>.</summary>
+    private static async Task ChangeRawRowAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        await using var change = new NpgsqlCommand(
+            "UPDATE collect.query_store_stats SET execution_count = execution_count + $3 WHERE server_id = $1 AND collection_time = $2::timestamp + interval '3 hours 30 minutes' AND query_id = 100", connection);
+        change.Parameters.AddWithValue(ServerId);
+        change.Parameters.AddWithValue(day);
+        change.Parameters.AddWithValue(ChangedBy);
+        Assert.Equal(1, await change.ExecuteNonQueryAsync(ct));
     }
 
     private static async Task<DateTime?> OldestAsync(NpgsqlConnection connection, string view, CancellationToken ct)

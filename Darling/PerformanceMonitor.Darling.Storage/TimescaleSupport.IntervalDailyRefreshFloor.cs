@@ -20,9 +20,8 @@ namespace PerformanceMonitor.Darling.Storage;
 public static partial class TimescaleSupport
 {
     /// <summary>
-    /// The first instant a refresh of <paramref name="view"/> may start from, or null when the range needs no clamp: the view is neither
-    /// <see cref="QueryStoreStatsIntervalDailyView"/> nor <see cref="QueryStoreStatsDayGrainDailyView"/>, or <paramref name="fromUtc"/>
-    /// is already at or above the floor.
+    /// The first instant a refresh of <paramref name="view"/> may start from, or null when the range needs no clamp: the view is not one of
+    /// the four below, or <paramref name="fromUtc"/> is already at or above the floor.
     /// <para>The interval daily keeps 12 days and its source, the interval hourly, keeps 7. The day-grain daily keeps every day and its
     /// source, the interval daily, keeps 12. A refresh over a range its source holds no row in deletes the rows the aggregate holds
     /// there, so a forced repair from a range start below the source's oldest row empties days that nothing can put back. The floor is
@@ -31,12 +30,17 @@ public static partial class TimescaleSupport
     /// still holds, so that day is skipped. It is skipped only when the aggregate holds a row for it: with none there (a rebuilt
     /// aggregate) nothing whole can be overwritten, so the floor is that day's midnight and the refresh builds it from what the source
     /// holds. A source that holds no row at all gives <see cref="DateTime.MaxValue"/> when the aggregate holds rows, so nothing runs.</para>
+    /// <para>#10720: the corrected hourly (90 days) and the corrected daily (no retention) read the same 7-day interval hourly, so the
+    /// same floor applies to them. The corrected hourly's buckets are the interval hourly's, so its floor is the oldest bucket itself,
+    /// with no partial day to skip. The corrected daily is clamped here only when it has no copy marker: with a marker
+    /// <see cref="ReadQueryStoreDailyRefreshFloorAsync"/> sets its floor.</para>
     /// <para>#10720 item 6: the source's own retention job can drop a source chunk under a forced repair that runs for hours, and the
     /// repair would then recompute the aggregate's days over that chunk from nothing. The floor also moves past every source chunk the
     /// retention could drop within a day, by the rule the Query Store corrected daily's floor uses
     /// (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>), on the same condition: only when the aggregate holds a row in the part of
-    /// those days that [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) covers. The interval hourly keeps
-    /// <see cref="IntervalRetentionSpan"/> and the interval daily keeps <see cref="IntervalDailyRetentionSpan"/>.</para>
+    /// those days that [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) covers. The result is the higher of the two edges, the
+    /// source's oldest day (above) and the droppable chunk's end. The interval hourly keeps <see cref="IntervalRetentionSpan"/> and the
+    /// interval daily keeps <see cref="IntervalDailyRetentionSpan"/>.</para>
     /// </summary>
     public static async Task<DateTime?> ReadIntervalDailyRefreshFloorAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken,
@@ -44,7 +48,9 @@ public static partial class TimescaleSupport
     {
         string source;
         TimeSpan sourceRetention;
-        if (string.Equals(view, QueryStoreStatsIntervalDailyView, StringComparison.Ordinal))
+        var dayGrain = true;
+        if (string.Equals(view, QueryStoreStatsIntervalDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
         {
             source = QueryStoreStatsIntervalHourlyView;
             sourceRetention = IntervalRetentionSpan;
@@ -53,6 +59,12 @@ public static partial class TimescaleSupport
         {
             source = QueryStoreStatsIntervalDailyView;
             sourceRetention = IntervalDailyRetentionSpan;
+        }
+        else if (string.Equals(view, QueryStoreStatsCorrectedHourlyView, StringComparison.Ordinal))
+        {
+            source = QueryStoreStatsIntervalHourlyView;
+            sourceRetention = IntervalRetentionSpan;
+            dayGrain = false;
         }
         else
         {
@@ -71,12 +83,20 @@ public static partial class TimescaleSupport
             return oldestHeld is null ? null : DateTime.MaxValue;
         }
 
+        if (!dayGrain)
+        {
+            /* The corrected hourly's source is the interval hourly, so its retention job can drop a chunk under a long repair here as it
+               does under the dailies' (#10720 item 6): the floor is the higher of the oldest bucket and the droppable chunk's end. */
+            var hourlyFloor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, oldest, fromUtc, toUtc, utcNow, cancellationToken);
+            return fromUtc < hourlyFloor ? hourlyFloor : null;
+        }
+
         var floor = CeilDay(oldest);
         if (oldest > oldest.Date)
         {
-            var relation = aggregateMaterialization is { } mat ? $"\"{mat.Schema}\".\"{mat.Name}\"" : $"collect.{view}";
-            var at = oldest.Date.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
-            if (await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM {relation} WHERE bucket = '{at}'::timestamp)", cancellationToken) is not true)
+            /* The probe is store-wide on purpose, not per server (#10676): a day any server holds a row for is a day the aggregate
+               holds, and the refresh is store-wide too, so one server's row is enough to keep the day. */
+            if (!await AggregateHoldsDayAsync(connection, view, aggregateMaterialization, oldest.Date, cancellationToken))
             {
                 floor = oldest.Date;
             }
@@ -84,6 +104,38 @@ public static partial class TimescaleSupport
 
         floor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, floor, fromUtc, toUtc, utcNow, cancellationToken);
         return fromUtc < floor ? floor : null;
+    }
+
+    /// <summary>
+    /// #10720: the day the day-grain daily's refresh must leave alone, or null. The interval hourly's oldest bucket is not a midnight and
+    /// that day D is held in part by it. With no interval daily row for D the interval daily's own repair builds D from the part (the
+    /// floor above allows it), so the interval daily's D is partial, and a forced refresh of the day-grain daily over D would read that
+    /// partial day as whole and replace the totals the day-grain daily holds for D. D is skipped only when the day-grain daily holds a row
+    /// for it: with none there nothing whole can be overwritten, and the refresh builds D from the interval daily's row. Only the
+    /// day-grain daily is asked: the interval daily's own D is handled by <see cref="ReadIntervalDailyRefreshFloorAsync"/>.
+    /// A day-grain refresh over a D the interval daily holds whole is skipped too, because the interval daily's row can't be told apart
+    /// from a partial one, and a skipped day keeps its retained totals.
+    /// </summary>
+    public static async Task<DateTime?> ReadDayGrainDailyPartialDayAsync(
+        NpgsqlConnection connection, string view, CancellationToken cancellationToken)
+    {
+        if (!string.Equals(view, QueryStoreStatsDayGrainDailyView, StringComparison.Ordinal)
+            || await ReadOldestBucketOfAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime oldest
+            || oldest <= oldest.Date)
+        {
+            return null;
+        }
+
+        var materialization = await ReadMaterializationFromCatalogAsync(connection, view, cancellationToken);
+        return await AggregateHoldsDayAsync(connection, view, materialization, oldest.Date, cancellationToken) ? oldest.Date : null;
+    }
+
+    private static async Task<bool> AggregateHoldsDayAsync(
+        NpgsqlConnection connection, string view, (string Schema, string Name)? materialization, DateTime day, CancellationToken cancellationToken)
+    {
+        var relation = materialization is { } mat ? $"\"{mat.Schema}\".\"{mat.Name}\"" : $"collect.{view}";
+        var at = day.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        return await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM {relation} WHERE bucket = '{at}'::timestamp)", cancellationToken) is true;
     }
 
     private static async Task<DateTime?> ReadOldestBucketOfAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
