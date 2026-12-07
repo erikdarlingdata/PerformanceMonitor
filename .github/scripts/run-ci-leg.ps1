@@ -129,6 +129,13 @@ function Wait-PostgresStart([bool] $quiet = $false) {
 # A trap covers its whole scope, the parameter checks and the dry run included, so the functions it calls come first in the script.
 trap { Wait-PostgresStart $true; break }
 
+# #10662: the attempt is part of the timing file names, and Invoke-Parts removes a part's earlier files by a filter built from it, so
+# a wildcard in it would match other attempts' files. A number (the workflow's run attempt) or a pinned-hour pass name
+# (run-pinned-hour.ps1 -Label late or early) is taken, anything else fails the leg before a file is removed.
+function Assert-RunAttempt([string] $value) {
+    if ($value -cnotmatch '\A(?:[0-9]+|late|early)\z') { throw "-RunAttempt must be a number or late or early, got '$value'" }
+}
+Assert-RunAttempt $RunAttempt
 if ($LegCount -lt 1) { throw "-LegCount must be at least 1, got $LegCount" }
 if ($AllLegs -and -not $DryRun) { throw '-AllLegs is only for -DryRun' }
 if (-not $AllLegs -and ($Leg -lt 1 -or $Leg -gt $LegCount)) { throw "-Leg must be 1..$LegCount, got $Leg" }
@@ -196,6 +203,14 @@ function Select-ByKey([string[]] $names, [string] $csv) {
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "ci-leg-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
+# #10400 the CI quarantine decision, saved once for the run. #10662: in the run's own folder, so two legs at once in one checkout
+# each keep their own decision (TestResults/ is the checkout's). The dry run's verdicts and the real leg's test processes read it.
+$quarantineFile = ''
+if ($QuarantineJson) {
+    $quarantineFile = Join-Path $tmp 'quarantine.json'
+    Set-Content -LiteralPath $quarantineFile -Value $QuarantineJson -Encoding utf8
+}
+
 function Get-WeightedNames([string] $weightsFile, [string] $prefix) {
     $table = Get-Content -Raw -LiteralPath $weightsFile | ConvertFrom-Json
     return @($table.classes.PSObject.Properties.Name | Where-Object { $_.StartsWith($prefix, [System.StringComparison]::Ordinal) })
@@ -233,16 +248,14 @@ function Test-QuarantineEmptiedPart($spec) {
 
 # With -DryRun and -QuarantineJson: what the zero-test check would say of each part (#10541), from the same listing.
 function Write-QuarantineVerdicts([string] $suite, $split) {
-    if (-not $QuarantineJson) { return }
-    $file = Join-Path $tmp 'quarantine.json'
-    Set-Content -LiteralPath $file -Value $QuarantineJson -Encoding utf8
+    if (-not $quarantineFile) { return }
     $exe = if ($suite -eq 'darling') { $darlingExe } else { $liteExe }
     # The Lite main and P classes run in one process, so they are one part, as in the real leg.
     $parts = if ($suite -eq 'darling') { [ordered]@{ main = $split.Main; P = $split.P; M = $split.M } } else { [ordered]@{ main = @($split.Main) + @($split.P); M = $split.M } }
     foreach ($part in $parts.Keys) {
         $classes = @($parts[$part])
         if ($classes.Count -eq 0) { continue }
-        $spec = @{ Suite = $suite; Tag = $part; Classes = $classes; Exe = $exe; QuarantineFile = $file }
+        $spec = @{ Suite = $suite; Tag = $part; Classes = $classes; Exe = $exe; QuarantineFile = $quarantineFile }
         $verdict = if (Test-QuarantineEmptiedPart $spec) { 'the quarantine leaves its classes no test, so a zero-test report passes' } else { 'a zero-test report fails the leg' }
         Write-Host "  $suite $part part ($($classes.Count) classes): $verdict"
     }
@@ -358,7 +371,7 @@ function Write-EmptySlice([string] $suite, [int] $shard) {
 function Write-Slice([string] $title, $slice, [int] $total) {
     Write-Host "::group::$title - $($slice.Classes.Count) of $total classes ($($slice.Header))"
     foreach ($c in $slice.Classes) { Write-Host "  $c" }
-    if ($slice.Classes.Count -eq 0 -and $Areas -eq 'classes') { Write-Host "  (none of the named classes is in this slice: it runs no test, and the other legs run them)" }
+    # #10662: an empty slice's note is Write-EmptySlice's alone, in every plan, so it is printed once.
     Write-Host '::endgroup::'
 }
 
@@ -601,13 +614,9 @@ Write-Host "leg setup (#10625): listing, cutting and splitting the classes took 
 
 # #10400 the CI quarantine: the plan decided once which live entries of .github/ci-quarantine.txt this run honors. A pull request
 # leaves them out (-method- arguments below). A dev run runs them, and a shard that failed only on them does not fail the leg
-# (quarantine-leg.ps1). Without a decision nothing is left out and nothing is tolerated.
+# (quarantine-leg.ps1). Without a decision nothing is left out and nothing is tolerated. The decision is $quarantineFile, saved in
+# the run's folder above.
 . (Join-Path $scripts 'quarantine-leg.ps1')
-$quarantineFile = ''
-if ($QuarantineJson) {
-    $quarantineFile = Join-Path (Get-Location).Path 'TestResults/quarantine.json'
-    Set-Content -LiteralPath $quarantineFile -Value $QuarantineJson -Encoding utf8
-}
 
 # Runs one piece without letting its failure (a throw or a non-zero exit) skip the pieces after it.
 function Invoke-Piece([string] $name, [scriptblock] $body) {
@@ -753,6 +762,15 @@ function Get-ReportedTestCount($spec) {
 function Invoke-Parts([string] $phase, [object[]] $specs) {
     $specs = @($specs | Where-Object { $_ -and $_.Classes.Count -gt 0 })
     if ($specs.Count -eq 0) { return }
+    # #10662: a rerun in the same checkout keeps the leg's tags and attempt, so a part's files from an earlier run would be read as
+    # this run's: an extra chunk's timing xml counted as its tests (a run with more chunks, or a chunk that writes no file this time),
+    # and the appended runner log judged by the quarantine verdict. They go before the part starts.
+    foreach ($spec in $specs) {
+        Assert-RunAttempt $spec.RunAttempt
+        $old = @(Get-ChildItem -LiteralPath TestResults -File -Filter "$($spec.Suite)-timing-$($spec.Tag)-*-a$($spec.RunAttempt).xml" -ErrorAction SilentlyContinue)
+        $old += @(Get-ChildItem -LiteralPath TestResults -File -Filter "$($spec.Suite)-runner-$($spec.Tag).log" -ErrorAction SilentlyContinue)
+        foreach ($file in $old) { Remove-Item -LiteralPath $file.FullName -Force }
+    }
     Write-Host "== $phase, $($specs.Count) test process(es) at once: $(($specs | ForEach-Object { "$($_.Suite) $($_.Tag) ($($_.Classes.Count) classes)" }) -join ', ')"
     $phaseStart = Get-Date
     $runs = @(foreach ($spec in $specs) {
