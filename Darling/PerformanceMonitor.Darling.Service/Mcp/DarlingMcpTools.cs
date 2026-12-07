@@ -279,7 +279,7 @@ public sealed class DarlingMcpTools
             using var passEnd = new CancellationTokenSource();
             passClock.Arm(passEnd, analysisService.OnDemandPassEndBudget);
             var (forcePlanStates, forcePlanStateNote, forcePlanStateLeftOut) =
-                await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, passEnd.Token, logger: logger);
+                await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, CancellationToken.None, logger: logger);
             if (forcePlanStateLeftOut)
             {
                 stageCuts = stageCuts with { Reads = [.. stageCuts.Reads, StageTimeBudget.ForcePlanState] };
