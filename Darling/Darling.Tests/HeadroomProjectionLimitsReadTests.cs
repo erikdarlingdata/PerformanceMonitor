@@ -1,0 +1,461 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10526: the limits section of get_headroom_projection on a live scratch store: a served section with an edition core cap crossed at
+/// growth, a PostgreSQL target, a server with no server_properties row, a read that fails, many crossed files bounded under the reply
+/// budget while the CPU days and hours still page, the CPU, storage and limits sections together at their listing caps with the longest
+/// names inside the reply budget, and database_name narrowing the file findings.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class HeadroomProjectionLimitsReadLiveTests
+{
+    private const string BoxServer = "darling-headroom-limits-box";
+    private const string PostgresServer = "darling-headroom-limits-pg";
+    private static readonly int BoxId = ServerIdHelper.GetDeterministicHashCode(BoxServer);
+    private static readonly int PostgresId = ServerIdHelper.GetDeterministicHashCode(PostgresServer);
+
+    /* The clock: every read is anchored at as_of, never the wall clock. */
+    private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+    private static string AsOfText => AsOf.ToString("o", CultureInfo.InvariantCulture);
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the headroom limits live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
+            }
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, BoxId, BoxServer, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await seed(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A flat CPU percent over half the 80% limit. At or under half the limit the CPU answer is quiet and lists no projected day, and
+    /// these tests read the days beside the limits section.
+    /// </summary>
+    private const int Busy = 60;
+
+    /// <summary>Minute CPU rows at a flat percent from <paramref name="from"/> to <paramref name="to"/>.</summary>
+    private static Task FlatMinutesAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, DateTime from, DateTime to, int percent) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, $5, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), percent);
+
+    /// <summary>One cpu_scheduler_stats row per hour: <paramref name="cpuCount"/> CPUs and 20 of 960 worker threads, no task waiting.</summary>
+    private static Task CountsAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, DateTime from, DateTime to, int cpuCount) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, t, $1, $2, 960, $5, $5, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), cpuCount);
+
+    /// <summary>A SQL Server 2022 Standard properties row a day before as_of.</summary>
+    private static Task StandardPropertiesAsync(NpgsqlConnection c, CancellationToken ct, int cpuCount, int sockets, int coresPerSocket) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, 'Standard Edition (64-bit)', '16.0.4135.4', 2, $5, $6, $7)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, cpuCount, sockets, coresPerSocket);
+
+    /// <summary>
+    /// <paramref name="count"/> files of <paramref name="database"/> in one snapshot a day before as_of, numbered from
+    /// <paramref name="firstId"/>. Full and growth disabled when <paramref name="full"/> is true, else 100 MB of unlimited growth.
+    /// </summary>
+    private static Task FilesAsync(NpgsqlConnection c, CancellationToken ct, string database, int firstId, int count, bool full) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb,
+     used_size_mb, auto_growth_mb, is_percent_growth, growth_pct)
+SELECT 7000000000000 + g, $1, $2, $3, $4, g, 'ROWS', $4 || '_data_' || g::text, 100, -1, CASE WHEN $7 THEN 100 ELSE 10 END,
+       CASE WHEN $7 THEN 0 ELSE 64 END, false, 0
+FROM generate_series($5::int, $5::int + $6::int - 1) AS g",
+            DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, database, firstId, count, full);
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+
+    private static List<JsonElement> Findings(JsonElement limits) => limits.GetProperty("findings").EnumerateArray().ToList();
+
+    /* Load runs 100 + 50h batch requests/sec in hour h of the day and CPU 20 + 2h% (0.04 points a batch request/sec, 66% at 23:00),
+       on 24 CPUs of 1 socket of 24 cores. One hour carries 2,500 batch requests/sec at 100% CPU, under the line, so the server is
+       offered up to 2x. At 2x the projected weekly peak is 66 + 0.04 x 1,250 = 116% of 24 CPUs, 28 cores, over the 24 SQL Server 2022
+       Standard can use, while today's 66% is 16 cores and the server's own 24 cores are within the cap. */
+    [Fact]
+    public async Task AnEditionCoreCapCrossedAtGrowthIsServedBesideTheCpuSection()
+    {
+        var from = AsOf.AddDays(-21);
+        var spike = from.AddDays(8).AddHours(3);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
+       CASE WHEN t >= $5 AND t < $5 + interval '1 hour' THEN 100 ELSE 20 + 2 * extract(hour FROM t)::int END, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(spike));
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 24);
+            for (DateTime hour = from; hour < AsOf; hour = hour.AddHours(1))
+            {
+                long load = hour == spike ? 2500 : 100 + 50 * hour.Hour;
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.perfmon_stats
+    (collection_id, collection_time, server_id, server_name, object_name, counter_name, instance_name, cntr_value, delta_cntr_value, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5, $5, 60)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(hour.AddMinutes(10)), BoxId, BoxServer, load * 60);
+            }
+
+            await StandardPropertiesAsync(c, ct, 24, 1, 24);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, queries_multiplier: 2, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.True(cpu.GetProperty("multiplier_check").GetProperty("passed").GetBoolean(), cpu.GetProperty("multiplier_check").ToString());
+            Assert.True(cpu.GetProperty("multiplier_check").GetProperty("p95_fit_holds").GetBoolean(), cpu.GetProperty("multiplier_check").ToString());
+            Assert.Equal(2.0, cpu.GetProperty("queries_multiplier_applied").GetDouble());
+            Assert.Equal(116.0, cpu.GetProperty("projected_weekly_peak_percent").GetDouble(), 1);
+
+            Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("limits_note").ValueKind);
+            var limits = root.GetProperty("limits");
+            var edition = limits.GetProperty("edition");
+            Assert.Equal("SQL Server 2022 Standard", edition.GetProperty("product").GetString());
+            Assert.StartsWith("https://", edition.GetProperty("source_url").GetString(), StringComparison.Ordinal);
+            Assert.Matches(@"^\d{4}-\d{2}-\d{2}$", edition.GetProperty("checked_on").GetString());
+
+            var findings = Findings(limits);
+            var needed = Assert.Single(findings, f => f.GetProperty("kind").GetString() == "edition_cores" && f.GetProperty("subject").GetString() == "cores needed");
+            Assert.True(needed.GetProperty("crossed").GetBoolean(), needed.ToString());
+            Assert.Equal("reached_with_growth", needed.GetProperty("state").GetString());
+            Assert.Equal(2.0, needed.GetProperty("reached_at_multiplier").GetDouble());
+            Assert.False(needed.GetProperty("untested").GetBoolean());
+            Assert.Equal(28.0, needed.GetProperty("used").GetDouble());
+            Assert.Equal(24.0, needed.GetProperty("limit").GetProperty("value").GetDouble());
+            Assert.Equal("cores", needed.GetProperty("limit").GetProperty("unit").GetString());
+            Assert.Equal("server", needed.GetProperty("subject_kind").GetString());
+            Assert.Equal("At 2x queries, CPU needs 28 cores, and this edition can use 24.", needed.GetProperty("sentence").GetString());
+            Assert.Equal(edition.GetProperty("source_url").GetString(), needed.GetProperty("source_url").GetString());
+            Assert.Equal(JsonValueKind.Null, needed.GetProperty("reached_at_utc").ValueKind);
+
+            // Worker threads scale with the multiplier too, and are labeled untested: 20 of 960 at 2x is 40.
+            var workers = Assert.Single(findings, f => f.GetProperty("kind").GetString() == "worker_threads");
+            Assert.False(workers.GetProperty("crossed").GetBoolean());
+            Assert.Equal("not_reached", workers.GetProperty("state").GetString());
+            Assert.True(workers.GetProperty("untested").GetBoolean());
+            Assert.Equal(40.0, workers.GetProperty("used").GetDouble());
+            Assert.Equal(findings.Count, limits.GetProperty("findings_total").GetInt32());
+            Assert.Equal(JsonValueKind.Null, limits.GetProperty("findings_note").ValueKind);
+            Assert.Contains(limits.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "worker_threads_untested");
+        });
+    }
+
+    [Fact]
+    public async Task APostgreSqlTargetHasNoLimitsAndKeepsItsCpuSection()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, PostgresId, PostgresServer, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", PostgresId);
+            await FlatMinutesAsync(c, ct, PostgresId, PostgresServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, PostgresId, PostgresServer, from, AsOf, 8);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, PostgresServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal(28, root.GetProperty("cpu").GetProperty("days_total").GetInt32());
+            Assert.Equal("not_collected", root.GetProperty("limits_status").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("limits").ValueKind);
+            Assert.Equal(DarlingSqlLimitsReader.PostgresReason(PostgresServer, "postgres"), root.GetProperty("limits_note").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task AServerWithNoPropertiesRowAnswersLimitsUnavailable()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal(28, root.GetProperty("cpu").GetProperty("days_total").GetInt32());
+            Assert.Equal("unavailable", root.GetProperty("limits_status").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("limits").ValueKind);
+            Assert.StartsWith("The store has no server properties row with an engine edition for " + BoxServer, root.GetProperty("limits_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ALimitsReadThatFailsLeavesTheCpuSectionWhole()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await StandardPropertiesAsync(c, ct, 8, 1, 8);
+            /* The limits read selects from memory_stats, which the CPU read never touches: without it the limits read throws. */
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.memory_stats RENAME TO memory_stats_moved");
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal(28, root.GetProperty("cpu").GetProperty("days_total").GetInt32());
+            Assert.Equal("failed", root.GetProperty("limits_status").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("limits").ValueKind);
+            Assert.Equal("The SQL Server and edition limits are not stated: the store read failed (PostgresException). The CPU section is unaffected.", root.GetProperty("limits_note").GetString());
+        });
+    }
+
+    /* 400 full growth-disabled files all cross. The section lists 10 of them and counts all 400, and every page of 28 days and their
+       hours stays inside the reply budget and reads every day and hour once. */
+    [Fact]
+    public async Task ManyCrossedFilesAreBoundedAndTheCpuDaysStillPage()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await StandardPropertiesAsync(c, ct, 8, 1, 8);
+            await FilesAsync(c, ct, "db1", 1, 400, full: true);
+        }, async (postgres, ct) =>
+        {
+            var hours = new List<string>();
+            var days = new List<string>();
+            int offset = 0;
+            int pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, include_hours: true, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, $"page at offset {offset} is {System.Text.Encoding.UTF8.GetByteCount(json)} bytes");
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                var limits = root.GetProperty("limits");
+                var files = Findings(limits).Where(f => f.GetProperty("kind").GetString() == "file_size").ToList();
+                Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, files.Count);
+                Assert.All(files, f => Assert.True(f.GetProperty("crossed").GetBoolean()));
+                Assert.All(files, f => Assert.Equal("reached_at_today", f.GetProperty("state").GetString()));
+                Assert.True(limits.GetProperty("findings_total").GetInt32() >= 400);
+                Assert.True(limits.GetProperty("findings_crossed").GetInt32() >= 400);
+                Assert.Contains("390 more files (390 crossed)", limits.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+
+                var cpu = root.GetProperty("cpu");
+                days.AddRange(cpu.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("day").GetString()!));
+                hours.AddRange(cpu.GetProperty("hours").EnumerateArray().Select(h => h.GetProperty("hour_utc").GetString()!));
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    break;
+                }
+
+                Assert.True(root.GetProperty("next_offset").GetInt32() > offset);
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 200, "paging does not end");
+            }
+
+            Assert.True(pages > 1, "28 days of hours fit one page, so the page cut is not exercised");
+            Assert.Equal(28, days.Distinct(StringComparer.Ordinal).Count());
+            Assert.Equal(28, days.Count);
+            Assert.Equal(28 * 24, hours.Count);
+            Assert.Equal(28 * 24, hours.Distinct(StringComparer.Ordinal).Count());
+        });
+    }
+
+    /// <summary>A name of SQL Server's 128-character sysname maximum, distinct by <paramref name="n"/>.</summary>
+    private static string Longest(char fill, int n) => n.ToString("00", CultureInfo.InvariantCulture) + new string(fill, 126);
+
+    /* The whole reply with every section at its listing cap and every name at its maximum length: 28 days of CPU, 30 data files of
+       30 databases that each reach their volume's limit inside the lookahead (storage lists 25), so limits counts 30 files and 30
+       databases against SQL Server 2022 Express's 10 GB and lists up to 10 and 5, and 8 identity columns, up to 5. Database, file,
+       schema, table and column names are 128 characters and the volume mount point 256 (sys.dm_os_volume_stats's nvarchar(256)). The
+       two sections together stay inside SectionsBytes, so every page stays inside the MCP reply budget, and the CPU days still all
+       read once across the pages. */
+    [Fact]
+    public async Task AllThreeSectionsAtTheirListingCapsWithTheLongestNamesFitTheReplyBudget()
+    {
+        const int databaseCount = 30;
+        const int identityCount = 8;
+        var from = AsOf.AddDays(-28);
+        var volume = "D:\\" + new string('v', 252) + "\\";
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 4);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, 'Express Edition (64-bit)', '16.0.4135.4', 4, 4, 1, 4)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer);
+            for (var n = 1; n <= databaseCount; n++)
+            {
+                /* One size row a day at 18:00 for 60 days, growing 10 MB a day to 1,000 MB with 150 + n MB free: full in about 15 days. */
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
+     used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT 8000000000000 + $1::bigint * 1000 + 500 + d, $2::timestamp + d * interval '1 day', $3, $4, $5, 1, $6, 'ROWS',
+       1000 + 10 * d, 1000 + 10 * d, -1, $7, $8, 64
+FROM generate_series(-59, 0) AS d",
+                    n, DarlingMcpTestData.Naive(AsOf.AddHours(-6)), BoxId, BoxServer, Longest('d', n), Longest('f', n), volume, 150m + n);
+            }
+
+            for (var n = 1; n <= identityCount; n++)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, $5)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, Longest('d', n));
+                await DarlingMcpTestData.ExecAsync(c, ct, @"
+INSERT INTO collect.identity_capacity
+(collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, data_type, type_precision, last_value, seed_value, increment_value, percent_used)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::numeric, $10)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, Longest('d', n), Longest('s', n), Longest('t', n), Longest('c', n),
+                    (int.MaxValue / 100L * (50 + n)).ToString(CultureInfo.InvariantCulture), 50.0 + n);
+            }
+        }, async (postgres, ct) =>
+        {
+            var days = new List<string>();
+            int offset = 0;
+            int pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                var storage = root.GetProperty("storage");
+                var limits = root.GetProperty("limits");
+                int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
+                var size = string.Create(CultureInfo.InvariantCulture,
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(storage)}, limits {Size(limits)}");
+                TestContext.Current.TestOutputHelper?.WriteLine(size);
+                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+
+                /* At these lengths the two sections at their caps take about 54 KB, so both list fewer, nearest first, and say so. */
+                Assert.True(Size(storage) + Size(limits) <= DarlingMcpHeadroomTools.SectionsBytes, size);
+                Assert.Equal(databaseCount, storage.GetProperty("files_total").GetInt32());
+                Assert.Equal(databaseCount, storage.GetProperty("files_reaching_limit").GetInt32());
+                var files = storage.GetProperty("files").EnumerateArray().ToList();
+                Assert.InRange(files.Count, 1, DarlingMcpHeadroomTools.StorageFilesShownMost - 1);
+                Assert.Equal(files.Count, storage.GetProperty("files_shown").GetInt32());
+                Assert.All(files, f => Assert.Equal(128, f.GetProperty("database").GetString()!.Length));
+                Assert.All(files, f => Assert.Equal("full_by", f.GetProperty("status").GetString()));
+                Assert.Contains("and fewer here, because the storage and limits sections together would pass", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
+
+                Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+                var findings = Findings(limits);
+                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "file_size"), 1, DarlingMcpHeadroomLimits.FilesListed);
+                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "database_size"), 1, DarlingMcpHeadroomLimits.DatabasesListed);
+                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "identity_column"), 1, DarlingMcpHeadroomLimits.IdentityColumnsListed);
+                Assert.True(findings.Count < limits.GetProperty("findings_total").GetInt32());
+                Assert.True(limits.GetProperty("findings_total").GetInt32() > DarlingMcpHeadroomLimits.FilesListed + DarlingMcpHeadroomLimits.DatabasesListed + DarlingMcpHeadroomLimits.IdentityColumnsListed + 1, limits.GetProperty("findings_note").GetString());
+                Assert.Contains("and fewer here, because the storage and limits sections together would pass", limits.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+                Assert.Single(findings, f => f.GetProperty("kind").GetString() == "worker_threads");
+
+                var cpu = root.GetProperty("cpu");
+                Assert.Equal(28, cpu.GetProperty("days_total").GetInt32());
+                days.AddRange(cpu.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("day").GetString()!));
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    break;
+                }
+
+                Assert.True(root.GetProperty("next_offset").GetInt32() > offset);
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 30, "paging does not end");
+            }
+
+            Assert.Equal(28, days.Count);
+            Assert.Equal(28, days.Distinct(StringComparer.Ordinal).Count());
+        });
+    }
+
+    [Fact]
+    public async Task DatabaseNameNarrowsTheFileFindingsAndKeepsTheServerLimits()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await StandardPropertiesAsync(c, ct, 8, 1, 8);
+            await FilesAsync(c, ct, "db1", 1, 2, full: false);
+            await FilesAsync(c, ct, "db2", 3, 1, full: false);
+            /* The instance's inventory, so the databases per instance count is complete. */
+            foreach (var db in new[] { "db1", "db2" })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, $5, 'ONLINE')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddMinutes(-5)), BoxId, BoxServer, db);
+            }
+        }, async (postgres, ct) =>
+        {
+            var whole = Findings(Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct)).GetProperty("limits"));
+            Assert.Equal(3, whole.Count(f => f.GetProperty("kind").GetString() == "file_size"));
+
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, database_name: "db2", lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.Equal("db2", root.GetProperty("database").GetString());
+            var findings = Findings(root.GetProperty("limits"));
+            var file = Assert.Single(findings, f => f.GetProperty("kind").GetString() == "file_size");
+            Assert.Equal("db2 db2_data_3", file.GetProperty("subject").GetString());
+            Assert.Single(findings, f => f.GetProperty("kind").GetString() == "worker_threads");
+            // The databases per instance stay the whole instance's two.
+            var databases = Assert.Single(findings, f => f.GetProperty("kind").GetString() == "databases_per_instance");
+            Assert.Equal(2.0, databases.GetProperty("used").GetDouble());
+
+            // A database the snapshot does not hold is said plainly, not read as no snapshot collected.
+            var missing = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, database_name: "db9", lookback_days: 14, as_of: AsOfText, cancellationToken: ct)).GetProperty("limits");
+            Assert.DoesNotContain(Findings(missing), f => f.GetProperty("kind").GetString() == "file_size");
+            var keys = missing.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+            Assert.Contains("database_not_in_files", keys);
+            Assert.DoesNotContain("files_not_collected", keys);
+        });
+    }
+}
