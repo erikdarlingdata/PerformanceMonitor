@@ -29,8 +29,9 @@ internal static class DarlingMcpHeadroomResize
     /// (<see cref="DarlingPerfCastResizeReader.ReadAsync"/>).
     /// <para>The lookback hours are the projection's CPU hours, each in percent of its own hour's box, with the query CPU seconds,
     /// executions and collected minutes of the same UTC hour from the read. A CPU hour with no query hour, or a query hour with null
-    /// figures, is not collected, never 0. The CPU count readings are the read's, the projection's own count read, so the engine places
-    /// each hour on a count from the same samples the projection scales by, and an hour that holds a change is left out and counted
+    /// figures, is not collected, never 0. The CPU count readings are the projection request's, the one count snapshot today's count,
+    /// both peaks and the hours' scale come from, so the engine places each hour on a count from the same samples the projection scales
+    /// by, never from a later read that a new count sample could split from it, and an hour that holds a change is left out and counted
     /// under <see cref="ResizeHoursLeftOut.CpuCountChange"/>. Each side's figures then come from its own hours only.</para>
     /// <para>From the projection: today's CPU count, the unrounded peak at the multiplier applied and at today's queries, the load
     /// check, the 95th percentile fit, the low-confidence flag and the limit, and the lookahead from its request. The gap is asked at
@@ -59,7 +60,7 @@ internal static class DarlingMcpHeadroomResize
         double asked = double.IsFinite(projectionRequest.QueriesMultiplier) ? projectionRequest.QueriesMultiplier : 1.0;
         return new ResizeRequest(
             hours,
-            read.CpuCounts,
+            projectionRequest.CpuCounts,
             projection.TodayCpuCount,
             projection.UnroundedPeakPercent,
             passed ? projection.QueriesMultiplierApplied : asked,
@@ -71,10 +72,8 @@ internal static class DarlingMcpHeadroomResize
             projection.UnroundedTodayPeakPercent);
     }
 
-    /// <summary>The read's collected minutes as the engine's whole minutes, at most 60: null stays null (not measured), and a part
-    /// minute rounds to the nearest.</summary>
-    private static int? CollectedMinutes(double? minutes) =>
-        minutes is double m && double.IsFinite(m)
-            ? (int)Math.Round(Math.Clamp(m, 0, MinutesPerHour), MidpointRounding.AwayFromZero)
-            : null;
+    /// <summary>The read's collected minutes, at most 60, part minutes kept so an hour of 90 seconds is 1.5 minutes, never 0 or 2:
+    /// null stays null (not measured).</summary>
+    private static double? CollectedMinutes(double? minutes) =>
+        minutes is double m && double.IsFinite(m) ? Math.Clamp(m, 0, MinutesPerHour) : null;
 }

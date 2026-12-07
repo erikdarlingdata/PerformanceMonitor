@@ -99,7 +99,7 @@ public sealed class PerfCastResizeAdapterTests
     {
         /* 336 hours on 8 CPUs, a switch to 16 at 40 minutes into hour 336, then 335 hours on 16. The switch hour's CPU and query figures
            are far off both sides, so reading it on either moves a figure. On the 8 CPU side, hour 10's query hour has no collected
-           minutes (not measured), hour 20 has no query hour at all, and hour 30 collected 30.4 minutes at half the rate's figures. */
+           minutes (not measured), hour 20 has no query hour at all, and hour 30 collected 30 minutes at half the rate's figures. */
         const int SwitchHour = 336;
         var cpu = Enumerable.Range(0, 28 * 24).Select(i =>
             i < SwitchHour ? new CpuHourSample(Start.AddHours(i), 60, 60.0, 70.0)
@@ -111,7 +111,7 @@ public sealed class PerfCastResizeAdapterTests
         var queryHours = Enumerable.Range(0, 28 * 24).Where(i => i != 20).Select(i => i switch
         {
             10 => new QueryStatsHour(Start.AddHours(i), 5000.0, 5000.0, null),
-            30 => new QueryStatsHour(Start.AddHours(i), 500.0, 5000.0, 30.4),
+            30 => new QueryStatsHour(Start.AddHours(i), 500.0, 5000.0, 30.0),
             < SwitchHour => new QueryStatsHour(Start.AddHours(i), 1000.0, 10000.0, 60.0),
             SwitchHour => new QueryStatsHour(Start.AddHours(i), 9999.0, 99999.0, 60.0),
             _ => new QueryStatsHour(Start.AddHours(i), 1100.0, 20000.0, 60.0),
@@ -125,6 +125,120 @@ public sealed class PerfCastResizeAdapterTests
         Assert.Equal(Start.AddHours(SwitchHour + 1), resize.ChangedAtUtc);
         Assert.Equal(new ResizeSide(8, Start, Start.AddHours(SwitchHour - 1), 336, 70.0, 60.0, 334, 333 * 60 + 30, 1000.0, 10000.0, 100.0, 0, null, 0, null), resize.Before);
         Assert.Equal(new ResizeSide(16, Start.AddHours(SwitchHour + 1), Start.AddHours(28 * 24 - 1), 335, 35.0, 30.0, 335, 335 * 60, 1100.0, 20000.0, 55.0, 0, null, 0, null), resize.After);
+    }
+
+    [Fact]
+    public void PartMinutesCollected_AreKept_SoNinetySecondsIsOneAndAHalfMinutes_AndFifteenSecondsIsMeasured()
+    {
+        /* The count switch of the test above. On the 8 CPU side every query hour runs at 1200 CPU seconds and 12000 executions per hour:
+           hour 10 collected 90 seconds (30 seconds and 300 executions) and hour 11 collected 15 seconds (5 seconds and 50 executions).
+           Read as whole minutes, hour 10 is 2 minutes and hour 11 is 0, not measured, and the rates fall under 1200 and 12000. */
+        const int SwitchHour = 336;
+        var cpu = Enumerable.Range(0, 28 * 24).Select(i =>
+            i < SwitchHour ? new CpuHourSample(Start.AddHours(i), 60, 60.0, 70.0)
+            : i == SwitchHour ? new CpuHourSample(Start.AddHours(i), 60, 99.0, 99.0)
+            : new CpuHourSample(Start.AddHours(i), 60, 30.0, 35.0)).ToList();
+        DateTime switchAt = Start.AddHours(SwitchHour).AddMinutes(40);
+        var counts = Enumerable.Range(0, 28 * 24 * 4).Select(i => Start.AddMinutes(15 * i))
+            .Select(t => new CpuCountSample(t, t < switchAt ? 8 : 16)).ToList();
+        var queryHours = Enumerable.Range(0, 28 * 24).Select(i => i switch
+        {
+            10 => new QueryStatsHour(Start.AddHours(i), 30.0, 300.0, 1.5),
+            11 => new QueryStatsHour(Start.AddHours(i), 5.0, 50.0, 0.25),
+            <= SwitchHour => new QueryStatsHour(Start.AddHours(i), 1200.0, 12000.0, 60.0),
+            _ => new QueryStatsHour(Start.AddHours(i), 1100.0, 20000.0, 60.0),
+        }).ToList();
+
+        var result = Through(ProjectionRequest(cpu, counts), Read(queryHours, counts), out var request, out _);
+
+        Assert.Equal(1.5, request.Hours[10].QueryCollectedMinutes);
+        Assert.Equal(0.25, request.Hours[11].QueryCollectedMinutes);
+        Assert.Equal(ResizeEngine.StateResizeMeasured, result.State);
+        Assert.Equal(new ResizeSide(8, Start, Start.AddHours(SwitchHour - 1), 336, 70.0, 60.0, 336, 334 * 60 + 1.75, 1200.0, 12000.0, 100.0, 0, null, 0, null), Present(result.Resize).Before);
+        Assert.Contains(" collected minutes in 336 of its 336 hours)", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheCpuCountReadings_AreTheProjectionsOwn_SoACountSampleOnlyTheLaterReadHolds_SplitsNoHistory()
+    {
+        // The projection read 8 CPUs throughout. The resize read, taken later, holds a switch to 16 that the projection never saw: today's
+        // count and the peak are the projection's, so the hours are placed on its counts too, and no resize is read from the later sample.
+        var cpu = Enumerable.Range(0, 28 * 24).Select(i => new CpuHourSample(Start.AddHours(i), 60, 60.0, 70.0)).ToList();
+        var projectionCounts = new List<CpuCountSample> { new(Start, 8) };
+        DateTime switchAt = Start.AddHours(336).AddMinutes(40);
+        var readCounts = Enumerable.Range(0, 28 * 24 * 4).Select(i => Start.AddMinutes(15 * i))
+            .Select(t => new CpuCountSample(t, t < switchAt ? 8 : 16)).ToList();
+
+        var result = Through(ProjectionRequest(cpu, projectionCounts), Read(Array.Empty<QueryStatsHour>(), readCounts), out var request, out var projection);
+
+        Assert.Same(projectionCounts, request.CpuCounts);
+        Assert.Equal(8, projection.TodayCpuCount);
+        Assert.Null(result.Resize);
+        Assert.Equal(new ResizeHoursLeftOut(0, 0, 0), result.HoursLeftOut);
+        Assert.Equal(ResizeEngine.StateNoGap, result.State);
+        Assert.Equal(new CoresGap(8, 1.0, 70.0, 8, 0), result.Gap);
+    }
+
+    /// <summary>28 days of hours on 4 CPUs with real load: 100 to 330 batch requests/sec over each day's hours, and one hour on day 3 at
+    /// 495, so the highest multiplier offered is 1.5 (495 over the typical weekly peak of 330). Mean CPU is 10 + 0.1 x load, so its fit
+    /// passes, and the hourly 95th percentile 20 + 0.15 x load, plus <paramref name="busyP95Over"/> at loads of 300 and over, which are
+    /// among the busiest 20% the fit is judged on.</summary>
+    private static CpuProjectionRequest LoadedProjectionRequest(double busyP95Over, double multiplier)
+    {
+        const int SpikeHour = 3 * 24 + 23;
+        var load = Enumerable.Range(0, 28 * 24)
+            .Select(i => new LoadHourSample(Start.AddHours(i), i == SpikeHour ? 495.0 : 100.0 + 10.0 * (i % 24))).ToList();
+        var cpu = load.Select(l => new CpuHourSample(l.HourUtc, 60, 10.0 + 0.1 * l.BatchRequestsPerSecond,
+            20.0 + 0.15 * l.BatchRequestsPerSecond + (l.BatchRequestsPerSecond >= 300.0 ? busyP95Over : 0.0))).ToList();
+        return new(cpu, new List<CpuCountSample> { new(Start, 4) }, load, AsOf, LookaheadDays: 28, QueriesMultiplier: multiplier, AllowQuiet: false);
+    }
+
+    [Fact]
+    public void BothFitsPass_AtAMultiplierPastTheHighestOffered_SizesTheGapAtTheAppliedMultiplier_FromTheShiftedPeak_ThroughV1()
+    {
+        // 2x is asked and 1.5x applied. Today's peak is 69.5% (load 330), and at 1.5x the 95th percentile moves 0.15 x 0.5 x 330 = 24.75
+        // points to 94.25%, which needs 5 of 4 CPUs at an 80% limit. Without the move the peak is under the limit.
+        var projectionRequest = LoadedProjectionRequest(busyP95Over: 0.0, multiplier: 2.0);
+
+        var result = Through(projectionRequest, Read(Array.Empty<QueryStatsHour>(), projectionRequest.CpuCounts), out var request, out var projection);
+
+        var check = Present(projection.Multiplier);
+        Assert.True(check.Passed);
+        Assert.True(check.P95FitHolds);
+        Assert.Equal(1.5, projection.QueriesMultiplierApplied);
+        Assert.Equal(1.5, request.QueriesMultiplier);
+        Assert.True(request.P95FitHolds);
+        Assert.Equal(69.5, Value(request.TodayPeakPercent), 6);
+        Assert.Equal(94.25, Value(request.ProjectedPeakPercent), 6);
+        Assert.Equal(ResizeEngine.StateCoresGap, result.State);
+        Assert.Equal(new CoresGap(4, 1.5, 94.25, 5, 1), result.Gap);
+        Assert.Null(result.TodayGap);
+        Assert.StartsWith("No CPU count change is in the lookback. At 1.5x queries, projected SQL Server CPU needs about 1 more core, 5 in all against today's 4,", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheMeanFitPasses_AndThe95thPercentileFitFails_At1Point3x_WithholdsTheShiftedPeak_AndGivesTodaysGapBesideIt_ThroughV1()
+    {
+        // The busiest hours' 95th percentile runs 10 points over its line, so its own fit fails and it moves by the larger slope, 0.15:
+        // today's 79.5% peak (load 330) becomes 79.5 + 0.15 x 0.3 x 330 = 94.35% at 1.3x. That peak comes from the rejected slope, so the
+        // 1.3x gap is withheld, and today's 79.5% on 4 CPUs is sized beside it.
+        var projectionRequest = LoadedProjectionRequest(busyP95Over: 10.0, multiplier: 1.3);
+
+        var result = Through(projectionRequest, Read(Array.Empty<QueryStatsHour>(), projectionRequest.CpuCounts), out var request, out var projection);
+
+        var check = Present(projection.Multiplier);
+        Assert.True(check.Passed);
+        Assert.False(check.P95FitHolds);
+        Assert.Equal(1.3, projection.QueriesMultiplierApplied);
+        Assert.True(request.LoadCheckPassed);
+        Assert.False(request.P95FitHolds);
+        Assert.Equal(1.3, request.QueriesMultiplier);
+        Assert.Equal(79.5, Value(request.TodayPeakPercent), 6);
+        Assert.Equal(94.35, Value(request.ProjectedPeakPercent), 6);
+        Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
+        Assert.Null(result.Gap);
+        Assert.Equal(new CoresGap(4, 1.0, 79.5, 4, 0), result.TodayGap);
+        Assert.Contains("The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%", result.Sentence, StringComparison.Ordinal);
     }
 
     private static double Value(double? value)

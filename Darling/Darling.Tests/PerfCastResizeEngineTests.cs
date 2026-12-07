@@ -178,7 +178,7 @@ public sealed class PerfCastResizeEngineTests
         Assert.Null(withToday.Gap);
         Assert.Equal(new CoresGap(8, 1.0, 90.0, 9, 1), withToday.TodayGap);
         Assert.StartsWith(
-            "No CPU count change is in the lookback. The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak past today's queries is not known. At today's queries, projected SQL Server CPU needs about 1 more core, 9 in all against today's 8,",
+            "No CPU count change is in the lookback. The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak at 1.3x queries is not known. At today's queries, projected SQL Server CPU needs about 1 more core, 9 in all against today's 8,",
             withToday.Sentence, StringComparison.Ordinal);
         Assert.True(lowToday.LowConfidence);
         Assert.EndsWith(" The CPU projection is low confidence (for example after a collection gap), so the gap is too.", lowToday.Sentence, StringComparison.Ordinal);
@@ -186,6 +186,43 @@ public sealed class PerfCastResizeEngineTests
         Assert.False(noToday.LowConfidence);
         Assert.Null(nanToday.TodayGap);
         Assert.Equal(noToday.Sentence, nanToday.Sentence);
+    }
+
+    [Fact]
+    public void AWeak95thPercentileFit_AtAMultiplierUnderOne_GivesTodaysGapBesideIt_NeverANoGapFromTheRejectedSlope()
+    {
+        // A modelled traffic drop: the load check passed, the 95th percentile's fit failed, and the rejected slope lowers the 0.5x peak
+        // to 45%, under the 80% limit, while today's 100% peak needs 10 of 8 CPUs.
+        var hours = Run(Start, 200, 50.0, 60.0, 1000.0, 10000.0).ToList();
+
+        var half = Compute(hours, peak: 45.0, multiplier: 0.5, p95FitHolds: false, todayPeak: 100.0);
+        var atOne = Compute(hours, peak: 45.0, multiplier: 1.0, p95FitHolds: false, todayPeak: 100.0);
+
+        Assert.Equal(ResizeEngine.StateCannotBeSized, half.State);
+        Assert.Null(half.Gap);
+        Assert.Equal(new CoresGap(8, 1.0, 100.0, 10, 2), half.TodayGap);
+        Assert.StartsWith(
+            "No CPU count change is in the lookback. The capacity gap in cores at 0.5x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak at 0.5x queries is not known. At today's queries, projected SQL Server CPU needs about 2 more cores, 10 in all against today's 8,",
+            half.Sentence, StringComparison.Ordinal);
+
+        // At 1x the projection has no shift, so the weak fit withholds nothing and the answer sizes its own peak.
+        Assert.Equal(ResizeEngine.StateNoGap, atOne.State);
+        Assert.Equal(new CoresGap(8, 1.0, 45.0, 8, 0), atOne.Gap);
+        Assert.Null(atOne.TodayGap);
+    }
+
+    [Theory]
+    [InlineData(1.001, "at 1.001x queries")]
+    [InlineData(1.004, "at 1.004x queries")]
+    [InlineData(0.999, "at 0.999x queries")]
+    [InlineData(1.3, "at 1.3x queries")]
+    public void AMultiplierThatTwoPlacesShowAsOne_IsShownInFull_NeverAsTodaysQueries(double multiplier, string atLoad)
+    {
+        var result = Compute(Run(Start, 200, 50.0, 60.0, 1000.0, 10000.0), peak: 100.0, multiplier: multiplier, loadCheckPassed: false, todayPeak: 100.0);
+
+        Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
+        Assert.Contains("The capacity gap in cores " + atLoad + " cannot be sized from this data", result.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("1.0x", result.Sentence, StringComparison.Ordinal);
     }
 
     /// <summary>Today's gap is never below 0, is 0 when no limit is reached, and is sized from the 1x peak, not the multiplier's.</summary>
@@ -222,7 +259,7 @@ public sealed class PerfCastResizeEngineTests
         Assert.Equal(ResizeEngine.StateCannotBeSized, grown.State);
         Assert.Null(grown.Gap);
         Assert.Equal(
-            "No CPU count change is in the lookback. The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak past today's queries is not known.",
+            "No CPU count change is in the lookback. The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak at 1.3x queries is not known.",
             grown.Sentence);
         Assert.Equal(ResizeEngine.StateCoresGap, today.State);
         Assert.Equal(4, Present(today.Gap).GapCores);

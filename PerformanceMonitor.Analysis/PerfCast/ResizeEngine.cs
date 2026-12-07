@@ -25,7 +25,7 @@ public sealed record ResizeLookbackHour(
     double P95Percent,
     double? QueryCpuSeconds = null,
     double? Executions = null,
-    int? QueryCollectedMinutes = null);
+    double? QueryCollectedMinutes = null);
 
 /// <summary>What the resize engine is asked for (#10534). <paramref name="Hours"/> are the lookback's UTC hours and
 /// <paramref name="CpuCounts"/> the CPU count readings with their times, oldest first, that the projection read
@@ -72,7 +72,7 @@ public sealed record ResizeSide(
     double P95Percent,
     double MeanPercent,
     int QueryHours,
-    int QueryMinutes,
+    double QueryMinutes,
     double? QueryCpuSecondsPerHour,
     double? ExecutionsPerHour,
     double? CpuMsPerExecution,
@@ -116,7 +116,7 @@ public sealed record ResizeHoursLeftOut(int CpuNotCounted, int NoCpuCount, int C
 /// <see cref="ResizeEngine.StateCoresGap"/> and <see cref="ResizeEngine.StateNoGap"/> only. <paramref name="CountedHours"/> are the
 /// lookback hours placed on one CPU count, and with none the history could not be read for a change. <paramref name="TodayGap"/> is set
 /// on <see cref="ResizeEngine.StateCannotBeSized"/> only, when the gap at a multiplier other than 1 cannot be sized (a failed load check,
-/// or a weak 95th percentile fit over 1x) and today's queries' peak and CPU count size one: it is the gap at 1x
+/// or a weak 95th percentile fit at a multiplier other than 1) and today's queries' peak and CPU count size one: it is the gap at 1x
 /// (<see cref="CoresGap.QueriesMultiplier"/> 1), never the asked multiplier's. <paramref name="LowConfidence"/> is true when a gap or a
 /// today's gap was sized on a low-confidence projection.</summary>
 public sealed record ResizeResult(
@@ -153,7 +153,7 @@ public static class ResizeEngine
     public const string StateNoGap = "no_gap";
 
     /// <summary>No measured CPU count change in the lookback, and the gap cannot be sized: the load check failed at a multiplier other
-    /// than 1, the 95th percentile fit misses its busiest hours at a multiplier over 1, no CPU count was collected, or the cores needed
+    /// than 1, the 95th percentile fit misses its busiest hours at a multiplier other than 1, no CPU count was collected, or the cores needed
     /// are past any whole count. In the first two the gap at today's queries is given beside it when it can be sized
     /// (<see cref="ResizeResult.TodayGap"/>).</summary>
     public const string StateCannotBeSized = "cannot_be_sized";
@@ -324,7 +324,7 @@ public static class ResizeEngine
         double mean = hours.Sum(h => h.MeanPercent * h.SampledMinutes) / minutes;
 
         static bool Valid(double? v) => v is double d && double.IsFinite(d) && d >= 0;
-        static int Covered(ResizeLookbackHour h) => h.QueryCollectedMinutes is int m && m > 0 ? Math.Min(m, MinutesPerHour) : 0;
+        static double Covered(ResizeLookbackHour h) => h.QueryCollectedMinutes is double m && double.IsFinite(m) && m > 0 ? Math.Min(m, MinutesPerHour) : 0;
 
         // Rates are per 60 collected minutes, so a half hour of query stats is a half hour, not a whole one.
         var both = hours.Where(h => Covered(h) > 0 && Valid(h.QueryCpuSeconds) && Valid(h.Executions)).ToList();
@@ -332,7 +332,7 @@ public static class ResizeEngine
         var execOnly = hours.Where(h => Covered(h) > 0 && Valid(h.Executions) && !Valid(h.QueryCpuSeconds)).ToList();
         static double? PerHour(List<ResizeLookbackHour> set, Func<ResizeLookbackHour, double> value)
         {
-            double covered = set.Sum(h => (double)Covered(h));
+            double covered = set.Sum(Covered);
             return set.Count == 0 ? null : Round(set.Sum(value) * MinutesPerHour / covered);
         }
 
@@ -365,7 +365,7 @@ public static class ResizeEngine
         // how much, and a rate from an hour that collected only one of the two is given apart, never paired with the other.
         bool whole = side.QueryHours == side.Hours && side.QueryMinutes == side.Hours * MinutesPerHour;
         string over = whole ? "" : string.Create(CultureInfo.InvariantCulture,
-            $" (over {side.QueryMinutes} collected minutes in {side.QueryHours} of its {side.Hours} hours)");
+            $" (over {side.QueryMinutes:0.#} collected minutes in {side.QueryHours} of its {side.Hours} hours)");
         string load = side.ExecutionsPerHour is double e
             ? string.Create(CultureInfo.InvariantCulture, $"at {e:0.#} executions per hour{over}")
             : "at a load not measured (no hour collected both query CPU and executions)";
@@ -416,23 +416,24 @@ public static class ResizeEngine
             return Answer(StateProjectionUnavailable, "The CPU projection is unavailable, so the capacity gap in cores is not sized.");
         }
 
-        string atLoad = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {multiplier:0.0#}x queries");
-        string atLoadLead = multiplier == 1.0 ? "At today's queries" : string.Create(CultureInfo.InvariantCulture, $"At {multiplier:0.0#}x queries");
+        string atLoad = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {Times(multiplier)}x queries");
+        string atLoadLead = multiplier == 1.0 ? "At today's queries" : string.Create(CultureInfo.InvariantCulture, $"At {Times(multiplier)}x queries");
         int? today = request.TodayCpuCount is int count && count > 0 ? count : null;
         string within = CeilingsEngine.LookaheadWords(Math.Clamp(request.LookaheadDays, 1, CpuHeadroomEngine.MaxLookaheadDays));
         bool low = request.ProjectionLowConfidence;
 
         // With the load check failed the projection is at 1x, so the gap at any other multiplier cannot be sized, while the gap at today's
         // queries can. The headroom engine gives no reach with growth when the 95th percentile's own fit misses its busiest hours, so a
-        // peak past today's queries comes from a rejected slope and sizes nothing, while today's peak does not use that slope. In both
+        // peak at any multiplier other than 1, over or under, comes from a rejected slope and sizes nothing, while today's peak does not
+        // use that slope. In both
         // the asked multiplier's gap is withheld and today's gap, when it can be sized, is given beside it as its own figure
         // (TodayGap), never as the multiplier's. At 1x with the check failed the gap is the answer's own.
         string? notSized = !request.LoadCheckPassed && multiplier != 1.0
             ? string.Create(CultureInfo.InvariantCulture,
                 $"The capacity gap in cores {atLoad} cannot be sized from this data: the server did not pass the per-server load check, so CPU is not known to scale with its load.")
-            : multiplier > 1.0 && !request.P95FitHolds
+            : multiplier != 1.0 && !request.P95FitHolds
                 ? string.Create(CultureInfo.InvariantCulture,
-                    $"The capacity gap in cores {atLoad} cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak past today's queries is not known.")
+                    $"The capacity gap in cores {atLoad} cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak {atLoad} is not known.")
                 : null;
         if (notSized is not null)
         {
@@ -516,4 +517,8 @@ public static class ResizeEngine
                 : string.Create(CultureInfo.InvariantCulture, $"{peak:0.##}%");
 
     private static double Round(double value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
+
+    /// <summary>A multiplier to 2 places, or in full when 2 places show 1.0, so a multiplier other than 1 never reads as today's queries.</summary>
+    private static string Times(double multiplier) =>
+        multiplier.ToString("0.0#", CultureInfo.InvariantCulture) is var s && s == "1.0" ? multiplier.ToString("R", CultureInfo.InvariantCulture) : s;
 }
