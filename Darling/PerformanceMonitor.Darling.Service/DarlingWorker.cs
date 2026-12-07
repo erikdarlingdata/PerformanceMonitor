@@ -231,7 +231,7 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #10635: what a capped step leaves for the steps after it: the tail reserve plus the cleanup the step itself may need after its cut.
        Counted in the reserve the cap uses, a capped step ends early enough for its cleanup to fit and the tail keeps its whole minute.
        Before this, the cleanup ran inside the tail reserve, up to about 12 s of the 60 s with the client's cancel drain. */
-    internal static TimeSpan RetentionStepReserve => s_retentionTailReserve;
+    internal static TimeSpan RetentionStepReserve => s_retentionTailReserve + RetentionCleanupAllowance;
 
     /* #10635: a retention pass step's budget against the pass clock: the step's own budget, the pass's budget less what has elapsed and
        less RetentionStepReserve, and the minimum below which the step is skipped. The pass and the test both read it from here. */
