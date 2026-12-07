@@ -7741,7 +7741,7 @@ FROM (
     /// the tree, and <see cref="InvalidOperationException"/> when the child exited between the timeout and the kill.
     /// Neither may take the place of the cancellation or the <see cref="TimeoutException"/> the runner throws next
     /// (#10880), so both are caught here. The reason a tree kill fell short is returned for the timeout's message,
-    /// and null when the kill went through. <paramref name="killTree"/> stands in for the tree kill in tests, so a
+    /// and null when the kill went through or the child had already exited. <paramref name="killTree"/> stands in for the tree kill in tests, so a
     /// runner can be driven through a kill that falls short; null is the real tree kill.
     /// </summary>
     private static string? KillTreeAfterWait(Process process, Action<Process>? killTree)
