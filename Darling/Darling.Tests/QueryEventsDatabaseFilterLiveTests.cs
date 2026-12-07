@@ -326,7 +326,7 @@ VALUES ($1, $2, $3, $4, $5, $6, 'READ_WRITE', $7, 100, 8192, 'AUTO', 21, 200, 60
                 foreach (var (db, queryId, name) in new[] { (DbB, 1010L, "PR_B1010"), (DbC, 3_000_000_000L, "PR_C3E9") })
                 {
                     await DarlingMcpTestData.ExecAsync(connection, ct,
-                        @"INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, force_last_good_plan_desired_state, force_last_good_plan_actual_state, recommendation_name, recommendation_state, query_id, score, query_text)
+                        @"INSERT INTO collect.plan_correction (collection_id, collection_time, server_id, server_name, database_name, force_last_good_plan_desired_state, force_last_good_plan_actual_state, recommendation_name, recommendation_state, query_id, score, query_text)
 VALUES ($1,$2,$3,$4,$5,'Enabled','Enabled',$6,'Active',$7,5,'SELECT 1')",
                         CollectionIdGenerator.Next(), at, ServerId, ServerName, db, name, queryId);
                 }

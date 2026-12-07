@@ -81,7 +81,7 @@ public sealed class DarlingMcpPlanCorrectionTools
         [Description("Maximum recommendation rows to return, newest capture first. Default 25. This is what bounds the page - read truncated to know whether the window held more.")] int limit = 25,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each row's full query_text instead of a 150-character preview. Default false.")] bool full_text = false,
-        [Description("Only the recommendations of this Query Store query_id. Omit for all. A query_id is per database: pass database_name with it, or every database that uses the id answers. The automatic_tuning state stays per database.")] long? query_id = null,
+        [Description("Only the recommendations of this Query Store query_id. Omit for all. A query_id is per database: pass database_name with it, or every database using it answers. automatic_tuning stays per database.")] long? query_id = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
