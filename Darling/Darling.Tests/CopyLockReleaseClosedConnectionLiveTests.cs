@@ -329,6 +329,72 @@ FOR EACH ROW WHEN (NEW.collector_name = 'partial_daily_heal') EXECUTE FUNCTION p
         }
     }
 
+    /// <summary>
+    /// #10824: a session ended under the corrected daily's own rebuild (a failover, a 57P01, a network cut), which is not a failed copy-lock
+    /// release. The rebuild's insert into the daily's materialization table ends the writing session, so the refresh throws with the
+    /// session closed, and its release then finds no open session. The #6070 repair is skipped with the line that says the store session
+    /// is no longer open. Before this the release ran its unlock on the closed session, raised "Connection is not open" and told the worker
+    /// a copy-lock release closed it, so the line named #10645.
+    /// </summary>
+    [Fact]
+    public async Task TheHoleRepair_WhenTheSessionEndsUnderTheCorrectedDailysRebuild_SkipsTheDailyChildRepair_WithTheGenericCause()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10824 hole repair test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using (var setup = await dataSource.OpenConnectionAsync(ct))
+            {
+                var (_, daily, _, _) = await SeedPartialDayAsync(setup, ct);
+
+                await using var find = new NpgsqlCommand(
+                    "SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates WHERE view_name = $1",
+                    setup);
+                find.Parameters.AddWithValue(daily);
+                var materialization = (string?)await find.ExecuteScalarAsync(ct);
+                Assert.False(string.IsNullOrEmpty(materialization), "the corrected daily must have a materialization table");
+
+                await ExecAsync(setup, @"
+CREATE FUNCTION public.end_rebuild_session() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_terminate_backend(pg_backend_pid());
+    PERFORM pg_sleep(30);
+    RETURN NEW;
+END $$;
+CREATE TRIGGER end_rebuild_session BEFORE INSERT ON " + materialization + @"
+FOR EACH ROW EXECUTE FUNCTION public.end_rebuild_session()", ct);
+            }
+
+            var logger = new CapturingTestLogger();
+            var worker = (DarlingWorker)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(DarlingWorker));
+            typeof(DarlingWorker).GetField("_logger", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .SetValue(worker, new WorkerLogger(logger));
+            var repair = (Task)typeof(DarlingWorker).GetMethod("RunMaterializationHoleRepairAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(worker, new object[] { dataSource, ct })!;
+            await repair;
+
+            var lines = logger.Joined;
+            var skip = logger.Lines.Where(l => l.StartsWith("Warning: Daily-child hole repair (#6070) did not run on this start", StringComparison.Ordinal)).ToList();
+            Assert.True(skip.Count == 1, "the skip must be logged once, at Warning. Lines: " + lines);
+            Assert.Contains("the store session is no longer open", skip[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("copy-lock", skip[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("#10645", skip[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("Daily-child hole repair (#6070) could not run", lines, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
     /// <summary>The worker's typed logger over a <see cref="CapturingTestLogger"/>.</summary>
     private sealed class WorkerLogger(CapturingTestLogger inner) : Microsoft.Extensions.Logging.ILogger<DarlingWorker>
     {
