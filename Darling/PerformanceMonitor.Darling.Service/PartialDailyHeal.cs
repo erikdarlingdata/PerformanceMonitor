@@ -72,7 +72,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// days those rebuilds were chained on to the dailies built on the healed daily.</summary>
     public sealed record Summary(
         int DailiesChecked, int DailiesAlreadyDone, int DaysCompared, int DaysPartial, int DaysRefreshed, int DaysChained,
-        int Failures, TimeSpan Elapsed, string? FailureCode = null);
+        int Failures, TimeSpan Elapsed, string? FailureCode = null, bool CopyLockReleaseClosedSession = false);
 
     /// <summary>
     /// Runs the heal once on <paramref name="connection"/> (the hole repair's own connection, while its
@@ -143,10 +143,18 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
                 logger?.LogWarning(
                     "Partial-daily heal (#4716): {Daily} was healed but its marker did not save ({ExceptionType}{SqlState}) — the next start walks it again.",
                     daily, ex.GetType().Name, ex is NpgsqlException { SqlState: { Length: > 0 } state } ? $", SQLSTATE {state}" : string.Empty);
+
+                /* #10807: a marker write that failed because the session closed (a failover, a dropped connection) would leave the next
+                   daily's marker read to throw "Connection is not open" outside any catch, which logs as an unexpected error and loses
+                   this summary. Same check as the failed-daily path above: the walk stops and the next start walks the rest. */
+                if (connection.State != System.Data.ConnectionState.Open)
+                {
+                    break;
+                }
             }
         }
 
-        return new Summary(dailiesChecked, alreadyDone, compared, partial, refreshed, chained, failures, clock.Elapsed, failureCode);
+        return new Summary(dailiesChecked, alreadyDone, compared, partial, refreshed, chained, failures, clock.Elapsed, failureCode, disclosure.CopyLockReleaseFailed);
     }
 
     private static async Task<string?> ReadMarkerAsync(NpgsqlConnection connection, string daily, CancellationToken cancellationToken)
