@@ -28,7 +28,7 @@ public partial class LocalDataService
     /// This prevents SQL injection via malicious database names.
     /// </summary>
     private static async Task<string?> GetValidatedDatabaseNameAsync(
-        SqlConnection connection, string databaseName, CancellationToken cancellationToken = default, int commandTimeoutSeconds = 30)
+        SqlConnection connection, string databaseName, int commandTimeoutSeconds = 30, CancellationToken cancellationToken = default)
     {
         using var command = new SqlCommand(@"
 SELECT

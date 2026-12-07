@@ -1156,7 +1156,7 @@ ORDER BY collection_time";
         Validate the database name exists and get the QUOTENAME'd version
         to prevent SQL injection via malicious database names
         */
-        var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, cancellationToken);
+        var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, cancellationToken: cancellationToken);
         if (quotedDbName == null)
         {
             return null;
@@ -1214,7 +1214,7 @@ OPTION(RECOMPILE);',
 
             try
             {
-                var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, cancellationToken, SecondsLeft());
+                var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, SecondsLeft(), cancellationToken);
                 if (quotedDbName == null)
                 {
                     problems[databaseName] = "the database was not found on the monitored instance";
