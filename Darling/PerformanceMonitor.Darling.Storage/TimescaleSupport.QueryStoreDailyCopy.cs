@@ -1485,7 +1485,7 @@ LIMIT 1";
                    after the cut finds the day and the digest it was cut from. A day the cut did not change reads the same digest after
                    it (cleared below, or by the pass that moves it into the first slot), so an intact day is never rewritten. A day
                    the legacy daily lacks is cleared by the owed-day path with no rewrite. */
-                if (!boundaryKept)
+                if (boundaryInHeal && !boundaryKept)
                 {
                     newBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken);
                     owing = owing with
@@ -1493,6 +1493,31 @@ LIMIT 1";
                         NewBoundaryRewrite = boundaryDay, NewBoundaryDigest = newBeforeCut,
                         NewBoundaryMaterialization = newBeforeCut is null ? null : identity,
                     };
+                }
+            }
+            else if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite is DateTime heldDayOwed && heldDayOwed != boundaryDay)
+            {
+                /* #10779: the first slot already owes another day, the one-time day an earlier pass that stopped after its owing write and
+                   before its settle left there. That pass's detection does not run again while the first slot is set, so this pass reads
+                   the boundary day as the one-time day, and writing the boundary day into the first slot would drop the owed day: nothing
+                   would rewrite it from the legacy daily. The boundary day is owed in the second slot instead, as the branch above owes
+                   it, with the digest it holds before this cut, and the first slot keeps its day for the owed-day step below. A second
+                   slot that already holds this day keeps it, and the digest the stopped pass read before its cut is this cut's before
+                   digest (when it was read from this materialization). A second slot that holds a different day is left alone with the
+                   first: neither day is dropped and the boundary day is not owed by this cut, which takes two stops in a row. */
+                if (marker.NewBoundaryRewrite is null)
+                {
+                    newBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken);
+                    owing = owing with
+                    {
+                        NewBoundaryRewrite = boundaryDay, NewBoundaryDigest = newBeforeCut,
+                        NewBoundaryMaterialization = newBeforeCut is null ? null : identity,
+                    };
+                }
+                else if (marker.NewBoundaryRewrite == boundaryDay && marker.NewBoundaryDigest is not null
+                    && string.Equals(marker.NewBoundaryMaterialization, identity, StringComparison.Ordinal))
+                {
+                    newBeforeCut = marker.NewBoundaryDigest;
                 }
             }
             else if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite != boundaryDay)
