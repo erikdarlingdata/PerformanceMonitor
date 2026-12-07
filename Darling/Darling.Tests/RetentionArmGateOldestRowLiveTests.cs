@@ -29,7 +29,9 @@ public sealed class RetentionArmGateOldestRowLiveTests
     private const string Consumer = TimescaleSupport.QueryStoreStatsIntervalDailyView;
     private const int SetupTimeoutSeconds = 60;
 
-    private static readonly DateTime Now = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+    /// <summary>The gate tests seed whole UTC days back from this, one row per day, so the chunk layout is the same at any
+    /// hour. The batch metadata test seeds fixed dates.</summary>
+    private static readonly DateTime Now = TimescaleSupport.AlignDown(LiveClock.Now(), TimeSpan.FromHours(1));
 
     /// <summary>The source's oldest chunk is empty (its rows deleted, the chunk kept). The walk moves to the next
     /// chunk, so a consumer reaching the source's first real row covers it and one starting a day later does not,
