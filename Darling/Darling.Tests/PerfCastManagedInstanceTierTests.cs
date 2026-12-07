@@ -390,13 +390,21 @@ public sealed class PerfCastManagedInstanceTierTests
             "At today's queries, CPU needs 129 vCores, more than the 80 that is the most this tier allows on scale-up. It is more than the 128 Azure SQL Managed Instance Next-gen General Purpose allows too.",
             cores.Sentence);
 
+        // A full count of 500 is a proof of Next-gen (#10905), so it is a crossing of Next-gen's own 500.
         var databases = Assert.Single(EvaluateTier("General Purpose", null, 500, MbPerTb).Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
         Assert.True(databases.Crossed);
-        Assert.EndsWith(" It is at or over the 500 Azure SQL Managed Instance Next-gen General Purpose allows too.", databases.Sentence, StringComparison.Ordinal);
+        Assert.Equal(500d, databases.Limit.Value);
+        Assert.Equal("The instance has 500 user databases of the 500 Azure SQL Managed Instance Next-gen General Purpose allows. System databases and tempdb are not counted.", databases.Sentence);
 
-        var storage = Assert.Single(EvaluateTier("General Purpose", null, 1, 32 * MbPerTb).Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
-        Assert.True(storage.Crossed);
-        Assert.EndsWith(" It is at or over the 33,554,432 MB Azure SQL Managed Instance Next-gen General Purpose allows too.", storage.Sentence, StringComparison.Ordinal);
+        // A floor of 32 TB proves nothing but still reaches both caps. A whole 32 TB is a proof and a crossing of Next-gen's own 32 TB.
+        var floor = Assert.Single(SqlLimitsEngine.Evaluate(InstanceRequest("General Purpose", null, 2, 32 * MbPerTb, 1)).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.True(floor.Crossed);
+        Assert.Equal(16 * MbPerTb, floor.Limit.Value);
+        Assert.EndsWith(" It is at or over the 33,554,432 MB Azure SQL Managed Instance Next-gen General Purpose allows too.", floor.Sentence, StringComparison.Ordinal);
+        var whole = Assert.Single(EvaluateTier("General Purpose", null, 1, 32 * MbPerTb).Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.True(whole.Crossed);
+        Assert.Equal(32 * MbPerTb, whole.Limit.Value);
     }
 
     [Fact]

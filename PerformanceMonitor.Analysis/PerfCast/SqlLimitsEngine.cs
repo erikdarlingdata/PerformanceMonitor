@@ -1360,9 +1360,6 @@ public static class SqlLimitsEngine
             return;
         }
 
-        var overNextGen = count >= cap && nextGen?.MaxUserDatabases is { } nextGenMax
-            ? $" It is at or over the {N(nextGenMax)} {nextGen.ProductName} allows too."
-            : string.Empty;
         findings.Add(new(
             SqlLimitKind.DatabasesPerInstance,
             "databases",
@@ -1370,7 +1367,7 @@ public static class SqlLimitsEngine
             new("user databases per instance", cap, "databases", $"the most user databases per instance {row.ProductName} allows"),
             count >= cap,
             Untested: false,
-            $"The instance has {(count == 1 ? "1 user database" : N(count) + " user databases")} of the {N(cap)} {row.ProductName} allows. System databases and tempdb are not counted.{overNextGen}",
+            $"The instance has {(count == 1 ? "1 user database" : N(count) + " user databases")} of the {N(cap)} {row.ProductName} allows. System databases and tempdb are not counted.",
             row.SourceUrl,
             row.CheckedOn,
             null));
