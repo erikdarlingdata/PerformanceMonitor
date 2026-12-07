@@ -18,10 +18,11 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// growth and the server's hourly CPU in, the tenant, the attributed share, the per-server check and the growth out, with no store
 /// access.
 /// <list type="bullet">
-/// <item>A new tenant is the median tenant database by its mean CPU over the counted hours, and the band's upper edge the database
-/// at the 90th percentile (the busiest tenth), each by nearest rank. A template names one database instead, for both.</item>
-/// <item>Only part of server CPU is tied to a database. The share is stated on the hours both measured, and the rest scales in
-/// proportion: the CPU engine moves server CPU along the line fitted against the CPU tied to databases.</item>
+/// <item>A new tenant is a typical database by each measure: for CPU the median tenant database by its mean CPU over the counted
+/// hours, and the band's upper edge the database at the 90th percentile (the busiest tenth), each by nearest rank. Storage takes its
+/// own median and 90th percentile databases by size now and by growth per day. A template names one database instead, for every measure.</item>
+/// <item>Only part of server CPU is tied to a database. The share is stated on the hours both measured, and the CPU not tied to a
+/// database moves with the checked line: the CPU engine moves server CPU along the line fitted against the CPU tied to databases.</item>
 /// <item>The per-server check is the queries multiplier check's line (<c>CpuHeadroomEngine.FitQuieterJudgeBusiest</c>) with
 /// the CPU tied to databases as the load. On a failing server the tenant unit is not offered for CPU. Storage still uses it.</item>
 /// </list>
@@ -83,7 +84,7 @@ public static class TenantGrowthEngine
         int? today = counts.Count == 0 ? null : CpuHeadroomEngine.CpuCountForHour(counts, Utc(request.AsOfUtc).AddHours(-1));
         if (today is not int todayCount)
         {
-            const string noCount = "The tenant unit is not offered for CPU: no CPU count was collected, so the CPU tied to databases cannot be put in percent of the server's CPUs.";
+            const string noCount = "The tenant unit is not offered for CPU: no CPU count was collected in this window, so the CPU tied to databases cannot be put in percent of the server's CPUs.";
             return new TenantGrowthResult(null, null, null, null, null, null, noCount, storage);
         }
 
@@ -173,8 +174,12 @@ public static class TenantGrowthEngine
         double attributed = countedHours.Sum(h => attributedByHour[h]);
         double server = countedHours.Sum(h => serverByHour[h]);
         double? share = countedHours.Count > 0 && server > 0 ? attributed / server * 100.0 : null;
+        /* The sentence names no cause for the CPU not tied to a database: the store does not say what it is. Over 100%, the statement CPU
+           and the server's CPU disagree on this server, so the share is not a fraction of anything and the projection leans on the line. */
         string measured = share is double s
-            ? string.Create(CultureInfo.InvariantCulture, $"The CPU tied to databases is {s:0.#}% of server CPU over the {countedHours.Count} hours both measured. The rest (compiles, plans that leave the cache, background work) is not tied to a database and scales in proportion.")
+            ? s > 100.0
+                ? string.Create(CultureInfo.InvariantCulture, $"The CPU tied to databases is {s:0.#}% of server CPU over the {countedHours.Count} hours both measured, more than the server's CPU, so the two measures do not compare hour for hour on this server. The projection follows the checked line, not the share.")
+                : string.Create(CultureInfo.InvariantCulture, $"The CPU tied to databases is {s:0.#}% of server CPU over the {countedHours.Count} hours both measured. The CPU not tied to a database moves with the checked line.")
             : countedHours.Count == 0
                 ? "No hour has both a counted server CPU hour and database CPU, so no share of server CPU is tied to databases."
                 : string.Create(CultureInfo.InvariantCulture, $"Server CPU is 0 over the {countedHours.Count} hours both measured, so no share of it is tied to databases.");
@@ -240,8 +245,10 @@ public static class TenantGrowthEngine
 
     private static TenantStorageGrowth StorageGrowth(List<TenantDatabaseInput> candidates, TenantDatabaseInput? template, int tenants)
     {
-        var withoutSize = candidates.Where(d => d.SizeBytesNow is not long sz || sz < 0).Select(d => d.DatabaseName).ToList();
-        var withoutGrowth = candidates.Where(d => d.GrowthBytesPerDay is not double g || !double.IsFinite(g)).Select(d => d.DatabaseName).ToList();
+        // With a template, only the template stands for the tenants, so the lists name it alone when it lacks the measure.
+        IReadOnlyList<TenantDatabaseInput> listed = template is null ? candidates : new[] { template };
+        var withoutSize = listed.Where(d => d.SizeBytesNow is not long sz || sz < 0).Select(d => d.DatabaseName).ToList();
+        var withoutGrowth = listed.Where(d => d.GrowthBytesPerDay is not double g || !double.IsFinite(g)).Select(d => d.DatabaseName).ToList();
         long? size, upperSize;
         double? growth, upperGrowth;
         string sizeName, upperSizeName, growthName, upperGrowthName;
@@ -271,21 +278,32 @@ public static class TenantGrowthEngine
 
         long? addedSize = size is long a ? TenantBytes(a, tenants) : null;
         long? upperAddedSize = upperSize is long u ? TenantBytes(u, tenants) : null;
-        double? addedGrowth = growth * tenants;
-        double? upperAddedGrowth = upperGrowth * tenants;
+
+        // A database that is shrinking adds no growth: a new tenant like it starts empty and has nothing to give back.
+        double? addedGrowth = growth is double tg ? Math.Max(tg, 0) * tenants : null;
+        double? upperAddedGrowth = upperGrowth is double ug ? Math.Max(ug, 0) * tenants : null;
         string who = tenants == 1 ? "1 tenant" : string.Create(CultureInfo.InvariantCulture, $"{tenants} tenants");
+        string sizeWho = template is null ? string.Create(CultureInfo.InvariantCulture, $"{sizeName}, the median database by size") : string.Create(CultureInfo.InvariantCulture, $"the template {sizeName}");
+        string growthWho = template is null ? string.Create(CultureInfo.InvariantCulture, $"{growthName}, the median database by growth") : string.Create(CultureInfo.InvariantCulture, $"the template {growthName}");
+        string upperGrowthWords = template is not null || upperGrowth is not double upperG
+            ? ""
+            : upperG > 0
+                ? string.Create(CultureInfo.InvariantCulture, $" ({upperAddedGrowth!.Value / BytesPerMb:0.##} MB a day like {upperGrowthName}, the database at the 90th percentile by growth)")
+                : string.Create(CultureInfo.InvariantCulture, $" ({upperGrowthName}, the database at the 90th percentile by growth, is not growing either)");
         var parts = new List<string>
         {
             addedSize is long added
-                ? string.Create(CultureInfo.InvariantCulture, $"{who} add {added / BytesPerMb:0.#} MB now, like {sizeName}{(template is null ? string.Create(CultureInfo.InvariantCulture, $" ({upperAddedSize!.Value / BytesPerMb:0.#} MB like {upperSizeName} at the busiest tenth)") : "")}.")
+                ? string.Create(CultureInfo.InvariantCulture, $"{who} add {added / BytesPerMb:0.#} MB now, like {sizeWho}{(template is null ? string.Create(CultureInfo.InvariantCulture, $" ({upperAddedSize!.Value / BytesPerMb:0.#} MB like {upperSizeName}, the database at the 90th percentile by size)") : "")}.")
                 : template is not null
                     ? string.Create(CultureInfo.InvariantCulture, $"The template {template.DatabaseName} has no size, so the size the tenants add is not known.")
                     : "No tenant database has a size, so the size the tenants add is not known.",
-            addedGrowth is double ag
-                ? string.Create(CultureInfo.InvariantCulture, $"They add {ag / BytesPerMb:0.##} MB a day of growth, like {growthName}{(template is null ? string.Create(CultureInfo.InvariantCulture, $" ({upperAddedGrowth!.Value / BytesPerMb:0.##} MB a day like {upperGrowthName} at the busiest tenth)") : "")}.")
-                : template is not null
+            growth is not double medianGrowth
+                ? template is not null
                     ? string.Create(CultureInfo.InvariantCulture, $"The template {template.DatabaseName} has no growth measured, so the growth the tenants add is not known.")
-                    : "No tenant database has a growth measured, so the growth the tenants add is not known.",
+                    : "No tenant database has a growth measured, so the growth the tenants add is not known."
+                : medianGrowth > 0
+                    ? string.Create(CultureInfo.InvariantCulture, $"They add {addedGrowth!.Value / BytesPerMb:0.##} MB a day of growth, like {growthWho}{upperGrowthWords}.")
+                    : string.Create(CultureInfo.InvariantCulture, $"They add no growth, since {growthWho} is not growing, at {medianGrowth / BytesPerMb:0.##} MB a day{upperGrowthWords}."),
         };
         if (template is null && withoutSize.Count > 0)
         {
