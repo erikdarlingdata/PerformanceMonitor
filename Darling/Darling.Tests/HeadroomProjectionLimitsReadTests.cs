@@ -428,6 +428,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::n
             await StandardPropertiesAsync(c, ct, 8, 1, 8);
             await FilesAsync(c, ct, "db1", 1, 2, full: false);
             await FilesAsync(c, ct, "db2", 3, 1, full: false);
+            /* The instance's inventory, so the databases per instance count is complete. */
+            foreach (var db in new[] { "db1", "db2" })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, $5, 'ONLINE')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddMinutes(-5)), BoxId, BoxServer, db);
+            }
         }, async (postgres, ct) =>
         {
             var whole = Findings(Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct)).GetProperty("limits"));
