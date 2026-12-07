@@ -59,7 +59,7 @@ ORDER BY hour_utc";
     private const string CeilingsRollupPlaceholder = "$ROLLUP$";
 
     /// <summary>
-    /// One kind's CPU per UTC hour (worker time in microseconds summed and turned to milliseconds) at the hours in $4 inside [$2, $3), from
+    /// One kind's CPU per UTC hour (worker time in microseconds summed and turned to milliseconds) at the hours in $4 inside [$2, $3], from
     /// <paramref name="per"/>'s (hour_utc, consumer_key, cpu_ms) rows. Consumers are grouped by their whole key. The $5 consumers with the most
     /// CPU over those hours are listed per hour with the key and its first <see cref="CeilingsLabelLength"/> characters as the label, and
     /// every other consumer's CPU is one rest row per hour (rest true, key and label null).
@@ -92,10 +92,11 @@ GROUP BY p.hour_utc
 ORDER BY 1, 3, 2";
 
     /// <summary>
-    /// The raw rows of one kind at the hours in $4 (collection_time's hour), each hour its own range on collection_time inside [$2, $3), so
-    /// the read stays on the crossing hours' rows. The raw filters are the hourly rollups' own (#10686): a NULL delta or a zero sample
-    /// interval is left out and a negative delta counts, as the io hourlies sum it, so an hour reads the same CPU from raw and from the
-    /// rollup. A zero is a measured zero.
+    /// The raw rows of one kind at the hours in $4 (collection_time's hour), each hour its own range on collection_time inside [$2, $3], so
+    /// the read stays on the crossing hours' rows. A row collected at as_of ($3) is in and one after it is out (#10677): rows are instants,
+    /// read to as_of inclusive. A row at $2 stays in, as the rollup's bucket holds it at an on-the-hour start. The raw filters are the hourly
+    /// rollups' own (#10686): a NULL delta or a zero sample interval is left out and a negative delta counts, as the io hourlies sum it, so
+    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero.
     /// </summary>
     private static string CeilingsRawPerHour(string relation, string key, string filter) => $@"
     SELECT
@@ -108,7 +109,7 @@ ORDER BY 1, 3, 2";
       AND s.collection_time >= h.hour_utc
       AND s.collection_time < h.hour_utc + interval '1 hour'
     WHERE s.collection_time >= $2
-    AND   s.collection_time < $3
+    AND   s.collection_time <= $3
     AND   s.delta_worker_time IS NOT NULL
     AND   s.sample_interval_seconds IS DISTINCT FROM 0
     AND   {filter}
@@ -135,7 +136,7 @@ ORDER BY 1, 3, 2";
     /// <summary>
     /// A stitched read of one kind (#10686): the hours in $4 inside the rollup's whole hours [$6, $7) from the stitched hourly
     /// (<see cref="CeilingsRollupPlaceholder"/>, alias f) by bucket, and the raw rows at the edges as two ranges, [$2, $6) below and
-    /// [$7, $3) above. Raw retention keeps 4 days, so the rollup is what answers a crossing hour older than that. Each hour is read from
+    /// [$7, $3] above, a row collected at as_of in (#10677). Raw retention keeps 4 days, so the rollup is what answers a crossing hour older than that. Each hour is read from
     /// one arm only.
     /// </summary>
     private static string CeilingsStitched(string relation, string rawKey, string rawFilter, string rollupKey, string rollupFilter) => $@"
@@ -155,7 +156,7 @@ ORDER BY 1, 3, 2";
     AND   {rollupFilter}
     GROUP BY h.hour_utc, {rollupKey}
     UNION ALL
-{CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $7 AND s.collection_time < $3")}";
+{CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $7 AND s.collection_time <= $3")}";
 
     private const string QueryKey = "s.query_hash";
     private const string QueryFilter = "s.query_hash IS NOT NULL";
@@ -248,7 +249,7 @@ ORDER BY 1, 3, 2";
                 /* Coverage not measured (a failed probe on a TimescaleDB store): the io hourly where the store holds it, as
                    PerfCastConsumerReader.Hourly reads it, so a crossing hour past raw retention still lists its consumers. Its whole
                    hours are those PlanHourly gives with no floor or ceiling, [the first whole hour at or after start, end's hour), and
-                   the raw rows read only the partial hours at the edges, [start, that first hour) and [end's hour, end), so the hours
+                   the raw rows read only the partial hours at the edges, [start, that first hour) and [end's hour, end], so the hours
                    match the split's window. */
                 var startHour = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Unspecified);
                 relation = "collect." + ioHourly + " AS f";

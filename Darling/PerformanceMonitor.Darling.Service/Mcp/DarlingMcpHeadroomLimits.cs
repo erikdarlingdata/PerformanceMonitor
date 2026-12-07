@@ -30,6 +30,10 @@ internal sealed record HeadroomLimitsSection(string Status, object? Limits, stri
 
     /// <summary>The section listing at most the counts given, for a reply whose sections would not fit beside the CPU days.</summary>
     internal Func<HeadroomLimitsListing, object>? Relist { get; init; }
+
+    /// <summary>The engine kind the read found (#10677), which the ceilings section takes instead of reading it again. Null when the kind
+    /// was not read: the read failed before it, or the section was built from facts.</summary>
+    internal EngineKindRead? EngineKind { get; init; }
 }
 
 /// <summary>How many file, database size and identity column findings a limits section lists.</summary>
@@ -78,19 +82,25 @@ internal static class DarlingMcpHeadroomLimits
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays,
         CpuProjectionRequest cpuRequest, CpuProjection projection, string? databaseName, ILogger? logger, CancellationToken cancellationToken)
     {
+        EngineKindRead? engineKind = null;
         try
         {
-            var facts = await DarlingSqlLimitsReader.ReadAsync(
-                postgres, serverId, serverName, windowEnd, lookbackDays * 24, McpCommandDeadlines.ReadSeconds, logger, cancellationToken);
-            return Build(facts, cpuRequest, projection, databaseName);
+            engineKind = new EngineKindRead(await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken));
+            var facts = await DarlingSqlLimitsReader.ReadForEngineKindAsync(
+                postgres, serverId, serverName, engineKind.Value.Kind, windowEnd, lookbackDays * 24, McpCommandDeadlines.ReadSeconds, logger, cancellationToken);
+            return Build(facts, cpuRequest, projection, databaseName) with { EngineKind = engineKind };
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger?.LogWarning(ex, "get_headroom_projection: the limits read for server {ServerId} failed; the answer goes without its limits section.", serverId);
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
+            // A read that failed after the engine kind still hands the kind on, so the ceilings section does not read it again.
             return new HeadroomLimitsSection(StatusFailed, null, timedOut
                 ? string.Create(Inv, $"The SQL Server and edition limits are not stated: the store read timed out after {McpCommandDeadlines.ReadSeconds} s. The CPU section is unaffected.")
-                : $"The SQL Server and edition limits are not stated: the store read failed ({ex.GetType().Name}). The CPU section is unaffected.");
+                : $"The SQL Server and edition limits are not stated: the store read failed ({ex.GetType().Name}). The CPU section is unaffected.")
+            {
+                EngineKind = engineKind,
+            };
         }
     }
 
