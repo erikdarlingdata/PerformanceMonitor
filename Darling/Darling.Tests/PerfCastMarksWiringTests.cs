@@ -578,6 +578,22 @@ FROM generate_series(-59, 0) AS d",
         });
     }
 
+    /* #10690: the pass computes the CPU state without the guardrail, which cannot change cpu:crossed, so it reads no projection check.
+       With the checks table the guardrail reads renamed away, a read that took the guardrail would throw, and the pass still sees the
+       CPU problem with no failed server. */
+    [Fact]
+    public async Task ThePass_ReadsNoGuardrail_SoAnUnreadableChecksTableStillSeesTheCpuProblem()
+    {
+        await WithStoreAsync(async (c, ct) => await CrossingServerAsync(c, ct, BoxId, Box), async (postgres, c, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE config.perfcast_projection_checks RENAME TO perfcast_projection_checks_hidden");
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal(0, pass.Failed);
+            Assert.Equal<DateTime?>(Now, (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, CpuKey, 30, ct))!.LastSeenAt);
+        });
+    }
+
     [Fact]
     public async Task AFailedMarksRead_LeavesEveryProblemHighlighted_WithANote_AndTheReadStillAnswers()
     {
