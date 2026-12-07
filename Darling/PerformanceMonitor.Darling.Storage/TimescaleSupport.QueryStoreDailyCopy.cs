@@ -450,7 +450,18 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
             return null;
         }
 
-        if (await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime source)
+        /* The interval hourly's oldest bucket, read the way ReadCorrectedHourlyOldestBucketAsync reads the corrected hourly's: the
+           materialization's min below its oldest chunk's edge, not a min(bucket) over the compressed view planned over every chunk.
+           A view that is not a continuous aggregate, or whose materialization holds no row, reads the view itself, so the answer is the
+           one the view gives. */
+        DateTime? oldestSource = null;
+        if (await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is { } intervalMaterialization)
+        {
+            oldestSource = await ReadMaterializationOldestBucketAsync(connection, intervalMaterialization, cancellationToken);
+        }
+
+        oldestSource ??= await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
+        if (oldestSource is not DateTime source)
         {
             return marker.Floor;
         }
