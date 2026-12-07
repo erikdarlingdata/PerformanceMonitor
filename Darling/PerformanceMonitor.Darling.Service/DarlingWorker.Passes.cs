@@ -500,6 +500,42 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// The Query Store corrected daily copy's long-batch step launcher (#10580): one tracked background run at a time, on a task of its own
+    /// outside the hourly store-maintenance tick, so a batch that takes up to <see cref="TimescaleSupport.QueryStoreDailyCopyLongBatchBudget"/>
+    /// holds neither that tick's tenants nor the hourly retention pass's reserved steps. A run still going at the next due time leaves the
+    /// launch to the next one. The task ends on the service's stopping token: the batch rolls back with its transaction, and the shutdown drain
+    /// waits for the task like it does for the other ticks.
+    /// </summary>
+    internal bool TryStartQueryStoreLongBatchStep(Func<CancellationToken, Task> runStep, CancellationToken stoppingToken)
+    {
+        if (_queryStoreLongBatchStep is { IsCompleted: false })
+        {
+            return false;
+        }
+
+        _queryStoreLongBatchStep = RunTrackedTickAsync("Query Store corrected daily copy long-batch step", runStep, stoppingToken);
+        return true;
+    }
+
+    /// <summary>
+    /// The long-batch step's body (#10580): the marker's owed long day, if any, on its own budget
+    /// (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/> holds the copy's lock and runs a day at most once per UTC day).
+    /// A store without TimescaleDB has no copy. The stamp that paces the launches is in memory, so a service restart can run the step again
+    /// on a day it already ran.
+    /// </summary>
+    internal async Task RunQueryStoreLongBatchAsync(CancellationToken stoppingToken)
+    {
+        if (!_timescaleAvailable)
+        {
+            return;
+        }
+
+        await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.QueryStoreLongBatch, stoppingToken);
+        await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+            connection, _logger, DateTime.UtcNow, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, stoppingToken);
+    }
+
+    /// <summary>
     /// The procedure plan locator's first catch-up launch (#10442): from the sweep loop's first pass, which runs after the collectors start, the
     /// shape #5578 gave the module map's refresh. It raises the collectors-started signal and launches
     /// <see cref="ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync"/>, which waits on that signal, so no collector waits on its walk of
@@ -1494,7 +1530,7 @@ public sealed partial class DarlingWorker
                     _postgres!, DateTime.UtcNow, PerfCastMarkRulePass.Budget, TimeProvider.System, _logger, stoppingToken);
                 return new StorePassSteps.StepCounts(
                     Built: pass.Seen + pass.Checked, Failed: pass.Failed,
-                    Detail: $"{pass.Seen} still in the data, {pass.Checked} not raised, {pass.Skipped} not checkable{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+                    Detail: $"{pass.Seen} still in the data, {pass.Checked} not raised, {pass.Skipped} not evaluated{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

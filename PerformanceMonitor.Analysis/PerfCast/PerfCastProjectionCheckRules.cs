@@ -213,7 +213,8 @@ public sealed record PerfCastGuardrailResult(bool Tripped, int MissedOfLast5, in
 
 /// <summary>
 /// The PerfCast guardrail (#10531): when 3 or more of a server's last 5 checked CPU hours (cpu_p95, across its saved projections that have a
-/// decision) missed the 80% band by more than the tolerance, get_headroom_projection is low confidence and shows the 95% band. It never hides
+/// decision) missed the 80% band by more than the tolerance, get_headroom_projection is low confidence and shows the 95% band (none when the
+/// projection's band was not measured, <see cref="SentenceFor"/>). It never hides
 /// or drops the projection. With under 5 checks it is not tripped and says how many checks exist.
 /// </summary>
 public static class PerfCastGuardrail
@@ -240,8 +241,32 @@ public static class PerfCastGuardrail
         var tripped = missed >= TripAt;
         return new PerfCastGuardrailResult(tripped, missed, last.Count, toleranceCpuPoints, tripped
             ? string.Create(CultureInfo.InvariantCulture,
-                $"{missed} of the last {Window} checked CPU hours missed their saved projection's 80% band by more than {tolerance} points, so this projection is low confidence and its CPU band is the 95% band.")
+                $"{missed} of the last {Window} checked CPU hours missed their saved projection's 80% band by more than {tolerance} points, so this projection is low confidence.")
             : string.Create(CultureInfo.InvariantCulture,
                 $"{missed} of the last {Window} checked CPU hours missed their saved projection's 80% band by more than {tolerance} points, under the {TripAt} that trip the guardrail."));
+    }
+
+    /// <summary>The sentence a tripped guardrail adds for the band (#10653): the 95% band when the projection's band was measured, else
+    /// that no band is drawn, since thin history measures none.</summary>
+    public static string BandSentence(bool bandMeasured) => bandMeasured
+        ? "Its CPU band is the 95% band."
+        : "It has no CPU band to show: the history is too thin to measure one.";
+
+    /// <summary>The guardrail's sentence for a projection (#10653): the trip reason, then <see cref="BandSentence"/> when it tripped, so a
+    /// projection with no measured band is never said to have a 95% band. A guardrail that did not trip keeps its own sentence.</summary>
+    public static string SentenceFor(PerfCastGuardrailResult guardrail, bool bandMeasured)
+    {
+        ArgumentNullException.ThrowIfNull(guardrail);
+        return guardrail.Tripped ? guardrail.Sentence + " " + BandSentence(bandMeasured) : guardrail.Sentence;
+    }
+
+    /// <summary>The CPU band the hours carry, as get_headroom_projection's <c>guardrail.band_shown</c> names it (#10653): none when the band
+    /// was not measured, the 95% band only when the guardrail tripped, else both.</summary>
+    public static string BandShown(PerfCastGuardrailResult guardrail, bool bandMeasured)
+    {
+        ArgumentNullException.ThrowIfNull(guardrail);
+        return !bandMeasured ? "none (band_measured is false)"
+            : guardrail.Tripped ? "95% only (lower_95, upper_95)"
+            : "80% and 95%";
     }
 }

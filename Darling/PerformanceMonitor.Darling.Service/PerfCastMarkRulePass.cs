@@ -23,7 +23,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>What one rule pass over the marks of resolved did (#10531).</summary>
 /// <param name="Seen">Marks whose problem the rule still raised: a sighting, which counts as a check, was recorded.</param>
 /// <param name="Checked">Marks whose problem the rule did not raise: a check was recorded.</param>
-/// <param name="Skipped">Marks whose section could not be read (no counted CPU hour, no file size rows): nothing was recorded.</param>
+/// <param name="Skipped">Marks whose key the rule did not evaluate (no counted CPU hour, a file the storage projection left out or does not
+/// hold, a key no rule makes): nothing was recorded.</param>
 /// <param name="Deferred">Marks the pass did not reach before its deadline or because their server's read failed.</param>
 /// <param name="Failed">Servers whose read or write threw.</param>
 /// <param name="DeadlineReached">True when the deadline stopped the pass with marks left.</param>
@@ -35,7 +36,9 @@ internal sealed record PerfCastMarkRulePassResult(int Seen, int Checked, int Ski
 /// kinds through <c>get_headroom_projection</c>'s own path with its default inputs, as of now
 /// (<see cref="DarlingMcpHeadroomTools.RaisedProblemsAsync"/>), and records a sighting
 /// (<see cref="PerfCastSavedProjectionStore.RecordSeenAsync"/>) for a problem still raised or a check
-/// (<see cref="PerfCastSavedProjectionStore.RecordCheckedAsync"/>) for one that is not. A sighting at or after 7 days from the mark brings the
+/// (<see cref="PerfCastSavedProjectionStore.RecordCheckedAsync"/>) for one the rule evaluated and did not raise. A mark whose key the rule
+/// did not evaluate (a section with no data, a file left out of the projection, a key no rule makes) records nothing, so a gap in
+/// collection never reads as a resolution. A sighting at or after 7 days from the mark brings the
 /// problem back once, and a check at or after 7 days with no sighting since is the data confirming the resolution. The MCP read never writes:
 /// only this pass, under the service's own role, records sightings and checks.
 /// </summary>
@@ -83,7 +86,7 @@ internal static class PerfCastMarkRulePass
         try
         {
             due = await PerfCastSavedProjectionStore.ReadMarksToCheckAsync(postgres, now - RecheckAfter, WiredKinds, MaxMarksRead, StatementSeconds, token);
-            foreach (var server in due.GroupBy(m => m.ServerId))
+            foreach (var server in InPassOrder(due, now))
             {
                 if (PastDeadline())
                 {
@@ -93,6 +96,11 @@ internal static class PerfCastMarkRulePass
                 try
                 {
                     var raised = await raise(server.Key, token);
+                    if (raised.StorageFailure is not null)
+                    {
+                        logger.LogWarning("PerfCast mark rules: server {ServerId}'s storage read failed, so its storage marks wait for the next pass: {Message}", server.Key, raised.StorageFailure);
+                    }
+
                     foreach (var mark in server)
                     {
                         if (PastDeadline())
@@ -138,9 +146,21 @@ internal static class PerfCastMarkRulePass
         var deferred = due.Count - done;
         var deadlineReached = PastDeadline() && deferred > 0;
         logger.LogInformation(
-            "PerfCast mark rules: {Seen} still in the data, {Checked} not raised, {Skipped} not checkable (no data), {Deferred} left for the next pass, {Failed} servers failed",
+            "PerfCast mark rules: {Seen} still in the data, {Checked} not raised, {Skipped} not evaluated (no data for the problem, or a key no rule makes), {Deferred} left for the next pass, {Failed} servers failed",
             seen, checkedCount, skipped, deferred, failed);
         return new PerfCastMarkRulePassResult(seen, checkedCount, skipped, deferred, failed, deadlineReached);
+    }
+
+    /// <summary>The due marks by server, in server id order turned by the hour of <paramref name="now"/>, so each hourly pass starts at the next
+    /// server. A server whose read takes the whole deadline is first once in every n passes, not every pass, and every other server is
+    /// reached.</summary>
+    internal static List<IGrouping<int, PerfCastProblemMark>> InPassOrder(IReadOnlyList<PerfCastProblemMark> due, DateTime now)
+    {
+        var servers = due.GroupBy(m => m.ServerId).OrderBy(g => g.Key).ToList();
+        if (servers.Count < 2)
+            return servers;
+        var start = (int)((now.Ticks / TimeSpan.TicksPerHour) % servers.Count);
+        return [.. servers.Skip(start), .. servers.Take(start)];
     }
 
     private static async Task<PerfCastRaisedProblems> ReadRaisedAsync(NpgsqlDataSource postgres, int serverId, DateTime now, CancellationToken token)
@@ -154,7 +174,7 @@ internal static class PerfCastMarkRulePass
             if (!await reader.ReadAsync(token))
             {
                 /* A mark of a server no longer registered: nothing raises its problems, and nothing is recorded. */
-                return new PerfCastRaisedProblems(new HashSet<string>(), false, false);
+                return PerfCastRaisedProblems.None;
             }
 
             name = reader.GetString(0);

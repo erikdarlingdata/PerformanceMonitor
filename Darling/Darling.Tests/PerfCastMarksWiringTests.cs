@@ -56,6 +56,7 @@ public sealed class PerfCastMarksWiringLiveTests
     private static readonly int TwoId = ServerIdHelper.GetDeterministicHashCode(Two);
     private const string CpuKey = "cpu:crossed";
     private const string FullKey = "storage:FullDb:FullDb_1";
+    private const string StaticKey = "storage:StaticDb:StaticDb_1";
 
     private static readonly DateTime Now = new(DateTime.UtcNow.Year, DateTime.UtcNow.Month, DateTime.UtcNow.Day, DateTime.UtcNow.Hour, 0, 0, DateTimeKind.Utc);
 
@@ -100,15 +101,17 @@ public sealed class PerfCastMarksWiringLiveTests
         }
     }
 
-    /// <summary>14 days of minute CPU at <paramref name="percent"/> and 8 CPUs, ending at <see cref="Now"/>.</summary>
-    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, int percent)
+    /// <summary>14 days of minute CPU at <paramref name="percent"/> and 8 CPUs, ending at <see cref="Now"/>, or
+    /// <paramref name="endDaysAgo"/> days before it.</summary>
+    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, int percent, int endDaysAgo = 0)
     {
-        var from = Now.AddDays(-14);
+        var to = Now.AddDays(-endDaysAgo);
+        var from = to.AddDays(-14);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
 SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, $5, 0
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
-            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(Now), percent);
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), percent);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.cpu_scheduler_stats
     (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
@@ -116,23 +119,26 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
 SELECT extract(epoch FROM t)::bigint * 10 + part, t, $1, $2, 960, 8, CASE WHEN part = 0 THEN 8 ELSE 1 END, 0, 0, 20, 0, 0
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
 CROSS JOIN (VALUES (0), (1)) AS p(part)",
-            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(Now));
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
     }
 
     private static int s_sizeIdBase = 3000;
 
     /// <summary>One size row a day for one data file over the 60 days before <see cref="Now"/>, used reaching <paramref name="usedLast"/>
-    /// and growing <paramref name="slope"/> MB a day, with <paramref name="volumeFree"/> MB free on its volume.</summary>
-    private static Task FileAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, string database, decimal usedLast, decimal slope, decimal volumeFree) =>
+    /// and growing <paramref name="slope"/> MB a day, with <paramref name="volumeFree"/> MB free on its volume. With <paramref name="lastDay"/>
+    /// below 0 the rows stop that many days before the last one, and with <paramref name="firstDay"/> above -59 they start that many days
+    /// before it.</summary>
+    private static Task FileAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, string database, decimal usedLast, decimal slope, decimal volumeFree,
+        int lastDay = 0, int firstDay = -59) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.database_size_stats
     (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
      used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
 SELECT $9::bigint * 1000 + 500 + d, $3::timestamp + d * interval '1 day', $1, $2, $4, 1, $4 || '_1', 'ROWS',
        $5 + $6 * d, $5 + $6 * d, -1, $7, $8, 64
-FROM generate_series(-59, 0) AS d",
+FROM generate_series($11::int, $10::int) AS d",
             serverId, server, DarlingMcpTestData.Naive(Now.AddHours(-18)), database, usedLast, slope, "D:\\", volumeFree,
-            (long)Interlocked.Increment(ref s_sizeIdBase));
+            (long)Interlocked.Increment(ref s_sizeIdBase), lastDay, firstDay);
 
     /// <summary>CPU over its limit, one data file 15 days from its volume's limit (FullDb) and one that is not growing (StaticDb).</summary>
     private static async Task CrossingServerAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server)
@@ -182,7 +188,9 @@ FROM generate_series(-59, 0) AS d",
             /* The pass's rule read raises exactly those two. */
             var raised = await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (BoxId, Box, Box), Now, ct);
             Assert.Equal(new[] { CpuKey, FullKey }, raised.Keys.Order(StringComparer.Ordinal).ToArray());
-            Assert.True(raised.CpuChecked && raised.StorageChecked);
+            /* Both raised keys were evaluated, and so was the file that does not reach its limit. */
+            Assert.True(raised.Checks(CpuKey) && raised.Checks(FullKey) && raised.Checks(StaticKey));
+            Assert.DoesNotContain(StaticKey, raised.Keys);
         });
     }
 
@@ -265,12 +273,18 @@ FROM generate_series(-59, 0) AS d",
     [Fact]
     public async Task ThePass_SeesARaisedProblem_ChecksOneNotRaised_SkipsDismissedAndRecentMarks_AndTheCheckConfirmsTheResolution()
     {
-        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, _, ct) =>
+        await WithStoreAsync(async (c, ct) =>
         {
+            await CrossingServerAsync(c, ct, BoxId, Box);
+            await FileAsync(c, ct, BoxId, Box, "RecentDb", 500m, 0m, 50000m);
+        }, async (postgres, _, ct) =>
+        {
+            /* GoneDb has no size row on a server whose storage is read: the rule never evaluates its key. */
             const string GoneKey = "storage:GoneDb:GoneDb_1";
             const string RecentKey = "storage:RecentDb:RecentDb_1";
             const string DismissedKey = "storage:DismissedDb:DismissedDb_1";
             await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, StaticKey, null, Now.AddDays(-8), ct);
             await MarkAsync(postgres, Box, GoneKey, null, Now.AddDays(-8), ct);
             await MarkAsync(postgres, Box, RecentKey, null, Now.AddDays(-8), ct);
             await MarkAsync(postgres, Box, DismissedKey, null, Now.AddDays(-10), ct);
@@ -281,29 +295,86 @@ FROM generate_series(-59, 0) AS d",
                 postgres, Box, DismissedKey, "accepted risk", Now.AddDays(-1), NullLogger.Instance, ct)).GetProperty("status").GetString());
 
             var pass = await PassAsync(postgres, Now, ct);
-            Assert.Equal((1, 1, 0, 0, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Deferred, pass.Failed));
+            Assert.Equal((1, 1, 1, 0, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Deferred, pass.Failed));
             async Task<PerfCastProblemMark> StoredAsync(string key) => (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, key, 30, ct))!;
             Assert.Equal<DateTime?>(Now, (await StoredAsync(CpuKey)).LastSeenAt);
             Assert.Equal<DateTime?>(Now, (await StoredAsync(CpuKey)).LastCheckedAt);
+            Assert.Null((await StoredAsync(StaticKey)).LastSeenAt);
+            Assert.Equal<DateTime?>(Now, (await StoredAsync(StaticKey)).LastCheckedAt);
             Assert.Null((await StoredAsync(GoneKey)).LastSeenAt);
-            Assert.Equal<DateTime?>(Now, (await StoredAsync(GoneKey)).LastCheckedAt);
+            Assert.Null((await StoredAsync(GoneKey)).LastCheckedAt);
             /* Checked 19 hours ago: not due. Dismissed again: never checked. A kind whose rule is not wired: not read. */
             Assert.Equal<DateTime?>(Now.AddHours(-19), (await StoredAsync(RecentKey)).LastCheckedAt);
             Assert.Equal<DateTime?>(Now.AddDays(-2), (await StoredAsync(DismissedKey)).LastCheckedAt);
             Assert.Null((await StoredAsync("worker_threads:instance")).LastCheckedAt);
 
-            /* 21 hours on, the recent mark is due and the others checked by this pass are not. */
+            /* 21 hours on, the recent mark is due and the others checked by this pass are not. The gone file is due again and skipped again. */
             var later = await PassAsync(postgres, Now.AddHours(2), ct);
-            Assert.Equal((0, 1), (later.Seen, later.Checked));
+            Assert.Equal((0, 1, 1), (later.Seen, later.Checked, later.Skipped));
 
-            /* The check on day 8 with no sighting is the data confirming the gone file's resolution. The CPU problem is still in the data. */
+            /* The check on day 8 with no sighting is the data confirming the static file's resolution. The CPU problem is still in the data.
+               The gone file was never evaluated, so nothing confirms it. */
             var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Box, null, Now.AddHours(3), ct));
             JsonElement MarkOf(string key) => root.GetProperty("marks").EnumerateArray().Single(m => m.GetProperty("problem_key").GetString() == key);
-            Assert.True(MarkOf(GoneKey).GetProperty("confirmed_by_data").GetBoolean());
+            Assert.True(MarkOf(StaticKey).GetProperty("confirmed_by_data").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, MarkOf(GoneKey).GetProperty("confirmed_by_data").ValueKind);
             Assert.False(MarkOf(CpuKey).GetProperty("confirmed_by_data").GetBoolean());
             Assert.Equal("came_back", MarkOf(CpuKey).GetProperty("state").GetString());
             Assert.Equal(2, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
-            Assert.Equal(3, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
+            Assert.Equal(4, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task AFileLeftOutForACollectionGap_IsSkipped_NeverCheckedNorConfirmed_WhileAnotherDatabaseCollects()
+    {
+        const string OfflineKey = "storage:OfflineDb:OfflineDb_1";
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CrossingServerAsync(c, ct, BoxId, Box);
+            /* OfflineDb reached its limit, then its size collection stopped: its last row is 4 days old (no sample in the 3 days before). */
+            await FileAsync(c, ct, BoxId, Box, "OfflineDb", 1000m, 10m, 150m, lastDay: -4);
+        }, async (postgres, _, ct) =>
+        {
+            await MarkAsync(postgres, Box, OfflineKey, null, Now.AddDays(-8), ct);
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal((0, 0, 1, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Failed));
+            var stored = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, OfflineKey, 30, ct))!;
+            Assert.Null(stored.LastSeenAt);
+            Assert.Null(stored.LastCheckedAt);
+            var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Box, null, Now.AddHours(1), ct));
+            var mark = root.GetProperty("marks").EnumerateArray().Single(m => m.GetProperty("problem_key").GetString() == OfflineKey);
+            Assert.Equal(JsonValueKind.Null, mark.GetProperty("confirmed_by_data").ValueKind);
+
+            /* The other database still collects, so the storage section is read and raises its problem. */
+            var raised = await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (BoxId, Box, Box), Now, ct);
+            Assert.Contains(FullKey, raised.Keys);
+            Assert.False(raised.Checks(OfflineKey));
+        });
+    }
+
+    [Fact]
+    public async Task AMarkWithADetailNoRuleMakes_IsSkipped_NeverCheckedNorConfirmed()
+    {
+        /* Well formed keys of a wired kind that no rule raises: a CPU detail other than crossed, a storage detail of the data and log shape,
+           and a database with no file part. */
+        var keys = new[] { "cpu:typo", "storage:data", "storage:FullDb" };
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, _, ct) =>
+        {
+            foreach (var key in keys)
+            {
+                await MarkAsync(postgres, Box, key, null, Now.AddDays(-8), ct);
+            }
+
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal((0, 0, keys.Length, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Failed));
+            var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Box, null, Now.AddHours(1), ct));
+            foreach (var key in keys)
+            {
+                Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, key, 30, ct))!.LastCheckedAt);
+                var mark = root.GetProperty("marks").EnumerateArray().Single(m => m.GetProperty("problem_key").GetString() == key);
+                Assert.Equal(JsonValueKind.Null, mark.GetProperty("confirmed_by_data").ValueKind);
+            }
         });
     }
 
@@ -349,6 +420,77 @@ FROM generate_series(-59, 0) AS d",
             var rest = await PassAsync(postgres, Now, ct);
             Assert.False(rest.DeadlineReached);
             Assert.Equal((1, 0), (rest.Seen, rest.Deferred));
+        });
+    }
+
+    [Fact]
+    public async Task CpuHistoryOnlyBeforeAnOutage_AndAFileWithTooLittleHistory_AreSkipped_NeverCheckedNorConfirmed()
+    {
+        const string NewKey = "storage:NewDb:NewDb_1";
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* CPU collection stopped 8 days ago, so every counted hour in the 28-day window is from before the mark. */
+            await CpuAsync(c, ct, BoxId, Box, 30, endDaysAgo: 8);
+            await FileAsync(c, ct, BoxId, Box, "StaticDb", 500m, 0m, 50000m);
+            /* One fresh sample: the projection lists the file with no date. */
+            await FileAsync(c, ct, BoxId, Box, "NewDb", 1000m, 10m, 150m, firstDay: 0);
+        }, async (postgres, _, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, NewKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, StaticKey, null, Now.AddDays(-8), ct);
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal((0, 1, 2, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Failed));
+            Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, CpuKey, 30, ct))!.LastCheckedAt);
+            Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, NewKey, 30, ct))!.LastCheckedAt);
+            Assert.Equal<DateTime?>(Now, (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, StaticKey, 30, ct))!.LastCheckedAt);
+        });
+    }
+
+    [Fact]
+    public async Task AFailedStorageRead_KeepsTheCpuVerdict_AndChecksNoStorageMark()
+    {
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, connection, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, StaticKey, null, Now.AddDays(-8), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER VIEW v_database_size_stats RENAME TO v_database_size_stats_gone");
+            var pass = await PassAsync(postgres, Now, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER VIEW v_database_size_stats_gone RENAME TO v_database_size_stats");
+            Assert.Equal((1, 0, 1, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Failed));
+            Assert.Equal<DateTime?>(Now, (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, CpuKey, 30, ct))!.LastSeenAt);
+            Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, StaticKey, 30, ct))!.LastCheckedAt);
+        });
+    }
+
+    [Fact]
+    public async Task AServerWhoseReadTakesTheDeadline_IsNotFirstInTheNextHourlyPass()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CrossingServerAsync(c, ct, BoxId, Box);
+            await CrossingServerAsync(c, ct, TwoId, Two);
+        }, async (postgres, _, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Two, CpuKey, null, Now.AddDays(-8), ct);
+            var firsts = new List<int>();
+            foreach (var at in new[] { Now, Now.AddHours(1) })
+            {
+                var clock = new HandClock();
+                var cut = await PassAsync(postgres, at, ct, clock: clock, raise: (serverId, token) =>
+                {
+                    /* The first server's read takes the whole deadline, so the pass records nothing. */
+                    firsts.Add(serverId);
+                    clock.Advance(TimeSpan.FromSeconds(61));
+                    return DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (serverId, "s", "s"), Now, token);
+                });
+                Assert.True(cut.DeadlineReached);
+                Assert.Equal((0, 2), (cut.Seen, cut.Deferred));
+            }
+
+            Assert.Equal(2, firsts.Count);
+            Assert.NotEqual(firsts[0], firsts[1]);
         });
     }
 

@@ -1,0 +1,219 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>What the PerfCast tab asks for (#10529): the pickers the CPU projection accepts today.</summary>
+public sealed record ViewerPerfCastQuery(
+    DarlingServer Server,
+    DateTime AsOfUtc,
+    int LookbackDays,
+    int LookaheadDays,
+    double QueriesMultiplier,
+    LevelShiftChoice LevelShift);
+
+/// <summary>
+/// What the PerfCast tab reads for one server (#10529): the projection <c>get_headroom_projection</c> gives, from the same reader and
+/// engine. <see cref="Status"/> is <c>data</c> with <see cref="Projection"/> set, or the read's own word when there is nothing to project:
+/// <c>not_collected</c> (this engine has no CPU samples), <c>unavailable</c> (no counted CPU hour in the window) or <c>refused</c> (a
+/// queries multiplier that is not finite, at or under 0, or over <see cref="CpuHeadroomEngine.MaxQueriesMultiplier"/>, refused before
+/// any read as <c>get_headroom_projection</c> refuses it), with <see cref="Message"/> the sentence. <see cref="ReadAssumptions"/> are the CPU read's own, the ones <c>get_headroom_projection</c>
+/// lists after the engine's. <see cref="Limits"/> is the SQL Server and edition limits section, null when there is no projection.
+/// <see cref="Guardrail"/> is the saved projection guardrail read at the window's end before the projection (#10653), the read
+/// <c>get_headroom_projection</c> takes, null when there is no projection: tripped, the projection was made with the quiet answer off,
+/// and the tab shows it low confidence with the 95% band only, as the tool's reply does. It is null beside a projection too when the
+/// guardrail read failed or timed out: that projection was made with the quiet answer off, and <see cref="ReadAssumptions"/> ends with
+/// the assumption that says so.
+/// </summary>
+public sealed record ViewerPerfCastRead(
+    string Status,
+    string? Message,
+    CpuProjection? Projection,
+    IReadOnlyList<PerfCastAssumption>? ReadAssumptions = null,
+    ViewerPerfCastLimits? Limits = null,
+    PerfCastGuardrailResult? Guardrail = null)
+{
+    public const string Data = "data";
+    public const string NotCollected = "not_collected";
+    public const string Unavailable = "unavailable";
+    public const string Refused = "refused";
+}
+
+/// <summary>
+/// The SQL Server and edition limits for the PerfCast tab (#10529), judged by <see cref="SqlLimitsJudge"/> from
+/// <see cref="DarlingSqlLimitsReader"/>'s facts, the read and the step <c>get_headroom_projection</c>'s limits section takes.
+/// <see cref="Status"/> is <c>ok</c> with one summary per finding, the read's own word (<c>not_collected</c> or <c>unavailable</c>)
+/// with <see cref="Message"/> its sentence, or <see cref="Failed"/> when the read threw or timed out (<see cref="FailedFor"/>).
+/// <see cref="Assumptions"/> are the judged result's own (#10653), the list <c>get_headroom_projection</c>'s limits section gives, an ok
+/// read with no finding included, and null when the read gave no result.
+/// </summary>
+public sealed record ViewerPerfCastLimits(
+    string Status, string? Message, IReadOnlyList<SqlLimitSummary> Summaries, IReadOnlyList<SqlLimitAssumption>? Assumptions = null)
+{
+    public const string Failed = "failed";
+
+    /// <summary>The sentence of a limits read that threw. The CPU projection beside it is unaffected.</summary>
+    public const string FailedMessage = "The SQL Server and edition limits are not stated: the store read failed. The CPU projection is unaffected.";
+
+    /// <summary>
+    /// The limits of a read that threw: <see cref="Failed"/>, and a sentence that says the read timed out after
+    /// <paramref name="timeoutSeconds"/> when the failure or its inner exception is a <see cref="TimeoutException"/>, the test
+    /// <c>get_headroom_projection</c>'s limits note makes, else <see cref="FailedMessage"/>.
+    /// </summary>
+    public static ViewerPerfCastLimits FailedFor(Exception failure, int timeoutSeconds)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+        var timedOut = failure is TimeoutException || failure.InnerException is TimeoutException;
+        return new ViewerPerfCastLimits(Failed, timedOut
+            ? string.Create(CultureInfo.InvariantCulture, $"The SQL Server and edition limits are not stated: the store read timed out after {timeoutSeconds} s. The CPU projection is unaffected.")
+            : FailedMessage, Array.Empty<SqlLimitSummary>());
+    }
+}
+
+public sealed partial class ViewerDataService
+{
+    /// <summary>
+    /// The CPU headroom projection for the query's server over the lookback ending at its as-of time, through
+    /// <see cref="DarlingHeadroomReader"/> and <see cref="CpuHeadroomEngine"/>, the read and the engine <c>get_headroom_projection</c>
+    /// calls, so both surfaces project once, with the saved projection guardrail read through <see cref="PerfCastGuardrailRead"/> and
+    /// applied as the tool applies it. With no counted CPU hour the answer follows the tool's order: the engine gap
+    /// (<c>not_collected</c>), then <c>unavailable</c>.
+    /// </summary>
+    public async Task<ViewerPerfCastRead> ReadPerfCastCpuAsync(ViewerPerfCastQuery query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+
+        /* The limits engine turns the applied multiplier into a decimal, which throws on NaN or infinity, so a multiplier the MCP tool
+           refuses is refused here too, before any read. The pickers offer only 1x to 3x. */
+        if (!double.IsFinite(query.QueriesMultiplier) || query.QueriesMultiplier <= 0 || query.QueriesMultiplier > CpuHeadroomEngine.MaxQueriesMultiplier)
+        {
+            return new ViewerPerfCastRead(ViewerPerfCastRead.Refused, string.Create(CultureInfo.InvariantCulture,
+                $"Invalid queries multiplier '{query.QueriesMultiplier}'. Must be above 0 and at most {CpuHeadroomEngine.MaxQueriesMultiplier:0}."), null);
+        }
+
+        var server = query.Server;
+        var end = DateTime.SpecifyKind(query.AsOfUtc, DateTimeKind.Utc);
+        var start = end.AddDays(-query.LookbackDays);
+        var read = await DarlingHeadroomReader.ReadAsync(
+            _dataSource, server.ServerId, start, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+
+        if (!read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes))
+        {
+            var engineGap = ViewerServerTab.EngineGapNote(server.DisplayName, server.EngineEdition, server.EngineKind, "cpu_utilization", awsRdsKind: AwsRdsKind.None);
+            if (engineGap is not null)
+            {
+                return new ViewerPerfCastRead(ViewerPerfCastRead.NotCollected, engineGap, null);
+            }
+
+            return new ViewerPerfCastRead(ViewerPerfCastRead.Unavailable, read.CpuHours.Count == 0
+                ? string.Create(CultureInfo.InvariantCulture, $"No CPU sample in the {query.LookbackDays}-day window ending {end:o}, so there is nothing to project from. The cpu_utilization collector has not run in it.")
+                : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {query.LookbackDays}-day window ending {end:o}: {read.CpuHours.Count} hours hold CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from."),
+                null);
+        }
+
+        /* #10653: the saved projection guardrail, read as of the window's end before the projection through the read
+           get_headroom_projection takes, and a tripped one turns the quiet answer off. The Viewer reads no perfCast block of darling.json,
+           so it judges at the default tolerance, the tolerance the tool uses when perfCast.guardrailToleranceCpuPoints is not set. A
+           guardrail read that fails or times out is unavailable: the projection still shows, never quiet, and an assumption says why. */
+        var timeoutSeconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        var guardrailRead = GuardrailReadOverride ?? ((serverId, asOf, ct) => PerfCastGuardrailRead.ReadAsync(
+            _dataSource, serverId, asOf, PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, timeoutSeconds, ct));
+        var (guardrail, guardrailGap) = await GuardrailOrUnavailableAsync(
+            ct => guardrailRead(server.ServerId, end, ct), server.DisplayName, timeoutSeconds, cancellationToken);
+
+        /* The engine is pure CPU work over up to 28 days of hours, so it runs off the UI thread. */
+        var request = new CpuProjectionRequest(
+            read.CpuHours, read.CpuCounts, read.LoadHours, end, query.LookaheadDays, query.QueriesMultiplier, query.LevelShift,
+            CpuHeadroomEngine.DefaultLimitPercent, server.DisplayName, query.LookbackDays, read.ClockCaptures,
+            AllowQuiet: guardrail is { Tripped: false });
+        var projection = await Task.Run(() => CpuHeadroomEngine.Project(request), cancellationToken);
+        var limits = await ReadPerfCastLimitsAsync(server, end, query.LookbackDays, request, projection, cancellationToken);
+        IReadOnlyList<PerfCastAssumption> readAssumptions = guardrailGap is null
+            ? read.ReadAssumptions()
+            : read.ReadAssumptions().Append(guardrailGap).ToList();
+        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, readAssumptions, limits, guardrail);
+    }
+
+    /// <summary>The saved projection guardrail read in place of the store's (the tests' seam): server id, as-of and the token.</summary>
+    internal Func<int, DateTime, CancellationToken, Task<PerfCastGuardrailResult>>? GuardrailReadOverride { get; set; }
+
+    /// <summary>The key of the assumption a projection carries when its guardrail could not be read (#10653).</summary>
+    internal const string GuardrailUnavailableKey = "guardrail_unavailable";
+
+    /// <summary>
+    /// The saved projection guardrail through <paramref name="read"/> (#10653), or, when that read throws or times out, no guardrail and
+    /// the assumption that says so (<see cref="GuardrailUnavailableKey"/>): the projection is then made with the quiet answer off, since a
+    /// guardrail not read is not clear. The failure logs one warning line the way the limits read's does. Only the caller's own
+    /// cancellation propagates.
+    /// </summary>
+    internal static async Task<(PerfCastGuardrailResult? Guardrail, PerfCastAssumption? Gap)> GuardrailOrUnavailableAsync(
+        Func<CancellationToken, Task<PerfCastGuardrailResult>> read, string serverName, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            return (await read(cancellationToken), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            ViewerLogger.Warn(ViewerRefreshFailure.LogSource, ViewerRefreshFailure.LogLine($"{serverName}: PerfCast", "guardrail read", clock.ElapsedMilliseconds, ex));
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
+            return (null, new PerfCastAssumption(GuardrailUnavailableKey, timedOut
+                ? string.Create(CultureInfo.InvariantCulture, $"The saved projection guardrail is not stated: its store read timed out after {timeoutSeconds} s, so the quiet answer is off.")
+                : "The saved projection guardrail is not stated: its store read failed, so the quiet answer is off."));
+        }
+    }
+
+    /// <summary>
+    /// The SQL Server and edition limits at the projection's as-of over its lookback, read and judged as <c>get_headroom_projection</c>
+    /// reads and judges them, server-wide (the tab has no database picker). A read that throws or times out answers
+    /// <see cref="ViewerPerfCastLimits.Failed"/> (<see cref="ViewerPerfCastLimits.FailedFor"/>), so the CPU projection still shows, and
+    /// logs one warning line the way the tab's own read failure is logged (<see cref="ViewerRefreshFailure.LogLine"/>). The reader gets the
+    /// Viewer's store logger, so its database_states and identity lookups that fall back log too. Only the caller's own cancellation
+    /// propagates.
+    /// </summary>
+    private async Task<ViewerPerfCastLimits> ReadPerfCastLimitsAsync(
+        DarlingServer server, DateTime end, int lookbackDays, CpuProjectionRequest request, CpuProjection projection, CancellationToken cancellationToken)
+    {
+        var clock = Stopwatch.StartNew();
+        var timeoutSeconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        try
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(
+                _dataSource, server.ServerId, server.DisplayName, end, lookbackDays * 24, timeoutSeconds,
+                logger: ViewerStoreLogger.Instance, cancellationToken: cancellationToken);
+            return await JudgeLimitsAsync(facts, request, projection, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            ViewerLogger.Warn(ViewerRefreshFailure.LogSource, ViewerRefreshFailure.LogLine($"{server.DisplayName}: PerfCast", "sql limits read", clock.ElapsedMilliseconds, ex));
+            return ViewerPerfCastLimits.FailedFor(ex, timeoutSeconds);
+        }
+    }
+
+    /// <summary>The tab's limits from the store facts (#10653): judged by <see cref="SqlLimitsJudge.Judge"/>, the step
+    /// <c>get_headroom_projection</c>'s limits section takes, with the judged result's assumptions carried for the tab to list.</summary>
+    internal static async Task<ViewerPerfCastLimits> JudgeLimitsAsync(
+        SqlLimitsStoreFacts facts, CpuProjectionRequest request, CpuProjection projection, CancellationToken cancellationToken)
+    {
+        var judged = await Task.Run(() => SqlLimitsJudge.Judge(facts, request, projection, null), cancellationToken);
+        return new ViewerPerfCastLimits(judged.Status, judged.Reason, judged.Summaries, judged.Result?.Assumptions);
+    }
+}

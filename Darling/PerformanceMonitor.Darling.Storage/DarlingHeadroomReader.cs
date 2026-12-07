@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -40,7 +41,28 @@ public sealed record HeadroomCpuRead(
     int? EngineEdition,
     int LoadCollectionsWithoutInterval,
     bool LoadSourceMissing,
-    IReadOnlyList<ServerClockCapture>? ClockCaptures = null);
+    IReadOnlyList<ServerClockCapture>? ClockCaptures = null)
+{
+    /// <summary>
+    /// The read's own assumptions, which <c>get_headroom_projection</c> and the Viewer's PerfCast tab both list after the engine's
+    /// (#10529), in this order: cpu_count_source (an Azure SQL Database's vcore_count, or no count on a DTU-model objective or an elastic
+    /// pool), load_without_interval (load collections left out of Batch Requests/sec) and load_source_missing (no hourly Batch
+    /// Requests/sec, so no queries multiplier). Empty when none applies.
+    /// </summary>
+    public IReadOnlyList<PerfCastAssumption> ReadAssumptions()
+    {
+        var assumptions = new List<PerfCastAssumption>();
+        if (CpuCountSource == "vcore_count")
+            assumptions.Add(new("cpu_count_source", "On an Azure SQL Database the CPU count is the vcore_count its service objective gives it, not the schedulers it can see."));
+        else if (CpuCountSource is null && ServerHardwareScope.HardwareIsTheHosts(EngineEdition))
+            assumptions.Add(new("cpu_count_source", "The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies."));
+        if (LoadCollectionsWithoutInterval > 0)
+            assumptions.Add(new("load_without_interval", string.Create(CultureInfo.InvariantCulture, $"{LoadCollectionsWithoutInterval} load collections carry no sample interval and are left out of Batch Requests/sec.")));
+        if (LoadSourceMissing)
+            assumptions.Add(new("load_source_missing", "The store has no hourly Batch Requests/sec, so the queries multiplier is not offered."));
+        return assumptions;
+    }
+}
 
 /// <summary>
 /// The store read behind <c>get_headroom_projection</c> (#10524): one server's minute CPU aggregated to hours in the store, its CPU
