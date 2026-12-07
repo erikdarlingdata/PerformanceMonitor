@@ -7,6 +7,7 @@ holds the fetched build.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,11 @@ def write_scans(folder, rev, *body):
                 f.write(line + "\n")
 
 
+def squash(text):
+    """The error text with its colour codes, line wraps and error-view bars removed, so a phrase wrapped across lines still matches."""
+    return re.sub(r"[\s|]+", "", re.sub(r"\[[0-9;]*m", "", text))
+
+
 def dry_run(folder, *extra):
     return subprocess.run([pwsh, "-NoProfile", "-File", os.path.join(scripts, "run-ci-leg.ps1"), "-LegCount", "2", "-DryRun",
                            "-CollectionScanDir", folder, *extra], cwd=folder, capture_output=True, text=True, timeout=300)
@@ -61,12 +67,12 @@ with tempfile.TemporaryDirectory() as empty:
 with tempfile.TemporaryDirectory() as folder:
     write_scans(folder, OTHER, "use\tNoSuchClass\tsome-collection")
     stale = dry_run(folder)
-    out = stale.stdout + stale.stderr
+    out = squash(stale.stdout + stale.stderr)
     if stale.returncode == 0 or OTHER not in out or head not in out or "-CollectionScanDir" not in out:
         failures.append(f"FAIL a scan from another commit was not refused naming both commits: exit {stale.returncode}, {out[-500:]}")
     write_scans(folder, head)
     bare = dry_run(folder)
-    if bare.returncode == 0 or "no use or serial line" not in bare.stdout + bare.stderr:
+    if bare.returncode == 0 or "nouseorserialline" not in squash(bare.stdout + bare.stderr):
         failures.append(f"FAIL a scan with no use or serial line was not refused: exit {bare.returncode}, {(bare.stdout + bare.stderr)[-500:]}")
     write_scans(folder, None, "use\tNoSuchClass\tsome-collection")
     norev = dry_run(folder)
