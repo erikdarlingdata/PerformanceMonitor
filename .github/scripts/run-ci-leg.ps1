@@ -63,6 +63,14 @@
   -StartPostgres  (#10625) start the PostgreSQL clusters in a process beside the class listing and packing, and wait for it before
                 the first test process. A start that fails, or any setup step that fails, fails the leg.
 
+  -WriteLegPlan FILE  (#10859) with -DryRun -AllLegs: write the cut of every leg as JSON. The plan job runs this once beside the build,
+                from the class lists and the weights tables, with no built assembly. Every class the tables know goes to the leg the
+                packer gives it.
+  -LegPlanFile FILE  (#10859) read this leg's slices and parts from that file. The leg still lists the built test assemblies. A class the
+                plan does not know (new since the weights tables were made) goes to the leg its name hashes to, as the packer's own hash
+                cut does, and its part comes from the plan's collection table, so every class still runs exactly once. A missing file
+                cuts here as before. A file for another commit, area, leg count or class list fails the leg.
+
   Exit code: 0 when every piece passed, 1 when any piece failed or could not run. All pieces run even after one fails.
 #>
 param(
@@ -88,6 +96,11 @@ param(
     # #10625: start the leg's PostgreSQL clusters (start-test-pg.ps1 -Mode Start) in a process of their own while this script lists
     # and cuts the classes, and wait for it before the first test process. The workflow no longer starts them in a step before this one.
     [switch] $StartPostgres,
+    # #10859: the plan job cuts every leg's slices and parts once (-DryRun -AllLegs -WriteLegPlan FILE writes the cut) and each leg
+    # reads its own part of it (-LegPlanFile FILE) instead of scanning the test sources, packing and splitting again. A missing file
+    # is the old cut. A file that is not for this run fails the leg.
+    [string] $LegPlanFile = '',
+    [string] $WriteLegPlan = '',
     [switch] $DryRun,
     [switch] $AllLegs,
     [switch] $NoTreeGuards
@@ -135,9 +148,14 @@ function Assert-RunAttempt([string] $value) {
 Assert-RunAttempt $RunAttempt
 if ($LegCount -lt 1) { throw "-LegCount must be at least 1, got $LegCount" }
 if ($AllLegs -and -not $DryRun) { throw '-AllLegs is only for -DryRun' }
+if ($WriteLegPlan -and -not ($DryRun -and $AllLegs)) { throw '-WriteLegPlan is only for -DryRun -AllLegs' }
 if (-not $AllLegs -and ($Leg -lt 1 -or $Leg -gt $LegCount)) { throw "-Leg must be 1..$LegCount, got $Leg" }
 
 $scripts = $PSScriptRoot
+# #10859: one line a setup phase, so the leg's setup time can be read phase by phase in its log.
+function Write-SetupPhase([string] $name, [System.Diagnostics.Stopwatch] $watch) {
+    Write-Host "  setup phase (#10859): $name took $([int]$watch.Elapsed.TotalMilliseconds) ms"
+}
 # The built test executables (#7098): they run on the runner image's .NET with no SDK, so a leg does not install the one
 # global.json pins. `dotnet run --no-build` needed that SDK although it compiled nothing.
 $darlingExe = 'Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe'
@@ -158,11 +176,11 @@ function Read-ClassListFile([string] $path, [string] $csv, [string] $what) {
 # self-test lists as a leg of its own (one leg, the lists read from files and checked against the listing as any plan's are, #6734), and the other legs cut the class lists over one leg fewer.
 $listDir = ''
 foreach ($f in @($OnlyDarlingClassesFile, $OnlyLiteClassesFile)) { if ($f -and -not $listDir) { $listDir = Split-Path -Parent $f } }
-$selfTestNote = if ($listDir -and -not $AllLegs) { Join-Path $listDir 'self-test.txt' } else { '' }
+$selfTestNote = if ($listDir -and (-not $AllLegs -or $WriteLegPlan)) { Join-Path $listDir 'self-test.txt' } else { '' }
 $isSelfTestLeg = $false
 if ($selfTestNote -and (Test-Path -LiteralPath $selfTestNote)) {
     if ($LegCount -lt 2) { throw "$selfTestNote names a self-test leg, so the plan needs at least 2 legs, got $LegCount" }
-    if ($Leg -eq $LegCount) {
+    if ($Leg -eq $LegCount -and -not $WriteLegPlan) {
         $isSelfTestLeg = $true
         $selfDarling = Join-Path $listDir 'self-test-darling-classes.txt'
         $selfLite = Join-Path $listDir 'self-test-lite-classes.txt'
@@ -329,8 +347,10 @@ function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [str
         [System.IO.File]::WriteAllLines($partsFile, [string[]]@(@($split.P | ForEach-Object { "$_`tP" }) + @($split.M | ForEach-Object { "$_`tM" })))
         $packArgs += @("--$suite-classes", $file, "--$suite-weights", $weightsFile, "--$suite-parts", $partsFile)
     }
+    $packWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') @packArgs)
     if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $label with exit code $LASTEXITCODE" }
+    Write-SetupPhase 'darling-shard-pack.py pack-legs' $packWatch
     # `<suite><TAB><class>` for the one shard, `<suite><TAB><shard><TAB><class>` for every shard.
     $shardCount = if ($AllLegs) { $LegCount } else { 1 }
     $headers = @{}
@@ -436,6 +456,7 @@ function Split-Slice([string[]] $classes, [string] $suite) {
     # One scan a suite (a -DryRun -AllLegs splits every leg). #10625: with -CollectionScanDir it is the build job's scan, made once
     # per run beside the compile, so a leg does not read the test sources again.
     if (-not $script:collectionScan.ContainsKey($suite)) {
+        $scanWatch = [System.Diagnostics.Stopwatch]::StartNew()
         if ($CollectionScanDir) {
             $scanFile = Join-Path $CollectionScanDir "ci-collections-$suite.txt"
             if (-not (Test-Path -LiteralPath $scanFile)) { throw "the collection scan $scanFile does not exist - the build artifact does not carry it" }
@@ -500,6 +521,7 @@ function Split-Slice([string[]] $classes, [string] $suite) {
             $script:collectionScan[$suite] = @(python -I (Join-Path $scripts 'darling-shard-pack.py') collections --tests-dir $dir)
             if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py collections failed for $dir with exit code $LASTEXITCODE" }
         }
+        Write-SetupPhase "$suite collection scan read and check" $scanWatch
     }
     $lines = $script:collectionScan[$suite]
     $uses = @{}
@@ -541,33 +563,147 @@ function Write-Parts([string] $title, $split) {
     Write-Host '::endgroup::'
 }
 
+# ---- #10859: the plan job's cut of every leg --------------------------------------------------------------------------
+# Every leg used to read the test sources, pack and split the same classes again (about 20 s of a leg's setup, the same answer on
+# every leg). The plan job runs this script once as `-DryRun -AllLegs -WriteLegPlan FILE`, from the weights tables and the class
+# lists, beside the build, and each leg reads its own part with -LegPlanFile. The file names, for each suite, the classes every leg
+# runs (the packer's cut) and the simple names of the classes that run in the P and M processes (Split-Slice's answer for every
+# class a collection scan or $classSort names). A leg still lists the built assemblies, so a class the file does not know
+# (new since the tables were made, or a Stage=Guard class a dry run cannot list) is placed by the packer's own hash cut
+# (SHA-256, first byte, modulo the leg count) and takes its part from the same two key sets. Every leg derives the same owner for
+# every class from the same file, so each class runs on exactly one leg.
+function Get-TextDigest([string] $text) {
+    return -join ([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') })
+}
+function Get-NameHashShard([string] $name, [int] $shards) {
+    return [int]([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($name))[0] % $shards)
+}
+function Get-HeadSha {
+    $sha = (git -C $scripts rev-parse HEAD 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "git rev-parse HEAD failed in $scripts, so the leg plan's commit cannot be checked: $sha" }
+    return $sha
+}
+function Get-LegPlanListDigest([string] $suite) {
+    return Get-TextDigest $(if ($suite -eq 'darling') { $OnlyDarlingClasses } else { $OnlyLiteClasses })
+}
+
+# The plan job's side: the collected per-leg slices of a dry run of every leg, written once at the end.
+function Write-LegPlanFile([string] $path, $planLegs, $planHeaders) {
+    $doc = [ordered]@{ format = 1; sha = (Get-HeadSha); areas = $Areas; legCount = $LegCount }
+    foreach ($suite in 'darling', 'lite') {
+        if (-not $planLegs.ContainsKey($suite)) { continue }
+        # Loading the scan first: a suite whose slices were all empty has not read it yet.
+        $null = Split-Slice @() $suite
+        $keys = @(@($script:collectionScan[$suite] | ForEach-Object { $f = @($_ -split "`t"); if ($f.Count -eq 3 -and $f[0] -eq 'use') { $f[1] } }) + @($classSort[$suite].Keys) | Select-Object -Unique)
+        $split = Split-Slice ([string[]]$keys) $suite
+        $doc[$suite] = [ordered]@{ header = $planHeaders[$suite]; listDigest = (Get-LegPlanListDigest $suite); legs = $planLegs[$suite]; p = [string[]]$split.P; m = [string[]]$split.M }
+    }
+    $dir = Split-Path -Parent $path
+    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $partial = "$path.partial"
+    [System.IO.File]::WriteAllText($partial, ($doc | ConvertTo-Json -Depth 6 -Compress), [System.Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $partial -Destination $path -Force
+    Write-Host "leg plan (#10859): wrote $path for $LegCount legs, areas $Areas"
+}
+
+# The leg's side. $null for a file that is not there (the leg cuts here, as before). A file for another commit, area, leg count or
+# class list throws: it would hand this leg a cut made from other inputs than the other legs'.
+function Read-LegPlan([string] $path) {
+    if (-not (Test-Path -LiteralPath $path)) {
+        Write-Host "leg plan (#10859): $path does not exist, so this leg cuts its own slices"
+        return $null
+    }
+    $plan = Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json
+    if ($plan.format -ne 1) { throw "the leg plan $path has format $($plan.format), this script reads format 1" }
+    $legSha = Get-HeadSha
+    if ($plan.sha -cne $legSha) { throw "the leg plan $path was made at commit $($plan.sha) but this leg is at commit $legSha" }
+    if ($plan.areas -cne $Areas) { throw "the leg plan $path was made for areas '$($plan.areas)' but this leg runs areas '$Areas'" }
+    if ([int]$plan.legCount -ne $LegCount) { throw "the leg plan $path cuts $($plan.legCount) legs but this leg is one of $LegCount" }
+    foreach ($suite in 'darling', 'lite') {
+        $runs = if ($suite -eq 'darling') { $runDarling } else { $runLite }
+        if (-not $runs) { continue }
+        $entry = $plan.$suite
+        if (-not $entry) { throw "the leg plan $path has no $suite cut but this leg runs $suite classes" }
+        if ($entry.listDigest -cne (Get-LegPlanListDigest $suite)) { throw "the leg plan $path was made from another $suite class list than this leg's" }
+    }
+    return $plan
+}
+
+# This leg's slice and parts of the plan, over the classes the built assemblies list.
+function Use-LegPlan($plan, [string[]] $darling, [string[]] $lite, [int] $shard) {
+    $result = @{ darling = $null; lite = $null }
+    foreach ($suite in 'darling', 'lite') {
+        $runs = if ($suite -eq 'darling') { $runDarling } else { $runLite }
+        if (-not $runs) { continue }
+        $classes = if ($suite -eq 'darling') { $darling } else { $lite }
+        if ($classes.Count -eq 0) { throw "$suite leg-$Leg has no classes to cut" }
+        $entry = $plan.$suite
+        $owner = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
+        for ($k = 0; $k -lt $LegCount; $k++) { foreach ($c in $entry.legs[$k]) { $owner[$c] = $k } }
+        $pKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $mKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($key in $entry.p) { [void]$pKeys.Add($key) }
+        foreach ($key in $entry.m) { [void]$mKeys.Add($key) }
+        $mine = [System.Collections.Generic.List[string]]::new()
+        $unknown = 0
+        foreach ($c in $classes) {
+            $k = 0
+            if (-not $owner.TryGetValue($c, [ref]$k)) { $k = Get-NameHashShard $c $LegCount; $unknown++ }
+            if ($k -eq $shard) { $mine.Add($c) }
+        }
+        $mine.Sort([System.StringComparer]::Ordinal)
+        $main = [System.Collections.Generic.List[string]]::new()
+        $pList = [System.Collections.Generic.List[string]]::new()
+        $mList = [System.Collections.Generic.List[string]]::new()
+        foreach ($c in $mine) {
+            $key = ($c -split '[.+/]')[-1]
+            if ($mKeys.Contains($key)) { $mList.Add($c) } elseif ($pKeys.Contains($key)) { $pList.Add($c) } else { $main.Add($c) }
+        }
+        Write-Host "leg plan (#10859): $suite $($mine.Count) of $($classes.Count) classes are this leg's, $unknown of the $($classes.Count) are not in the plan and went by name hash"
+        $result[$suite] = [pscustomobject]@{
+            Slice = [pscustomobject]@{ Header = "$($entry.header) (cut once by the plan job, #10859)"; Classes = $mine.ToArray() }
+            Split = [pscustomobject]@{ Main = $main.ToArray(); P = $pList.ToArray(); M = $mList.ToArray() }
+        }
+    }
+    return $result
+}
+
 # ---- dry run: show the slices, run nothing --------------------------------------------------------------------------
 if ($DryRun) {
     $darlingClasses = if ($runDarling) { Get-DarlingClasses } else { @() }
     $liteClasses = if ($runLite) { Get-LiteClasses } else { @() }
     $legs = if ($AllLegs) { 1..$LegCount } else { @($Leg) }
     $seen = @{}
+    $planLegs = @{}
+    $planHeaders = @{}
+    $dryPlan = if ($LegPlanFile -and -not $AllLegs) { Read-LegPlan $LegPlanFile } else { $null }
+    $planned = if ($dryPlan) { Use-LegPlan $dryPlan $darlingClasses $liteClasses ($Leg - 1) } else { $null }
+    if ($WriteLegPlan) {
+        foreach ($suite in 'darling', 'lite') { if ($(if ($suite -eq 'darling') { $runDarling } else { $runLite })) { $planLegs[$suite] = [System.Collections.Generic.List[object]]::new() } }
+    }
     foreach ($i in $legs) {
         Write-Host "=== leg $i of $LegCount (areas $Areas) ==="
-        $legSlices = Get-LegSlices $darlingClasses $liteClasses ($i - 1) "leg-$i"
+        $legSlices = if ($planned) { [pscustomobject]@{ Darling = $planned.darling.Slice; Lite = $planned.lite.Slice } } else { Get-LegSlices $darlingClasses $liteClasses ($i - 1) "leg-$i" }
         if ($runDarling) {
             $s = $legSlices.Darling
+            if ($WriteLegPlan) { $planLegs['darling'].Add([string[]]@($s.Classes)); $planHeaders['darling'] = $s.Header }
             Write-Slice "Darling.Tests slice, leg $i" $s $darlingClasses.Count
             if ($s.Classes.Count -eq 0) { Write-EmptySlice 'darling' ($i - 1) }
             foreach ($c in $s.Classes) { $seen["D:$c"] = 1 + [int]$seen["D:$c"] }
             if ($s.Classes.Count -gt 0) {
-                $split = Split-Slice $s.Classes 'darling'
+                $split = if ($planned) { $planned.darling.Split } else { Split-Slice $s.Classes 'darling' }
                 Write-Parts "Darling.Tests parts, leg $i" $split
                 Write-QuarantineVerdicts 'darling' $split
             }
         }
         if ($runLite) {
             $s = $legSlices.Lite
+            if ($WriteLegPlan) { $planLegs['lite'].Add([string[]]@($s.Classes)); $planHeaders['lite'] = $s.Header }
             Write-Slice "Lite.Tests slice, leg $i" $s $liteClasses.Count
             if ($s.Classes.Count -eq 0) { Write-EmptySlice 'lite' ($i - 1) }
             foreach ($c in $s.Classes) { $seen["L:$c"] = 1 + [int]$seen["L:$c"] }
             if ($s.Classes.Count -gt 0) {
-                $split = Split-Slice $s.Classes 'lite'
+                $split = if ($planned) { $planned.lite.Split } else { Split-Slice $s.Classes 'lite' }
                 Write-Parts "Lite.Tests parts, leg $i (main and P share one process)" $split
                 Write-QuarantineVerdicts 'lite' $split
             }
@@ -580,6 +716,7 @@ if ($DryRun) {
         Write-Host "partition check: $($seen.Count) distinct classes in the slices, $expected expected, $($dupes.Count) in more than one slice"
         if ($dupes.Count -gt 0 -or $seen.Count -ne $expected) { exit 1 }
     }
+    if ($WriteLegPlan) { Write-LegPlanFile $WriteLegPlan $planLegs $planHeaders }
     Write-Host 'dry run: no test ran'
     exit 0
 }
@@ -604,14 +741,23 @@ $darlingClasses = @()
 $liteClasses = @()
 $darlingSlice = $null
 $darlingSplit = $null
+$phaseWatch = [System.Diagnostics.Stopwatch]::StartNew()
 if ($runDarling) { $darlingClasses = @(Get-DarlingClasses) }
 if ($runLite) { $liteClasses = @(Get-LiteClasses) }
-$legSlices = Get-LegSlices $darlingClasses $liteClasses $shard "leg-$Leg"
+Write-SetupPhase 'listing the classes' $phaseWatch
+# #10859: the plan job's cut, when it made one for this run. The self-test leg runs its own small lists and cuts them here.
+$phaseWatch.Restart()
+$legPlan = if ($LegPlanFile -and -not $isSelfTestLeg) { Read-LegPlan $LegPlanFile } else { $null }
+$planned = if ($legPlan) { Use-LegPlan $legPlan $darlingClasses $liteClasses $shard } else { $null }
+if ($legPlan) { Write-SetupPhase 'reading the plan job''s cut' $phaseWatch }
+$legSlices = if ($planned) { [pscustomobject]@{ Darling = $planned.darling.Slice; Lite = $planned.lite.Slice } } else { Get-LegSlices $darlingClasses $liteClasses $shard "leg-$Leg" }
 if ($runDarling) {
     $darlingSlice = $legSlices.Darling
     Write-Slice "Darling.Tests slice, leg $Leg" $darlingSlice $darlingClasses.Count
     if ($darlingSlice.Classes.Count -gt 0) {
-        $darlingSplit = Split-Slice $darlingSlice.Classes 'darling'
+        $phaseWatch.Restart()
+        $darlingSplit = if ($planned) { $planned.darling.Split } else { Split-Slice $darlingSlice.Classes 'darling' }
+        Write-SetupPhase 'splitting the Darling slice into its processes' $phaseWatch
         Write-Parts "Darling.Tests parts, leg $Leg" $darlingSplit
     }
 }
@@ -621,7 +767,9 @@ if ($runLite) {
     $liteSlice = $legSlices.Lite
     Write-Slice "Lite.Tests slice, leg $Leg" $liteSlice $liteClasses.Count
     if ($liteSlice.Classes.Count -gt 0) {
-        $liteSplit = Split-Slice $liteSlice.Classes 'lite'
+        $phaseWatch.Restart()
+        $liteSplit = if ($planned) { $planned.lite.Split } else { Split-Slice $liteSlice.Classes 'lite' }
+        Write-SetupPhase 'splitting the Lite slice into its processes' $phaseWatch
         Write-Parts "Lite.Tests parts, leg $Leg (main and P share one process)" $liteSplit
     }
 }
