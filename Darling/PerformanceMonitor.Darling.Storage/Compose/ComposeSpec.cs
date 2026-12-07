@@ -997,9 +997,9 @@ public static class ComposeSpec
                 return (null, $"filter {i} has unknown op '{opWire}'.");
             }
 
-            if (op == ComposeFilterOp.Like && !dimension.Likeable)
+            if ((op is ComposeFilterOp.Like or ComposeFilterOp.NotLike) && !dimension.Likeable)
             {
-                return (null, $"filter {i}: op 'like' is not allowed on dimension '{dimName}'.");
+                return (null, $"filter {i}: op '{opWire}' is not allowed on dimension '{dimName}'.");
             }
 
             var (value, valueError) = ParseFilterValue(obj["value"], op, i, declaredVariables);
