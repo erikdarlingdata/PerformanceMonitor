@@ -59,7 +59,8 @@ public sealed class CopyLockReleaseClosedConnectionLiveTests
             {
                 await setup.OpenAsync(ct);
                 await PgMigrations.MigrateAsync(setup, ct);
-                Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(setup, null, ct), "The live #10645 verb test needs TimescaleDB.");
+                var timescale = await TimescaleSupport.TryEnableAsync(setup, null, ct);
+                Assert.SkipWhen(!timescale, "The live #10645 verb test needs TimescaleDB.");
                 await TimescaleSupport.ConvertToHypertablesAsync(setup, null, ct);
                 await TimescaleSupport.EnsureContinuousAggregatesAsync(setup, null, ct);
                 await ExecAsync(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
@@ -243,7 +244,8 @@ FROM generate_series(1, 72) AS n", setup);
     private static async Task<(string Interval, string Daily, DateTime D2, DateTime D5)> SeedPartialDayAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await PgMigrations.MigrateAsync(connection, ct);
-        Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The live #10645 heal tests need TimescaleDB.");
+        var timescale = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescale, "The live #10645 heal tests need TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
         await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
