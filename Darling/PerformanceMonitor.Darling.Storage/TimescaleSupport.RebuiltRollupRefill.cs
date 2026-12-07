@@ -645,15 +645,19 @@ SELECT EXISTS (
                         continue;
                     }
 
+                    /* #10634: V337 creates the CPU hourly aggregates and marks them for this refill without a sweep before it, and the sweep's
+                       own width step may have failed for the view. The first slice would then make chunks at TimescaleDB's default width.
+                       Nothing happens when the width is set or the view is not off the grid. #10654, #10663: it runs before `cleared` is set,
+                       so a width that cannot be set runs no slice, keeps the marker and the stored width, and its remainder does not count
+                       against a later rollup's preflight. A lock timeout on the dimension row (55P03) goes to the lock catch below and defers
+                       this rollup under its lock-deferral count, and any other failure goes to the failure catch, as a slice's would. */
+                    await EnsureOffGridMaterializationChunkIntervalAsync(connection, target.View, cancellationToken);
+
                     /* Only a rollup that passed its own preflight may write, so only its remainder counts against a later one. */
                     cleared = true;
                     var maxWidth = RebuiltRollupRefillMaxWidthBuckets(target.BucketWidth);
                     startWidth = widths[target.View];
                     width = Math.Clamp(startWidth, 1, maxWidth);
-                    /* #10634: V337 creates the CPU hourly aggregates and marks them for this refill without a sweep before it, and the sweep's
-                       own width step may have failed for the view. The first slice would then make chunks at TimescaleDB's default width.
-                       Nothing happens when the width is set or the view is not off the grid. */
-                    await EnsureOffGridMaterializationChunkIntervalAsync(connection, target.View, cancellationToken);
                     var floorAtStart = probe.CoverageOldestUtc;
                     var invalidations = await RollupBackfill.ReadInvalidationLogAsync(connection, target.View, cancellationToken);
                     var ranAll = true;
@@ -779,7 +783,7 @@ SELECT EXISTS (
             }
             catch (Exception ex) when (ex is PostgresException { SqlState: RollupBackfill.ConcurrentRefreshSqlState } or QueryStoreDailyCopyLockHeldException)
             {
-                /* A lock the rollup's work needs (its probe's reads, a slice's refresh that its own policy may be running, or the
+                /* A lock the rollup's work needs (its probe's reads, its width step's dimension row, a slice's refresh that its own policy may be running, or the
                    corrected daily copy's lock a corrected daily slice takes) was not taken before the wait for it ended (the session's
                    lock_timeout, the slice runner's retries running out of the pass's budget, or the copy holding its lock): not now,
                    next pass, at the width this pass learned. */

@@ -1375,6 +1375,13 @@ SELECT
                 return false;
             }
 
+            /* #10634: the first slice's refresh creates the materialization's first chunks, at TimescaleDB's default width when the ensure
+               sweep's width step failed for this view. A width that cannot be set skips the backfill this start. */
+            if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, view, "the startup backfill", "the next start retries", cancellationToken))
+            {
+                return false;
+            }
+
             var clock = Stopwatch.StartNew();
             var sliceEnd = windowEnd;
             while (sliceEnd > needFrom.Value)
@@ -15626,6 +15633,13 @@ WITH NO DATA";
                 }
             }
 
+            /* #10634: the refresh below creates the rebuilt view's first chunks, at TimescaleDB's default width when the ensure sweep's
+               width step failed for it. A width that cannot be set leaves the refresh to a later start (the policy fills the view meanwhile). */
+            if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, CollectionHealthHourlyView, "the warmup refresh", "the next start retries", cancellationToken))
+            {
+                return false;
+            }
+
             var clock = Stopwatch.StartNew();
             using (var refresh = new NpgsqlCommand(
                 RollupBackfill.RefreshSliceSql(CollectionHealthHourlyView, force: false, withOptions: false), connection)
@@ -15863,6 +15877,33 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}"
 
         using var width = new NpgsqlCommand(SetOffGridMaterializationChunkIntervalSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
         await width.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="EnsureOffGridMaterializationChunkIntervalAsync"/> for a path that writes <paramref name="view"/>'s chunks on a schedule of
+    /// its own (#10634): the startup daily backfill and the collection-health warmup (both retried at the next start) and the
+    /// materialization-hole repair (retried by the next repair, #10663). Returns true when the width is set or the view is not off the grid.
+    /// When the width cannot be set (a lock timeout on the dimension row, for example) it logs a Warning that ends with
+    /// <paramref name="retry"/> and returns false, and the caller skips its write for this view this time: a write would make chunks at
+    /// TimescaleDB's default width, which stay until retention ages them out. A cancel of the caller's token goes through. The rebuilt-rollup
+    /// refill calls <see cref="EnsureOffGridMaterializationChunkIntervalAsync"/> directly instead, so its own catches tell a lock timeout
+    /// (deferred, under the refill's lock-deferral count) from any other failure.
+    /// </summary>
+    internal static async Task<bool> TryEnsureOffGridWidthBeforeFirstWriteAsync(
+        NpgsqlConnection connection, ILogger? logger, string view, string write, string retry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await EnsureOffGridMaterializationChunkIntervalAsync(connection, view, cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "Could not set the chunk width of {View} before {Write} (#10634): {Write} is skipped for it this time so it makes no chunk at TimescaleDB's default width, and {Retry}: {Message}",
+                view, write, write, retry, ex.Message);
+            return false;
+        }
     }
 
     /// <summary>

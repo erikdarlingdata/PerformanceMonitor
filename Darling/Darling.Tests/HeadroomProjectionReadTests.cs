@@ -946,6 +946,125 @@ FROM generate_series(1 - $12::integer, 0) AS d",
             serverId, server, DarlingMcpTestData.Naive(AsOf.AddHours(-18)), database, fileId, type, usedLast, slope, mount, volumeFree,
             (long)Interlocked.Increment(ref s_sizeIdBase), days);
 
+    /// <summary>#10643: size rows at 06:00 on days <paramref name="fromDay"/> to <paramref name="toDay"/> (0 is the day before
+    /// as_of), a used size of <paramref name="used"/> (null for a failed used-space probe) on 1,000 MB allocated.</summary>
+    private static Task SizeRowsAsync(NpgsqlConnection c, CancellationToken ct, string database, int fileId, string fileName, string type,
+        decimal? used, int fromDay, int toDay) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
+     used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT $9::bigint * 1000 + 500 + d, $3::timestamp + d * interval '1 day', $1, $2, $4, $5, $6, $7, $8::numeric, 1000, -1, 'D:\', 100000, 64
+FROM generate_series($10::integer, $11::integer) AS d",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddHours(-18)), database, fileId, fileName, type, (object?)used ?? DBNull.Value,
+            (long)Interlocked.Increment(ref s_sizeIdBase), fromDay, toDay);
+
+    /// <summary>A 128-character name of one multibyte character and a number.</summary>
+    private static string LongName(char c, int n) => new string(c, 125) + n.ToString("000", CultureInfo.InvariantCulture);
+
+    [Fact]
+    public async Task NoCountedCpuHour_AnswersUnavailable_AndStillReturnsTheStorageSection()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* #10630: CPU rows in only 20 minutes of each hour, so no hour counts, and one growing data file. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, 50, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t
+WHERE extract(minute FROM t) < 20",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-2)), DarlingMcpTestData.Naive(AsOf));
+            await FileDaysAsync(c, ct, BoxId, BoxServer, "SalesDb", 1, "ROWS", "D:\\", 1000m, 1m, 100m);
+        }, async (postgres, ct) =>
+        {
+            var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 2, as_of: AsOfText, cancellationToken: ct);
+            var root = Parse(json);
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.Contains("none has 30 sampled minutes", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.False(root.TryGetProperty("cpu", out _));
+            var storage = root.GetProperty("storage");
+            Assert.Equal(1, storage.GetProperty("files_total").GetInt32());
+            Assert.Equal("SalesDb", storage.GetProperty("files")[0].GetProperty("database").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task NoCountedCpuHour_AndAStorageReadThatFails_NeverSaysTheCpuAnswerIsComplete()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* #10630: CPU rows in only 20 minutes of each hour, so no hour counts, and the storage read's view is gone, so
+               the storage read throws. The reply has no CPU answer to call complete. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, 50, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t
+WHERE extract(minute FROM t) < 20",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-2)), DarlingMcpTestData.Naive(AsOf));
+            await FileDaysAsync(c, ct, BoxId, BoxServer, "SalesDb", 1, "ROWS", "D:\\", 1000m, 1m, 100m);
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER VIEW v_database_size_stats RENAME TO v_database_size_stats_gone");
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 2, as_of: AsOfText, cancellationToken: ct));
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.False(root.TryGetProperty("cpu", out _));
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("storage").ValueKind);
+            var note = root.GetProperty("storage_note").GetString();
+            Assert.StartsWith("The storage read failed (", note);
+            Assert.DoesNotContain("CPU", note, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task EveryLeftOutReasonWithFiveLongMultibyteNames_KeepsEveryPageAndTheSectionsInsideTheirBudgets()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            /* #10643: five files for every left-out reason a boxed SQL Server can give (no_limit is an Azure SQL Database or
+               managed instance reason), each database and file name 128 multibyte characters. */
+            for (var n = 1; n <= 5; n++)
+            {
+                await SizeRowsAsync(c, ct, "tempdb", n, LongName('临', n), "ROWS", 100m, -1, 0);
+                await SizeRowsAsync(c, ct, LongName('日', n), 2, LongName('志', n), "LOG", 50m, -1, 0);
+                await SizeRowsAsync(c, ct, LongName('本', n), 3, LongName('流', n), "FILESTREAM", null, -1, 0);
+                await SizeRowsAsync(c, ct, LongName('本', n), 4, LongName('全', n), "FULLTEXT", null, -1, 0);
+                await SizeRowsAsync(c, ct, LongName('本', n), 5, LongName('空', n), "", null, -1, 0);
+                await SizeRowsAsync(c, ct, LongName('語', n), 1, LongName('无', n), "ROWS", null, -1, 0);
+                await SizeRowsAsync(c, ct, LongName('字', n), 1, LongName('旧', n), "ROWS", 500m, -20, -5);
+                await SizeRowsAsync(c, ct, LongName('数', n), 1, LongName('据', n), "ROWS", 500m, -29, 0);
+                await SizeRowsAsync(c, ct, LongName('数', n), 2, LongName('去', n), "ROWS", 500m, -29, -1);
+            }
+        }, async (postgres, ct) =>
+        {
+            int offset = 0;
+            for (var page = 0; ; page++)
+            {
+                Assert.True(page < 50, "the pages never end");
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, include_hours: true, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= 32 * 1024, $"page {page}:{System.Text.Encoding.UTF8.GetByteCount(json)} bytes");
+                var root = Parse(json);
+                var storage = root.GetProperty("storage");
+                int sections = System.Text.Encoding.UTF8.GetByteCount(storage.GetRawText()) + System.Text.Encoding.UTF8.GetByteCount(root.GetProperty("limits").GetRawText());
+                Assert.True(sections <= DarlingMcpHeadroomTools.SectionsBytes, $"page {page}: storage and limits {sections} bytes");
+
+                /* Every reason keeps its count of 5, and the note says the names were cut. */
+                var leftOut = storage.GetProperty("left_out").EnumerateArray().ToList();
+                Assert.Equal(8, leftOut.Count);
+                Assert.All(leftOut, l => Assert.Equal(5, l.GetProperty("count").GetInt32()));
+                Assert.All(leftOut, l => Assert.True(l.GetProperty("first_files").GetArrayLength() < 5));
+                Assert.Contains("left_out names", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
+                Assert.Equal(5, storage.GetProperty("files_total").GetInt32());
+
+                if (!root.GetProperty("truncated").GetBoolean())
+                    break;
+                offset = root.GetProperty("next_offset").GetInt32();
+            }
+        });
+    }
+
     [Fact]
     public async Task AGrowingFileWithNoDate_IsListedBeforeTenFilesThatAreNotGrowing_AndTheSectionIsLowConfidence()
     {
