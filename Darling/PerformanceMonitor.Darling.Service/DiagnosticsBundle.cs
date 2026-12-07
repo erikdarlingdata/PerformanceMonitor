@@ -109,6 +109,8 @@ internal static class DiagnosticsBundle
         "DarlingConfig.ForcePlanBot",
         "DarlingConfig.Peers",
         "DarlingConfig.Heartbeat",
+        /* #10531: a tuning number, the guardrail's CPU tolerance, which get_headroom_projection reports beside the guardrail. */
+        "DarlingConfig.PerfCast",
         /* #6840: the front door's block holds every store's address and access token. */
         "DarlingConfig.FrontDoor",
         /* #8006: only a file: path or env: name, but it says where the password key lives, and the bundle never needs it. */

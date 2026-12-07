@@ -1334,6 +1334,11 @@ public sealed partial class DarlingWorker
            needs no TimescaleDB, so it sits outside the gate, ahead of the PLAN_REGRESSION builder, and its 60 s budget bounds what it holds. */
         await WriteOverviewBaselinesAsync(stoppingToken);
 
+        /* #10531: the saved PerfCast projection checks, their own pass (StorePassSteps.PerfCastChecksPass) with their own 60 s deadline, never
+           a step of the retention re-evaluation pass or the store-maintenance pass. Its own method, its own catch-all, one awaited statement,
+           ahead of the PLAN_REGRESSION builder, which stays last. They need no TimescaleDB. */
+        await CheckPerfCastProjectionsAsync(stoppingToken);
+
         /* #9960: the recent module-map refresh (#4605, the sixth tenant) is no longer a tenant of this tick. It runs on its own 15-minute timer
            (TryStartModuleMapRecentTick): at one run an hour the map's watermark was up to an hour old, and the overlay a composed panel reads
            from the watermark on was 10 to 70 minutes wide. */
@@ -1475,6 +1480,36 @@ public sealed partial class DarlingWorker
 
     /// <summary>#10435: the Overview baseline writer's provider, made on the first tick.</summary>
     private PgBaselineProvider? _overviewBaselineProvider;
+
+    /// <summary>#10531: the saved projection check pass's deadline. It stops there and the next hourly pass resumes.</summary>
+    internal static readonly TimeSpan PerfCastCheckPassBudget = TimeSpan.FromSeconds(60);
+
+    /// <summary>#10531: perfCast.guardrailToleranceCpuPoints, set from darling.json at start.</summary>
+    private double _perfCastToleranceCpuPoints = PerformanceMonitor.Analysis.PerfCast.PerfCastProjectionCheckRules.DefaultToleranceCpuPoints;
+
+    /// <summary>
+    /// #10531: the hourly check of saved PerfCast projections against what happened, its own pass with its own deadline
+    /// (<see cref="PerfCastCheckPassBudget"/>, see <see cref="PerfCastProjectionCheckStore.RunPassAsync"/>). It logs what it checked, missed and
+    /// skipped. Its own catch-all: a failure is logged and never fails the tick or another pass.
+    /// </summary>
+    private async Task CheckPerfCastProjectionsAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.PerfCastChecksPass, "perfcast_projection_checks", async () =>
+            {
+                var pass = await PerfCastProjectionCheckStore.RunPassAsync(
+                    _postgres!, DateTime.UtcNow, _perfCastToleranceCpuPoints, PerfCastCheckPassBudget, TimeProvider.System, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: pass.Checked, Failed: pass.Failed,
+                    Detail: $"{pass.Missed} missed, {pass.Skipped} skipped, {pass.Outcomes} outcomes{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PerfCast projection checks could not run; the next hourly pass retries: {Message}", ex.Message);
+        }
+    }
 
     /// <summary>
     /// The hourly store-maintenance tick's seventh tenant (#5448): builds the per-day per-plan totals PLAN_REGRESSION reads

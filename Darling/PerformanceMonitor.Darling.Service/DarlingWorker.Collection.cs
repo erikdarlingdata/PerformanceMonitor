@@ -721,6 +721,8 @@ public sealed partial class DarlingWorker
            holds — including on a store-unreachable boot. Re-published on every reload below. */
         _mcpState.Publish(config.Mcp.Enabled, config.Mcp.Port);
         _webState.Publish(config.Web.Enabled, config.Web.Port);
+        /* #10531: the saved projection checks' CPU tolerance, file-only and read at start. */
+        _perfCastToleranceCpuPoints = config.PerfCast.GuardrailToleranceCpuPoints;
         /* The SMTP settings in force (the store's when the view loaded, else darling.json's): a setup that sends its
            login without encryption is named in the log, because no settings window is open for it. */
         DarlingSmtpWarning.Log(config.Smtp, _logger);

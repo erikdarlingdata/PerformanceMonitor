@@ -282,11 +282,14 @@ public static class CpuHeadroomEngine
 
         // Each fold splits the hours used, not the fit's one vote, so neither edge half is on both sides of a fold: the
         // held-out week's hours are predicted as they are, and the other weeks take the two halves as one vote only when
-        // both are among them (a fold that holds out neither edge week).
+        // both are among them (a fold that holds out neither edge week). The folds are the weeks of the hours used, so an
+        // oldest week whose only counted hour is the older edge half, which the fit's one vote moves to the newest hour, is
+        // held out like the weeks it trains (#10628). The model, the thin check and the widening count the fit's weeks.
+        var foldWeeks = used.Select(h => WeekOf(h.HourUtc)).Distinct().OrderBy(w => w).ToList();
         var residuals = new List<double>();
         if (!thin)
         {
-            foreach (int w in weeks)
+            foreach (int w in foldWeeks)
             {
                 var others = OneVoteForEdgeHalves(used.Where(h => WeekOf(h.HourUtc) != w).ToList(), lookbackEnd, lastWeek, clock);
                 var model = HourOfWeekModel.Fit(others, clock, h => h.P95);
@@ -529,10 +532,10 @@ public static class CpuHeadroomEngine
         // Quiet: the outer band at the highest multiplier offered stays far under the limit, on a confident answer (a
         // measured band and no unresolved level step). A low-confidence answer keeps its hours. With a weak 95th
         // percentile fit, quiet is judged at today's queries only, and not at all while the applied multiplier is over 1x,
-        // so its hours past today's queries are shown.
+        // so its hours past today's queries are shown. A request with AllowQuiet false is never quiet and keeps every hour.
         string? quietSentence = null;
         double quietAt = growthHolds ? highestOffered : 1.0;
-        bool quietAllowed = growthHolds || multiplier <= 1.0;
+        bool quietAllowed = request.AllowQuiet && (growthHolds || multiplier <= 1.0);
         var atHighest = projected.Select(h => ProjectHour(h.HourUtc, quietAt)).ToList();
         if (quietAllowed && !lowConfidence && reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
         {
@@ -677,6 +680,15 @@ public static class CpuHeadroomEngine
     }
 
     private static int? CountAt(List<CpuCountSample> counts, DateTime hour) => CountBefore(counts, hour.AddHours(1));
+
+    /// <summary>The CPU count the projection gives the hour starting <paramref name="hourUtc"/>: the last count sampled before the hour ends,
+    /// else the first, or null with no count. <paramref name="counts"/> are oldest first, as <c>ApplyCountRule</c> returns them. The saved
+    /// projection checks (#10531) convert an actual hour with it, so an actual and its projection count the hour the same way.</summary>
+    public static int? CpuCountForHour(IReadOnlyList<CpuCountSample> counts, DateTime hourUtc)
+    {
+        ArgumentNullException.ThrowIfNull(counts);
+        return CountBefore(counts as List<CpuCountSample> ?? counts.ToList(), hourUtc.AddHours(1));
+    }
 
     /// <summary>The newest CPU count sampled before <paramref name="end"/>, else the oldest sampled.</summary>
     private static int? CountBefore(List<CpuCountSample> counts, DateTime end)

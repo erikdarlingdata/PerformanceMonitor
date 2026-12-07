@@ -322,8 +322,37 @@ public sealed class PerfCastSqlLimitsEngineTests
         var none = Assert.Single(unknown.Assumptions, a => a.Key == "database_size_other_databases");
         Assert.Equal("The store does not record which database the service objective GP_Gen5_8 describes, so no database size is checked against the tier for app, master and sibling.", none.Sentence);
 
-        // File size caps are the engine's own, so every database's files are still checked.
-        Assert.Equal(4, unknown.Findings.Count(f => f.Kind == SqlLimitKind.FileSize));
+        // No file has a max size of its own, and the engine's file caps are boxed SQL Server's, so no file size is checked.
+        Assert.DoesNotContain(unknown.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Contains(unknown.Assumptions, a => a.Key == "file_cap_not_applicable");
+    }
+
+    [Fact]
+    public void AnAzureFileWithNoPositiveMaxSizeGetsNoBoxedFileCapAndKeepsItsDatabaseLimit()
+    {
+        // max_size_mb -1 (unlimited) on an Azure SQL Database: the 16 TB data file cap is boxed SQL Server's, so the file gets no file size
+        // finding and no citation, while a file with its own max size and the database's tier size limit are still checked.
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 100 * Gb, MaxSizeMb: -1),
+            new DatabaseFileSize("app", "app_capped", IsLog: false, SizeMb: 10 * Gb, MaxSizeMb: 20 * Gb),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Equal("app app_capped", file.Subject);
+        Assert.Equal(20 * Gb, file.Limit.Value);
+        Assert.Null(file.SourceUrl);
+        Assert.DoesNotContain(result.Findings, f => f.Limit.Basis.Contains("TB data file cap", StringComparison.Ordinal));
+        Assert.Equal("1 file has no max size of its own, and the engine's file size caps are SQL Server's, not this platform's, so no file size limit is checked for it. Its database's size limit still applies.",
+            Assert.Single(result.Assumptions, a => a.Key == "file_cap_not_applicable").Sentence);
+        Assert.Equal("app", Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Subject);
+
+        // The same file on boxed SQL Server keeps the engine's 16 TB cap.
+        var boxed = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+        Assert.Equal("the engine's 16 TB data file cap", Assert.Single(boxed.Findings, f => f.Subject == "app app_data").Limit.Basis);
+        Assert.DoesNotContain(boxed.Assumptions, a => a.Key == "file_cap_not_applicable");
     }
 
     [Fact]
@@ -334,11 +363,41 @@ public sealed class PerfCastSqlLimitsEngineTests
         var dbs = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
         Assert.Equal(32_767, dbs.Limit.Value);
         Assert.True(dbs.Crossed);
-        Assert.Equal("The instance has 32,767 collected databases of the 32,767 SQL Server allows.", dbs.Sentence);
+        Assert.Equal("The instance has 32,767 databases of the 32,767 SQL Server allows.", dbs.Sentence);
         Assert.Equal("https://learn.microsoft.com/en-us/sql/sql-server/maximum-capacity-specifications-for-sql-server", dbs.SourceUrl);
 
         var under = SqlLimitsEngine.Evaluate(Request(Box(12, "Standard Edition (64-bit)"), databases: 32_766));
         Assert.False(Assert.Single(under.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance).Crossed);
+    }
+
+    [Fact]
+    public void AMultiplierJustUnderTheMaxNeverCrossesByRoundingAndAnExactOneDoes()
+    {
+        // 640 x 1.0999999999 is 703.999999936, under the 704 max. Rounded to 6 decimals it would read 704 and cross.
+        WorkerThreadSample[] workers = [new WorkerThreadSample(T0, 640, 704, WorkQueueCount: 0)];
+
+        var under = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.0999999999, workers: workers)).Findings,
+            f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(under.Crossed);
+        Assert.Equal(703.999999936, under.Used, 9);
+        Assert.Equal("At 1.1x queries, the peak of 640 worker threads becomes 703 of the 704 max worker threads (untested).", under.Sentence);
+
+        var exact = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.1, workers: workers)).Findings,
+            f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(exact.Crossed);
+        Assert.Equal(704d, exact.Used);
+    }
+
+    [Fact]
+    public void ADatabaseCountThatIsALowerBoundGivesNoInstanceVerdict()
+    {
+        var request = Request(Box(12, "Standard Edition (64-bit)"), databases: 1) with { DatabaseCountIsLowerBound = true };
+
+        var result = SqlLimitsEngine.Evaluate(request);
+
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.Equal("At least 1 database is on the instance: the count is of the databases with collected file sizes, and the store holds no recent database states snapshot to count the offline and excluded ones, so the instance's databases are not compared with the 32,767 SQL Server allows.",
+            Assert.Single(result.Assumptions, a => a.Key == "databases_count_lower_bound").Sentence);
     }
 
     [Fact]
@@ -399,19 +458,36 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
-    public void AFileWithGrowthDisabledAndNoUsedSpaceIsListedAtItsCurrentSizeWithoutACrossing()
+    public void AFixedFileWithNoUsedSpaceHasAnUnknownUseAndVerdictAndRanksAfterTheMeasuredFiles()
     {
-        // max_size 0 in a database the used space probe could not enter: used_size_mb is NULL.
-        var files = new[] { new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 9_000, MaxSizeMb: 0) };
+        // max_size 0 in a database the used space probe could not enter: used_size_mb is NULL. A measured file 10% of the way to its
+        // max size ranks before it, though the unmeasured file's allocated size is all of its cap.
+        var files = new[]
+        {
+            new DatabaseFileSize("db1", "db1_fixed", IsLog: false, SizeMb: 100, MaxSizeMb: 0),
+            new DatabaseFileSize("db2", "db2_data", IsLog: false, SizeMb: 100, MaxSizeMb: 1_000),
+        };
 
         var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
 
-        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
-        Assert.Equal(9_000, file.Limit.Value);
+        var listed = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).ToList();
+        Assert.Equal(new[] { "db2 db2_data", "db1 db1_fixed" }, listed.Select(f => f.Subject).ToArray());
+        var file = listed[1];
+        Assert.True(file.UseUnknown);
+        Assert.Equal(0d, file.Used);
+        Assert.Equal(100, file.Limit.Value);
         Assert.False(file.Crossed);
-        Assert.Equal("The data file db1_data in db1 cannot grow past 9,000 MB, because its growth is disabled.", file.Sentence);
-        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so it is listed without a crossing being claimed.",
+        Assert.False(listed[0].UseUnknown);
+        Assert.Equal("The data file db1_fixed in db1 cannot grow past 100 MB, because its growth is disabled. Its used space was not collected, so how near it is to that size is not known.", file.Sentence);
+        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files.",
             Assert.Single(result.Assumptions, a => a.Key == "file_used_not_collected").Sentence);
+
+        // The summary gives no use and no verdict: NoData, never NotReached.
+        var summary = Assert.Single(SqlLimitsSummaries.Map(result, 1d, 1d, growthHolds: true), s => s.Finding.Subject == "db1 db1_fixed");
+        Assert.Equal(PerfCastHeadroomState.NoData, summary.Summary.Headroom.State);
+        Assert.Null(summary.Summary.TodayUse);
+        Assert.Null(summary.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Equal(PerfCastHeadroomState.NotReached, Assert.Single(SqlLimitsSummaries.Map(result, 1d, 1d, growthHolds: true), s => s.Finding.Subject == "db2 db2_data").Summary.Headroom.State);
     }
 
     [Fact]
@@ -739,7 +815,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var unknown = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
             files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1, GrowthDisabled: true)]));
         Assert.False(Assert.Single(unknown.Findings, f => f.Kind == SqlLimitKind.FileSize).Crossed);
-        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so it is listed without a crossing being claimed.",
+        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files.",
             Assert.Single(unknown.Assumptions, a => a.Key == "file_used_not_collected").Sentence);
     }
 
@@ -1217,6 +1293,60 @@ public sealed class PerfCastSqlLimitsEngineTests
         var under = Assert.Single(fewer.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
         Assert.False(under.Crossed);
         Assert.Equal("At 1.4x queries, the peak of 44 worker threads becomes 62 of the 63 max worker threads (untested).", under.Sentence);
+    }
+
+    [Fact]
+    public void AWorkerProjectionThatMeetsTheMaxCarriesTheMaxAsItsUse()
+    {
+        // 45 x 1.4 multiplies to 62.99999999999999. The finding crosses the max of 63, and its Used is the settled 63, never under it.
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.4,
+            workers: [new WorkerThreadSample(T0, 45, 63, WorkQueueCount: 0)]));
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.Equal(63d, finding.Used);
+    }
+
+    [Fact]
+    public void AnUncrossedWorkerProjectionAHairUnderTheMaxIsShownUnderIt()
+    {
+        // 465 x 1.1 is 511.5 of a max of 512: it does not reach the max, so the shown count is 511, never the max.
+        var above = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.1,
+            workers: [new WorkerThreadSample(T0, 465, 512, WorkQueueCount: 0)]));
+        var under = Assert.Single(above.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(under.Crossed);
+        Assert.Equal("At 1.1x queries, the peak of 465 worker threads becomes 511 of the 512 max worker threads (untested).", under.Sentence);
+
+        // 782 x 0.9 is 703.8 of 704: a sample that waited at the max today falls below it, and the sentence agrees with the assumption.
+        var below = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.9,
+            workers: [new WorkerThreadSample(T0, 782, 704, WorkQueueCount: 3)]));
+        var scaled = Assert.Single(below.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(scaled.Crossed);
+        Assert.Equal("At 0.9x queries, the peak of 782 worker threads becomes 703 of the 704 max worker threads (untested).", scaled.Sentence);
+        Assert.Contains(below.Assumptions, a => a.Key == "worker_threads_queue_scaled_below_max" && a.Sentence.Contains("fall below the max", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AFractionalFileSizeUnderItsCapNeverPrintsAsTheCap()
+    {
+        // A growth-disabled file of 100.25 MB with 100.12 MB used is not crossed: whole MB would print 100 of 100, so a decimal is added.
+        var disabled = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 100.25, MaxSizeMb: -1, UsedSizeMb: 100.12, GrowthDisabled: true)]));
+        var full = Assert.Single(disabled.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(full.Crossed);
+        Assert.Equal("The data file db1_data in db1 has 100.1 MB used of 100.3 MB and cannot grow past 100.3 MB, because its growth is disabled.", full.Sentence);
+
+        // A file with its own fractional max size: the size, the cap in the sentence and the cap in the basis agree.
+        var capped = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_log", IsLog: true, SizeMb: 100.12, MaxSizeMb: 100.25, UsedSizeMb: 10)]));
+        var log = Assert.Single(capped.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(log.Crossed);
+        Assert.Equal("The log file db1_log in db1 is 100.1 MB of the file's max size of 100.3 MB.", log.Sentence);
+        Assert.Equal("the file's max size of 100.3 MB", log.Limit.Basis);
+
+        // A whole MB cap keeps whole MB: 10,239.6 of 10,240 reads 10,239.
+        var whole = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 10239.6, MaxSizeMb: 10240)]));
+        Assert.Equal("The data file db1_data in db1 is 10,239 MB of the file's max size of 10,240 MB.", Assert.Single(whole.Findings, f => f.Kind == SqlLimitKind.FileSize).Sentence);
     }
 
     [Fact]
