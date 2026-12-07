@@ -30,7 +30,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <item><see cref="LoadCollectionsWithoutInterval"/> counts the load collections left out of Batch Requests/sec because they carry
 /// no sample interval (rows written before the interval column).</item>
 /// <item><see cref="ClockCaptures"/> are the server_properties captures' UTC offset and time zone id over the window, the same
-/// captures as the count series (#10588), so the projection keys its hours on the server's local clock.</item>
+/// captures as the count series (#10588), so the projection keys its hours on the server's local clock. When the count series'
+/// seed before the window has no offset, the newest capture before the window that has one comes first (#10629).</item>
 /// </list>
 /// </summary>
 public sealed record HeadroomCpuRead(

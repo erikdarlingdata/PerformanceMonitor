@@ -23,7 +23,8 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// <item>Each hour of the week is projected as the median of that hour over the lookback weeks, for the hourly 95th
 /// percentile and the hourly mean. Hours of the week and of the day, and days, are on the server's local clock when its
 /// UTC offset was captured (#10588), so a daylight saving change does not split a local peak over two hours, and on UTC
-/// when it was not.</item>
+/// when it was not. Hours are whole UTC hours, so an offset change by part of an hour (Lord Howe Island's 30 minutes) can
+/// split one, which an assumption states (#10629).</item>
 /// <item>The band comes from predicting each lookback week from the others with the same model: the residuals' 10th and
 /// 90th percentiles (80%) and 2.5th and 97.5th (95%), widened for week k ahead of n lookback weeks by sqrt(1 + k/n).</item>
 /// <item>A level step is a window of days whose weekday-adjusted level differs from the rest by at least
