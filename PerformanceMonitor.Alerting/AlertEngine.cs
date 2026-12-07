@@ -188,6 +188,13 @@ public sealed class AlertEngine
        older two-tier alerts (#5715, below) opt in. */
     private readonly TierEscalation _runnableQueueEscalation = new();
 
+    /* #10153: the Wait Pile-up alert, one per server like Poison Wait. The cooldown stamp, the newest collector run fired on (the
+       fresh-sample guard), whether an alert stands, and the sweep time of the last evaluated reading (the stale-incident rule). */
+    private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupAlert = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupRunTime = new();
+    private readonly ConcurrentDictionary<string, bool> _activeWaitPileupAlert = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupEvaluation = new();
+
     /* #5715: the same Warning-to-Critical escalation for the four older two-tier alerts, one instance each, keyed like the
        alert's own cooldown dictionary (per server; Volume Free Space is one alert per server, for its worst volume, so its escalation
        is keyed per server too). A failed escalation (#4752) backs off like any failed send: EscalationOpensGate holds it for the
@@ -739,6 +746,7 @@ public sealed class AlertEngine
         await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
         await CheckPoisonWaitsAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckWaitPileupAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckAttentionAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckLongRunningQueriesAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckTempDbSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
@@ -3027,6 +3035,185 @@ public sealed class AlertEngine
         {
             LogCheckFailure(key, "runnable queue", ex, "Failed to check runnable queue for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(key, "runnable queue", readClock.ElapsedMilliseconds);
+        }
+    }
+
+    /* ---------------- wait pile-up (#10153) ---------------- */
+
+    /// <summary>
+    /// The Wait Pile-up alert (#10153): many active requests waiting on the same wait type in every <c>query_snapshots</c> collection over the
+    /// window, Warning at the Warning bar (10 by default) and Critical at the Critical bar (20). OFF by default. The rule and the
+    /// reason for it are on <see cref="WaitPileupEvaluator"/>.
+    ///
+    /// <para><b>Shape.</b> One alert per server, like Poison Wait: one detail item per firing wait type, the outcome's severity the worst
+    /// one's, the mute keyed on the worst wait type, and a Warning pages like a Poison Wait Warning does. The window rules are Runnable Queue's: a
+    /// window that is not an observation neither fires nor clears, a standing alert unevaluated for <see cref="WaitPileupEvaluator.StaleIncidentMinutes"/>
+    /// resolves with the reason stated, and a fire waits for a collector run newer than the one last fired on. Two of Runnable Queue's later
+    /// additions are left out on purpose, for a first version with no field data to tune them on: Warnings are not held (#7086 held Runnable
+    /// Queue's on field rows that sat inside High CPU incidents; a pile-up on one wait type has no such companion alert), and there is no
+    /// <see cref="TierEscalation"/> opt-in (#5641, #5715), so a Warning that worsens to Critical waits for the cooldown.</para>
+    ///
+    /// <para><b>Off.</b> Turning the alert off forgets whether an alert stands, the last evaluation and the run last fired on, so turning it on
+    /// again cannot announce a resolution for an incident it stopped watching. The cooldown stamp is kept, as every alert keeps it.</para>
+    /// </summary>
+    private async Task CheckWaitPileupAsync(
+        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+    {
+        if (!_settings.WaitPileupEnabled)
+        {
+            _activeWaitPileupAlert.TryRemove(key, out _);
+            _lastWaitPileupEvaluation.TryRemove(key, out _);
+            _lastWaitPileupRunTime.TryRemove(key, out _);
+            return;
+        }
+
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            /* The read is handed this pass's time and window so its counts floor matches the runs Read judges (#10153). */
+            var windowMinutes = Threshold(AlertThresholdKey.WaitPileupWindowMinutes, key);
+            var window = await _readAdapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, now, windowMinutes, ct);
+            readClock.Restart();
+
+            var reading = WaitPileupEvaluator.Read(window, now, windowMinutes, _settings.ExcludedDatabases);
+            if (reading is null)
+            {
+                /* Not an observation: no fire and no clear, except a standing alert that has gone unevaluated for the stale limit
+                   (the collector was disabled, slowed past the window or keeps failing), which resolves with the reason stated. */
+                if (_activeWaitPileupAlert.TryGetValue(key, out var standing) && standing
+                    && _lastWaitPileupEvaluation.TryGetValue(key, out var lastEvaluated)
+                    && now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes))
+                {
+                    _activeWaitPileupAlert[key] = false;
+                    _lastWaitPileupEvaluation.TryRemove(key, out _);
+                    if (!suppressed)
+                    {
+                        await NotifyResolutionAsync(new AlertResolution(
+                            key, serverName, WaitPileupEvaluator.MetricName,
+                            WaitPileupEvaluator.ClearedTitle,
+                            string.Create(CultureInfo.InvariantCulture,
+                                $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)")), ct);
+                        readClock.Restart();
+                    }
+                }
+
+                _checkFailures.Succeeded((key, "wait pile-up"));
+                return;
+            }
+
+            _lastWaitPileupEvaluation[key] = now;
+
+            var findings = WaitPileupEvaluator.Evaluate(
+                reading, Threshold(AlertThresholdKey.WaitPileupWarningRequests, key), Threshold(AlertThresholdKey.WaitPileupCriticalRequests, key));
+
+            if (findings.Count > 0)
+            {
+                _activeWaitPileupAlert[key] = true;
+
+                /* A cooldown-elapsed re-ask against an unrefreshed store hands back the same newest run: a fire waits for a newer one. */
+                bool hasFreshRun = !_lastWaitPileupRunTime.TryGetValue(key, out var lastRunTime) || reading.NewestRunTime > lastRunTime;
+                var worst = findings[0];
+
+                if (!suppressed && hasFreshRun && CooldownElapsed(_lastWaitPileupAlert, key, now, alertCooldown))
+                {
+                    var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = WaitPileupEvaluator.MetricName, WaitType = worst.WaitType };
+                    var mute = JudgeMute(muteCtx);
+                    _lastWaitPileupAlert[key] = now;
+                    _lastWaitPileupRunTime[key] = reading.NewestRunTime;
+
+                    /* Severity rides on the context override as well as the outcome, for the reason the Poison Wait site gives. */
+                    var pileupContext = new AlertContext { SeverityOverride = worst.Severity, WaitType = worst.WaitType };
+                    AlertSampleAge.Stamp(pileupContext, "active query snapshots", reading.NewestCollectionTime ?? reading.NewestRunTime, now);
+
+                    var requests = await ReadWaitPileupRequestsAsync(key, serverName, reading, findings, ct);
+                    readClock.Restart();
+                    foreach (var finding in findings)
+                    {
+                        pileupContext.Details.Add(AlertContextBuilders.BuildWaitPileupItem(
+                            finding,
+                            requests is null ? null : WaitPileupEvaluator.BuildDetail(finding.WaitType, requests, _settings.ExcludedDatabases)));
+                    }
+
+                    var detailText = AlertContextBuilders.ContextToDetailText(pileupContext);
+
+                    var delivery = await FireAsync(new AlertOutcome(
+                        key, serverName, WaitPileupEvaluator.MetricName,
+                        string.Join(", ", findings.Select(f => f.CurrentValueText)),
+                        worst.ThresholdText,
+                        pileupContext, detailText,
+                        NumericCurrentValue: worst.FewestRequests,
+                        NumericThresholdValue: worst.BarCrossed,
+                        Muted: mute.Muted, Hold: mute.Hold, Severity: worst.Severity,
+                        ShortMessage: worst.Summary), ct);
+                    AfterFire(WaitPileupEvaluator.MetricName, _lastWaitPileupAlert, key, now, alertCooldown, delivery);
+
+                    /* #4752: a fire nobody received forgets the run marker, so the retry counts the window as fresh. */
+                    if (EveryChannelFailed(delivery))
+                    {
+                        _lastWaitPileupRunTime.TryRemove(key, out _);
+                    }
+
+                    readClock.Restart();
+                }
+            }
+            else if (_activeWaitPileupAlert.TryGetValue(key, out var wasActive) && wasActive)
+            {
+                _activeWaitPileupAlert[key] = false;
+                if (!suppressed)
+                {
+                    await NotifyResolutionAsync(new AlertResolution(
+                        key, serverName, WaitPileupEvaluator.MetricName,
+                        WaitPileupEvaluator.ClearedTitle,
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections")), ct);
+                    readClock.Restart();
+                }
+            }
+
+            _checkFailures.Succeeded((key, "wait pile-up"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "wait pile-up", ex, "Failed to check wait pile-up for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "wait pile-up", readClock.ElapsedMilliseconds);
+        }
+    }
+
+    /// <summary>
+    /// The Wait Pile-up card's requests (#10153): the requests on the firing wait types in the snapshot collection matched to the newest judged run
+    /// (<see cref="WaitPileupReading.NewestCollectionTime"/>). Annotation, never suppression: the fire
+    /// is decided before this read, and a failed read costs the card its lists and nothing else (logged as a Warning and counted on the #3013 surface,
+    /// like the Runnable Queue card's top requests). Null when the read failed.
+    /// </summary>
+    private async Task<IReadOnlyList<WaitPileupRequest>?> ReadWaitPileupRequestsAsync(
+        string key, string serverName, WaitPileupReading reading, IReadOnlyList<WaitPileupEvaluator.Finding> findings, CancellationToken ct)
+    {
+        /* A finding needs requests in every judged run, the newest included, so the newest run always has its collection here. */
+        if (reading.NewestCollectionTime is not { } collectionTime)
+        {
+            return null;
+        }
+
+        var requestClock = Stopwatch.StartNew();
+        try
+        {
+            return await _readAdapter.GetWaitPileupRequestsAsync(
+                key, collectionTime, findings.Select(f => f.WaitType).ToList(), WaitPileupEvaluator.DetailMaxRows, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Could not read the requests for the Wait Pile-up card on {Server} after {ElapsedMs} ms - the alert fires without them: {Message}",
+                serverName, requestClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "wait pile-up requests", requestClock.ElapsedMilliseconds);
+            return null;
         }
     }
 

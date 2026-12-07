@@ -10,6 +10,8 @@ The checks pack small synthetic suites and time each leg with the model above:
   - the slowest leg is far under what the one-sum cut gives for the same classes (the scenario is checked against `pack`, so it
     stays one the one-sum cut gets wrong);
   - the Lite process is not stacked on the legs that already hold the most Darling main load;
+  - a leg's main process takes at least the run seconds of its longest collection, whatever its summed weights are (#10699): a class
+    that runs 160 s, the chain, and a named collection set the leg seconds, and a long class stays on a leg with less else on it;
   - an unweighted class and an unusable table still put every class in exactly one leg, and the same lists give the same cut
     in any order (every leg derives the partition on its own);
   - the pack-legs command prints, for every shard, a partition of the classes of both suites;
@@ -67,15 +69,27 @@ def darling_suite(table, kind):
     return {"name": "darling", "classes": list(table), "table": table, "parts": {c: k for c, k in kind.items() if k != "main"}, "merge_p": False}
 
 
+def fine(table, kind, parts=4):
+    """The same load as classes that each run a quarter as long (#10699): a main class runs 4 x its weight, and the packer floors its
+    leg at that, so these scenarios of balance by phase use main classes light enough that no class sets a leg's time alone."""
+    out, ok = {}, {}
+    for c, x in table.items():
+        names = [f"{c}.{j}" for j in range(parts)] if kind[c] == "main" else [c]
+        for n in names:
+            out[n], ok[n] = x / len(names), kind[c]
+    return out, ok
+
+
 # Six main classes and four P classes over three legs. The one-sum cut puts two P classes on each of two legs that hold one
 # main class, and gives the third leg four main classes (340 * 0.85 = 289 s). Packed by phase, no leg runs over 170 s.
 w = {"D.Main0": 120.0, "D.Main1": 100.0, "D.Main2": 120.0, "D.Main3": 100.0, "D.Main4": 80.0, "D.Main5": 60.0,
      "D.P0": 80.0, "D.P1": 100.0, "D.P2": 80.0, "D.P3": 100.0}
 kind = {c: ("P" if c.startswith("D.P") else "main") for c in w}
+w, kind = fine(w, kind, 3)
 old, _, _ = M.pack(list(w), 3, w)
 new = cut_legs([darling_suite(w, kind)], 3)["darling"][0]
 old_max, new_max = max(leg_times(old, kind, w)), max(leg_times(new, kind, w))
-check("scenario still beats the one-sum cut", old_max >= 1.5 * new_max, f"one-sum slowest {old_max:.0f} s, by phase {new_max:.0f} s")
+check("scenario still beats the one-sum cut", old_max >= 1.1 * new_max, f"one-sum slowest {old_max:.0f} s, by phase {new_max:.0f} s")
 check("P classes are not stacked on the longest legs", new_max <= 175, f"slowest leg {new_max:.0f} s of {leg_times(new, kind, w)}")
 heaviest = max(range(3), key=lambda i: sum(w[c] for c in new[i] if kind[c] == "main"))
 check("the leg with the most main load holds the least P",
@@ -85,6 +99,7 @@ check("the leg with the most main load holds the least P",
 # M classes add their whole weight to a leg, so they go where the concurrent load is lowest.
 wm = {"D.Main0": 100.0, "D.Main1": 100.0, "D.Main2": 20.0, "D.Main3": 20.0, "D.Solo0": 50.0, "D.Solo1": 50.0}
 km = {c: ("M" if c.startswith("D.Solo") else "main") for c in wm}
+wm, km = fine(wm, km)
 nm = cut_legs([darling_suite(wm, km)], 2)["darling"][0]
 check("M classes level the legs", max(leg_times(nm, km, wm)) <= 0.85 * 120 + 50 + 1, f"legs {nm} {leg_times(nm, km, wm)}")
 
@@ -95,7 +110,8 @@ lw = {f"L.C{i}": 100.0 for i in range(3)}
 lite_suite = {"name": "lite", "classes": list(lw), "table": lw, "parts": {}, "merge_p": True}
 both = cut_legs([darling_suite(dw, dk), lite_suite], 2)
 lite_load = [sum(lw[c] for c in both["lite"][0][i]) for i in range(2)]
-main_load = [sum(dw[c] for c in both["darling"][0][i]) for i in range(2)]
+# #10699: the time of a leg's main process: its summed weights x 0.85, or the longest class run (4 x its weight) when that is more
+main_load = [max(SCALE * sum(dw[c] for c in both["darling"][0][i]), max([4 * dw[c] for c in both["darling"][0][i]] or [0])) for i in range(2)]
 heavy = max(range(2), key=lambda i: main_load[i])
 check("Lite is not stacked on the leg with the most Darling main", lite_load[heavy] <= lite_load[1 - heavy], f"main {main_load} lite {lite_load}")
 check("Lite and Darling both partitioned", M.reconcile(list(dw), both["darling"][0]) == "" and M.reconcile(list(lw), both["lite"][0]) == "")
@@ -106,10 +122,38 @@ check("Lite and Darling both partitioned", M.reconcile(list(dw), both["darling"]
 # with no Lite class at all (the model is least sure of a leg that runs no Lite and no P class, CI run 47718357489).
 sw = {f"D.Main{i}": float(v) for i, v in enumerate([300, 200, 100])}
 sk = {c: "main" for c in sw}
+sw, sk = fine(sw, sk)
 sl = {f"L.C{i}": 20.0 for i in range(3)}
 spread = cut_legs([darling_suite(sw, sk), {"name": "lite", "classes": list(sl), "table": sl, "parts": {}, "merge_p": True}], 3)
 check("every leg runs a Darling main class", all(len(s) >= 1 for s in spread["darling"][0]), f"{spread['darling'][0]}")
 check("every leg runs a Lite class while the Lite total is under the lightest leg", all(len(s) >= 1 for s in spread["lite"][0]), f"{spread['lite'][0]}")
+
+# #10699: the Darling main process cannot end before its longest collection does. A parallel class weighs its seconds / 4, so a class
+# that runs 160 s weighs 40 and adds 0.85 * 40 = 34 s to the summed term, yet the leg takes at least 160 s. The collection's run
+# seconds come back out of the weights by kind: a parallel class x 4, the chain / 0.8, a named collection the sum of its classes x 4.
+def leg_secs_of(table, collections=None, shards=1):
+    suite = darling_suite(table, {c: "main" for c in table})
+    if collections is not None:
+        suite["collections"] = collections
+    return M.pack_legs_timed([suite], shards)[1]
+
+
+if hasattr(M, "pack_legs_timed"):
+    one = leg_secs_of({"D.Long": 40.0})
+    check("a class that runs 160 s sets its leg's seconds, not 0.85 of its weight", abs(one[0] - 160.0) < 0.01, f"{one}")
+    chain4 = leg_secs_of({f"D.Live{i}": 20.0 for i in range(4)}, {f"D.Live{i}": "live-postgres" for i in range(4)})
+    check("the chain's classes run one after another: the sum of their weights / 0.8", abs(chain4[0] - 100.0) < 0.01, f"{chain4}")
+    named = leg_secs_of({"D.A": 20.0, "D.B": 20.0}, {"D.A": "grouped", "D.B": "grouped"})
+    check("a named collection runs its classes one after another: the sum of their run seconds", abs(named[0] - 160.0) < 0.01, f"{named}")
+    many = leg_secs_of({f"D.C{i}": 10.0 for i in range(10)})
+    check("many light classes keep the summed weights when that is longer than any class", abs(many[0] - 0.85 * 100.0) < 0.01, f"{many}")
+
+    # Two legs: the 160 s class and five 40 s classes (10 s of weight each). The five fit under the long class's floor, so they cost
+    # its leg nothing, and a leg with less else on it takes each of them while it can: the long class stays on a leg of its own.
+    lw = {"D.Long": 40.0, **{f"D.Small{i}": 10.0 for i in range(5)}}
+    packed = cut_legs([darling_suite(lw, {c: "main" for c in lw})], 2)["darling"][0]
+    long_leg = next(s for s in packed if "D.Long" in s)
+    check("a class that runs longer than the work on a leg takes a leg with less else on it", long_leg == ["D.Long"], f"legs {packed}")
 
 # An unweighted class still runs in exactly one leg, an unusable table is cut by the hash, and the order of the lists changes nothing.
 partial = dict(w)
@@ -179,15 +223,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check("pack-legs refuses a bare --shard with --all-shards", bare.returncode == 2 and "not both" in bare.stderr and "Traceback" not in bare.stderr,
           f"exit {bare.returncode}, stderr {bare.stderr.strip()[:200]!r}")
 
-# #10636: the exact placement the command gives two legs. Darling main 300 s (one class, 0.85 * 300 = 255 s of concurrent time) against
-# Lite main 200 s, Lite P 100 s and Lite M 60 s (Lite runs its main and P classes in one process, so each adds its whole weight).
-# pack_legs places the classes longest-first by the seconds each adds, the M class last, each in the leg whose time grows least:
-#   Darling main (255)  both legs are empty, the tie goes to leg 0.
-#   Lite main (200)     leg 0 would stay at max(255, 200) = 255 (it grows 0), leg 1 would grow to 200: the key is the leg's time after
-#                       the class, so 200 < 255 and leg 1 takes it.
-#   Lite P (100)        leg 0 stays at max(255, 100) = 255, leg 1 would run its Lite process to 300: leg 0 takes it.
-#   Lite M (60)         leg 0 would end at 255 + 60 = 315, leg 1 at 200 + 60 = 260: leg 1 takes it, with Lite main.
-# So leg 0 runs Darling main and Lite P (255 s modelled), leg 1 runs Lite main and Lite M (260 s modelled).
+# #10636: the exact placement the command gives two legs. One Darling main class weighing 63.75 s (it runs 4 x that, 255 s, so its leg
+# takes 255 s whatever else is on it, #10699), Lite main 200 s, Lite P 100 s and Lite M 60 s (Lite runs its main and P classes in one
+# process, so each adds its whole weight). pack_legs places the classes longest-first by the seconds each adds, the M class last:
+#   Lite main (200)     both legs are empty, the tie goes to leg 0.
+#   Lite P (100)        leg 0 would run its Lite process to 300 s, leg 1 to 100: leg 1 takes it.
+#   Darling main (255)  either leg ends at 255 s (leg 0 at max(200, 255), leg 1 at max(100, 255)) and the tie goes to leg 0.
+#   Lite M (60)         leg 0 would end at 255 + 60 = 315, leg 1 at 100 + 60 = 160: leg 1 takes it, with Lite P.
+# So leg 0 runs Darling main and Lite main (255 s modelled), leg 1 runs Lite P and Lite M (160 s modelled).
 # The names are real classes, because the packer drops a weight for a class the test sources no longer declare.
 declared = M._lite_pack().declared_class_names()
 with open(os.path.join(scripts, "darling-shard-weights.json"), encoding="utf-8") as f:
@@ -206,7 +249,7 @@ def run_two_legs(tmp):
         return path
     d_classes = write("d-classes.txt", D_MAIN + "\n")
     l_classes = write("l-classes.txt", "\n".join([L_MAIN, L_P, L_M]) + "\n")
-    d_weights = write("d-weights.json", json.dumps({"classes": {D_MAIN: 300}}))
+    d_weights = write("d-weights.json", json.dumps({"classes": {D_MAIN: 63.75}}))
     # A weight for a class no source declares is dropped with a warning that names the file it came from (#10636).
     l_weights = write("l-weights.json", json.dumps({"classes": {L_MAIN: 200, L_P: 100, L_M: 60, "Lite.Tests.NoSuchStaleLiteClassTests": 5}}))
     l_parts = write("l-parts.txt", f"{L_P}\tP\n{L_M}\tM\n")
@@ -227,11 +270,11 @@ with tempfile.TemporaryDirectory() as tmp:
     placed, headers, warned = run_two_legs(tmp)
     check("a stale Lite weight is named with the file it came from", "l-weights.json has a weight for Lite.Tests.NoSuchStaleLiteClassTests" in warned
           and "darling-shard-weights.json has a weight for Lite" not in warned, warned[:300])
-    check("two legs: leg 0 runs Darling main and Lite P", placed[0] == sorted([D_MAIN, L_P]), f"leg 0 {placed[0]}")
-    check("two legs: leg 1 runs Lite main and Lite M together", placed[1] == sorted([L_MAIN, L_M]), f"leg 1 {placed[1]}")
+    check("two legs: leg 0 runs Darling main and Lite main", placed[0] == sorted([D_MAIN, L_MAIN]), f"leg 0 {placed[0]}")
+    check("two legs: leg 1 runs Lite P and Lite M together", placed[1] == sorted([L_P, L_M]), f"leg 1 {placed[1]}")
     by_suite = {h.split()[1]: h for h in headers}
-    check("the header names the weight sums per leg", "shard_loads=300,0" in by_suite.get("darling", "") and "shard_loads=100,260" in by_suite.get("lite", ""), str(headers))
-    check("the header names the modelled seconds per leg, apart from the weight sums", all("leg_secs=255,260" in h for h in headers) and len(headers) == 2, str(headers))
+    check("the header names the weight sums per leg", "shard_loads=64,0" in by_suite.get("darling", "") and "shard_loads=200,160" in by_suite.get("lite", ""), str(headers))
+    check("the header names the modelled seconds per leg, apart from the weight sums", all("leg_secs=255,160" in h for h in headers) and len(headers) == 2, str(headers))
     check("the two-leg cut is by duration", all("method=duration" in h for h in headers), str(headers))
 
 # #10662: `pack --weights FILE` names FILE in its stale-weight warning, not the default table.
