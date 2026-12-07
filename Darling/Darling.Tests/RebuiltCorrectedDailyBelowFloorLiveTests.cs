@@ -142,7 +142,7 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             Assert.All(wholeDays, d => Assert.NotEqual(legacyDays[d], after[d]));
 
             /* The clamp for a refresh that starts at the source's oldest row: the first midnight the source and raw both hold whole. */
-            Assert.Equal(firstWhole, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default));
+            Assert.Equal(await RaisedPastTheDroppableChunkAsync(connection, firstWhole), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default));
         });
     }
 
@@ -197,7 +197,7 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
 
             await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
             /* Raw's oldest row falls mid-day on `below`, so the clamp drops to the next midnight, the first day raw and the source hold whole. */
-            Assert.Equal(below.AddDays(1), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
+            Assert.Equal(await RaisedPastTheDroppableChunkAsync(connection, below.AddDays(1)), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
             Assert.Equal(floor, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, floor.AddDays(1), default));
         });
     }
@@ -407,6 +407,20 @@ ORDER BY c.range_start DESC LIMIT 1"))!;
             Assert.False(open.Skipped);
             Assert.NotEqual(openBefore, await DaysHashAsync(connection, openFrom, openTo));
         });
+    }
+
+    /// <summary>#10692: the floor a refresh clamps to once the corrected daily holds rows below the interval hourly's oldest chunk's
+    /// end. That chunk is past the retention age in these stores (their rows run thirty days back and the retention keeps seven), so the
+    /// floor is at least the first midnight at or after its range end. <paramref name="floor"/> is the floor the rule before #10692 gave.</summary>
+    private static async Task<DateTime> RaisedPastTheDroppableChunkAsync(NpgsqlConnection connection, DateTime floor)
+    {
+        var interval = await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default);
+        var chunkEnd = (DateTime)(await ScalarAsync(connection, $@"
+SELECT c.range_end::timestamp FROM timescaledb_information.chunks AS c
+WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = '{interval}' ORDER BY c.range_start LIMIT 1"))!;
+        Assert.True(chunkEnd <= DateTime.UtcNow - TimescaleSupport.IntervalRetentionSpan + TimeSpan.FromHours(1), $"the oldest chunk must be past the retention age; it ends {chunkEnd:O}");
+        var edge = chunkEnd == chunkEnd.Date ? chunkEnd : chunkEnd.Date.AddDays(1);
+        return edge > floor ? edge : floor;
     }
 
     /// <summary>The row count and an md5 of every corrected daily row from <paramref name="from"/> up to <paramref name="to"/>.</summary>

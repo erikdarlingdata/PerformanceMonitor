@@ -516,13 +516,18 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
            DropAfter. A forced refresh of [floor, to) runs as one call, so a chunk that holds the floor day and becomes eligible while it
            runs is dropped under it, and the corrected daily's floor day is recomputed from nothing and deleted. The oldest chunk, when it
            is already eligible or becomes eligible within the next hour, is about to leave the source anyway, and the corrected daily
-           keeps what it holds. The floor moves past its days. One catalog read, no chunk is opened. */
+           keeps what it holds. The floor moves past its days, but only when the corrected daily holds a row in the part of them the
+           refresh would cover: with no row there nothing can be deleted, and a rebuilt corrected daily still fills those days from the
+           source until the retention takes them. One catalog read for the chunk, no chunk is opened. */
         var cutoff = (utcNow ?? DateTime.UtcNow) - IntervalRetentionSpan + TimeSpan.FromHours(1);
         if (await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is { } retained
             && await ScalarAsync(connection, MaterializationOldestChunkEndAtOrBelowSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) is DateTime droppable
-            && CeilDay(droppable) > floor)
+            && CeilDay(droppable) is var droppableTo
+            && (fromUtc > floor ? fromUtc : floor) is var coveredFrom
+            && droppableTo > coveredFrom
+            && await QueryStoreCorrectedDailyHoldsRowBetweenAsync(connection, coveredFrom, droppableTo, cancellationToken))
         {
-            floor = CeilDay(droppable);
+            floor = droppableTo;
         }
 
         return floor;
@@ -550,6 +555,18 @@ WHERE e <= $3";
             ? $"\"{mat.Schema}\".\"{mat.Name}\""
             : $"collect.{QueryStoreStatsCorrectedDailyView}";
         return await ScalarAsync(connection, $"SELECT max(bucket) FROM {relation}", cancellationToken) as DateTime?;
+    }
+
+    /// <summary>Does the corrected daily hold a row in [<paramref name="from"/>, <paramref name="to"/>) (#10692)? The bounds are written
+    /// into the statement as literals, so the planner's chunk exclusion keeps the chunks they cover.</summary>
+    private static async Task<bool> QueryStoreCorrectedDailyHoldsRowBetweenAsync(NpgsqlConnection connection, DateTime from, DateTime to, CancellationToken cancellationToken)
+    {
+        var relation = await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } mat
+            ? $"\"{mat.Schema}\".\"{mat.Name}\""
+            : $"collect.{QueryStoreStatsCorrectedDailyView}";
+        var lo = from.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        var hi = to.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        return await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM {relation} WHERE bucket >= '{lo}'::timestamp AND bucket < '{hi}'::timestamp)", cancellationToken) is true;
     }
 
     /// <summary>Does the corrected daily hold a row for the day <paramref name="day"/> (#10626)? The day is written into the statement
