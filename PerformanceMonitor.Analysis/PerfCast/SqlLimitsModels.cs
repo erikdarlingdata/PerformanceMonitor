@@ -84,9 +84,17 @@ public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorke
 /// increment is above zero or was not collected.
 /// </param>
 /// <param name="IsFilestream">True for a FILESTREAM container, which no edition's database size cap counts.</param>
+/// <param name="ServiceObjective">
+/// On Azure SQL Database, the database's own service objective as <c>DATABASEPROPERTYEX</c> read it in the collection run that read this
+/// file (#10597), or null when that run did not carry it. Never taken from another run's rows: an objective and file sizes captured on
+/// either side of a resize would be paired wrongly.
+/// </param>
+/// <param name="MaxSizeBytes">
+/// On Azure SQL Database, the database's own <c>MaxSizeInBytes</c> from the same run as <paramref name="ServiceObjective"/>, or null.
+/// </param>
 public sealed record DatabaseFileSize(
     string DatabaseName, string FileName, bool IsLog, double SizeMb, double? MaxSizeMb, double? UsedSizeMb = null,
-    bool GrowthDisabled = false, bool IsFilestream = false);
+    bool GrowthDisabled = false, bool IsFilestream = false, string? ServiceObjective = null, long? MaxSizeBytes = null);
 
 /// <summary>
 /// One identity column as <c>get_identity_capacity</c> reads it: its percent used, whether it is at its limit, and the

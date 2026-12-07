@@ -311,6 +311,116 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
+    /// #10842: the plan each of a page of (database, query_id) groups ran under LAST in the recent window, with its stored text, in ONE
+    /// statement (get_query_store_regressions reads this for every row it returns, so a read per row would grow with the page). The
+    /// recent plan of a group is the plan_id of its newest <c>last_execution_time</c> at or after the window start, among snapshots
+    /// collected in [window start, window end]; a tie goes to the higher plan_id. Its text resolves as
+    /// <see cref="ResolveQueryStorePlanAsync"/> does for a pinned plan: the map and the plan dimension, and the inline column only when the
+    /// map has no row for that plan_id. A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]),
+    /// $3 query ids (bigint[], the same length, paired by position), $4 window start, $5 window end.
+    /// <para>
+    /// The raw snapshots answer first. A group with NO raw snapshot in the window (a regression read from the interval tables, for an
+    /// <c>as_of</c> older than raw retention or a long window, names groups raw no longer holds) takes the same pick from
+    /// <c>query_store_interval_wide</c>, as the regression read falls back to that tier (#10848 review). Without it both fields would
+    /// be null, which reads as "the plan has no parameter list". The interval pick keeps the read's own first/last execution bounds
+    /// (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> before the start, <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>
+    /// after the end) so it stays on the table's first_execution_time index.
+    /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
+    /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
+    /// </para>
+    /// </summary>
+    public static readonly string QueryStoreRecentPlansSql = $$"""
+        WITH wanted AS
+        (
+            SELECT w.database_name, w.query_id
+            FROM unnest($2::text[], $3::bigint[]) AS w(database_name, query_id)
+        ),
+        picked_raw AS
+        (
+            SELECT DISTINCT ON (s.database_name, s.query_id)
+                s.database_name, s.query_id, s.plan_id
+            FROM query_store_stats AS s
+            JOIN wanted AS w
+              ON  w.database_name = s.database_name
+              AND w.query_id = s.query_id
+            WHERE s.server_id = $1
+            AND   s.collection_time >= $4
+            AND   s.collection_time <= $5
+            AND   s.last_execution_time >= $4
+            AND   s.plan_id IS NOT NULL
+            ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC
+        ),
+        picked_interval AS
+        (
+            SELECT DISTINCT ON (i.database_name, i.query_id)
+                i.database_name, i.query_id, i.plan_id
+            FROM collect.query_store_interval_wide AS i
+            JOIN wanted AS w
+              ON  w.database_name = i.database_name
+              AND w.query_id = i.query_id
+            WHERE i.server_id = $1
+            AND   i.first_execution_time >= $4 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   i.first_execution_time <= $5 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+            AND   i.last_execution_time >= $4
+            AND   i.collection_time <= $5
+            AND   i.plan_id IS NOT NULL
+            AND   EXISTS
+                  (
+                      SELECT 1
+                      FROM wanted AS w2
+                      WHERE NOT EXISTS
+                            (
+                                SELECT 1
+                                FROM picked_raw AS r2
+                                WHERE r2.database_name = w2.database_name
+                                AND   r2.query_id = w2.query_id
+                            )
+                  )
+            AND   NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM picked_raw AS r
+                      WHERE r.database_name = i.database_name
+                      AND   r.query_id = i.query_id
+                  )
+            ORDER BY i.database_name, i.query_id, i.last_execution_time DESC, i.plan_id DESC
+        ),
+        picked AS
+        (
+            SELECT database_name, query_id, plan_id FROM picked_raw
+            UNION ALL
+            SELECT database_name, query_id, plan_id FROM picked_interval
+        )
+        SELECT
+            p.database_name,
+            p.query_id,
+            p.plan_id,
+            d.query_plan_xml,
+            d.query_plan_gz,
+            CASE WHEN m.plan_id IS NULL THEN
+            (
+                SELECT t.query_plan_text
+                FROM query_store_stats AS t
+                WHERE t.server_id = $1
+                AND   t.database_name = p.database_name
+                AND   t.query_id = p.query_id
+                AND   t.plan_id = p.plan_id
+                AND   t.collection_time >= $4
+                AND   t.collection_time <= $5
+                AND   t.query_plan_text IS NOT NULL
+                ORDER BY t.collection_time DESC
+                LIMIT 1
+            ) END AS inline_plan_text
+        FROM picked AS p
+        LEFT JOIN collect.query_store_plan_map AS m
+          ON  m.server_id = $1
+          AND m.database_name = p.database_name
+          AND m.plan_id = p.plan_id
+        LEFT JOIN query_plan_dim AS d
+          ON d.digest = m.digest
+        """;
+
+    /// <summary>
     /// The plan_ids a query ran under in the last <see cref="UnpinnedLookbackDays"/> days, newest first (ties
     /// broken by plan_id so the answer is deterministic). Used when the caller gave no plan_id: each candidate
     /// is then resolved through <see cref="QueryStorePlanViaMapSql"/>. The time bound is what keeps this off
@@ -674,6 +784,42 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
+    /// #10842: the recent plan of each (database, query_id) group (<see cref="QueryStoreRecentPlansSql"/>), one statement for the whole
+    /// page. Each plan text passes the statement filter at this seam, as every read here does. A group with no snapshot in the window is
+    /// absent from the answer, and a group whose plan has no stored text carries the plan_id with a null <c>PlanXml</c>.
+    /// </summary>
+    public static async Task<Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>> ReadRecentQueryStorePlansAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<(string DatabaseName, long QueryId)> groups,
+        DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken = default)
+    {
+        var found = new Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>();
+        if (groups.Count == 0)
+        {
+            return found;
+        }
+
+        await using var command = postgres.CreateCommand(QueryStoreRecentPlansSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = groups.Select(g => g.DatabaseName ?? "").ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = groups.Select(g => g.QueryId).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var plan = PayloadDimensions.ResolveContent(
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4))
+                ?? (reader.IsDBNull(5) ? null : reader.GetString(5));
+            found[(reader.GetString(0), reader.GetInt64(1))] =
+                new RecentQueryStorePlan(reader.GetInt64(2), SensitiveStatements.Xml(plan) ?? plan);
+        }
+
+        return found;
+    }
+
+    /// <summary>
     /// One plan_id's plan: the map by its primary key, then (only when the map has no row) the inline column.
     /// </summary>
     public static async Task<string?> ReadQueryStorePlanByIdAsync(
@@ -917,6 +1063,9 @@ internal static class DarlingStoredPlanReader
 
 /// <summary>A Query Store plan and the plan_id it was stored under.</summary>
 internal sealed record QueryStorePlanRead(string PlanXml, long PlanId);
+
+/// <summary>#10842: the plan a (database, query_id) group ran under last in a window: its plan_id and its stored, statement-filtered text (null when none is stored).</summary>
+internal sealed record RecentQueryStorePlan(long PlanId, string? PlanXml);
 
 /// <summary>The victim-plan read's answer (#5236): the plan, or null when no deadlock the key matches captured one.
 /// <see cref="Ambiguous"/> is true, with no plan, when no victim was named and the deadlocks that share both stamps name

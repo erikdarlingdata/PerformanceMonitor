@@ -45,7 +45,7 @@ public sealed class DarlingMcpPerfCastSavedTools
         "Lists one server's saved PerfCast projections, newest first, with the server's marks of resolved, or with projection_id one saved projection in full: its inputs, its hourly band, per hour the top consumers and per limit the headroom it reported. A projection appears only once save_perfcast_projection saves one, so the list is empty until then. " +
         "<<GUIDE>>" +
         "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database (a label longer than 128 characters shows its first 128 and ...), multipliers, detail). " +
-        "With projection_id the answer is that projection: hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
+        "With projection_id the answer is that projection: hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on), and ceilings, in get_headroom_projection's ceilings shape, computed only from its saved cpu_p95 hours, cpu limit and consumers (state consumers_not_saved when none were saved, split_not_saved when the SQL Server CPU read failed at save, a failed read named in the sentence and ceilings_note, consumers_on_utc_hours in place of ceilings on a crossing keyed on the server's local clock, as the consumers were saved on UTC hours that can sit an hour off it, and hours_at_what_if on a what-if save already at the limit today or over 1x on a weak 95th percentile fit, as its hours are at the applied multiplier and live judges them at 1x, or crossing under a reach with no date, where live's hours do not), with ceilings_note saying how that differs from live and each consumer's links null with links_note, as a save keeps no findings. " +
         "Each projection also carries what_if (true for a projection with no decision, never checked or scored), checks_total and checks_missed (its periods checked against what happened by the hourly check pass, and those that missed: a cpu_p95 hour outside the 80% band, inner_low to inner_high, by more than perfCast.guardrailToleranceCpuPoints, default 2 points, judged from its actual at the tolerance in force now, or a storage day outside it at all. A cpu_p95 band measured at zero width can miss. cpu_mean and the cpu_p95 hours of a projection saved with band_measured false never miss), inner_coverage (the share of its checked cpu_p95 hours, on a projection whose band was measured, that landed inside the 80% band with no tolerance, null with none) and outcome {called_right, at, sentence}: whether its decision (CPU reaching the limit by a date, or not) came true, written once after the date (a crossing decision's window runs through the hour it names). Only whole hours that start at or after saved_at are checked and scored, so a mid-hour save's first hour is neither. A measured hour at or over the limit is a crossing and scores the window once 90% of its hours are measured. With no measured crossing the window is scored only when every hour of it was measured, else it is not scored (called_right null). An unmeasured period has no check. The list carries success {scored, called_right, not_scored, what_ifs, not_decided_yet, sentence} over every saved projection of the server, the same on every page. With projection_id the checks (metric, period_start, actual, missed, checked_at) follow the consumers in the paged sequence, counted by checks_total. " +
         "Its hours, then its consumers, are one sequence cut to the response budget: hours_total and consumers_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. The marks are in the list, without projection_id. " +
         "Without projection_id the listed projections, then the marks, are one sequence cut to the response budget the same way: count is how many saved projections the list holds (the newest 50 at most), projections_total is the server's count of saved projections and projections_truncated is true when it has more than the list holds, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
@@ -80,7 +80,8 @@ public sealed class DarlingMcpPerfCastSavedTools
         NpgsqlDataSource postgres, string server_name, long? projection_id, Func<DateTime> clock, CancellationToken cancellationToken,
         int offset = 0, int responseByteBudget = McpResponseBudget.DefaultBytes,
         double toleranceCpuPoints = PerfCastProjectionCheckRules.DefaultToleranceCpuPoints,
-        Func<CancellationToken, Task>? beforeMarksRead = null)
+        Func<CancellationToken, Task>? beforeMarksRead = null,
+        Func<CancellationToken, Task<(string? Kind, int? Edition)>>? ceilingsEngineRead = null)
     {
         ArgumentNullException.ThrowIfNull(clock);
         try
@@ -106,7 +107,10 @@ public sealed class DarlingMcpPerfCastSavedTools
 
                 var checks = await PerfCastProjectionCheckStore.ReadChecksAsync(postgres, id, toleranceCpuPoints, McpCommandDeadlines.ReadSeconds, cancellationToken);
                 var detailFacts = await PerfCastProjectionCheckStore.ReadFactsAsync(postgres, [id], toleranceCpuPoints, McpCommandDeadlines.ReadSeconds, cancellationToken);
-                return DetailReply(resolved.DisplayName, detail, offset, responseByteBudget, checks, detailFacts.GetValueOrDefault(id));
+                /* #10533: the ceilings from the consumers this projection saved, the baseline the user saw. Only the one-projection detail has them. */
+                var ceilings = await DarlingMcpSavedCeilings.ReadAsync(
+                    postgres, resolved.DisplayName, detail, DarlingMcpHeadroomCeilings.ReadSeconds, null, cancellationToken, ceilingsEngineRead);
+                return DetailReply(resolved.DisplayName, detail, offset, responseByteBudget, checks, detailFacts.GetValueOrDefault(id), ceilings);
             }
 
             if (beforeMarksRead is not null)
@@ -207,7 +211,8 @@ public sealed class DarlingMcpPerfCastSavedTools
     /// <summary>One saved projection, its hours then its consumers as one sequence from <paramref name="offset"/>, as many as fit
     /// <paramref name="budgetBytes"/> (at least one when any is left), with the call that reads the rest when the page is cut.</summary>
     private static string DetailReply(
-        string server, PerfCastSavedProjectionDetail detail, int offset, int budgetBytes, IReadOnlyList<PerfCastProjectionCheck> checks, PerfCastProjectionCheckFacts? facts)
+        string server, PerfCastSavedProjectionDetail detail, int offset, int budgetBytes, IReadOnlyList<PerfCastProjectionCheck> checks, PerfCastProjectionCheckFacts? facts,
+        DarlingMcpSavedCeilings.SavedCeilings ceilings)
     {
         var hoursTotal = detail.Hours.Count;
         var consumersTotal = detail.Consumers.Count;
@@ -273,6 +278,8 @@ public sealed class DarlingMcpPerfCastSavedTools
                     checked_at = c.CheckedAt,
                 }),
                 headroom,
+                ceilings = ceilings.Node,
+                ceilings_note = ceilings.Note,
                 truncated = cut,
                 next_offset = cut ? end : (int?)null,
                 budget_note = cut

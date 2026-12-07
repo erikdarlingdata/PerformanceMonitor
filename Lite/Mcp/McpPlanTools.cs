@@ -53,6 +53,22 @@ public sealed class McpPlanTools
         FilterStoredPlan(await LocalDataService.FetchQueryStorePlanAsync(connectionString, databaseName, planId), maxOutputChars);
 
     /// <summary>
+    /// #10842: the live fetch behind <c>get_query_store_regressions</c> (see <see cref="McpQueryStoreLivePlans"/>), for the server whose storage
+    /// name is given: the plans of several plan_ids, one connection and one query per database, inside one budget. The plans come back RAW:
+    /// the caller passes each through <see cref="FilterStoredPlan"/> before it reads a value out of it.
+    /// </summary>
+    internal static Task<LiveQueryStorePlans> FetchLiveQueryStorePlansAsync(
+        ServerManager serverManager, string storageName, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase,
+        TimeSpan budget, CancellationToken cancellationToken)
+    {
+        var server = serverManager.GetEnabledServers().Find(s =>
+            string.Equals(RemoteCollectorService.GetServerNameForStorage(s), storageName, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException("no connection details for this server");
+        var connectionString = serverManager.CredentialResolver.GetConnectionString(server);
+        return LocalDataService.FetchQueryStorePlansAsync(connectionString, planIdsByDatabase, budget, cancellationToken);
+    }
+
+    /// <summary>
     /// The filter at the seam: the statement filter's XML judge over a plan read. A missing plan stays missing (the
     /// callers' "no plan" answers still apply), and a plan the judge cannot finish comes back as the placeholder, never
     /// as the raw text.

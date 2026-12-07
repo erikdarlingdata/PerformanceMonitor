@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -23,14 +24,18 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// <item><see cref="QueryCpuSeconds"/>: the summed worker time in seconds (raw <c>delta_worker_time</c>, rollup <c>worker_time_sum</c>).</item>
 /// <item><see cref="Executions"/>: the summed executions (raw <c>delta_execution_count</c>, rollup <c>execution_count_sum</c>).</item>
 /// <item><see cref="CollectedMinutes"/>: the minutes of the hour the collections cover, at most 60. Raw: each collection's
-/// <c>sample_interval_seconds</c> counted once per collection time. Rollup: each successful query_stats run in
-/// <c>collect.collection_log</c> in the hour, counted once with the time since the server's previous successful run (none when that run is
-/// more than two hours earlier). Null where no collection of the hour carries an interval.</item>
+/// <c>sample_interval_seconds</c> counted once per collection time, null where no collection of the hour carries an interval. Rollup:
+/// each successful query_stats run in <c>collect.collection_log</c> in the hour, counted once with the time since the server's previous
+/// successful run, and 0 when that run is past the collector's gap limit or more than two hours earlier, so null only where the hour
+/// has no run in the log.</item>
+/// <item><see cref="CoveredFromUtc"/>: the earliest start of the hour's collections, each collection's time less its interval, so before
+/// the hour when a delta collected in it covers time before it. A raw collection with no interval may cover any earlier time, so it gives
+/// 0001-01-01. A rollup run always carries an interval. Null where the hour holds no collection (a rollup hour with no run in the log).</item>
 /// </list>
 /// A negative delta is not collected: a raw row whose worker time or executions is negative is left out of that sum, and a rollup group
 /// whose <c>worker_time_min</c> or <c>execution_count_min</c> is negative is left out of that sum. An hour with only such rows gives null.
 /// </summary>
-public sealed record QueryStatsHour(DateTime HourUtc, double? QueryCpuSeconds, double? Executions, double? CollectedMinutes);
+public sealed record QueryStatsHour(DateTime HourUtc, double? QueryCpuSeconds, double? Executions, double? CollectedMinutes, DateTime? CoveredFromUtc = null);
 
 /// <summary>
 /// What the PerfCast resize reads for one server (#10534).
@@ -68,7 +73,8 @@ public static class DarlingPerfCastResizeReader
 
     /* Each collection's interval counts once, however many query rows it wrote, so a half-covered hour reports 30 minutes. */
     private static string RawArm(string time) => $@"
-SELECT date_trunc('hour', c.collection_time) AS hour_utc, sum(c.worker) AS worker_us, sum(c.execs) AS execs, sum(c.interval_s) AS covered_s
+SELECT date_trunc('hour', c.collection_time) AS hour_utc, sum(c.worker) AS worker_us, sum(c.execs) AS execs, sum(c.interval_s) AS covered_s,
+       {CoveredFrom("c")} AS covered_from
 FROM (
     SELECT collection_time,
            sum(delta_worker_time) FILTER (WHERE delta_worker_time >= 0) AS worker,
@@ -81,13 +87,19 @@ FROM (
 ) AS c
 GROUP BY 1";
 
+    /* A delta covers the time since the collection before it, so a collection's covered time starts its interval before it. A collection
+       with no interval may cover any earlier time, so it reads 0001-01-01. */
+    private static string CoveredFrom(string alias) =>
+        $"min(CASE WHEN {alias}.interval_s IS NULL THEN timestamp '0001-01-01' ELSE {alias}.collection_time - {alias}.interval_s * interval '1 second' END)";
+
     /* A rollup group sums its rows' intervals, so a query with two plan rows counts each collection twice and a query missing from some
        collections counts fewer: the rollup's hours take their minutes from the collection log (RunsSql) instead. */
     private static string RollupArm(string buckets) => $@"
 SELECT f.bucket AS hour_utc,
        sum(f.worker_time_sum) FILTER (WHERE f.worker_time_min >= 0) AS worker_us,
        sum(f.execution_count_sum) FILTER (WHERE f.execution_count_min >= 0) AS execs,
-       NULL::numeric AS covered_s
+       NULL::numeric AS covered_s,
+       NULL::timestamp AS covered_from
 FROM {RollupFromPlaceholder}
 WHERE f.server_id = $1 AND {buckets}
 GROUP BY 1";
@@ -97,7 +109,8 @@ GROUP BY 1";
 SELECT hour_utc,
        sum(worker_us)::double precision / 1000000.0 AS cpu_seconds,
        sum(execs)::double precision AS executions,
-       CASE WHEN sum(covered_s) >= 3600 THEN 60.0::double precision ELSE sum(covered_s)::double precision / 60.0 END AS collected_minutes
+       CASE WHEN sum(covered_s) >= 3600 THEN 60.0::double precision ELSE sum(covered_s)::double precision / 60.0 END AS collected_minutes,
+       min(covered_from) AS covered_from
 FROM ({arms}
 ) AS arms
 GROUP BY hour_utc
@@ -124,21 +137,31 @@ AND   f.bucket <= $3 - interval '1 hour'";
     /// <summary>
     /// $1 server_id, $2/$3 the rollup's hours [$2, $3): per hour, the minutes the server's successful query_stats runs cover. Each run in
     /// <c>collect.collection_log</c> counts once with the time since the previous successful run, read from two hours below $2 so the
-    /// first run of the span has one. A run with no previous run in that reach adds nothing. Capped at 60 as the query hours are. The log
-    /// is kept <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> days, past the 28-day lookback.
+    /// first run of the span has one. Capped at 60 as the query hours are. The log is kept
+    /// <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> days, past the 28-day lookback. The covered start is each run's
+    /// time less its interval. A run more than <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the run before it, or
+    /// with no previous run in the two-hour reach (so its previous run, if any, is past that gap too), counts with interval 0, for its
+    /// minutes and its covered start: past that gap the collector discards its baselines and stores a zero delta with no interval, so the
+    /// run covers nothing before itself, as the raw arm reads it (#10836, #10866). Every run so carries an interval, and an hour whose
+    /// runs all count 0 reads 0 minutes.
     /// </summary>
-    internal const string RunsSql = @"
+    internal static readonly string RunsSql = $@"
 SELECT date_trunc('hour', r.collection_time) AS hour_utc,
-       CASE WHEN sum(r.interval_s) >= 3600 THEN 60.0::double precision ELSE sum(r.interval_s) / 60.0 END AS collected_minutes
+       CASE WHEN sum(r.interval_s) >= 3600 THEN 60.0::double precision ELSE sum(r.interval_s) / 60.0 END AS collected_minutes,
+       min(r.collection_time - r.interval_s * interval '1 second') AS covered_from
 FROM (
-    SELECT l.collection_time,
-           extract(epoch FROM l.collection_time - lag(l.collection_time) OVER (ORDER BY l.collection_time))::double precision AS interval_s
-    FROM collect.collection_log AS l
-    WHERE l.server_id = $1
-    AND   l.collector_name = 'query_stats'
-    AND   l.status = 'SUCCESS'
-    AND   l.collection_time >= $2 - interval '2 hours'
-    AND   l.collection_time < $3
+    SELECT g.collection_time,
+           CASE WHEN g.lag_s IS NULL OR g.lag_s > {CollectorDeltaCalculator.DefaultMaxGapSeconds} THEN 0.0::double precision ELSE g.lag_s END AS interval_s
+    FROM (
+        SELECT l.collection_time,
+               extract(epoch FROM l.collection_time - lag(l.collection_time) OVER (ORDER BY l.collection_time))::double precision AS lag_s
+        FROM collect.collection_log AS l
+        WHERE l.server_id = $1
+        AND   l.collector_name = 'query_stats'
+        AND   l.status = 'SUCCESS'
+        AND   l.collection_time >= $2 - interval '2 hours'
+        AND   l.collection_time < $3
+    ) AS g
 ) AS r
 WHERE r.collection_time >= $2
 GROUP BY 1";
@@ -216,7 +239,8 @@ GROUP BY 1";
                     hour,
                     reader.IsDBNull(1) ? null : reader.GetDouble(1),
                     reader.IsDBNull(2) ? null : reader.GetDouble(2),
-                    reader.IsDBNull(3) ? null : reader.GetDouble(3));
+                    reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                    reader.IsDBNull(4) ? null : DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc));
             }
         }
 
@@ -277,12 +301,12 @@ GROUP BY 1";
             DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Unspecified).AddHours(1));
     }
 
-    /// <summary>Sets the collected minutes of every rollup hour in [<paramref name="from"/>, <paramref name="to"/>) from
-    /// <see cref="RunsSql"/>, null where no run of the hour has an interval.</summary>
+    /// <summary>Sets the collected minutes and covered start of every rollup hour in [<paramref name="from"/>, <paramref name="to"/>) from
+    /// <see cref="RunsSql"/>, both null where the hour has no run.</summary>
     private static async Task ApplyRunMinutesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime from, DateTime to, int timeout, Dictionary<DateTime, QueryStatsHour> rows, CancellationToken ct)
     {
-        var minutes = new Dictionary<DateTime, double?>();
+        var minutes = new Dictionary<DateTime, (double? Minutes, DateTime? From)>();
         await using (var command = postgres.CreateCommand(RunsSql))
         {
             command.CommandTimeout = timeout;
@@ -292,7 +316,9 @@ GROUP BY 1";
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                minutes[DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)] = reader.IsDBNull(1) ? null : reader.GetDouble(1);
+                minutes[DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)] = (
+                    reader.IsDBNull(1) ? null : reader.GetDouble(1),
+                    reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
             }
         }
 
@@ -302,7 +328,8 @@ GROUP BY 1";
         {
             if (hour >= fromUtc && hour < toUtc)
             {
-                rows[hour] = rows[hour] with { CollectedMinutes = minutes.GetValueOrDefault(hour) };
+                var run = minutes.GetValueOrDefault(hour);
+                rows[hour] = rows[hour] with { CollectedMinutes = run.Minutes, CoveredFromUtc = run.From };
             }
         }
     }
