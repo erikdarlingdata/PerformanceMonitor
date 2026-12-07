@@ -280,6 +280,102 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.Equal(["0xA001@Sales"], Keys(planCache));
     }
 
+    /// <summary>#10916: a match read held past its head start (a sleep inside it of an hour, under a timeout of a minute) does not hold the plan-cache
+    /// source: the spans start beside it and test their texts, the source ends with the span read's rows, and the held match read is cancelled. A
+    /// source that waited for the match read would wait the minute, so the call is given 30 s and a wait fails the test rather than hanging it.</summary>
+    [Fact]
+    public async Task IndexReady_AMatchReadHeldPastItsHeadStart_DoesNotHoldTheSource()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var matchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var spansRanBesideTheMatchRead = false;
+        var held = Recording(bound, Roomy with
+        {
+            MatchMilliseconds = 60_000,
+            MatchTestDelaySeconds = 3600,
+            MatchHeadStartMilliseconds = 0,
+            MatchStarting = () => matchStarted.TrySetResult(),
+            BeforeStatement = async (_, _, token) =>
+                spansRanBesideTheMatchRead |= await Task.WhenAny(matchStarted.Task, Task.Delay(TimeSpan.FromSeconds(10), token)) == matchStarted.Task,
+        });
+
+        var planCache = await PlanCacheAsync(data, HundredPattern, "ix-a", null, 50, tracker, ct, held).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        var plain = await PlanCacheAsync(data, HundredPattern, "ix-a", null, 50, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(spansRanBesideTheMatchRead, "no span ran once the match read had started, so the spans did not run beside it");
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadPlain, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(JsonValueKind.Null, planCache.GetProperty("matched_texts").ValueKind);
+        Assert.True(planCache.GetProperty("searched").GetProperty("complete").GetBoolean());
+        AssertSameRows(planCache, plain);
+        Assert.NotEmpty(bound);
+        Assert.All(bound, type => Assert.Equal(NpgsqlDbType.Text, type));
+    }
+
+    /// <summary>#10916 with #9150: a rare pattern whose match read is slow (a sleep of 1 s inside it) but comes back within the head start the first
+    /// span gives it (the default, an eighth of a roomy budget) is served by the probe, and no span tests a text: the spans wait for a match read
+    /// that is in time, they do not race it.</summary>
+    [Fact]
+    public async Task IndexReady_ASlowMatchReadInsideTheHeadStart_ServesARarePatternByTheProbe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var slowMatch = Recording(bound, Roomy with { MatchTestDelaySeconds = 1 });
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, slowMatch);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(1, planCache.GetProperty("matched_texts").GetInt32());
+        Assert.Equal(["0xA001@Sales"], Keys(planCache));
+        Assert.NotEmpty(bound);
+        Assert.All(bound, type => Assert.Equal(Digests, type));
+    }
+
+    /// <summary>#10916: the plan-cache source runs while the Query Store source does, so the call ends within one budget and not two. The Query Store
+    /// statement is held until the plan-cache source's first statement has started, which it can do only if it does not wait for the Query Store
+    /// source to finish. The hold gives up after 30 s, so a source that waits fails the test rather than hanging it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ThePlanCacheSourceRunsWhileTheQueryStoreSourceDoes(bool indexReady)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = indexReady ? await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct) : new QueryTextTrigramIndexTracker();
+        var planCacheStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var planCacheStartedFirst = false;
+        var queryStoreBudget = Roomy with
+        {
+            BeforeStatement = async (_, _, token) =>
+                planCacheStartedFirst = await Task.WhenAny(planCacheStarted.Task, Task.Delay(TimeSpan.FromSeconds(30), token)) == planCacheStarted.Task,
+        };
+        var planCacheBudget = Roomy with
+        {
+            BeforeStatement = (_, _, _) =>
+            {
+                planCacheStarted.TrySetResult();
+                return Task.CompletedTask;
+            },
+        };
+
+        var reply = JsonDocument.Parse(await DarlingMcpFindQueriesByTextTools.FindQueriesByText(
+            data, RarePattern, "ix-a", null, 20, McpDataDetail.Full, queryStoreBudget, planCacheBudget, ct, tracker)).RootElement;
+        var planCache = reply.GetProperty("sources").GetProperty("plan_cache");
+
+        Assert.True(planCacheStartedFirst, "the Query Store statement ran before the plan-cache source started, so that source waited for it");
+        Assert.Equal("ok", planCache.GetProperty("status").GetString());
+        Assert.Equal(["0xA001@Sales"], Keys(planCache));
+    }
+
     [Fact]
     public async Task IndexReady_NothingMatches_IsEmptyAndRunsNoSampleStatement()
     {

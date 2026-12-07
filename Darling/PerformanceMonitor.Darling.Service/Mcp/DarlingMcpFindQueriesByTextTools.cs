@@ -39,7 +39,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <para><b>A time budget, because the text is not indexed by default.</b> Without an index a rare pattern reads every row in scope. On the
 /// largest server of a 6.1 million row store (238,395 rows) that took 24.9 s cold and 1.9 s warm, and one server plus one database took
 /// 0.69 s. Each source's statement runs in its own transaction under <c>SET LOCAL statement_timeout</c> (<see cref="BudgetMilliseconds"/>),
-/// so the read stays under about ten seconds; a source that runs out is reported <c>stopped</c> and the other source is unaffected.</para>
+/// and, for one server, the two sources run at the same time (#10916), so the call ends near one budget; a source that runs out is reported
+/// <c>stopped</c> and the other source is unaffected.</para>
 ///
 /// <para><b>#8570: the Query Store source on an index.</b> The opt-in trigram index on <c>query_store_text (server_id, query_sql_text)</c>
 /// (<see cref="QueryStoreTextTrigramIndex"/>, option <c>queryStoreTextTrigramIndexEnabled</c>) serves <see cref="QueryStoreSql"/> as it is
@@ -83,10 +84,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// (<c>matched_texts</c>).</para>
 ///
 /// <para><b>#8570: one server's plan-cache text through the same probe.</b> When the plan-cache text index is <c>Ready</c>, the one-server search reads the
-/// matched digests (<see cref="MatchedDigestsSql"/>, under its own timeout, <see cref="MatchBudgetMilliseconds"/>) on a connection of its own while the
-/// Query Store source runs, and, when they fit under <see cref="ProbeDigestCap"/>, reads each span's samples of the server by them
+/// matched digests (<see cref="MatchedDigestsSql"/>, under its own timeout, <see cref="MatchBudgetMilliseconds"/>) on a connection of its own beside the
+/// plan-cache source, and, when they fit under <see cref="ProbeDigestCap"/>, reads each span's samples of the server by them
 /// (<see cref="PlanCacheProbeSql"/>), so no span tests a text. Past the cap, or when the match read runs out of its timeout or fails, each span tests its
-/// distinct texts against the pattern (<see cref="PlanCacheSql"/>), which is also the read with the index off. Measured on a seeded store (350,000 texts, 5.7 million
+/// distinct texts against the pattern (<see cref="PlanCacheSql"/>), which is also the read with the index off. #10916: the match read is waited for only
+/// for a head start (<see cref="MatchHeadStartShare"/>); a match read still running then (a pattern common across the store, whose bitmap index scan
+/// cannot stop at the cap) does not hold the source, the spans test their texts beside it, and one that comes back in time under the cap hands the
+/// spans not yet read to the probe (see <see cref="SearchOneServerPlanCacheAsync"/>). Measured on a seeded store (350,000 texts, 5.7 million
 /// samples, three of five chunks compressed), one server: 0.30 s cold and about 0.2 s warm through the probe, against 0.73 s cold and 0.37 to 0.53 s warm
 /// through the span read, of which the match read took 18 to 42 ms. With the index ready the reply's <c>plan_cache</c> source says which read served it
 /// (<c>sample_read</c>: <c>probe</c> or <c>plain</c>) and, under the cap, how many texts matched (<c>matched_texts</c>); with it off the reply carries neither.</para>
@@ -111,12 +115,18 @@ public sealed class DarlingMcpFindQueriesByTextTools
     /// <summary>The time each source's statement may run: 4 s, so two sources stay under 10 s.</summary>
     public const int BudgetMilliseconds = 4000;
 
-    /// <summary>#8570: the time the one-server search's match read may take before the search falls back to the span read. #9150: the whole
-    /// <see cref="BudgetMilliseconds"/>, as the all-servers search's match read has. At 1 s a match read that was only slow (a cold index) gave up on
-    /// the digests and sent a rare pattern to the span read, which tests every text the server has and, on a server with many, ends at its budget
-    /// before the newest span is done. The match read runs while the Query Store source does, on a connection of its own, so its time is not
-    /// taken from the plan-cache source's budget, and the search still ends within one match read and one span read.</summary>
+    /// <summary>#8570: the time the one-server search's match read may take. #9150: the whole <see cref="BudgetMilliseconds"/>, as the all-servers
+    /// search's match read has. At 1 s a match read that was only slow (a cold index) gave up on the digests and sent a rare pattern to the span read,
+    /// which tests every text the server has and, on a server with many, ends at its budget before the newest span is done. #10916: the match read
+    /// runs on a connection of its own beside the plan-cache source's spans, and after <see cref="MatchHeadStartShare"/> the spans no longer wait for
+    /// it: a match read that comes back in time hands the spans not yet read to the probe, and one that does not costs the source nothing, so the
+    /// source ends within its one budget.</summary>
     public const int MatchBudgetMilliseconds = BudgetMilliseconds;
+
+    /// <summary>#10916: the one-server plan-cache source's first span waits for the match read for the budget divided by this (0.5 s of 4 s), so a
+    /// match read that is fast, the usual case, is in before any span tests a text. A pattern common across the store can keep the match read
+    /// running for the whole budget and past it (a bitmap index scan cannot stop at the row cap), and the spans read the rest of the budget beside it.</summary>
+    internal const int MatchHeadStartShare = 8;
 
     /// <summary>Characters of text returned around the first match.</summary>
     public const int ExcerptLength = 300;
@@ -166,6 +176,10 @@ public sealed class DarlingMcpFindQueriesByTextTools
         /// <summary>#8570 test seam: called once the match read's timeout is set, just before its statements run, so a test can hold the Query Store
         /// source until the match read has started and so show the two run together.</summary>
         public Action? MatchStarting { get; init; }
+
+        /// <summary>#10916: how long the one-server plan-cache source's first span waits for the match read, in milliseconds; null is the budget
+        /// divided by <see cref="MatchHeadStartShare"/>. A test sets it to 0 so the spans start beside a match read it holds.</summary>
+        public int? MatchHeadStartMilliseconds { get; init; }
     }
 
     /// <summary>Query Store text. $1 server_id, $2 database or null, $3 the escaped pattern, $4 row cap + 1. The whole text comes back so the judge
@@ -622,7 +636,9 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
     /// joined to their own texts, span by span. <see cref="SampleReadLookup"/> (all servers, #9605): the matched texts were not counted, because the
     /// newest samples filled the page before they were read, the budget ended first, or the match read ran out of its timeout, so each span's samples
     /// were joined to their own texts. <see cref="SampleReadPlain"/> (one server, #8570): more than <see cref="ProbeDigestCap"/> texts matched, or the
-    /// match read ran out of its timeout or was refused, so each span tested its texts against the pattern.</summary>
+    /// match read ran out of its timeout, was refused, or was still running when the spans were done (#10916), so each span tested its texts
+    /// against the pattern. One server's <see cref="SampleReadProbe"/> can follow spans that tested their texts while the match read ran: the spans
+    /// read after it came back were read by the digests.</summary>
     public const string SampleReadProbe = "probe";
 
     /// <inheritdoc cref="SampleReadProbe"/>
@@ -681,7 +697,7 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "find_queries_by_text"), Description(
-        "Finds statements whose text contains a piece of text (a table name, a fragment of SQL), and returns the keys the other query reads take: query_id and database for get_query_store_query_history, query_hash for get_query_trend. pattern is a literal substring, case-insensitive (% and _ match themselves), at least 3 characters. Name a server with server_name: database_name narrows it and makes the search much faster. Two sources, each reported separately with its own horizon: Query Store text and the plan-cache text of the raw tier. The text is not indexed unless the operator turns an index on, so each source has a 4 second budget. One server's Query Store text is read through its opt-in trigram index when that index is ready (darling.json queryStoreTextTrigramIndexEnabled; get_store_metrics query_store_text_index says its state), which makes a rare pattern fast. One server's plan-cache text is read through the plan-cache text index when that one is ready (queryTextTrigramIndexEnabled): its source then says sample_read probe (the matching texts were found first; matched_texts says how many) or plain (more than 1000 texts matched, or finding them was slow, so each span's texts were tested). A source that runs out is reported stopped with the rows it had found by then (the plan-cache text is searched newest first, in spans of the raw window, so those rows are the newest matches and the message says how much of the window was searched; name a server, and a database, to narrow it). The plan-cache source also carries searched: the servers, the raw window it covers (window_from to window_to) and the part of it the page is the exact answer for (searched_from to searched_to, null when none is; complete says whether the page is the whole-window answer): a search that finished is, even when it stopped reading because the page was full (spans run newest first, so older spans cannot change a full page, and truncated says more matches exist), and a search the budget cut is the answer for the newest spans it finished only. Leave server_name out to search the plan-cache text of every server: that is served only when the opt-in trigram index is ready (darling.json queryTextTrigramIndexEnabled; get_store_metrics query_text_index says its state), is refused with the state otherwise, and does not search Query Store text, which is searched one server at a time. It reads the newest samples first and tests each one's text: a page that fills there, or a raw tier with no more samples than that read takes, is the answer (sample_read lookup, matched_texts null). Otherwise the trigram index finds the matching texts and the samples are read by those texts' digests (sample_read probe, with matched_texts saying how many matched), which a second index the same option builds on query_stats serves on uncompressed chunks. A pattern more than 1000 texts contain (sample_read join), or one whose matching texts were not found in time (sample_read lookup), is searched on newest first in spans of a bounded number of samples, each sample's text tested, which on a large store can reach the 4 second budget and report stopped with the newest part searched. Each source in the reply carries a status: ok (rows found), empty (searched, nothing matched), stopped (the budget ran out, so the rows listed may be incomplete), not_searched (the all-servers scope does not search that source, Query Store text) or not_collected (a PostgreSQL target has neither SQL Server source: both sources say so and nothing was searched; read PostgreSQL statement text with get_pg_top_queries, full_text true). Refused when mcp.dataDetail hides statement text, because a search on hidden text would reveal it. Rows carry a ~300 character excerpt around the first match, never the whole text; a statement the sensitive-statement filter withholds is listed with the withheld marker in place of the excerpt.")]
+        "Finds statements whose text contains a piece of text (a table name, a fragment of SQL), and returns the keys the other query reads take: query_id and database for get_query_store_query_history, query_hash for get_query_trend. pattern is a literal substring, case-insensitive (% and _ match themselves), at least 3 characters. Name a server with server_name: database_name narrows it and makes the search much faster. Two sources, each reported separately with its own horizon: Query Store text and the plan-cache text of the raw tier. The text is not indexed unless the operator turns an index on, so each source has a 4 second budget. One server's Query Store text is read through its opt-in trigram index when that index is ready (darling.json queryStoreTextTrigramIndexEnabled; get_store_metrics query_store_text_index says its state), which makes a rare pattern fast. One server's plan-cache text is read through the plan-cache text index when that one is ready (queryTextTrigramIndexEnabled): its source then says sample_read probe (the matching texts were found in time and the spans read by them; matched_texts says how many) or plain (more than 1000 texts matched, or finding them was slow, so each span's texts were tested). With a server named, the two sources run at the same time, so the call takes about one budget. A source that runs out is reported stopped with the rows it had found by then (the plan-cache text is searched newest first, in spans of the raw window, so those rows are the newest matches and the message says how much of the window was searched; name a server, and a database, to narrow it). The plan-cache source also carries searched: the servers, the raw window it covers (window_from to window_to) and the part of it the page is the exact answer for (searched_from to searched_to, null when none is; complete says whether the page is the whole-window answer): a search that finished is, even when it stopped reading because the page was full (spans run newest first, so older spans cannot change a full page, and truncated says more matches exist), and a search the budget cut is the answer for the newest spans it finished only. Leave server_name out to search the plan-cache text of every server: that is served only when the opt-in trigram index is ready (darling.json queryTextTrigramIndexEnabled; get_store_metrics query_text_index says its state), is refused with the state otherwise, and does not search Query Store text, which is searched one server at a time. It reads the newest samples first and tests each one's text: a page that fills there, or a raw tier with no more samples than that read takes, is the answer (sample_read lookup, matched_texts null). Otherwise the trigram index finds the matching texts and the samples are read by those texts' digests (sample_read probe, with matched_texts saying how many matched), which a second index the same option builds on query_stats serves on uncompressed chunks. A pattern more than 1000 texts contain (sample_read join), or one whose matching texts were not found in time (sample_read lookup), is searched on newest first in spans of a bounded number of samples, each sample's text tested, which on a large store can reach the 4 second budget and report stopped with the newest part searched. Each source in the reply carries a status: ok (rows found), empty (searched, nothing matched), stopped (the budget ran out, so the rows listed may be incomplete), not_searched (the all-servers scope does not search that source, Query Store text) or not_collected (a PostgreSQL target has neither SQL Server source: both sources say so and nothing was searched; read PostgreSQL statement text with get_pg_top_queries, full_text true). Refused when mcp.dataDetail hides statement text, because a search on hidden text would reveal it. Rows carry a ~300 character excerpt around the first match, never the whole text; a statement the sensitive-statement filter withholds is listed with the withheld marker in place of the excerpt.")]
     public static Task<string> FindQueriesByText(
         NpgsqlDataSource postgres,
         [Description("Text to find in the statement. A literal substring, matched ignoring case; % and _ match themselves. At least 3 characters.")] string pattern,
@@ -760,12 +776,13 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
             var escaped = EscapeLike(text);
             var floor = DateTime.SpecifyKind(DateTime.UtcNow - TimescaleSupport.RawRetentionSpan, DateTimeKind.Unspecified);
 
-            /* #8570: with the plan-cache text index Ready the matched digests are read first and each span reads the server's samples by them. The
-               index state and the match read run on a connection of their own while the Query Store source runs, so the match read's time is spent
-               alongside that source and not out of the plan-cache source's budget. The index state is read only when the option is on, so a store
-               with it off pays nothing for it. */
-            using var matchCancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var matchAhead = ReadMatchAheadAsync(postgres, tracker ?? QueryTextTrigramIndexTracker.Shared, escaped, planCacheBudget, matchCancel.Token);
+            /* #10916: the plan-cache source runs while the Query Store source does, each under its own budget, so the call ends within one
+               budget and not two. Its match read (#8570, with the plan-cache text index Ready) runs on a connection of its own beside it. */
+            using var sourceCancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var planCacheSearch = SearchOneServerPlanCacheAsync(
+                postgres, resolved.ServerId, resolved.DisplayName, database, text, escaped, floor, limit, planCacheBudget,
+                tracker ?? QueryTextTrigramIndexTracker.Shared, sourceCancel.Token);
+
             object queryStore;
             try
             {
@@ -790,14 +807,50 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
             }
             catch
             {
-                /* The Query Store source threw, so nothing reads the match read's answer: it is cancelled and waited out before the error goes on. */
-                await matchCancel.CancelAsync();
-                await Task.WhenAny(matchAhead);
+                /* The Query Store source threw, so nothing reads the plan-cache source's answer: it is cancelled and waited out before the error
+                   goes on. */
+                await sourceCancel.CancelAsync();
+                await Task.WhenAny(planCacheSearch);
                 throw;
             }
 
-            var (probeWanted, matched) = await matchAhead;
+            var planCache = await planCacheSearch;
 
+            return JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                pattern = text,
+                database_name = database,
+                limit,
+                match = "literal substring, case-insensitive",
+                scope = "one_server",
+                sources = new { query_store = queryStore, plan_cache = planCache },
+            }, McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError(ToolName, ex);
+        }
+    }
+
+    /// <summary>#10916: the one-server plan-cache source, started beside the Query Store source. With the plan-cache text index <c>Ready</c> the match
+    /// read (<see cref="ReadMatchAheadAsync"/>) runs on a connection of its own, and the spans run on the source's connection under the source's one
+    /// budget. The first span waits for the match read for a head start (<see cref="MatchHeadStartShare"/>), which a match read that is fast, the
+    /// usual case, answers well within, so the spans then read by the digests (<see cref="PlanCacheProbeSql"/>) and no span tests a text. A match read
+    /// still running after the head start no longer holds the source: the spans test their texts (<see cref="PlanCacheSql"/>) while it goes on, and
+    /// before each span the source looks again, so a match read that comes back in time with at most <see cref="ProbeDigestCap"/> digests hands the
+    /// spans not yet read to the probe (#9150: a slow match read on a cold index still serves a rare pattern), and one past the cap, out of its
+    /// timeout or failed leaves the spans to the span read. Both reads list a span's rows in the same order and leave out the keys earlier spans
+    /// found, so the page is the same whichever read each span took. A match read still running when the source ends is cancelled: the source's
+    /// answer is in, and the source ends within its budget instead of within the match read's timeout and then a budget.</summary>
+    private static async Task<object> SearchOneServerPlanCacheAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string? database, string text, string escaped, DateTime floor, int limit,
+        SourceBudget planCacheBudget, QueryTextTrigramIndexTracker tracker, CancellationToken cancellationToken)
+    {
+        using var matchCancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var matchAhead = ReadMatchAheadAsync(postgres, tracker, escaped, planCacheBudget, cancellationToken, matchCancel.Token);
+        try
+        {
             /* The raw window newest span first, one statement per span inside the one transaction and budget (see RawTierSpanParts): the rows
                a span finds are kept whatever happens to the spans after it, and a span already-found statements ran in again does not list them
                twice. On the span read the digests each span judged, with their verdicts, are carried to the spans after it, so a text is judged once. */
@@ -805,45 +858,69 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
             var spans = RawTierSpans(floor, now);
             var judgedDigests = new List<byte[]>();
             var judgedVerdicts = new List<bool>();
+            var headStart = planCacheBudget.MatchHeadStartMilliseconds ?? planCacheBudget.Milliseconds / MatchHeadStartShare;
 
-            /* The match read's answer: the probe under the cap, the span read past it or when the match read gave up. */
+            /* The match read's answer, once it is in: the probe under the cap, the span read past it or when the match read gave up. */
+            var settled = false;
+            var probeWanted = false;
             int? matchedTexts = null;
             string? sampleRead = null;
             byte[][]? digests = null;
-            if (probeWanted)
+            void Settle((bool Probe, List<byte[]>? Matched) answer)
             {
-                if (matched is null || matched.Count > ProbeDigestCap)
+                settled = true;
+                probeWanted = answer.Probe;
+                if (!answer.Probe)
+                {
+                    return;
+                }
+
+                if (answer.Matched is null || answer.Matched.Count > ProbeDigestCap)
                 {
                     sampleRead = SampleReadPlain;
                 }
                 else
                 {
                     sampleRead = SampleReadProbe;
-                    matchedTexts = matched.Count;
-                    digests = matched.ToArray();
+                    matchedTexts = answer.Matched.Count;
+                    digests = answer.Matched.ToArray();
                 }
             }
 
             var planCacheOutcome = await RunSourceAsync<PlanCacheHit, object>(
                 postgres, planCacheBudget, limit,
-                (_, _, step, collected, _, _) =>
+                async (_, _, step, collected, elapsed, ct) =>
                 {
+                    if (!settled)
+                    {
+                        var left = headStart - (long)elapsed().TotalMilliseconds;
+                        if (step == 0 && left > 0 && !matchAhead.IsCompleted)
+                        {
+                            await Task.WhenAny(matchAhead, Task.Delay(TimeSpan.FromMilliseconds(left), ct));
+                            ct.ThrowIfCancellationRequested();
+                        }
+
+                        if (matchAhead.IsCompleted)
+                        {
+                            Settle(await matchAhead);
+                        }
+                    }
+
                     /* No text matched, so no sample statement runs. */
                     if (digests is { Length: 0 } || step >= spans.Count || collected.Count > limit)
                     {
-                        return Task.FromResult<SourceStatement?>(null);
+                        return null;
                     }
 
                     var span = spans[step];
                     var wanted = limit + 1 - collected.Count;
                     if (digests is { } probed)
                     {
-                        return Task.FromResult<SourceStatement?>(
-                            new SourceStatement(PlanCacheProbeSql, p => BindPlanCacheProbeSpan(p, resolved.ServerId, database, probed, wanted, span, collected)));
+                        return new SourceStatement(PlanCacheProbeSql, p => BindPlanCacheProbeSpan(p, serverId, database, probed, wanted, span, collected));
                     }
 
-                    return Task.FromResult<SourceStatement?>(new SourceStatement(
-                        PlanCacheSql, p => BindPlanCacheSpan(p, resolved.ServerId, database, escaped, wanted, span, collected, judgedDigests, judgedVerdicts)));
+                    return new SourceStatement(
+                        PlanCacheSql, p => BindPlanCacheSpan(p, serverId, database, escaped, wanted, span, collected, judgedDigests, judgedVerdicts));
                 },
                 StoppedAdvice(database),
                 completedSpans => completedSpans == 0
@@ -874,7 +951,17 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
                         excerpt,
                     };
                 }, cancellationToken);
-            object planCache = probeWanted
+
+            if (!settled)
+            {
+                /* The source ended on the span read while the match read was still running: it is cancelled, and its answer only says whether the
+                   index was ready, which decides the fields the reply carries. No span read by digests, so the span read served it. */
+                await matchCancel.CancelAsync();
+                probeWanted = (await matchAhead).Probe;
+                sampleRead = probeWanted ? SampleReadPlain : null;
+            }
+
+            return probeWanted
                 ? new
                 {
                     status = planCacheOutcome.Status,
@@ -883,7 +970,7 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
                     /* #8570: how the samples were found with the index ready. matched_texts is the count under the cap, null when the span read served it. */
                     matched_texts = matchedTexts,
                     sample_read = sampleRead,
-                    searched = SearchedWindow(new[] { resolved.DisplayName }, 1, planCacheOutcome.Status, planCacheOutcome.CompletedSteps, floor, now),
+                    searched = SearchedWindow(new[] { serverName }, 1, planCacheOutcome.Status, planCacheOutcome.CompletedSteps, floor, now),
                     returned = planCacheOutcome.Returned,
                     truncated = planCacheOutcome.Truncated,
                     rows = planCacheOutcome.Rows,
@@ -893,26 +980,18 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
                     status = planCacheOutcome.Status,
                     message = planCacheOutcome.Message,
                     horizon = PlanCacheHorizon,
-                    searched = SearchedWindow(new[] { resolved.DisplayName }, 1, planCacheOutcome.Status, planCacheOutcome.CompletedSteps, floor, now),
+                    searched = SearchedWindow(new[] { serverName }, 1, planCacheOutcome.Status, planCacheOutcome.CompletedSteps, floor, now),
                     returned = planCacheOutcome.Returned,
                     truncated = planCacheOutcome.Truncated,
                     rows = planCacheOutcome.Rows,
                 };
-
-            return JsonSerializer.Serialize(new
-            {
-                server = resolved.DisplayName,
-                pattern = text,
-                database_name = database,
-                limit,
-                match = "literal substring, case-insensitive",
-                scope = "one_server",
-                sources = new { query_store = queryStore, plan_cache = planCache },
-            }, McpHelpers.JsonOptions);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch
         {
-            return McpHelpers.FormatError(ToolName, ex);
+            /* The source threw or was cancelled: the match read is cancelled and waited out before the error goes on. */
+            await matchCancel.CancelAsync();
+            await Task.WhenAny(matchAhead);
+            throw;
         }
     }
 
@@ -1576,13 +1655,16 @@ LIMIT 1";
         }
     }
 
-    /// <summary>#8570: the one-server search's match read, started before the Query Store source on a connection of its own so the two run together.
+    /// <summary>#8570: the one-server search's match read, started with the plan-cache source on a connection of its own so the two run together.
     /// The plan-cache text index state comes first, read only when the option is on. When the index is <c>Ready</c>, <see cref="ReadMatchedDigestsAsync"/>
     /// runs in a transaction under its own timeout, the smaller of <see cref="SourceBudget.MatchMilliseconds"/> and the source's budget. <c>Probe</c> is
     /// false when the index is not <c>Ready</c> or its state could not be read, and the search reads as it does with the index off. <c>Matched</c> is
-    /// null when the match read ran out of its timeout or failed, and the search takes the span read. A caller's cancellation is not caught.</summary>
+    /// null when the match read ran out of its timeout, failed, or was cancelled by <paramref name="matchToken"/> (#10916: the source's answer came
+    /// in first), and the search takes the span read. The index state is read under <paramref name="cancellationToken"/> only, so a cancelled match
+    /// read still says whether the index was ready. A cancellation of <paramref name="cancellationToken"/> is not caught.</summary>
     private static async Task<(bool Probe, List<byte[]>? Matched)> ReadMatchAheadAsync(
-        NpgsqlDataSource postgres, QueryTextTrigramIndexTracker tracker, string escaped, SourceBudget budget, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, QueryTextTrigramIndexTracker tracker, string escaped, SourceBudget budget, CancellationToken cancellationToken,
+        CancellationToken matchToken)
     {
         var option = tracker.Read();
         if (!option.Configured || !option.Enabled)
@@ -1601,12 +1683,12 @@ LIMIT 1";
 
             try
             {
-                await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+                await using var transaction = await connection.BeginTransactionAsync(matchToken);
                 var timeout = Math.Max(1, Math.Min(budget.MatchMilliseconds, budget.Milliseconds));
                 var setSql = "SET LOCAL statement_timeout = " + timeout.ToString(CultureInfo.InvariantCulture);
                 await using (var set = new NpgsqlCommand(setSql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds })
                 {
-                    await set.ExecuteNonQueryAsync(cancellationToken);
+                    await set.ExecuteNonQueryAsync(matchToken);
                 }
 
                 budget.MatchStarting?.Invoke();
@@ -1614,15 +1696,16 @@ LIMIT 1";
                 {
                     var delaySql = "SELECT pg_sleep(" + budget.MatchTestDelaySeconds.ToString(CultureInfo.InvariantCulture) + ")";
                     await using var delay = new NpgsqlCommand(delaySql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
-                    await delay.ExecuteNonQueryAsync(cancellationToken);
+                    await delay.ExecuteNonQueryAsync(matchToken);
                 }
 
-                var matched = await ReadMatchedDigestsAsync(connection, transaction, escaped, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                var matched = await ReadMatchedDigestsAsync(connection, transaction, escaped, matchToken);
+                await transaction.CommitAsync(matchToken);
                 return (true, matched);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
+                /* A failure, a timeout, or the source cancelling a match read it no longer waits for. */
                 return (true, null);
             }
         }
