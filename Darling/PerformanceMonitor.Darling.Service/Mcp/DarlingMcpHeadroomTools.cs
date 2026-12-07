@@ -357,8 +357,8 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary>
     /// The most storage.left_out takes, in bytes, inside <see cref="SectionsBytes"/> (#10643). The sections' cut shortens the files
-    /// list, never left_out, so its names have their own share, under a third of the sections' budget, which leaves the files list
-    /// and the limits section the rest.
+    /// list first and left_out's names only once no file is listed (#10677), so its names have their own share, under a third of the
+    /// sections' budget, which leaves the files list and the limits section the rest.
     /// </summary>
     internal const int LeftOutNamesBytes = 6 * 1024;
 
