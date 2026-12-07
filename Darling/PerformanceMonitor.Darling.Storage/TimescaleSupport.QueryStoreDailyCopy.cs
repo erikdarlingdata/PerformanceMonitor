@@ -451,7 +451,7 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// values. That is intended: as in the heal, a whole day gets corrected values and only a partial day keeps the legacy copy.</para>
     /// </summary>
     public static async Task<DateTime?> ReadQueryStoreDailyRefreshFloorAsync(
-        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken, DateTime? utcNow = null)
+        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken, DateTime? utcNow = null, DateTime? toUtc = null)
     {
         if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
         {
@@ -517,15 +517,17 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
            runs is dropped under it, and the corrected daily's floor day is recomputed from nothing and deleted. The oldest chunk, when it
            is already eligible or becomes eligible within the next hour, is about to leave the source anyway, and the corrected daily
            keeps what it holds. The floor moves past its days, but only when the corrected daily holds a row in the part of them the
-           refresh would cover: with no row there nothing can be deleted, and a rebuilt corrected daily still fills those days from the
+           refresh range [fromUtc, toUtc) covers: with no row there nothing can be deleted, and a rebuilt corrected daily still fills those days from the
            source until the retention takes them. One catalog read for the chunk, no chunk is opened. */
         var cutoff = (utcNow ?? DateTime.UtcNow) - IntervalRetentionSpan + TimeSpan.FromHours(1);
         if (await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is { } retained
             && await ScalarAsync(connection, MaterializationOldestChunkEndAtOrBelowSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) is DateTime droppable
             && CeilDay(droppable) is var droppableTo
             && (fromUtc > floor ? fromUtc : floor) is var coveredFrom
+            && (toUtc is DateTime refreshTo && refreshTo < droppableTo ? refreshTo : droppableTo) is var coveredTo
             && droppableTo > coveredFrom
-            && await QueryStoreCorrectedDailyHoldsRowBetweenAsync(connection, coveredFrom, droppableTo, cancellationToken))
+            && coveredTo > coveredFrom
+            && await QueryStoreCorrectedDailyHoldsRowBetweenAsync(connection, coveredFrom, coveredTo, cancellationToken))
         {
             floor = droppableTo;
         }

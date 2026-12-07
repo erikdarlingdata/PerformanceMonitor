@@ -648,7 +648,7 @@ AND   ca.user_view_name = '{view}'";
         try
         {
             DateTime? clampedTo = null;
-            if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken) is DateTime floor && fromUtc < floor)
+            if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken, toUtc: toUtc) is DateTime floor && fromUtc < floor)
             {
                 fromUtc = floor;
                 clampedTo = floor;
