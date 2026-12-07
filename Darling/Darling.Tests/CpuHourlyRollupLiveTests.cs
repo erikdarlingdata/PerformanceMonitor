@@ -782,6 +782,92 @@ WHERE user_view_schema = 'collect' AND user_view_name = '{blocked}'", ct);
     }
 
     /// <summary>
+    /// #10654: the rebuilt-rollup refill's own width step is skipped per rollup too. Another connection holds a row lock on the blocked
+    /// rollup's materialization time dimension, and the refill's connection gives up on a lock after half a second. Before the wrapper the
+    /// failure threw out of the per-target loop, so the other marked rollup was never refilled this pass either. The blocked rollup runs no
+    /// slice, makes no chunk, keeps its marker and its stored width and logs a Warning that names it, and the other rollup is refilled at the
+    /// service's width and loses its marker. Both orders are covered, so each rollup is first once.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheRefillWhoseWidthCannotBeSetForOneRollup_SkipsIt_KeepsItsMarker_AndStillRefillsTheOther(bool blockTheSqlServerRollup)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
+
+        var bodySucceeded = false;
+        NpgsqlConnection? holder = null;
+        NpgsqlConnection? refillConnection = null;
+        try
+        {
+            var thirtyDays = (long)TimeSpan.FromDays(30).TotalSeconds;
+            var blocked = blockTheSqlServerRollup ? CpuHourlyRollup.SqlServerView : CpuHourlyRollup.PostgresView;
+            var other = blockTheSqlServerRollup ? CpuHourlyRollup.PostgresView : CpuHourlyRollup.SqlServerView;
+
+            var markers = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, ct);
+            Assert.True(markers.SetEquals([blocked, other]), $"the rung must mark both rollups for the refill; the markers are {string.Join(", ", markers)}");
+
+            var materializationId = await ScalarAsync<int>(connection, $@"
+SELECT mat_hypertable_id FROM _timescaledb_catalog.continuous_agg
+WHERE user_view_schema = 'collect' AND user_view_name = '{blocked}'", ct);
+
+            /* set_chunk_time_interval updates the hypertable's time dimension row under a tuple lock, so a row lock held here makes it wait
+               while reads of the rollup (the refill's probes) answer as before. */
+            holder = new NpgsqlConnection(scratch.ConnectionString);
+            await holder.OpenAsync(ct);
+            await holder.BeginTransactionAsync(ct);
+            await ExecuteAsync(holder, $"SELECT 1 FROM _timescaledb_catalog.dimension WHERE hypertable_id = {materializationId} FOR UPDATE", ct);
+
+            refillConnection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c lock_timeout=500" }.ConnectionString);
+            await refillConnection.OpenAsync(ct);
+
+            var log = new CapturingTestLogger();
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                refillConnection, log, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
+                _ => Task.FromResult((200L * 1024 * 1024 * 1024, (string?)null)), TimeSpan.FromMinutes(5), ct);
+
+            Assert.True(summary.Deferred >= 1 && summary.Completed == 1, $"the blocked rollup defers and the other completes. {log.Joined}");
+            Assert.True(
+                log.Lines.Any(line => line.StartsWith("Warning:", StringComparison.Ordinal)
+                    && line.Contains("#10634", StringComparison.Ordinal)
+                    && line.Contains(blocked, StringComparison.Ordinal)),
+                $"a Warning must name {blocked} and #10634. {log.Joined}");
+
+            var after = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, ct);
+            Assert.True(after.SetEquals([blocked]), $"the blocked rollup keeps its marker and the other's is deleted; the markers are {string.Join(", ", after)}");
+
+            var (blockedChunks, _) = await ChunkCountAndNarrowestSpanAsync(connection, blocked, ct);
+            Assert.True(blockedChunks == 0, $"{blocked} must make no chunk without its width. {log.Joined}");
+
+            var (otherChunks, otherNarrowest) = await ChunkCountAndNarrowestSpanAsync(connection, other, ct);
+            Assert.True(otherChunks > 0, $"{other} is independent of the blocked rollup and must still be refilled. {log.Joined}");
+            Assert.True(otherNarrowest == thirtyDays, $"{other}'s chunks must be as wide as the service sets, 30 days; the narrowest is {otherNarrowest / 86400.0} days.");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            /* Closing the holder rolls its transaction back and frees the lock before the scratch store is dropped. */
+            if (holder is not null)
+            {
+                await holder.DisposeAsync();
+            }
+
+            if (refillConnection is not null)
+            {
+                await refillConnection.DisposeAsync();
+            }
+
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
     /// #10634: the refill V337's marker starts runs on the same store, with no sweep before it. Its first slice makes chunks as wide as the
     /// service sets.
     /// </summary>
