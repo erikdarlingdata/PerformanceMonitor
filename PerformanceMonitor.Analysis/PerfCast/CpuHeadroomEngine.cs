@@ -464,7 +464,7 @@ public static class CpuHeadroomEngine
         double peakAtMultiplier = peakHours.Max(h => ProjectHour(h, multiplier).ProjectedP95);
         // The same two peaks unrounded (#10534), as each projected hour's 95th percentile is before its rounding, so a consumer that
         // judges the peak against a limit is not moved across it by the 2 places shown.
-        double unroundedPeak = peakHours.Max(h => Math.Max(0, p95Model.Predict(h)));
+        double unroundedPeak = peakHours.Max(h => Math.Max(0, p95Model.Predict(h) + P95Shift(h, multiplier)));
         double unroundedTodayPeak = peakHours.Max(h => Math.Max(0, p95Model.Predict(h)));
         int dateHours = lookaheadHours;
         DateTime? FirstHourOver(double m)
