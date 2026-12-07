@@ -163,7 +163,7 @@ public sealed class PerfCastSavedCeilingsTests
     {
         var detail = DetailOf(CpuRows(Slot).Append(new PerfCastProjectionConsumer(Slot, "query", 1, "0xA", 900, 0.6)));
 
-        var node = Parse(DarlingMcpSavedCeilings.Of("s", detail, "postgresql", null).Node);
+        var node = Parse(DarlingMcpSavedCeilings.Of("s", detail, PerformanceMonitor.Collectors.MonitoredEngineKind.Postgres, null).Node);
 
         Assert.Equal(DarlingMcpHeadroomCeilings.StateNotCollected, node.GetProperty("state").GetString());
     }
@@ -232,14 +232,29 @@ public sealed class PerfCastSavedCeilingsLiveTests
             postgres, ServerId, PerfCastSavedCeilingsTests.Saved, "test", detail.Header.Inputs, detail.Hours, detail.Consumers, detail.Headroom, 30, ct);
     }
 
-    /// <summary>The key test: after the save, the store's live query CPU changes so a live read would rank another query first. The saved
-    /// projection's ceilings still list the queries it saved, ranked as saved.</summary>
+    /// <summary>The key test: after the save, the store's query CPU changes so a live read would rank another query first, both in
+    /// collect.query_stats and in a later save of the same server. The saved projection's ceilings still list the queries it saved, ranked as
+    /// saved.</summary>
     [Fact]
     public Task Saved_ceilings_come_from_the_saved_rows_not_todays_query_cpu() => WithStoreAsync(async (postgres, ct) =>
     {
         var id = await SaveAsync(postgres, ct);
+        /* Today's data: query 0xLive holds far more CPU than either saved query at every hour of the lookback and of the day after the save,
+           the crossing's UTC hour of the week included. */
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT extract(epoch FROM t)::bigint * 10 + 1, t + interval '30 minutes', $1, $2, 'db', '0xLive', '0x01', 900000000, 900000000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp, interval '1 hour') AS t",
+                ServerId, Server, DarlingMcpTestData.Naive(PerfCastSavedCeilingsTests.Saved.AddDays(-28)), DarlingMcpTestData.Naive(PerfCastSavedCeilingsTests.Saved.AddDays(1)));
+            await using var count = new NpgsqlCommand("SELECT count(*) FROM collect.query_stats WHERE server_id = $1 AND query_hash = '0xLive'", connection);
+            count.Parameters.AddWithValue(ServerId);
+            Assert.True(Convert.ToInt64(await count.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) > 0, "no live query_stats rows were written");
+        }
+
         /* A later save of the same server ranks another query far ahead at the crossing's hour of the week. The first projection's read must
-           not see it. */
+           not see it either. */
         var later = PerfCastSavedCeilingsTests.DetailOf(PerfCastSavedCeilingsTests.CpuRows(PerfCastSavedCeilingsTests.Slot)
             .Append(new PerfCastProjectionConsumer(PerfCastSavedCeilingsTests.Slot, "query", 1, "0xNotSaved", 9000, 0.99)));
         await PerfCastSavedProjectionStore.SaveAsync(
