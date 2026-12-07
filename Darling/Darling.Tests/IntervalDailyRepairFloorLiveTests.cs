@@ -308,6 +308,36 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         }, dropParentDayAfterChild: day);
     }
 
+    /// <summary>#10720 item 4: the day-grain daily's refresh tells its disclosure that it left the partial day D alone, so a repair, the
+    /// hole repair and the partial-daily heal that read the same disclosure do not report a refresh of D that never ran. A range that
+    /// does not reach D says nothing.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverThePartialDay_TellsTheDisclosureItLeftTheDayAlone()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var notices = new List<string>();
+            var disclosure = new RefreshDisclosure(notices.Add);
+
+            var inside = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), disclosure, RetentionClock, ct);
+            Assert.True(inside.Skipped);
+            var skipNotice = Assert.Single(notices);
+            Assert.Contains(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), skipNotice, StringComparison.Ordinal);
+            Assert.Contains(Child, skipNotice, StringComparison.Ordinal);
+
+            notices.Clear();
+            var past = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(3), disclosure, RetentionClock, ct);
+            Assert.False(past.Skipped);
+            Assert.Single(notices);
+
+            notices.Clear();
+            var above = await RollupBackfill.RepairResultAtAsync(connection, Child, day.AddDays(1), day.AddDays(3), disclosure, RetentionClock, ct);
+            Assert.False(above.Skipped);
+            Assert.Empty(notices);
+        }, dropParentDayAfterChild: day);
+    }
+
     /// <summary>#10720 item 3: the corrected hourly keeps 90 days and reads the 7-day interval hourly, so a forced repair over the days the
     /// interval hourly no longer holds must not empty them.</summary>
     [Fact]

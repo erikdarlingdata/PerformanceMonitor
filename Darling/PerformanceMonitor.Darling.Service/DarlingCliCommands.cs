@@ -6702,6 +6702,11 @@ public static partial class DarlingCliCommands
             ? ", skipped: its source holds no rows"
             : $", skipped: below this rollup's refresh floor of {floor:yyyy-MM-dd}";
 
+    /// <summary>The <c>--backfill-rollups</c> line for the forced whole-range refresh the floor left out entirely (#10720): it says the
+    /// refresh was skipped and why, so the shortfall that follows is not read as a refresh that ran and reached nothing.</summary>
+    internal static string EscalationSkipLine(string view, DateTime floor)
+        => $"    {view}: the forced refresh did not run, {RollupBackfill.FloorSkipReason(floor)}.";
+
     /// <summary>The rollups the Query Store slice repair re-materializes after its collapse: those fed by query_store_stats, in
     /// <see cref="RollupBackfill.Targets"/>' dependency order, without the frozen legacy hourly on a frozen store
     /// (<see cref="RollupBackfill.TargetsFor"/>).</summary>
@@ -10564,8 +10569,15 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                 output.WriteLine($"    {plan.View} is still short after every slice; escalating to a forced refresh over the range.");
                 try
                 {
-                    finalFloor = await RollupBackfill.RepairAsync(connection, plan.View, plan.FromUtc, plan.ToUtc, disclosure, cancellationToken);
+                    var escalation = await RollupBackfill.RepairResultAsync(connection, plan.View, plan.FromUtc, plan.ToUtc, disclosure, cancellationToken);
+                    finalFloor = escalation.CoverageFloor;
                     reached = finalFloor is not null && finalFloor <= after.SourceOldestUtc;
+                    if (escalation.SkippedBelowFloor is DateTime escalationSkippedAt)
+                    {
+                        /* #10720: the rollup's refresh floor left the whole range out, so the forced refresh ran nothing and the floor below is
+                           the one the slices left, not one it reached. Said as skipped, with the floor. */
+                        output.WriteLine(EscalationSkipLine(plan.View, escalationSkippedAt));
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
