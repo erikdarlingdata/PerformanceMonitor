@@ -627,10 +627,12 @@ FROM generate_series(-27, -1) AS k",
         });
     }
 
-    /* #10534: the fixture above with the CPU count flipping between 4 and 8 every 3 hours, so the resize section compares the newest change
-       with about 222 older ones behind it, cut to its own 4,096 bytes. Beside every other section at its cap the page of one day still passes
-       the reply budget after storage, limits and the ceilings consumers are cut, so the reply cuts the older changes again: every page fits,
-       lists no more of them than the section at its own cap and fewer on at least one page, and the listed and left-off ones add up. */
+    /* #10534: the fixture above with the CPU count flipping between 8 and 4 every 4 hours, so the resize section compares the newest change
+       with more than 100 older ones behind it, cut to its own 4,096 bytes. The 8-CPU hours run at half the percent, so every hour uses the
+       same cores as in the fixture above and the Wednesday 14:00 hours, on 4 CPUs as today is, still cross. Beside every other section at
+       its cap the page of one day still passes the reply budget after storage, limits and the ceilings consumers are cut, so the reply cuts
+       the older changes again: every page fits, lists no more of them than the section at its own cap and fewer on at least one page, and
+       the listed and left-off ones add up. */
     [Fact]
     public async Task ManyOlderCpuCountChangesBesideEverySectionAtItsCap_AreCutAgainToFitTheReply()
     {
@@ -643,9 +645,13 @@ FROM generate_series(-27, -1) AS k",
     (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
      total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
 SELECT extract(epoch FROM s.t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, s.t, $1, $2, 960, s.n, s.n, 0, 0, 20, 0, 0
-FROM (SELECT t, CASE WHEN (extract(epoch FROM t - $3::timestamp)::bigint / 10800) % 2 = 0 THEN 4 ELSE 8 END AS n
+FROM (SELECT t, CASE WHEN (extract(epoch FROM t - $3::timestamp)::bigint / 14400) % 2 = 1 THEN 4 ELSE 8 END AS n
       FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t) AS s",
                 BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-28)), DarlingMcpTestData.Naive(AsOf));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = sqlserver_cpu_utilization / 2
+WHERE server_id = $1 AND (extract(epoch FROM collection_time - $2::timestamp)::bigint / 14400) % 2 = 0",
+                BoxId, DarlingMcpTestData.Naive(AsOf.AddDays(-28)));
         }, async (postgres, ct) =>
         {
             await TagLongJobsAsync(postgres, ct);
