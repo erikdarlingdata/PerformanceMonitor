@@ -120,7 +120,7 @@ GitHub Copilot in VS Code can use Lite or Darling as an MCP server. The steps ar
 
 ##### Why Darling uses /core
 
-VS Code allows at most 128 tools in one chat request. Over that, the chat fails with "Cannot have more than 128 tools per request." Darling's root URL (`http://localhost:5152/`) serves 213 tools even with the write tools off, which is too many.
+VS Code allows at most 128 tools in one chat request. Over that, the chat fails with "Cannot have more than 128 tools per request." Darling's root URL (`http://localhost:5152/`) serves 220 tools even with the write tools off, which is too many.
 
 The `http://localhost:5152/core` URL serves a subset of 75 tools. They are the diagnostic reads an assistant needs to investigate a server. A tool outside that set fails on `/core` as an unknown tool, the same as a tool that is switched off.
 
@@ -142,7 +142,9 @@ Give each Copilot user an entry under `mcp.tokens` in `darling.json`, for exampl
 
 Lite listens on port `5151` and has no `/core` URL. Point Copilot at its only URL, `http://localhost:5151/`. Use the same entry with that URL and a `lite-token` input. Paste the token from Lite's Settings, Access, **Copy Token**.
 
-Lite does not need `/core`. Its code defines 131 tools in all. The default list leaves out the twenty-one write tools, the three server administration tools and the three tools that claim, report and correct on investigation requests. That leaves 104 by default, well under 128. The most it serves at once is 128 (the write and server administration tools on, the three investigation tools off, because they are served only while writes are off), which is exactly the cap. The cap still counts every other MCP server in the same chat.
+Lite's code defines 133 tools in all. The default list leaves out the twenty-one write tools, the three server administration tools and the three tools that claim, report and correct on investigation requests. That leaves 106 by default, which fits under 128. The most Lite serves at once is 130. That is the write and server administration tools on and the three investigation tools off, because they are served only while writes are off. 130 is over the cap, so VS Code fails the chat with "Cannot have more than 128 tools per request."
+
+VS Code gives two ways out, described in [Use tools with agents](https://code.visualstudio.com/docs/agents/run/tools). Turn tools off in the tools picker (**Configure Tools**), or set the experimental `github.copilot.chat.virtualTools.threshold` setting, which groups tools for on-demand discovery. The cap still counts every other MCP server in the same chat.
 
 These steps were checked with VS Code and Copilot Free against a Darling service, where the server loaded its 75 `/core` tools and answered `list_servers`. Lite was not checked in Copilot, and the Lite steps follow the same entry with Lite's URL.
 
@@ -248,6 +250,7 @@ The four investigation tools let your own agent pick up an alert, look into it w
 | Blocking | `get_deadlocks`, `get_deadlock_detail`, `get_blocked_process_reports`, `get_blocked_process_xml`, `get_blocking_trend`, `get_deadlock_trend` |
 | I/O | `get_file_io_stats`, `get_file_io_trend` |
 | TempDB | `get_tempdb_trend` |
+| Hotspots | `find_hotspots` (scans a time window in fixed buckets and ranks the pressure hotspots for an area, currently `tempdb`. It returns padded windows and the `next_call` arguments for `analyze_window`), `analyze_window` (drills into one UTC window for an area, currently `tempdb`: a capacity summary, coverage counts, a capacity timeline, log holders, active requests and Default Trace growth events. With `session_id`, the attribution sections cover that session only). Both return raw ranked evidence, in Lite and in Darling |
 | Perfmon | `get_perfmon_stats`, `get_perfmon_trend` |
 | Jobs | `get_running_jobs` |
 | Configuration | `get_server_config`, `get_database_config`, `get_database_scoped_config`, `get_query_store_health`, `get_trace_flags` |
