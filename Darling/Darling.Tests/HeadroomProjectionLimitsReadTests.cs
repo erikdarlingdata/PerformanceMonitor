@@ -944,7 +944,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::n
                no file and then to no left_out name, and every count is kept. */
             var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, DarlingMcpHeadroomTools.MaxLookbackDays, DarlingMcpHeadroomTools.MaxLookaheadDays, 1.0, null, AsOfText, NameClash.StoredNameWins, ct);
             var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
-            var (result, note) = await DarlingMcpHeadroomTools.StorageProjectAsync(
+            var (result, note, _) = await DarlingMcpHeadroomTools.StorageProjectAsync(
                 postgres, computed.Server.ServerId, null, computed.WindowEnd, DarlingMcpHeadroomTools.MaxLookaheadDays, boxedSqlServer: true, cpuAnswered: true, null, ct);
             Assert.NotNull(result);
             var section = DarlingMcpHeadroomTools.StorageSectionOf(result, note, DarlingMcpHeadroomTools.OrderedFiles(result), _ => null, computed.WindowEnd, withReasons: true);
