@@ -1125,6 +1125,11 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.Equal("the largest database the service objective GP_Gen5_4 its files name allows", size.Limit.Basis);
             Assert.Contains(" the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database was scaled since.", size.Sentence, StringComparison.Ordinal);
             Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_objective_unverified");
+            // The size is held to GP_Gen5_4's cap, not the family row's data size, so the scale-up assumption names the vCore limit only,
+            // and it says the database was scaled since, as the finding does.
+            Assert.Equal(
+                "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read. The database's files were sized after that read, so it was scaled since.",
+                Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         }
 
         var (upSize, upResult) = Judge(AzureDb("General Purpose", "GP_Gen5_4", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "gp_gen5_40" }, 900 * Gb);
@@ -1133,6 +1138,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Equal(4 * Tb, upSize.Limit.Value);
         Assert.Contains("is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, for the service objective gp_gen5_40 the files name: the service objective GP_Gen5_4 was read before they were sized", upSize.Sentence, StringComparison.Ordinal);
         Assert.DoesNotContain(upResult.Assumptions, a => a.Key == "database_size_objective_unverified");
+        Assert.EndsWith(" The database's files were sized after that read, so it was scaled since.", Assert.Single(upResult.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
 
         var (tierSize, _) = Judge(AzureDb("General Purpose", "GP_Gen5_8", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "HS_Gen5_8" }, 3 * Tb);
         Assert.False(tierSize.Crossed);
@@ -1149,6 +1155,8 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.Equal(
                 $"The data files of app name the service objective {filesObjective}, which the reference table has no size cap for, and were sized after the service objective GP_Gen5_40 was read, so the size is not checked against the size cap that is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up.",
                 Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+            // No size was judged against the files' objective, so the scaling is not known.
+            Assert.EndsWith(" The database's files were sized after that read, so it may have been scaled since.", Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
         }
 
         var (droppedSize, droppedResult) = Judge(down with { ObjectivePredatesDatabase = true }, 900 * Gb);

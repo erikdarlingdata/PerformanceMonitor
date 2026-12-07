@@ -103,7 +103,7 @@ public static class SqlLimitsEngine
             }
             else if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
             {
-                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase)));
+                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: false)));
                 if (row.GenerallyAvailableCores is { } ga)
                 {
                     assumptions.Add(new("dc_series_preview",
@@ -120,17 +120,20 @@ public static class SqlLimitsEngine
         static bool Checked(SqlLimitFinding f) => f.Kind == SqlLimitKind.DatabaseSize && !f.UseUnknown;
         var databaseSizeFindings = findings.Count(Checked);
         var rescaledSizes = DatabaseSizes(request, row, findings, assumptions, ownLimits);
-        if (row is { Platform: PerfCastPlatform.AzureSqlDatabase, ObjectiveSizeCap: false }
-            && findings.Count(Checked) - rescaledSizes == databaseSizeFindings)
+        // No database was checked against the tier row (each carried its own pair, none is listed, the connected database's files
+        // predate it and its finding claims no size, #10875, or its files name another objective whose cap it was judged against,
+        // #10906), so the row's data size is not a limit anything here is held to, and the scale-up assumption names the vCore limit
+        // only (#10597).
+        var noneHeldToRowSize = row is { Platform: PerfCastPlatform.AzureSqlDatabase, ObjectiveSizeCap: false }
+            && findings.Count(Checked) - rescaledSizes == databaseSizeFindings;
+        if (noneHeldToRowSize || rescaledSizes > 0)
         {
-            // No database was checked against the tier row (each carried its own pair, none is listed, the connected database's files
-            // predate it and its finding claims no size, #10875, or its files name another objective whose cap it was judged against,
-            // #10906), so the row's data size is not a limit anything here is held to, and the scale-up assumption names the vCore limit
-            // only (#10597).
+            // A size judged against the objective its files name says the database was scaled since the read (#10906), so the scale-up
+            // assumption says so too.
             var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
             if (at >= 0)
             {
-                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: true, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase));
+                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row!, e.ServiceObjective!, vcoresOnly: row!.ObjectiveSizeCap || noneHeldToRowSize, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: rescaledSizes > 0));
             }
         }
         EditionCores(request, row, findings, assumptions);
@@ -157,16 +160,20 @@ public static class SqlLimitsEngine
     /// family row's limits are its largest objective's (<see cref="PlatformLimitReference"/>), so the limits are the objective's own.
     /// <paramref name="objectiveOlder"/> (<see cref="SqlServerEditionInfo.ObjectiveOlderThanFiles"/>) says the objective was read before
     /// its database's newest files were sized, so the database may have been scaled since, and the sentence speaks of the objective the
-    /// database had when it was read, never of what the database has today, at the top objective and below it (#10875). An objective
+    /// database had when it was read, never of what the database has today, at the top objective and below it (#10875).
+    /// <paramref name="scaledKnown"/> says the database's size was judged against another objective its files name, so the sentence says
+    /// it was scaled since, as that size finding does (#10906). An objective
     /// read before the database now under that name was created (<paramref name="objectivePredates"/>,
     /// <see cref="SqlServerEditionInfo.ObjectivePredatesDatabase"/>) may be a dropped database's, so it is never credited to the database
     /// and is spoken of in the past tense, older than the files or not (#10878). An objective below the row's most vCores, or one whose vCores its name does not give, keeps the hedge on its vCores. Its
     /// data size is the row's: every objective with less data than its hardware's largest has a row of its own, so an objective a family
     /// row matches allows that row's data size too.
     /// </summary>
-    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder, bool objectivePredates)
+    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder, bool objectivePredates, bool scaledKnown)
     {
-        const string ScaledSince = " The database's files were sized after that read, so it may have been scaled since.";
+        var scaledSince = scaledKnown
+            ? " The database's files were sized after that read, so it was scaled since."
+            : " The database's files were sized after that read, so it may have been scaled since.";
         var objective = serviceObjective.Trim();
         var product = row.ProductName;
         var dropped = $"The service objective {objective} was read before the database now under that name was created, so it may be a dropped database's.";
@@ -182,8 +189,8 @@ public static class SqlLimitsEngine
             if (objectiveOlder)
             {
                 return vcoresOnly
-                    ? $"The database had the service objective {objective} when it was read, with the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore limit was the vCores it had then.{ScaledSince}"
-                    : $"The database had the service objective {objective} when it was read, with the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore and data size limits were the limits it had then.{ScaledSince}";
+                    ? $"The database had the service objective {objective} when it was read, with the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore limit was the vCores it had then.{scaledSince}"
+                    : $"The database had the service objective {objective} when it was read, with the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore and data size limits were the limits it had then.{scaledSince}";
             }
 
             return vcoresOnly
@@ -201,8 +208,8 @@ public static class SqlLimitsEngine
         if (objectiveOlder)
         {
             return vcoresOnly
-                ? $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective} the database had when it was read.{ScaledSince}"
-                : $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective} the database had when it was read, and the data size limit is the most it allows, which the service objective {objective} allowed too.{ScaledSince}";
+                ? $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective} the database had when it was read.{scaledSince}"
+                : $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective {objective} the database had when it was read, and the data size limit is the most it allows, which the service objective {objective} allowed too.{scaledSince}";
         }
 
         return vcoresOnly
