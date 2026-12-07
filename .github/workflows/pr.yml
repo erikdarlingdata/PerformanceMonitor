@@ -648,6 +648,28 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
           reuse-image-sdk: true
 
+      # #10710: the same build cache as the Darling build job, for the Lite projects (see the notes on its restore step). It holds
+      # the obj folders of Lite, Lite.Tests and the shared PerformanceMonitor.* projects Lite builds, under a key prefix of its own, so
+      # the two caches neither share an entry nor evict one another's restore-keys. The manifest sits in Lite.Tests/obj, inside the cache.
+      - name: Restore the cached Lite build outputs
+        id: build-cache
+        if: steps.go.outputs.go == 'true' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Lite/obj
+            Lite.Tests/obj
+            PerformanceMonitor.*/obj
+          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-
+
+      - name: Set the files unchanged since the cached build to an old time
+        id: build-stamp
+        if: steps.build-cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py stamp Lite.Tests/obj/ci-build-cache.manifest --github-output "${GITHUB_OUTPUT}"
+
       # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
       # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
       # This is the step a pull request fails when a lock file inside the solution is behind, so its ERR trap carries
@@ -665,13 +687,41 @@ jobs:
 
       # #10053: Lite.Tests builds in its own job, beside the Darling.Tests job (see that job's build step). #10542: no
       # analyzers here either, as in that step, and the analyzer job checks this project too.
+      # #10710: the build of the Darling job's cache step, with the same two properties. SourceLink and the per-commit
+      # SourceRevisionId (Directory.Build.props) both change a project's generated files for every new commit, so a build that
+      # saves the cache and a build over it pass the same values, and a build that misses and saves nothing is unchanged.
       - name: Build Lite.Tests
         if: steps.go.outputs.go == 'true'
         shell: bash
+        env:
+          CACHED_COMMIT: ${{ steps.build-stamp.outputs.base_commit }}
+          SAVES_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         run: |
           set -euo pipefail
 
-          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false
+          args=()
+          if [ -n "${CACHED_COMMIT}" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${CACHED_COMMIT}")
+          elif [ "${SAVES_CACHE}" = "true" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${GITHUB_SHA}")
+          fi
+          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false "${args[@]}"
+
+      # Dev pushes save the obj folders and the manifest of the commit they were built from, as the Darling job does. A pull request never saves.
+      - name: Write the manifest of this build
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py manifest Lite.Tests/obj/ci-build-cache.manifest
+
+      - name: Save the Lite build outputs
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Lite/obj
+            Lite.Tests/obj
+            PerformanceMonitor.*/obj
+          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-${{ github.sha }}
 
       - name: Wait for the lite test collection scan
         if: steps.go.outputs.go == 'true'
