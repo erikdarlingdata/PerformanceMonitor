@@ -1,0 +1,332 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10929: <c>get_query_store_top</c> over a window with no whole built UTC day reads its whole interval-start hours from the hourly summary
+/// (<c>start_hour</c>, V344) for each collection hour the ledger says holds them exactly, and the rest from the wide table. The summary and the
+/// ledger here are built by the compose tick itself, so these tests cover the build, the ledger and the read together. Every answer is checked
+/// against the split statement (<see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/>) run on the same store with the same parameters.
+/// </summary>
+/* #1776 own-store: reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres and then works entirely inside it. */
+public sealed class QueryStoreTopStartHoursLiveTests
+{
+    private const string SkipText = "Set DARLING_TEST_PG to a Postgres connection string to run the interval-start-hour read's live tests (each mints its own scratch database).";
+    private const int Top = 30;
+    private const int ServerId = 1;
+
+    /// <summary>The builder's clock: every seeded hour is past its build lag.</summary>
+    private static readonly DateTime BuildNow = new(2026, 1, 15, 0, 30, 0, DateTimeKind.Unspecified);
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static DateTime H(int day, int hour) => new(2026, 1, day, hour, 0, 0, DateTimeKind.Unspecified);
+
+    /// <summary>
+    /// Two servers' rows interleaved in every hour from 2026-01-13 00:00 to 2026-01-14 20:00, 14 queries each. Queries divisible by 4 have no
+    /// interval start (placed by <c>collection_time</c>), queries divisible by 3 are collected again in the hour after their interval began
+    /// (the row's collection sits one hour after its start), the rest are collected inside their own hour. Two databases, two outcomes
+    /// (divisible by 5 is Aborted), two modules and NULL, a replica role on queries divisible by 6.
+    /// </summary>
+    private const string SeedSql = @"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes,
+ avg_physical_io_reads, avg_rowcount, query_plan_hash, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+SELECT
+    CASE WHEN q % 3 = 0 THEN st + interval '1 hour 5 minutes' ELSE st + interval '40 minutes' END,
+    sv, 'db' || (q % 2), q, q, CASE WHEN q % 5 = 0 THEN 'Aborted' ELSE 'Regular' END,
+    CASE WHEN q % 4 = 0 THEN st + interval '30 minutes' ELSE st + interval '5 minutes' END,
+    st + make_interval(mins => 10 + h % 7),
+    CASE WHEN q % 4 = 1 THEN 'dbo.m1' WHEN q % 4 = 2 THEN 'dbo.m2' ELSE NULL END,
+    'h' || q, 1 + (q * 13 + h * 7 + sv) % 23,
+    1000 + (q * 7919 + h * 104729 + sv * 31) % 90001,
+    10 + (q * 31 + h * 17) % 5003,
+    100 + (q * 101 + h * 13) % 500009,
+    (q * 3 + h) % 97,
+    (q + h * 5) % 211,
+    1 + (q * 29 + h * 3) % 1009,
+    'ph' || (h % 5), CASE WHEN q % 6 = 0 THEN 'PRIMARY' ELSE NULL END,
+    q * 100000 + h, CASE WHEN q % 4 = 0 THEN NULL ELSE st END
+FROM
+(
+    SELECT sv, q, h, TIMESTAMP '2026-01-13 00:00:00' + make_interval(hours => h) AS st
+    FROM generate_series(1, 2) AS sv
+    CROSS JOIN generate_series(1, 14) AS q
+    CROSS JOIN generate_series(0, 44) AS h
+    WHERE (q * 7 + h + sv) % 6 <> 0
+) AS s;";
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<long> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+    }
+
+    private static string At(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+    private static async Task RunLiveAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var bodySucceeded = false;
+        try
+        {
+            await ExecAsync(connection, SeedSql, ct);
+            await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (1, 'srv1', TRUE), (2, 'srv2', TRUE)", ct);
+            /* filled_since is the builder's floor, applied_through at or before the read's end (or the gate refuses the table). */
+            await ExecAsync(connection,
+                "INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES "
+                + "(1, TIMESTAMP '2026-01-13 00:00:00', TIMESTAMP '2026-01-01 00:00:00'), (2, TIMESTAMP '2026-01-13 00:00:00', TIMESTAMP '2026-01-01 00:00:00')", ct);
+            foreach (var spec in QueryStoreBackgroundIndexes.All)
+            {
+                await QueryStoreBackgroundIndexes.EnsureAsync(connection, spec, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
+            }
+
+            await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
+            Assert.True(await ComposeStampLiveSupport.BuildAllAsync(source, ct, BuildNow) > 40, "the tick built the seeded hours");
+            await body(connection, source, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /// <summary>The split statement on the same store and parameters: the read's own gate start, end, filters and candidate limit.</summary>
+    private static async Task<List<string>> SplitAsync(
+        NpgsqlConnection connection, DateTime readStart, DateTime end, string? db, string? outcome, string? module, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(DarlingDataReader.QueryStoreTopTableSplitSql, connection);
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = readStart });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = end });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Top });
+        command.Parameters.Add(DatabaseFilter.One(db).Parameter());
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)outcome ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)module ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = TopFill.FinalCandidates(Top) });
+        var rows = new List<object?[]>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var values = new object[reader.FieldCount];
+            reader.GetValues(values);
+            rows.Add(values);
+        }
+
+        return Format(rows.Select(ToRow));
+    }
+
+    private static DarlingDataReader.QueryStoreRow ToRow(object?[] v)
+    {
+        static T? Get<T>(object? value) => value is null or DBNull ? default : (T)value;
+        return new DarlingDataReader.QueryStoreRow(
+            Get<string>(v[0]) ?? "", Get<long?>(v[1]) ?? 0, Get<long?>(v[2]) ?? 0, Get<string>(v[3]) ?? "", Get<string>(v[4]) ?? "",
+            Get<string>(v[5]) ?? "", Get<string>(v[6]), Get<long?>(v[7]) ?? 0, Get<double?>(v[8]) ?? 0, Get<double?>(v[9]) ?? 0,
+            Get<double?>(v[10]) ?? 0, Get<double?>(v[11]) ?? 0, Get<double?>(v[12]) ?? 0, Get<double?>(v[13]) ?? 0,
+            Get<DateTime?>(v[14]), Get<string>(v[15]) ?? "", Get<string>(v[16]));
+    }
+
+    /// <summary>A row as text with every double as its bit pattern, so equal means bit-equal.</summary>
+    private static List<string> Format(IEnumerable<DarlingDataReader.QueryStoreRow> rows)
+    {
+        static string B(double d) => BitConverter.DoubleToInt64Bits(d).ToString("x", CultureInfo.InvariantCulture);
+        return rows.Select(r => string.Join('|', r.DatabaseName, r.QueryId, r.PlanId, r.QueryHash, r.QueryPlanHash, r.ExecutionTypeDesc, r.ModuleName ?? "<null>",
+            r.TotalExecutions, B(r.AvgDurationMs), B(r.AvgCpuTimeMs), B(r.AvgLogicalReads), B(r.AvgLogicalWrites), B(r.AvgPhysicalReads),
+            B(r.AvgRowcount), r.LastExecutionTime is { } t ? At(t) : "<null>", r.QueryText, r.ReplicaRole ?? "<null>")).ToList();
+    }
+
+    private sealed record Answer(List<string> Rows, List<string> Split, string? Source, string? Reason);
+
+    private static async Task<Answer> ReadAsync(NpgsqlConnection connection, NpgsqlDataSource source, DateTime start, DateTime end, string? db, string? outcome, string? module, CancellationToken ct)
+    {
+        using var scope = ReadScope.Open(null);
+        var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, start, end, Top, db, outcome, module, ct);
+        Assert.NotNull(read.Table);
+        Assert.Null(read.DailySpan);
+        Assert.Null(scope.Scope.Fallback);
+        var split = await SplitAsync(connection, read.Table!.Value.ReadStart, end, db, outcome, module, ct);
+        return new Answer(Format(read.Rows), split, scope.Scope.Source, scope.Scope.SourceReason);
+    }
+
+    public static IEnumerable<object?[]> Windows()
+    {
+        /* A whole-hour day off midnight, a day with partial edges, and a three hour window. */
+        foreach (var (start, end) in new[] { (H(13, 12), H(14, 12)), (H(13, 10).AddMinutes(17), H(14, 10).AddMinutes(17)), (H(14, 2).AddMinutes(40), H(14, 5).AddMinutes(40)) })
+        {
+            yield return new object?[] { start, end, null, null, null };
+            yield return new object?[] { start, end, "db1", null, null };
+            yield return new object?[] { start, end, null, "Aborted", null };
+            yield return new object?[] { start, end, null, null, "dbo.m1" };
+        }
+    }
+
+    [Fact]
+    public async Task TheSummaryAnswer_EqualsTheSplitStatement_ForEveryWindowAndFilter()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            foreach (var cell in Windows())
+            {
+                var (start, end) = ((DateTime)cell[0]!, (DateTime)cell[1]!);
+                var (db, outcome, module) = ((string?)cell[2], (string?)cell[3], (string?)cell[4]);
+                var answer = await ReadAsync(connection, source, start, end, db, outcome, module, ct);
+                var label = $"{At(start)} to {At(end)} db={db} outcome={outcome} module={module}";
+
+                Assert.True(ReadScope.SourceHourlySummary == answer.Source, $"{label}: source {answer.Source} ({answer.Reason})");
+                Assert.NotEmpty(answer.Split);
+                Assert.True(answer.Split.SequenceEqual(answer.Rows), $"{label}: the rows differ from the split statement's");
+            }
+        });
+    }
+
+    /// <summary>The valid summary hours a read of the whole-hour window used, from its reason.</summary>
+    private static int SummaryHours(Answer answer) =>
+        int.Parse(answer.Reason!.Split(' ')[0], CultureInfo.InvariantCulture);
+
+    [Fact]
+    public async Task ALateRowInABuiltHour_MakesThatHourWide_UntilTheTickRebuildsIt()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            var start = H(13, 12);
+            var end = H(14, 12);
+            var before = await ReadAsync(connection, source, start, end, null, null, null, ct);
+            Assert.Equal(ReadScope.SourceHourlySummary, before.Source);
+            Assert.Equal(before.Split, before.Rows);
+
+            /* A re-collection of an interval that started at 14:00 on the 13th: its row moves out of the built 14:00 collection hour into the built
+               18:00 one (both marked by the triggers), and a new row lands in the built 20:00 hour. */
+            await ExecAsync(connection, @"
+UPDATE collect.query_store_interval_wide
+SET collection_time = TIMESTAMP '2026-01-13 18:10:00', execution_count = execution_count + 500, avg_duration_us = 8000000
+WHERE server_id = 1 AND query_id = 7 AND interval_start_time_utc = TIMESTAMP '2026-01-13 14:00:00'", ct);
+            await ExecAsync(connection, @"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads,
+ avg_rowcount, query_plan_hash, runtime_stats_interval_id, interval_start_time_utc)
+VALUES (TIMESTAMP '2026-01-13 20:50:00', 1, 'db0', 9901, 9901, 'Regular', TIMESTAMP '2026-01-13 20:05:00', TIMESTAMP '2026-01-13 20:40:00',
+        'h9901', 1000, 90000000, 5, 5, 5, 5, 5, 'late', 9901, TIMESTAMP '2026-01-13 20:00:00')", ct);
+
+            var late = await ReadAsync(connection, source, start, end, null, null, null, ct);
+            Assert.Equal(ReadScope.SourceHourlySummary, late.Source);
+            Assert.Equal(SummaryHours(before) - 3, SummaryHours(late));
+            Assert.Equal(late.Split, late.Rows);
+            Assert.Contains(late.Rows, r => r.StartsWith("db0|9901|", StringComparison.Ordinal));
+            Assert.NotEqual(before.Rows, late.Rows);
+
+            Assert.True(await ComposeStampLiveSupport.BuildAllAsync(source, ct, BuildNow) >= 3, "the tick rebuilt the stale hours");
+            var rebuilt = await ReadAsync(connection, source, start, end, null, null, null, ct);
+            Assert.Equal(SummaryHours(before), SummaryHours(rebuilt));
+            Assert.Equal(rebuilt.Split, rebuilt.Rows);
+            Assert.Equal(late.Rows, rebuilt.Rows);
+        });
+    }
+
+    /// <summary>The top rows of the given hours as a build that does not know <c>start_hour</c> writes them: one row per (hour, key) with
+    /// <c>start_hour</c> NULL, <c>top_built_seq</c> level with <c>late_seq</c> and <c>top_start_built_seq</c> NULL, the state the rung leaves every
+    /// hour in and the state an older build leaves an hour it rebuilds after a roll back.</summary>
+    private const string OlderBuildSql = @"
+DELETE FROM collect.query_store_top_hourly WHERE hour = ANY(@hours);
+INSERT INTO collect.query_store_top_hourly
+(hour, server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name, wide_rows,
+ execution_count_sum, avg_duration_us_wsum, avg_cpu_time_us_wsum, avg_logical_io_reads_wsum, avg_logical_io_writes_wsum,
+ avg_physical_io_reads_wsum, avg_rowcount_wsum, last_execution_time_max, query_plan_hash_max)
+SELECT date_trunc('hour', collection_time), server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name,
+       count(*), sum(execution_count),
+       sum(avg_duration_us::numeric * execution_count), sum(avg_cpu_time_us::numeric * execution_count),
+       sum(avg_logical_io_reads::numeric * execution_count), sum(avg_logical_io_writes::numeric * execution_count),
+       sum(avg_physical_io_reads::numeric * execution_count), sum(avg_rowcount::numeric * execution_count),
+       max(last_execution_time), max(query_plan_hash)
+FROM collect.query_store_interval_wide
+WHERE date_trunc('hour', collection_time) = ANY(@hours)
+GROUP BY date_trunc('hour', collection_time), server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name;
+UPDATE collect.query_store_compose_stamp_built
+SET top_built_seq = late_seq, top_start_built_seq = NULL
+WHERE hour = ANY(@hours);";
+
+    [Fact]
+    public async Task HoursWhoseRowsCarryNoStartHour_AreNeverTrusted_AndTheTickRebuildsThemTopOnly()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            var start = H(13, 12);
+            var end = H(14, 12);
+            var built = await ReadAsync(connection, source, start, end, null, null, null, ct);
+
+            /* A mixed store: five hours, both servers, as the rung or an older build leaves them, the rest built with start_hour. */
+            var older = new[] { H(13, 14), H(13, 15), H(13, 16), H(13, 22), H(14, 3) };
+            await using (var command = new NpgsqlCommand(OlderBuildSql, connection))
+            {
+                command.Parameters.Add(new NpgsqlParameter("hours", NpgsqlDbType.Array | NpgsqlDbType.Timestamp) { Value = older });
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.True(await ScalarAsync(connection, "SELECT count(*) FROM collect.query_store_top_hourly WHERE start_hour IS NULL", ct) > 0, "the older build's rows are there");
+            var mixed = await ReadAsync(connection, source, start, end, null, null, null, ct);
+            Assert.Equal(ReadScope.SourceHourlySummary, mixed.Source);
+            Assert.Equal(SummaryHours(built) - older.Length, SummaryHours(mixed));
+            Assert.Equal(mixed.Split, mixed.Rows);
+            Assert.Equal(built.Rows, mixed.Rows);
+
+            /* The planner takes every one of them as a top-only rebuild: their stamp, hash and fleet rows are right. */
+            var plan = await QueryStoreComposeStamp.PlanAsync(connection, BuildNow, ComposeStampLiveSupport.RetentionDays, ct, BuildNow);
+            var planned = plan.Builds.Concat(plan.ExtraBacklog ?? Array.Empty<QueryStoreComposeStamp.Build>()).ToList();
+            Assert.Equal(older.OrderByDescending(h => h), planned.Select(b => b.Hour).OrderByDescending(h => h));
+            Assert.All(planned, b => Assert.True(b.TopOnly, $"{b.Hour} is not top-only"));
+
+            Assert.Equal(older.Length, await ComposeStampLiveSupport.BuildAllAsync(source, ct, BuildNow));
+            Assert.Equal(0, await ScalarAsync(connection, "SELECT count(*) FROM collect.query_store_top_hourly WHERE start_hour IS NULL", ct));
+            var rebuilt = await ReadAsync(connection, source, start, end, null, null, null, ct);
+            Assert.Equal(SummaryHours(built), SummaryHours(rebuilt));
+            Assert.Equal(rebuilt.Split, rebuilt.Rows);
+        });
+    }
+
+    [Fact]
+    public async Task WithNoHourBuiltWithStartHour_TheReadIsTheSplitStatement()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, "UPDATE collect.query_store_compose_stamp_built SET top_start_built_seq = NULL", ct);
+            var answer = await ReadAsync(connection, source, H(13, 12), H(14, 12), null, null, null, ct);
+
+            Assert.Equal(ReadScope.SourceIntervalTable, answer.Source);
+            Assert.Equal("split arms", answer.Reason);
+            Assert.Equal(answer.Split, answer.Rows);
+        });
+    }
+}
