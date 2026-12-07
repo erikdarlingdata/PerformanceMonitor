@@ -70,13 +70,13 @@ with tempfile.TemporaryDirectory() as tmp:
             f.write("built")
     check("build output in bin and obj does not change the fingerprint", fingerprint(), base)
     sample = os.path.join(tests_dir, "Sample.cs")
-    with open(sample, encoding="utf-8") as f:
+    with open(sample, "rb") as f:  # bytes, so restoring the file restores its line endings too
         original = f.read()
-    with open(sample, "w", encoding="utf-8", newline="\n") as f:
-        f.write(original.replace('[Collection("serial-sample")]\n', ""))  # the edit that moves a class out of its collection and leaves HEAD alone
+    with open(sample, "wb") as f:
+        f.write(re.sub(rb'\[Collection\("serial-sample"\)\]\r?\n', b"", original))  # the edit that moves a class out of its collection and leaves HEAD alone
     edited = fingerprint()
     check("an uncommitted edit to a committed file changes the fingerprint", (edited[0], edited[1] != base[1]), (0, True))
-    with open(sample, "w", encoding="utf-8", newline="\n") as f:
+    with open(sample, "wb") as f:
         f.write(original)
     check("undoing the edit restores the fingerprint", fingerprint(), base)
     fresh_file = os.path.join(tests_dir, "New.cs")
