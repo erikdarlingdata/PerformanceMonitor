@@ -612,7 +612,15 @@ LIMIT $3";
             "The Query Store corrected daily copy's long-batch step (#10580) starts on {Day:yyyy-MM-dd}: one server's day that outran the hourly pass's copy budget, on its own {Minutes:F0} minutes.",
             day, budget.TotalMinutes);
         using var longBudget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        longBudget.CancelAfter(budget);
+        // #10580: a budget of nothing cuts before any work. CancelAfter(0) only starts a timer, and a batch can commit before it fires.
+        if (budget <= TimeSpan.Zero)
+        {
+            longBudget.Cancel();
+        }
+        else
+        {
+            longBudget.CancelAfter(budget);
+        }
         var clock = Stopwatch.StartNew();
         QueryStoreDailyCopyOutcome outcome;
         var committed = false;
