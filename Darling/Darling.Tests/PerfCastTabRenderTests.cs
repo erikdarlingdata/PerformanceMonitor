@@ -450,7 +450,7 @@ public sealed class PerfCastTabRenderTests
             var span = Assert.Single(Plottables(tab).OfType<ScottPlot.Plottables.HorizontalSpan>());
             Assert.Equal(left, span.X1, 9);
             Assert.Equal(AsOf.ToOADate(), span.X2, 9);
-            string started = ViewerTimeHelper.FormatForDisplay(old.StartUtc, ViewerTimeHelper.CurrentDisplayZone(), "yyyy-MM-dd");
+            string started = ViewerTimeHelper.FormatForDisplay(old.StartUtc, tab.ChartZone(), "yyyy-MM-dd");
             Assert.Equal("Level step, started " + started, span.LegendText);
             Assert.Equal(left, Assert.Single(Plottables(tab).OfType<ScottPlot.Plottables.VerticalLine>()).X, 9);
 
