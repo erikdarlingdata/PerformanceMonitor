@@ -268,6 +268,97 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', 'p_tenant', '0x0b', $6, $6, 1, 300)",
         });
     }
 
+    /* #10912: the consumer read of the rollup alone (coverage not measured, the rollup present) bounds its buckets as the tenant read does. */
+
+    /// <summary>The hourly rollup <paramref name="createSql"/> builds, as a table holding the same select's rows, so a store without
+    /// TimescaleDB holds the relation the consumer read probes for.</summary>
+    private static string MaterializedHourly(string createSql) =>
+        createSql
+            .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
+            .Replace("WITH (timescaledb.continuous) AS", "AS", StringComparison.Ordinal)
+            .Replace("WITH NO DATA", "", StringComparison.Ordinal)
+            .Replace("time_bucket('1 hour', collection_time)", "date_trunc('hour', collection_time)", StringComparison.Ordinal);
+
+    /// <summary>A statement row and a procedure row in db_a at each of <paramref name="cpu"/>'s times, with its CPU in microseconds.</summary>
+    private static async Task ConsumerRowsAsync(NpgsqlConnection c, CancellationToken ct, params (DateTime At, long WorkerUs)[] cpu)
+    {
+        foreach (var (at, workerUs) in cpu)
+        {
+            await StatementAsync(c, ct, "db_a", at, workerUs);
+            await ProcedureAsync(c, ct, "db_a", at, workerUs);
+        }
+    }
+
+    /// <summary>Builds the three rollups the consumer kinds read from the raw rows, deletes the raw rows, so only a read of a rollup answers,
+    /// and reads <paramref name="kind"/> over (<paramref name="asOf"/> minus 5 hours, <paramref name="asOf"/>] with the coverage not measured.</summary>
+    private static async Task<IReadOnlyList<PerfCastHourOfWeekConsumer>> RollupAloneConsumersAsync(
+        NpgsqlDataSource postgres, string connectionString, string kind, DateTime asOf, CancellationToken ct)
+    {
+        await using (var owner = new NpgsqlConnection(connectionString))
+        {
+            await owner.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedHourly(TimescaleSupport.CreateQueryStatsIoHourlySql));
+            await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedHourly(TimescaleSupport.CreateProcedureStatsIoHourlySql));
+            await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedHourly(TimescaleSupport.CreateQueryStatsDbIntervalHourlySql));
+            await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
+            await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.procedure_stats");
+        }
+
+        var read = PerfCastConsumerReader.ReadsOver(Unmeasured).Single(r => r.Kinds.Contains(kind));
+        var end = DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified);
+        return await read.Read(postgres, ServerId, end - TimeSpan.FromHours(5), end, 30, ct);
+    }
+
+    /// <summary>The name each kind gives db_a's seeded CPU.</summary>
+    private static string ConsumerName(string kind) => kind switch
+    {
+        "query" => "0x01",
+        "procedure" => "db_a.dbo.p_tenant",
+        _ => "db_a",
+    };
+
+    [Theory]
+    [InlineData("query")]
+    [InlineData("procedure")]
+    [InlineData("database_cpu")]
+    public async Task The_consumer_read_of_the_rollup_alone_with_an_as_of_inside_an_hour_never_reads_that_hour_s_bucket(string kind)
+    {
+        /* as_of 14:30. The 14:00 bucket holds CPU stamped at 14:10 and at 14:45, after as_of, so the read stops at 14:00 and that hour is
+           unread, as the tenant read leaves it. 12:00 is a whole hour inside the window and counts whole. */
+        var asOf = Day.AddHours(14).AddMinutes(30);
+        await WithStoreAsync(
+            (c, ct) => ConsumerRowsAsync(c, ct, (Day.AddHours(12).AddMinutes(10), 2_000_000), (Day.AddHours(14).AddMinutes(10), 5_000_000), (Day.AddHours(14).AddMinutes(45), 9_000_000)),
+            async (postgres, connectionString, ct) =>
+            {
+                var rows = await RollupAloneConsumersAsync(postgres, connectionString, kind, asOf, ct);
+                Assert.Equal(new[] { PerfCastConsumerReader.HourOfWeek(Day.AddHours(12)) }, rows.Select(r => r.HourOfWeek).Distinct());
+                var noon = Assert.Single(rows);
+                Assert.Equal(ConsumerName(kind), noon.Name);
+                Assert.Equal(2000, noon.Value, 6);
+            });
+    }
+
+    [Theory]
+    [InlineData("query")]
+    [InlineData("procedure")]
+    [InlineData("database_cpu")]
+    public async Task The_consumer_read_of_the_rollup_alone_with_an_on_the_hour_as_of_counts_the_bucket_before_it_whole(string kind)
+    {
+        /* as_of 14:00. The 13:00 bucket ends at as_of and counts whole, both of its rows. The 14:00 bucket holds only CPU after as_of and is
+           not read. */
+        var asOf = Day.AddHours(14);
+        await WithStoreAsync(
+            (c, ct) => ConsumerRowsAsync(c, ct, (Day.AddHours(13).AddMinutes(10), 3_000_000), (Day.AddHours(13).AddMinutes(50), 1_000_000), (Day.AddHours(14).AddMinutes(20), 7_000_000)),
+            async (postgres, connectionString, ct) =>
+            {
+                var rows = await RollupAloneConsumersAsync(postgres, connectionString, kind, asOf, ct);
+                var last = Assert.Single(rows);
+                Assert.Equal(PerfCastConsumerReader.HourOfWeek(Day.AddHours(13)), last.HourOfWeek);
+                Assert.Equal(ConsumerName(kind), last.Name);
+                Assert.Equal(4000, last.Value, 6);
+            });
+    }
+
     [Fact]
     public async Task No_rows_gives_nulls_for_every_hour_and_a_database_with_cpu_and_no_size_has_no_size()
     {
