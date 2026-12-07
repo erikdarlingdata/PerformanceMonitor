@@ -86,6 +86,13 @@ public sealed class ScratchPostgresDropLiveTests
 
             Assert.True(workerStart is not null, "the job's worker never started in the clone within 60 seconds.");
 
+            string dbg;
+            await using (var d = new NpgsqlCommand("SELECT string_agg(backend_type || '|' || application_name || '|' || coalesce(state,''), ' ; ') FROM pg_stat_activity WHERE datname = $1", admin))
+            {
+                d.Parameters.AddWithValue(scratch.DatabaseName);
+                dbg = (await d.ExecuteScalarAsync(ct))?.ToString() ?? "none";
+            }
+            Console.Error.WriteLine("DBG10745 " + dbg);
             await scratch.DisposeAsync();
             disposed = true;
 
