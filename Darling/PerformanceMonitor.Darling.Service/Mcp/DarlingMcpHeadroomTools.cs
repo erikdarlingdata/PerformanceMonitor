@@ -785,7 +785,7 @@ public sealed class DarlingMcpHeadroomTools
         var validation = DarlingReadWindow.Validate(lookback_days * 24, as_of, MaxLookbackDays * 24, out var windowEnd);
         if (validation != null) return new(null, validation);
 
-        return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, windowEnd, forSave, guardrailSetting, cancellationToken);
+        return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, windowEnd, forSave, guardrailSetting, readGuardrail: true, cancellationToken);
     }
 
     /// <summary>#10531: what the rule that raised each kind sees in one server's data as of <paramref name="nowUtc"/>, through the read's own path
@@ -808,7 +808,7 @@ public sealed class DarlingMcpHeadroomTools
         /* The guardrail turns only the quiet answer and the band off, never the CPU state cpu:crossed is raised from, so the pass does
            not read it (#10690). */
         var computed = await ComputeResolvedAsync(
-            postgres, server, MaxLookbackDays, MaxLookaheadDays, 1.0, LevelShiftChoice.Unresolved, now, forSave: false, null, cancellationToken, readGuardrail: false);
+            postgres, server, MaxLookbackDays, MaxLookaheadDays, 1.0, LevelShiftChoice.Unresolved, now, forSave: false, null, readGuardrail: false, cancellationToken);
         var recentFrom = now.AddDays(-StorageHeadroomProjection.RecentSampleDays);
         if (computed.Computation is { } c && HasVerdict(c.Projection.Summary.Headroom.State)
             && c.Read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes && h.HourUtc >= recentFrom))
@@ -855,7 +855,7 @@ public sealed class DarlingMcpHeadroomTools
     private static async Task<HeadroomComputeAnswer> ComputeResolvedAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int lookback_days, int lookahead_days,
         double queries_multiplier, LevelShiftChoice choice, DateTime windowEnd, bool forSave, PerfCastGuardrailSetting? guardrailSetting,
-        CancellationToken cancellationToken, bool readGuardrail = true)
+        bool readGuardrail, CancellationToken cancellationToken)
     {
         var start = windowEnd.AddDays(-lookback_days);
 
