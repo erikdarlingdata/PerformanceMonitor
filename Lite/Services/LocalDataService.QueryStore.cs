@@ -1195,17 +1195,42 @@ OPTION(RECOMPILE);',
         string connectionString, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
         CancellationToken cancellationToken)
     {
+        using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        return await ReadQueryStorePlansAsync(
+            planIdsByDatabase, budget, (databaseName, planIds, seconds, token) => ReadDatabasePlansAsync(connection, databaseName, planIds, seconds, token),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// #10842: reads one database's plans for <see cref="ReadQueryStorePlansAsync"/> (the seam a test replaces: the loop otherwise needs a
+    /// SQL Server). Returns null when the database is not on the monitored instance, else the plan text by plan_id.
+    /// <paramref name="secondsLeft"/> is the command timeout.
+    /// </summary>
+    internal delegate Task<IReadOnlyDictionary<long, string>?> QueryStoreDatabasePlanRead(
+        string databaseName, IReadOnlyList<long> planIds, int secondsLeft, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// #10842: the per-database loop of <see cref="FetchQueryStorePlansAsync"/>. When the caller's deadline cancels <paramref name="cancellationToken"/>
+    /// (SqlClient often reports that as an <see cref="OperationCanceledException"/>, from the command or from ReadAsync), the database being read
+    /// and every one not yet read are named in Problems as reached by the budget, and the plans already read from earlier databases are returned,
+    /// not thrown away.
+    /// </summary>
+    internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
+        IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStoreDatabasePlanRead read,
+        CancellationToken cancellationToken)
+    {
         var started = System.Diagnostics.Stopwatch.StartNew();
         var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
         var problems = new Dictionary<string, string>(StringComparer.Ordinal);
 
         int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - started.Elapsed).TotalSeconds));
 
-        using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        foreach (var (databaseName, planIds) in planIdsByDatabase)
+        var databases = planIdsByDatabase.ToList();
+        for (var i = 0; i < databases.Count; i++)
         {
+            var (databaseName, planIds) = (databases[i].Key, databases[i].Value);
             if (started.Elapsed >= budget)
             {
                 problems[databaseName] = "the budget ran out before this database was read";
@@ -1214,15 +1239,34 @@ OPTION(RECOMPILE);',
 
             try
             {
-                var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, SecondsLeft(), cancellationToken);
-                if (quotedDbName == null)
+                var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
+                if (found == null)
                 {
                     problems[databaseName] = "the database was not found on the monitored instance";
                     continue;
                 }
 
-                var names = planIds.Select((_, i) => "@p" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
-                var query = $@"
+                foreach (var (planId, planXml) in found)
+                    plans[(databaseName, planId)] = planXml;
+            }
+            catch (SqlException ex)
+            {
+                problems[databaseName] = "the database could not be read (" + ex.Message.ReplaceLineEndings(" ") + ")";
+            }
+        }
+
+        return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems);
+    }
+
+    private static async Task<IReadOnlyDictionary<long, string>?> ReadDatabasePlansAsync(
+        SqlConnection connection, string databaseName, IReadOnlyList<long> planIds, int secondsLeft, CancellationToken cancellationToken)
+    {
+        var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, secondsLeft, cancellationToken);
+        if (quotedDbName == null)
+            return null;
+
+        var names = planIds.Select((_, i) => "@p" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        var query = $@"
 EXECUTE {quotedDbName}.sys.sp_executesql
     N'
 SELECT
@@ -1235,24 +1279,21 @@ OPTION(RECOMPILE);',
     N'{string.Join(", ", names.Select(n => n + " bigint"))}',
     {string.Join(", ", names)};";
 
-                using var command = new SqlCommand(query, connection) { CommandTimeout = SecondsLeft() };
-                for (var i = 0; i < planIds.Count; i++)
-                    command.Parameters.Add(new SqlParameter(names[i], SqlDbType.BigInt) { Value = planIds[i] });
-                using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    if (!reader.IsDBNull(1))
-                        plans[(databaseName, reader.GetInt64(0))] = reader.GetString(1);
-                }
-            }
-            catch (SqlException ex)
-            {
-                problems[databaseName] = "the database could not be read (" + ex.Message.ReplaceLineEndings(" ") + ")";
-            }
+        using var command = new SqlCommand(query, connection) { CommandTimeout = secondsLeft };
+        for (var i = 0; i < planIds.Count; i++)
+            command.Parameters.Add(new SqlParameter(names[i], SqlDbType.BigInt) { Value = planIds[i] });
+
+        var found = new Dictionary<long, string>();
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(1))
+                found[reader.GetInt64(0)] = reader.GetString(1);
         }
 
-        return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems);
+        return found;
     }
+
     /// <summary>
     /// Gets Query Store duration trend — each interval's work, placed at the time that work RAN.
     ///
