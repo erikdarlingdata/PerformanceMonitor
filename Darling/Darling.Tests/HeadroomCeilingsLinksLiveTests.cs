@@ -108,7 +108,8 @@ VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x
             "get_forced_plans" => DarlingMcpForcedPlanTools.GetForcedPlans(postgres, Text("server_name"), hours_back: Int("hours_back"), as_of: Text("as_of"),
                 database_name: Text("database_name"), query_id: a.GetProperty("query_id").GetInt64(), cancellationToken: ct),
             "get_plan_corrections" => DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, Text("server_name"), hours_back: Int("hours_back"),
-                limit: a.TryGetProperty("limit", out var limit) ? limit.GetInt32() : 25, as_of: Text("as_of"), database_name: Text("database_name"), cancellationToken: ct),
+                limit: a.TryGetProperty("limit", out var limit) ? limit.GetInt32() : 25, as_of: Text("as_of"), database_name: Text("database_name"),
+                query_id: a.TryGetProperty("query_id", out var queryId) ? queryId.GetInt64() : null, cancellationToken: ct),
             "get_query_trend" => DarlingMcpTrendTools.GetQueryTrend(postgres, Text("query_hash")!, Text("database_name")!, Text("server_name"),
                 hours_back: Int("hours_back"), as_of: Text("as_of"), cancellationToken: ct),
             var other => throw new InvalidOperationException($"no tool {other}"),
@@ -119,7 +120,8 @@ VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x
     /// tool accepts, and the tool's answer holds the finding the link names. 0x01's force and recommendation sit 10 days back, inside the
     /// 21-day lookback but past the 168 hours get_forced_plans and get_plan_corrections accept, and 30 other open recommendations with higher
     /// scores are re-captured around it, more than the tool's default page of 25. Two query ids of 0x01 (other SET options) hold
-    /// recommendations, and they give one link. 0x02's spill 105.5 hours back is read through get_query_trend.</summary>
+    /// recommendations, and each gives its own link naming its query id (#10845). 0x02's spill 105.5 hours back is read through
+    /// get_query_trend.</summary>
     [Fact]
     public async Task OnATwoTargetStore_EveryLinkIsACallItsToolAccepts_WhoseAnswerHoldsTheFinding()
     {
@@ -153,12 +155,13 @@ FROM generate_series(201, 230) AS q CROSS JOIN generate_series(0, 2) AS k",
             var consumers = Consumers(ceilings);
             var small = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x01");
             var smallLinks = small.GetProperty("links").EnumerateArray().ToList();
-            Assert.Equal(new[] { "forced_plan", "plan_correction" }, smallLinks.Select(l => l.GetProperty("source").GetString()).ToArray());
+            Assert.Equal(new[] { "forced_plan", "plan_correction", "plan_correction" }, smallLinks.Select(l => l.GetProperty("source").GetString()).ToArray());
+            Assert.Equal(new[] { 102L, 102L, 105L }, smallLinks.Select(l => l.GetProperty("args").GetProperty("query_id").GetInt64()).ToArray());
             var big = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x02");
             var bigLinks = big.GetProperty("links").EnumerateArray().ToList();
             Assert.Equal(new[] { "forced_plan", "plan_correction", "spill" }, bigLinks.Select(l => l.GetProperty("source").GetString()).ToArray());
 
-            foreach (var (link, queryId) in new[] { (smallLinks[0], 102L), (smallLinks[1], 102L), (bigLinks[0], 101L), (bigLinks[1], 101L) })
+            foreach (var (link, queryId) in new[] { (smallLinks[0], 102L), (smallLinks[1], 102L), (smallLinks[2], 105L), (bigLinks[0], 101L), (bigLinks[1], 101L) })
             {
                 var json = await CallAsync(postgres, link, ct);
                 using var doc = JsonDocument.Parse(json);
@@ -171,6 +174,36 @@ FROM generate_series(201, 230) AS q CROSS JOIN generate_series(0, 2) AS k",
             using var trend = JsonDocument.Parse(trendJson);
             Assert.False(trend.RootElement.TryGetProperty("error", out _), trendJson);
             Assert.True(HoldsPositive(trend.RootElement, "spills"), trendJson);
+        });
+    }
+
+    /// <summary>#10845: a database with more open recommendations in the hour than one budget-cut page holds, the consumer's row sorting
+    /// last (80 others with a higher score at the same capture). The plan correction link's own args, called through the tool, return the
+    /// consumer's row, since the link names its query id.</summary>
+    [Fact]
+    public async Task APlanCorrectionLinkInADatabaseWithMoreRecommendationsThanOnePageHolds_ReturnsTheConsumersRow()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"UPDATE collect.plan_correction SET score = 1 WHERE server_id = $1 AND query_id = 101",
+                BoxId);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.plan_correction (collection_id, collection_time, server_id, server_name, database_name, query_id, recommendation_name, score, recommendation_state)
+SELECT 5000 + q, $3::timestamp - interval '2 hours', $1, $2, 'db', q, 'PR_' || q, 90, 'Active'
+FROM generate_series(301, 380) AS q",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
+            var link = Assert.Single(big.GetProperty("links").EnumerateArray(), l => l.GetProperty("source").GetString() == "plan_correction");
+
+            var json = await CallAsync(postgres, link, ct);
+            using var doc = JsonDocument.Parse(json);
+            Assert.False(McpHelpers.IsErrorEnvelope(json), json);
+            Assert.True(HoldsQueryId(doc.RootElement.GetProperty("recommendations"), 101), json);
         });
     }
 
@@ -252,7 +285,7 @@ FROM generate_series(201, 230) AS q CROSS JOIN generate_series(0, 2) AS k",
             Assert.Equal("db", correction.GetProperty("database_name").GetString());
             Assert.Equal(1, correction.GetProperty("hours_back").GetInt32());
             Assert.Equal(Iso(AsOf.AddHours(-2)), correction.GetProperty("as_of").GetString());
-            Assert.False(correction.TryGetProperty("query_id", out _));
+            Assert.Equal(101, correction.GetProperty("query_id").GetInt64());
             var spill = links[2].GetProperty("args");
             Assert.Equal("0x02", spill.GetProperty("query_hash").GetString());
             Assert.Equal("db", spill.GetProperty("database_name").GetString());
@@ -260,9 +293,9 @@ FROM generate_series(201, 230) AS q CROSS JOIN generate_series(0, 2) AS k",
             Assert.Equal(106, spill.GetProperty("hours_back").GetInt32());
             /* The trend ends at the section's end, so an as_of replay reads the window the section read. */
             Assert.Equal(HeadroomCeilingsReadLiveTests.AsOfText, spill.GetProperty("as_of").GetString());
-            /* Every link names its server, and the plan correction link asks for the tool's largest page. */
+            /* Every link names its server, and the plan correction link reads the tool's default page of its query id. */
             Assert.All(links, l => Assert.Equal(BoxServer, l.GetProperty("args").GetProperty("server_name").GetString()));
-            Assert.Equal(McpHelpers.MaxTop, correction.GetProperty("limit").GetInt32());
+            Assert.False(correction.TryGetProperty("limit", out _));
 
             var small = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x01");
             Assert.Equal(0, small.GetProperty("links").GetArrayLength());
@@ -391,5 +424,27 @@ FROM generate_series(201, 230) AS q CROSS JOIN generate_series(0, 2) AS k",
         /* Each consumer's links are its own, newest sighting first as the read gave them. */
         var first = node.GetProperty("consumers")[0].GetProperty("links").EnumerateArray().Select(l => l.GetProperty("args").GetProperty("query_id").GetInt64()).ToArray();
         Assert.Equal(new long[] { 1000, 1001, 1002 }, first);
+    }
+
+    /// <summary>#10845: plan correction links are one per database and query id, so a consumer with four of them, each sighted after its
+    /// spill, still lists the spill. Each source kind keeps its newest link, the other slots go to the newest of the rest, and
+    /// links_left_off counts the two left off.</summary>
+    [Fact]
+    public void FourPlanCorrectionLinksSightedAfterASpill_LeaveTheSpillItsLink()
+    {
+        var result = TenQueries(out var consumers);
+        var links = consumers.ToDictionary(c => c.Key, c => (IReadOnlyList<CeilingConsumerLink>)Enumerable.Range(0, 4)
+                .Select(n => new CeilingConsumerLink(DarlingHeadroomReader.PlanCorrectionLinkSource, "db", 2000 + n, AsOf.AddHours(-1 - n), n + 2))
+                .Append(new CeilingConsumerLink(DarlingHeadroomReader.SpillLinkSource, "db", null, AsOf.AddHours(-10), 11))
+                .ToList(), StringComparer.Ordinal);
+        var node = JsonSerializer.SerializeToElement(
+            DarlingMcpHeadroomCeilings.Fitted(new DarlingMcpHeadroomCeilings.CeilingsFit(result, links), int.MaxValue), McpHelpers.JsonOptions);
+
+        var consumer = node.GetProperty("consumers")[0];
+        var listed = consumer.GetProperty("links").EnumerateArray().ToList();
+        Assert.Equal(new[] { "plan_correction", "plan_correction", "spill" }, listed.Select(l => l.GetProperty("source").GetString()).ToArray());
+        Assert.Equal(new long[] { 2000, 2001 }, listed.Take(2).Select(l => l.GetProperty("args").GetProperty("query_id").GetInt64()).ToArray());
+        Assert.Equal(consumer.GetProperty("key").GetString(), listed[2].GetProperty("args").GetProperty("query_hash").GetString());
+        Assert.Equal(2, consumer.GetProperty("links_left_off").GetInt32());
     }
 }

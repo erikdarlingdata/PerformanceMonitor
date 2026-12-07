@@ -47,7 +47,7 @@ public static partial class CustomViewValidation
             ["get_deadlock_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_deadlocks"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_lock_wait_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
-            ["get_plan_corrections"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false), new("full_text", false), new("database_name", false) },
+            ["get_plan_corrections"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false), new("full_text", false), new("database_name", false), new("query_id", false) },
             ["get_database_config"] = new ReadPanelParam[] { new("server", false), new("database_name", false) },
             ["get_server_config"] = new ReadPanelParam[] { new("server", false) },
             ["get_trace_flags"] = new ReadPanelParam[] { new("server", false) },

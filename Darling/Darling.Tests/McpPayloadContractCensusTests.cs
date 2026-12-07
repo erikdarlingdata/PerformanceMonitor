@@ -388,7 +388,7 @@ public sealed class McpPayloadContractCensusTests
     private static readonly Regex SharedPassThroughProducer = new(
         @"\b(?:DarlingServerResolver|ServerResolver)\.(?:ResolveOrError\w*|ResolveWithFingerprintNameAsync|LoadEnabledOrFaultAsync)\("
         + @"|\bResolveMuteScope\("
-        + @"|\bMcpHelpers\.(?:ValidateWindow|ValidateUncappedWindow|ValidateHoursBack|ValidateBaselineWindow|ValidateDaysBack|ValidateTop|ResolveAsOf|ParseSummaryDate|ValidateChoice|ValidateMinMs|Refusal)\("
+        + @"|\bMcpHelpers\.(?:ValidateWindow|ValidateUncappedWindow|ValidateHoursBack|ValidateBaselineWindow|ValidateDaysBack|ValidateTop|ValidateQueryId|ResolveAsOf|ParseSummaryDate|ValidateChoice|ValidateMinMs|Refusal)\("
         + @"|\bDarlingReadWindow\.(?:Validate|ValidateUncapped|ValidateHoursBack|ValidateDaysBack)\(" // #5814: McpHelpers' checks plus the window note
         + @"|\bDarlingFleetSweepEndpoints\.ValidateWatchState\("
         + @"|\bTrendBuckets\.(?:Resolve|ValidateWidth|RequireWholeHours)\("
@@ -599,6 +599,7 @@ public sealed class McpPayloadContractCensusTests
         AssertRefusal(McpHelpers.ValidateDaysBack(0, 60), "days_back");
         AssertRefusal(McpHelpers.ValidateTop(0), "limit");
         AssertRefusal(McpHelpers.ValidateTop(1001, "top"), "top");
+        AssertRefusal(McpHelpers.ValidateQueryId(0), "query_id");
         AssertRefusal(McpHelpers.ValidateWindow(0, null, out _), "hours_back");
         AssertRefusal(McpHelpers.ValidateWindow(4, "last tuesday", out _), "as_of");
         AssertRefusal(McpHelpers.ValidateUncappedWindow(-24, null, out _), "hours_back");
