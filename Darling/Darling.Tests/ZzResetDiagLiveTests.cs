@@ -203,46 +203,67 @@ public sealed class ZzResetDiagLiveTests(PostgresKillLiveTests.ScramTlsCluster c
             return b.ConnectionString;
         }
 
-        const int N = 40;
-        foreach (var (flavour, product) in new[] { ("check", false), ("check", true), ("tls", false), ("plain", false), ("checknogss", false) })
+        /* A loaded machine: more busy threads than cores, so the client's continuations wait to run. */
+        var stopLoad = false;
+        var spinners = Enumerable.Range(0, Environment.ProcessorCount * 3).Select(_ => new Thread(() =>
         {
-            var tally = new SortedDictionary<string, int>();
-            var sw = Stopwatch.StartNew();
-            for (var i = 0; i < N; i++)
+            while (!Volatile.Read(ref stopLoad))
+                Thread.SpinWait(1000);
+        }) { IsBackground = true }).ToArray();
+        foreach (var t in spinners)
+            t.Start();
+
+        try
+        {
+            const int N = 60;
+            foreach (var (flavour, product) in new[] { ("check", false), ("check", true), ("checknogss", false), ("plain", false), ("tls", false) })
             {
-                var r = await OnceAsync(Check(cluster.Port, flavour), product, ct);
-                tally[r] = tally.GetValueOrDefault(r) + 1;
+                var tally = new SortedDictionary<string, int>();
+                var sw = Stopwatch.StartNew();
+                for (var i = 0; i < N; i++)
+                {
+                    var r = await OnceAsync(Check(cluster.Port, flavour), product, ct);
+                    tally[r] = tally.GetValueOrDefault(r) + 1;
+                }
+
+                Say($"LOADED {flavour} product={product} N={N} {sw.ElapsedMilliseconds / N}ms/open :: " + string.Join(" | ", tally.Select(kv => $"{kv.Value}x {kv.Key}")));
             }
 
-            Say($"DIRECT {flavour} product={product} N={N} {sw.ElapsedMilliseconds / N}ms/open :: " + string.Join(" | ", tally.Select(kv => $"{kv.Value}x {kv.Key}")));
+            using var relay = new Relay(cluster.Port);
+            foreach (var flavour in new[] { "check", "plain" })
+            {
+                var tally = new SortedDictionary<string, int>();
+                var shownBad = false;
+                var conns = new SortedDictionary<int, int>();
+                for (var i = 0; i < 30; i++)
+                {
+                    while (relay.Events.TryDequeue(out _))
+                    {
+                    }
+
+                    var before = relay.Connections;
+                    var r = await OnceAsync(Check(relay.Port, flavour), false, ct);
+                    await Task.Delay(300, ct);
+                    tally[r] = tally.GetValueOrDefault(r) + 1;
+                    var n = relay.Connections - before;
+                    conns[n] = conns.GetValueOrDefault(n) + 1;
+                    if (!shownBad && !r.StartsWith("PG", StringComparison.Ordinal))
+                    {
+                        shownBad = true;
+                        var ev = relay.Events.ToArray().OrderBy(e => e.Us).ToArray();
+                        var t0 = ev.Length > 0 ? ev[0].Us : 0;
+                        var line = $"RELAYBAD {flavour} -> {r} conns={n} :: " + string.Join("; ", ev.Select(e => $"c{e.Conn - before} +{e.Us - t0}us {e.What}"));
+                        for (var o = 0; o < line.Length; o += 200)
+                            Say("  " + line.Substring(o, Math.Min(200, line.Length - o)));
+                    }
+                }
+
+                Say($"RELAYLOADED {flavour} N=30 conns/open {string.Join(",", conns.Select(kv => $"{kv.Value}x{kv.Key}"))} :: " + string.Join(" | ", tally.Select(kv => $"{kv.Value}x {kv.Key}")));
+            }
         }
-
-        using var relay = new Relay(cluster.Port);
-        foreach (var flavour in new[] { "check", "plain" })
+        finally
         {
-            var tally = new SortedDictionary<string, int>();
-            var shown = new HashSet<string>();
-            for (var i = 0; i < 20; i++)
-            {
-                while (relay.Events.TryDequeue(out _))
-                {
-                }
-
-                var before = relay.Connections;
-                var r = await OnceAsync(Check(relay.Port, flavour), false, ct);
-                await Task.Delay(300, ct);
-                tally[r] = tally.GetValueOrDefault(r) + 1;
-                if (shown.Add(r.StartsWith("PG", StringComparison.Ordinal) ? "ok" : "bad") || shown.Count < 2)
-                {
-                    var ev = relay.Events.ToArray().OrderBy(e => e.Us).ToArray();
-                    var t0 = ev.Length > 0 ? ev[0].Us : 0;
-                    var line = $"RELAY {flavour} -> {r} conns={relay.Connections - before} :: " + string.Join("; ", ev.Select(e => $"c{e.Conn - before} +{e.Us - t0}us {e.What}"));
-                    for (var o = 0; o < line.Length; o += 200)
-                        Say("  " + line.Substring(o, Math.Min(200, line.Length - o)));
-                }
-            }
-
-            Say($"RELAY {flavour} N=20 :: " + string.Join(" | ", tally.Select(kv => $"{kv.Value}x {kv.Key}")));
+            Volatile.Write(ref stopLoad, true);
         }
 
         await ExecAsync(cluster.SuperuserConnectionString, $"DROP ROLE IF EXISTS \"{login}\"", ct);
