@@ -240,6 +240,11 @@ with tempfile.TemporaryDirectory() as folder:
         check("the all-new Darling side has no known class", all(not leg for leg in thin["darling"]["legs"]), str(thin["darling"]["legs"])[:200])
         check("the Lite side of that plan holds the picked class", any(lite_known in c for leg in thin["lite"]["legs"] for c in leg), str(thin["lite"]["legs"])[:200])
 
+scan_holder.cleanup()
+print(f"run-ci-leg-plan: {len(timings)} pwsh runs took {sum(t for t, _ in timings):.0f} s of process time in {time.monotonic() - started:.0f} s")
+if os.environ.get("PLAN_TEST_TIMING"):
+    for seconds, what in sorted(timings, reverse=True)[:14]:
+        print(f"  {seconds:5.1f} s  {what}")
 if failures:
     print("\n".join(failures))
     sys.exit(1)
