@@ -86,7 +86,7 @@ internal static class PerfCastMarkRulePass
         try
         {
             due = await PerfCastSavedProjectionStore.ReadMarksToCheckAsync(postgres, now - RecheckAfter, WiredKinds, MaxMarksRead, StatementSeconds, token);
-            foreach (var server in due.GroupBy(m => m.ServerId))
+            foreach (var server in InPassOrder(due, now))
             {
                 if (PastDeadline())
                 {
@@ -96,6 +96,11 @@ internal static class PerfCastMarkRulePass
                 try
                 {
                     var raised = await raise(server.Key, token);
+                    if (raised.StorageFailure is not null)
+                    {
+                        logger.LogWarning("PerfCast mark rules: server {ServerId}'s storage read failed, so its storage marks wait for the next pass: {Message}", server.Key, raised.StorageFailure);
+                    }
+
                     foreach (var mark in server)
                     {
                         if (PastDeadline())
@@ -144,6 +149,18 @@ internal static class PerfCastMarkRulePass
             "PerfCast mark rules: {Seen} still in the data, {Checked} not raised, {Skipped} not evaluated (no data for the problem, or a key no rule makes), {Deferred} left for the next pass, {Failed} servers failed",
             seen, checkedCount, skipped, deferred, failed);
         return new PerfCastMarkRulePassResult(seen, checkedCount, skipped, deferred, failed, deadlineReached);
+    }
+
+    /// <summary>The due marks by server, in server id order turned by the hour of <paramref name="now"/>, so each hourly pass starts at the next
+    /// server. A server whose read takes the whole deadline is first once in every n passes, not every pass, and every other server is
+    /// reached.</summary>
+    internal static List<IGrouping<int, PerfCastProblemMark>> InPassOrder(IReadOnlyList<PerfCastProblemMark> due, DateTime now)
+    {
+        var servers = due.GroupBy(m => m.ServerId).OrderBy(g => g.Key).ToList();
+        if (servers.Count < 2)
+            return servers;
+        var start = (int)((now.Ticks / TimeSpan.TicksPerHour) % servers.Count);
+        return [.. servers.Skip(start), .. servers.Take(start)];
     }
 
     private static async Task<PerfCastRaisedProblems> ReadRaisedAsync(NpgsqlDataSource postgres, int serverId, DateTime now, CancellationToken token)

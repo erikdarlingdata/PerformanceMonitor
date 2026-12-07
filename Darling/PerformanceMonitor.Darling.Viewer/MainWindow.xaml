@@ -1352,6 +1352,12 @@
                     <local:IdentityCapacityTab x:Name="IdentityCapacityContent" Margin="0,8,0,0"/>
                 </TabItem>
 
+                <!-- PerfCast (#10529): one server's CPU headroom projection, the same read and engine as get_headroom_projection.
+                     Self-loading with its own server picker, beside Identity Capacity. -->
+                <TabItem x:Name="PerfCastTabItem" Header="PerfCast (projection)">
+                    <local:PerfCastTab x:Name="PerfCastContent" Margin="0,8,0,0"/>
+                </TabItem>
+
                 <!-- Availability Groups (#991): fleet-wide AG topology, one card per (reporting server, AG).
                      Collapsed until a load actually finds AG rows — Always On is opt-in and most fleets run
                      none, so a permanently visible tab that only ever says "nothing here" is noise. The reveal

@@ -14,7 +14,8 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>One size sample of one database file (#10525). Times are UTC. A null used size is a cycle whose used-space
-/// probe failed, and the engine skips it. <see cref="MaxSizeMb"/> is the collector's value: -1 for no cap, 0 for a file
+/// probe failed: the lines skip it, and when it is the file's newest row its size and growth settings set the limits
+/// (#10630). <see cref="MaxSizeMb"/> is the collector's value: -1 for no cap, 0 for a file
 /// that may not grow, else the file's cap in MB. <see cref="AutoGrowthMb"/> is the fixed growth step in MB (null when
 /// the file grows by a percent) and <see cref="GrowthPct"/> the percent step (null when it grows by a fixed step). A step
 /// of 0 is autogrow off. Both null means the growth setting is not known, and the file is taken to grow.</summary>
@@ -26,10 +27,13 @@ public sealed record StorageFileSample(
 /// (ROWS, LOG, FILESTREAM, FULLTEXT). The name, type and volume are the file's latest. <see cref="LastSeenUtc"/> is
 /// the file's newest collected row, with or without a used size, or null when the caller does not know it.
 /// <see cref="DatabaseLatestUtc"/> is the latest size collection of the file's own database at or before the as-of
-/// time, read in the same statement as the samples, or null when the caller does not know it.</summary>
+/// time, read in the same statement as the samples, or null when the caller does not know it. <see cref="NewestRow"/> is
+/// the file's newest row, with or without a used size, when the samples keep one a day and so may drop it, or null
+/// (#10630).</summary>
 public sealed record StorageFileSeries(
     string DatabaseName, int FileId, string FileName, string FileTypeDesc, string? VolumeMountPoint,
-    IReadOnlyList<StorageFileSample> Samples, DateTime? LastSeenUtc = null, DateTime? DatabaseLatestUtc = null);
+    IReadOnlyList<StorageFileSample> Samples, DateTime? LastSeenUtc = null, DateTime? DatabaseLatestUtc = null,
+    StorageFileSample? NewestRow = null);
 
 /// <summary>The kinds of limit a data file's used size runs into (#10525).</summary>
 public enum StorageLimitKind
@@ -71,7 +75,8 @@ public enum StorageProjectionStatus
 /// growth, so it is not the shared headroom's <see cref="PerfCastHeadroom.ReachedAtMultiplier"/>.
 /// <see cref="ProjectedUsedMbAtLookahead"/> starts at the latest reading and follows the 14-day slope.
 /// <see cref="FittedUsedMbAtLookahead"/> is the 14-day fitted line's own value there, and the 80% and 95% bands are
-/// half widths around that fitted value, not around the projection.</summary>
+/// half widths around that fitted value, not around the projection. Both values are held at 0 MB, since a used size
+/// cannot be negative.</summary>
 public sealed record StorageFileProjection(
     string DatabaseName,
     int FileId,
@@ -146,7 +151,8 @@ public sealed record StorageHeadroomResult(
 /// with fewer samples. A slope under <see cref="FlatSlopeMbPerDay"/> is flat.</para>
 ///
 /// <para>A file's limits are its allocated size when it cannot grow (max size 0 or autogrow off), its max size where
-/// one is set, the engine's cap on one data file, and its allocated size plus the volume's free space. Headroom is
+/// one is set, the engine's cap on one data file, and its allocated size plus the volume's free space, read from the
+/// file's newest row at or before the as-of instant, even one whose used-space probe failed. Headroom is
 /// judged in MB against the first of those, never as a percent of the database. The data multiplier scales used size
 /// directly, the line and its band with it.</para>
 ///
@@ -297,14 +303,15 @@ public static class StorageHeadroomProjection
                     "Not in its database's latest size collection, so the file may be dropped.", file));
                 continue;
             }
-            var limits = Limits(samples[^1], boxedSqlServer);
+            var settings = Settings(samples[^1], file, asOfUtc);
+            var limits = Limits(settings, boxedSqlServer);
             if (limits.Count == 0)
             {
                 leftOut.Add((StorageLeftOutKind.NoLimit,
                     "No limit applies: the file can grow, has no max size and no volume free space was collected, and the 16 TB data file cap is SQL Server's, not this platform's.", file));
                 continue;
             }
-            projected.Add(ProjectFile(file, samples, asOfUtc, lookaheadDays, dataMultiplier, limits));
+            projected.Add(ProjectFile(file, samples, settings, asOfUtc, lookaheadDays, dataMultiplier, limits));
         }
 
         var assumptions = new List<PerfCastAssumption>
@@ -334,9 +341,47 @@ public static class StorageHeadroomProjection
         return new StorageHeadroomResult(asOfUtc, lookaheadDays, dataMultiplier, projected, grouped, assumptions);
     }
 
+    /// <summary>
+    /// The row a file's limits are read from (#10630): the latest measured reading's used size, with the size and growth
+    /// settings of the file's newest row at or before <paramref name="asOfUtc"/>. A probe that fails after the last
+    /// measured reading still carries the file's current allocated size, max size, growth step and volume free space, so a
+    /// growth setting changed since then sets the limit. A setting the newest row lacks comes from the measured reading,
+    /// and the growth step and percent are taken as a pair, since both null means the setting is not known. The series'
+    /// <see cref="StorageFileSeries.NewestRow"/> is the store's pick of the newest row, ties broken by collection, so it
+    /// is taken over a sample with the same stamp.
+    /// </summary>
+    private static StorageFileSample Settings(StorageFileSample measured, StorageFileSeries file, DateTime asOfUtc)
+    {
+        var newest = measured;
+        foreach (var s in file.Samples)
+        {
+            if (s.CollectionTimeUtc <= asOfUtc && s.CollectionTimeUtc > newest.CollectionTimeUtc)
+            {
+                newest = s;
+            }
+        }
+        if (file.NewestRow is { } row && row.CollectionTimeUtc <= asOfUtc && row.CollectionTimeUtc >= newest.CollectionTimeUtc)
+        {
+            newest = row;
+        }
+        if (ReferenceEquals(newest, measured))
+        {
+            return measured;
+        }
+        var growthKnown = newest.AutoGrowthMb.HasValue || newest.GrowthPct.HasValue;
+        return measured with
+        {
+            TotalSizeMb = newest.TotalSizeMb ?? measured.TotalSizeMb,
+            MaxSizeMb = newest.MaxSizeMb ?? measured.MaxSizeMb,
+            VolumeFreeMb = newest.VolumeFreeMb ?? measured.VolumeFreeMb,
+            AutoGrowthMb = growthKnown ? newest.AutoGrowthMb : measured.AutoGrowthMb,
+            GrowthPct = growthKnown ? newest.GrowthPct : measured.GrowthPct,
+        };
+    }
+
     private static StorageFileProjection ProjectFile(
-        StorageFileSeries file, List<StorageFileSample> samples, DateTime asOfUtc, int lookaheadDays, decimal multiplier,
-        List<StorageLimit> limits)
+        StorageFileSeries file, List<StorageFileSample> samples, StorageFileSample settings, DateTime asOfUtc, int lookaheadDays,
+        decimal multiplier, List<StorageLimit> limits)
     {
         var latest = samples[^1];
         var currentUsed = latest.UsedSizeMb!.Value;
@@ -355,10 +400,11 @@ public static class StorageHeadroomProjection
            size, and runs along the 14-day line's slope. */
         var latestDay = (latest.CollectionTimeUtc - asOfUtc).TotalDays;
 
+        /* A used size cannot fall below 0, so a steep decline holds the projection and the fitted value at 0 MB (#10630). */
         double? projectedAt = shortLine is null
             ? null
-            : m * ((double)currentUsed + shortLine.Slope * (lookaheadDays - latestDay));
-        double? fittedAt = shortLine is null ? null : m * shortLine.ValueAt(lookaheadDays);
+            : Math.Max(0, m * ((double)currentUsed + shortLine.Slope * (lookaheadDays - latestDay)));
+        double? fittedAt = shortLine is null ? null : Math.Max(0, m * shortLine.ValueAt(lookaheadDays));
         double? band80 = shortLine is null ? null : m * shortLine.HalfWidth(lookaheadDays, Confidence80);
         double? band95 = shortLine is null ? null : m * shortLine.HalfWidth(lookaheadDays, Confidence95);
 
@@ -430,7 +476,7 @@ public static class StorageHeadroomProjection
             sharedSentence = string.Create(CultureInfo.InvariantCulture,
                 $"{todaySentence} The {limitName} is reached within {lookaheadDays} days at {served:0.0#}x data.{dateClause}");
         }
-        var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, latest));
+        var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, settings));
         var sharedHeadroom = new PerfCastHeadroom(
             state, "data", reach, (double)MaxDataMultiplier, reachedAt, sharedSentence);
         var lowConfidence = status is StorageProjectionStatus.TooLittleHistory or StorageProjectionStatus.GrowthUneven;

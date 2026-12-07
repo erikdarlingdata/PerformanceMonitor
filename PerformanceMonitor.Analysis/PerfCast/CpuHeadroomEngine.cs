@@ -43,6 +43,10 @@ public static class CpuHeadroomEngine
     /// <summary>The longest lookback, and the default: the raw minute CPU the store keeps.</summary>
     public const int MaxLookbackDays = 28;
 
+    /// <summary>The highest queries multiplier a caller may ask for (<c>get_headroom_projection</c> and the Viewer's PerfCast tab refuse
+    /// a larger one, a non-finite one and one at or under 0). The engine applies at most what the server offers.</summary>
+    public const double MaxQueriesMultiplier = 10.0;
+
     /// <summary>The CPU limit by default, in percent of today's CPUs.</summary>
     public const double DefaultLimitPercent = 80.0;
 

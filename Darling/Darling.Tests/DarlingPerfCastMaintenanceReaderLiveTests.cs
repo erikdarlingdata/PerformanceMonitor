@@ -96,7 +96,8 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
            plus the failed run, oldest first. The step row, the second copy, the run 20 days back and the other server's
            rows are not read. */
         var job = Assert.Single(read.Jobs);
-        Assert.Equal(IndexJob, job.JobName);
+        /* The job comes back under the name it was asked by, the name its runs matched (#10632). */
+        Assert.Equal("NIGHTLY INDEX WORK", job.JobName);
         Assert.Equal(15, job.Runs.Count);
         Assert.Single(job.Runs, r => r.Outcome == MaintenanceRunOutcome.Failed);
         var succeeded = job.Runs.Where(r => r.Outcome == MaintenanceRunOutcome.Succeeded).ToList();
@@ -271,6 +272,19 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
     [InlineData("Nightly check", "Verify backup files", "Executed as user: X. The step succeeded.", false, null, null, "Backups")]
     /* The words count only whole: a per-database job for a database named for order history is a backup job. */
     [InlineData("DatabaseBackup - OrderHistory - FULL", "DatabaseBackup - OrderHistory - FULL", "Executed as user: X. The step succeeded.", true)]
+    /* #10632: a word joined to the backup by "and" is the backup job's own later work, so a combined job that shows no
+       BACKUP text is found by name, and a word that starts with one of the stems counts. */
+    [InlineData("Backup and verify", "Backup and verify", "Executed as user: X. The step succeeded.", true)]
+    [InlineData("Nightly Backup and Verify.Subplan_1", "Subplan_1",
+        "Executed as user: X. Microsoft (R) SQL Server Execute Package Utility. Started: 1:00:00 AM. DTExec: The package execution returned DTSER_SUCCESS (0). The step succeeded.", true)]
+    [InlineData("Backup verification", "Backup verification", "Executed as user: X. The step succeeded.", false)]
+    [InlineData("Verify backup and cleanup", "Verify backup and cleanup", "Executed as user: X. The step succeeded.", false)]
+    /* #10632: the database segment of a backup wrapper's name names the databases backed up, so a database named for
+       history is no cleanup. A three-part name that is no backup wrapper keeps its words, so a history cleanup is not a
+       backup job. Every word joined to the backup in a row is the backup job's own work. */
+    [InlineData("DatabaseBackup - HistoryArchive - FULL", "DatabaseBackup - HistoryArchive - FULL", "Executed as user: X. The step succeeded.", true)]
+    [InlineData("Backup - HistoryCleanup - Weekly", "Backup - HistoryCleanup - Weekly", "Executed as user: X. The step succeeded.", false)]
+    [InlineData("Nightly Backup and Verify and Cleanup", "Nightly Backup and Verify and Cleanup", "Executed as user: X. The step succeeded.", true)]
     public async Task AgentBackupJob_IsFoundByStepTextOrByName_AndHistoryCleanupIsNot(
         string jobName, string stepName, string stepText, bool isBackup, string? secondStepName = null, string? secondStepText = null,
         string category = "Database Maintenance")
@@ -409,6 +423,89 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         var late = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, FoldLateBackupServerId, [IndexJob], FoldAsOf, 1, 30, ct);
         Assert.True(late.JobHistoryCollected);
         Assert.False(late.HasAgentBackupJob);
+    }
+
+    private const string SpringServerName = "darling-perfcast-maint-j";
+    private static readonly int SpringServerId = ServerIdHelper.GetDeterministicHashCode(SpringServerName);
+
+    /// <summary>#10632: a server with only a UTC offset collected springs forward at 2026-03-08 07:00 UTC (02:00 local
+    /// standard time), and its next snapshot, at 07:10 UTC, has the daylight offset. A run at 03:05 local started at 07:05
+    /// UTC. Read through the older offset it lands at 08:05 UTC, past the snapshot that saw the daylight offset in force,
+    /// so it reads through that snapshot's offset and pairs with the 06:00 UTC size total, not the 08:00 one. A run at
+    /// 01:30 local before the change still reads through the standard offset.</summary>
+    [Fact]
+    public async Task ARunBetweenASpringForwardAndTheNextOffsetSnapshot_ReadsThroughTheNewOffset()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast maintenance read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, SpringServerId, SpringServerName, ct);
+            const string snapshotSql =
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes) VALUES ($1, $2, $3, $4, $5)";
+            await DarlingMcpTestData.ExecAsync(connection, ct, snapshotSql,
+                CollectionIdGenerator.Next(), new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Unspecified), SpringServerId, SpringServerName, -300);
+            await DarlingMcpTestData.ExecAsync(connection, ct, snapshotSql,
+                CollectionIdGenerator.Next(), new DateTime(2026, 3, 8, 7, 10, 0, DateTimeKind.Unspecified), SpringServerId, SpringServerName, -240);
+
+            await SeedFile(connection, ct, SpringServerId, SpringServerName, new DateTime(2026, 3, 8, 6, 0, 0), "SalesDb", 1, "ROWS", 1000m);
+            await SeedFile(connection, ct, SpringServerId, SpringServerName, new DateTime(2026, 3, 8, 8, 0, 0), "SalesDb", 1, "ROWS", 2000m);
+            await SeedRun(connection, ct, SpringServerId, SpringServerName, IndexJob, 0, new DateTime(2026, 3, 8, 1, 30, 0), 1, 600L);
+            await SeedRun(connection, ct, SpringServerId, SpringServerName, IndexJob, 0, new DateTime(2026, 3, 8, 3, 5, 0), 1, 600L);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var read = await DarlingPerfCastMaintenanceReader.ReadAsync(
+            dataSource, SpringServerId, [IndexJob], new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc), 7, 30, ct);
+
+        var runs = Assert.Single(read.Jobs).Runs;
+        Assert.Equal(new[] { new DateTime(2026, 3, 8, 1, 30, 0), new DateTime(2026, 3, 8, 3, 5, 0) }, runs.Select(r => r.StartLocal).ToArray());
+        /* 01:30 local standard time is 06:30 UTC, after the 06:00 total. */
+        Assert.Equal(1000m, runs[0].DataSizeMb);
+        /* 03:05 local daylight time is 07:05 UTC, before the 08:00 total. */
+        Assert.Equal(1000m, runs[1].DataSizeMb);
+    }
+
+    private const string CollationServerName = "darling-perfcast-maint-k";
+    private static readonly int CollationServerId = ServerIdHelper.GetDeterministicHashCode(CollationServerName);
+
+    /// <summary>#10632: on a store with the C collation, the one a managed store is initialised with, <c>lower()</c> folds
+    /// only ASCII. A job whose name has a capital outside ASCII is matched by a tag typed as job history shows it, and by
+    /// one that differs only in ASCII case, through the same <c>lower()</c> the tag table's unique index uses.</summary>
+    [Fact]
+    public async Task ATagWithACapitalOutsideAscii_MatchesItsJob_OnACCollationStore()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast maintenance read test.");
+
+        const string job = "Sauvegarde COMPLÈTE";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, cCollation: true);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, CollationServerId, CollationServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes) VALUES ($1, $2, $3, $4, $5)",
+                CollectionIdGenerator.Next(), LocalDay(-30), CollationServerId, CollationServerName, 0);
+            await SeedRun(connection, ct, CollationServerId, CollationServerName, job, 0, LocalDay(-1).AddHours(1), 1, 600L);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        foreach (var tag in new[] { job, "  sauvegarde COMPLÈTE " })
+        {
+            var read = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, CollationServerId, [tag], AsOf, 14, 30, ct);
+            Assert.Single(Assert.Single(read.Jobs, j => j.JobName == tag.Trim()).Runs);
+            Assert.True(await DarlingPerfCastMaintenanceReader.RanInLastDaysAsync(dataSource, CollationServerId, tag, AsOf, 7, 30, ct));
+        }
     }
 
     private static async Task SeedDstAsync(NpgsqlConnection c, CancellationToken ct)

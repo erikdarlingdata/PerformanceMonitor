@@ -101,15 +101,17 @@ public sealed class PerfCastMarksWiringLiveTests
         }
     }
 
-    /// <summary>14 days of minute CPU at <paramref name="percent"/> and 8 CPUs, ending at <see cref="Now"/>.</summary>
-    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, int percent)
+    /// <summary>14 days of minute CPU at <paramref name="percent"/> and 8 CPUs, ending at <see cref="Now"/>, or
+    /// <paramref name="endDaysAgo"/> days before it.</summary>
+    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, int percent, int endDaysAgo = 0)
     {
-        var from = Now.AddDays(-14);
+        var to = Now.AddDays(-endDaysAgo);
+        var from = to.AddDays(-14);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
 SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, $5, 0
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
-            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(Now), percent);
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), percent);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.cpu_scheduler_stats
     (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
@@ -117,25 +119,26 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
 SELECT extract(epoch FROM t)::bigint * 10 + part, t, $1, $2, 960, 8, CASE WHEN part = 0 THEN 8 ELSE 1 END, 0, 0, 20, 0, 0
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
 CROSS JOIN (VALUES (0), (1)) AS p(part)",
-            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(Now));
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
     }
 
     private static int s_sizeIdBase = 3000;
 
     /// <summary>One size row a day for one data file over the 60 days before <see cref="Now"/>, used reaching <paramref name="usedLast"/>
     /// and growing <paramref name="slope"/> MB a day, with <paramref name="volumeFree"/> MB free on its volume. With <paramref name="lastDay"/>
-    /// below 0 the rows stop that many days before the last one.</summary>
+    /// below 0 the rows stop that many days before the last one, and with <paramref name="firstDay"/> above -59 they start that many days
+    /// before it.</summary>
     private static Task FileAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, string database, decimal usedLast, decimal slope, decimal volumeFree,
-        int lastDay = 0) =>
+        int lastDay = 0, int firstDay = -59) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.database_size_stats
     (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
      used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
 SELECT $9::bigint * 1000 + 500 + d, $3::timestamp + d * interval '1 day', $1, $2, $4, 1, $4 || '_1', 'ROWS',
        $5 + $6 * d, $5 + $6 * d, -1, $7, $8, 64
-FROM generate_series(-59, $10::int) AS d",
+FROM generate_series($11::int, $10::int) AS d",
             serverId, server, DarlingMcpTestData.Naive(Now.AddHours(-18)), database, usedLast, slope, "D:\\", volumeFree,
-            (long)Interlocked.Increment(ref s_sizeIdBase), lastDay);
+            (long)Interlocked.Increment(ref s_sizeIdBase), lastDay, firstDay);
 
     /// <summary>CPU over its limit, one data file 15 days from its volume's limit (FullDb) and one that is not growing (StaticDb).</summary>
     private static async Task CrossingServerAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server)
@@ -417,6 +420,77 @@ FROM generate_series(-59, 0) AS d",
             var rest = await PassAsync(postgres, Now, ct);
             Assert.False(rest.DeadlineReached);
             Assert.Equal((1, 0), (rest.Seen, rest.Deferred));
+        });
+    }
+
+    [Fact]
+    public async Task CpuHistoryOnlyBeforeAnOutage_AndAFileWithTooLittleHistory_AreSkipped_NeverCheckedNorConfirmed()
+    {
+        const string NewKey = "storage:NewDb:NewDb_1";
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* CPU collection stopped 8 days ago, so every counted hour in the 28-day window is from before the mark. */
+            await CpuAsync(c, ct, BoxId, Box, 30, endDaysAgo: 8);
+            await FileAsync(c, ct, BoxId, Box, "StaticDb", 500m, 0m, 50000m);
+            /* One fresh sample: the projection lists the file with no date. */
+            await FileAsync(c, ct, BoxId, Box, "NewDb", 1000m, 10m, 150m, firstDay: 0);
+        }, async (postgres, _, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, NewKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, StaticKey, null, Now.AddDays(-8), ct);
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal((0, 1, 2, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Failed));
+            Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, CpuKey, 30, ct))!.LastCheckedAt);
+            Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, NewKey, 30, ct))!.LastCheckedAt);
+            Assert.Equal<DateTime?>(Now, (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, StaticKey, 30, ct))!.LastCheckedAt);
+        });
+    }
+
+    [Fact]
+    public async Task AFailedStorageRead_KeepsTheCpuVerdict_AndChecksNoStorageMark()
+    {
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, connection, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, StaticKey, null, Now.AddDays(-8), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.database_size_stats RENAME TO database_size_stats_gone");
+            var pass = await PassAsync(postgres, Now, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.database_size_stats_gone RENAME TO database_size_stats");
+            Assert.Equal((1, 0, 1, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Failed));
+            Assert.Equal<DateTime?>(Now, (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, CpuKey, 30, ct))!.LastSeenAt);
+            Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, StaticKey, 30, ct))!.LastCheckedAt);
+        });
+    }
+
+    [Fact]
+    public async Task AServerWhoseReadTakesTheDeadline_IsNotFirstInTheNextHourlyPass()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CrossingServerAsync(c, ct, BoxId, Box);
+            await CrossingServerAsync(c, ct, TwoId, Two);
+        }, async (postgres, _, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Two, CpuKey, null, Now.AddDays(-8), ct);
+            var firsts = new List<int>();
+            foreach (var at in new[] { Now, Now.AddHours(1) })
+            {
+                var clock = new HandClock();
+                var cut = await PassAsync(postgres, at, ct, clock: clock, raise: (serverId, token) =>
+                {
+                    /* The first server's read takes the whole deadline, so the pass records nothing. */
+                    firsts.Add(serverId);
+                    clock.Advance(TimeSpan.FromSeconds(61));
+                    return DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (serverId, "s", "s"), Now, token);
+                });
+                Assert.True(cut.DeadlineReached);
+                Assert.Equal((0, 2), (cut.Seen, cut.Deferred));
+            }
+
+            Assert.Equal(2, firsts.Count);
+            Assert.NotEqual(firsts[0], firsts[1]);
         });
     }
 
