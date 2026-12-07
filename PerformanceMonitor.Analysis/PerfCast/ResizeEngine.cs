@@ -149,8 +149,9 @@ public sealed record ResizeResult(
 /// inside one hour, or a switch part way through an hour, never put a mixed hour on either side. With no reading at all the hour is
 /// left out. An hour whose query stats reach back past its start is placed the same way over the whole time they cover, and left out
 /// when the readings there differ.</para>
-/// <para>A CPU count reading after the last counted hour that differs from its count is a change with no counted hour after it: it is
-/// named as not measured and the gap is sized, so no older change is shown as the newest.</para>
+/// <para>A CPU count reading after the last counted hour that differs from its count means the newest change has no counted hour after
+/// it: the first such reading is named, the newest change is said to be not measured, and the gap is sized, so no older change is shown
+/// as the newest.</para>
 /// </summary>
 public static class ResizeEngine
 {
@@ -236,8 +237,8 @@ public static class ResizeEngine
             runs[^1].Add(hour);
         }
 
-        // A reading after the last counted hour on another count is a change no counted hour follows, so the newest change is not
-        // measured and the older pair is not shown as the newest.
+        // A reading after the last counted hour on another count means the newest change has no counted hour after it, so it is not
+        // measured and the older pair is not shown as the newest. The first such reading is the one named.
         (DateTime TimeUtc, int CpuCount)? late = counted.Count == 0
             ? null
             : readings.Where(r => r.TimeUtc >= counted[^1].Hour.HourUtc.AddHours(1) && r.CpuCount != counted[^1].CpuCount)
@@ -430,7 +431,7 @@ public static class ResizeEngine
             ? "No lookback hour could be placed on one CPU count, so the history could not be read for a CPU count change."
             : late is { } newest
                 ? string.Create(CultureInfo.InvariantCulture,
-                    $"The newest CPU count change, from {newest.From} to {newest.To} CPUs by {newest.AtUtc:MM-dd HH:mm} UTC, came after the last counted CPU hour, so no counted hour is on {newest.To} CPUs and what it bought is not measured.") + ChangeHoursLeftOut(leftOut) + QueryHoursLeftOut(leftOut)
+                    $"The CPU count changed after the last counted CPU hour, from {newest.From} to {newest.To} CPUs by {newest.AtUtc:MM-dd HH:mm} UTC, so the newest change has no counted hours after it and what it bought is not measured.") + ChangeHoursLeftOut(leftOut) + QueryHoursLeftOut(leftOut)
                 : leftOut.CpuCountChange > 0
                     ? string.Create(CultureInfo.InvariantCulture,
                         $"No CPU count change in the lookback has counted hours on both sides: {leftOut.CpuCountChange} hour{(leftOut.CpuCountChange == 1 ? " holds" : "s hold")} a change and {(leftOut.CpuCountChange == 1 ? "is" : "are")} left out.") + QueryHoursLeftOut(leftOut)

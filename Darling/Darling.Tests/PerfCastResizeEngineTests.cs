@@ -624,7 +624,7 @@ public sealed class PerfCastResizeEngineTests
         Assert.Equal(149, result.CountedHours);
         Assert.Equal(new ResizeHoursLeftOut(0, 0, 1), result.HoursLeftOut);
         Assert.Equal(
-            "The newest CPU count change, from 16 to 32 CPUs by 11-10 08:00 UTC, came after the last counted CPU hour, so no counted hour is on 32 CPUs and what it bought is not measured. "
+            "The CPU count changed after the last counted CPU hour, from 16 to 32 CPUs by 11-10 08:00 UTC, so the newest change has no counted hours after it and what it bought is not measured. "
             + "1 hour holds a CPU count change and is left out, so no hour is read on a mix of two counts. "
             + "Projected SQL Server CPU needs no more cores at today's queries: its peak within 4 weeks is 50% of today's 32 CPUs, under the 80% limit. CPU used by other processes on the host is not in it.",
             result.Sentence);
@@ -639,7 +639,7 @@ public sealed class PerfCastResizeEngineTests
         Assert.Equal(ResizeEngine.StateNoGap, result.State);
         Assert.Null(result.Resize);
         Assert.StartsWith(
-            "The newest CPU count change, from 8 to 16 CPUs by 11-08 06:00 UTC, came after the last counted CPU hour, so no counted hour is on 16 CPUs and what it bought is not measured. Projected SQL Server CPU needs no more cores",
+            "The CPU count changed after the last counted CPU hour, from 8 to 16 CPUs by 11-08 06:00 UTC, so the newest change has no counted hours after it and what it bought is not measured. Projected SQL Server CPU needs no more cores",
             result.Sentence, StringComparison.Ordinal);
     }
 
