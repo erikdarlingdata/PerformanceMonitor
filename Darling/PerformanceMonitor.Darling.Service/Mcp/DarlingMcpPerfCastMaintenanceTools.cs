@@ -68,8 +68,14 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
                 return error;
             }
 
+            /* The registry is asked about the server's engine only for a tagged server with no job history (#10632). A
+               server whose engine it does not rule out for the job history collector (a SQL Server target, one not yet
+               connected, or one whose registry read fails, which NotCollectedReasonsAsync answers with no reason) gets
+               the sentence for how far the collector got, and one whose engine has no job history keeps its own. */
             var (rows, result) = await DarlingPerfCastMaintenanceReader.ProjectTaggedAsync(
-                postgres, resolved.ServerId, now, ProjectionLookbackDays, 1m, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                postgres, resolved.ServerId, now, ProjectionLookbackDays, 1m, McpCommandDeadlines.ReadSeconds, cancellationToken,
+                jobHistoryEngineCapable: async ct => !(await DarlingEngineCapability.NotCollectedReasonsAsync(
+                    postgres, [(resolved.ServerId, resolved.DisplayName)], "job_history", ct)).ContainsKey(resolved.ServerId));
             if (rows.Count == 0)
             {
                 return DarlingMcpAlertTools.Outcome("empty",
@@ -152,35 +158,26 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
             }
 
             var name = job_name.Trim();
-            var previous = await FindAsync(postgres, resolved.ServerId, name, cancellationToken);
-            string status;
-            PerfCastMaintenanceJob stored;
-            if (previous is not null
-                && previous.Kind == jobKind
-                && previous.MustFinishBy == finishBy
-                && string.Equals(previous.JobName, name, StringComparison.Ordinal))
+            /* The row the write replaces is read under its lock in the write's own transaction (#10632), so a set racing
+               this one never leaves previous and the undo naming a tag other than the one this write replaced. */
+            var (stored, previous, changed) = await PerfCastMaintenanceJobStore.SetWithPreviousAsync(
+                postgres, resolved.ServerId, name, jobKind, finishBy, DarlingMcpServerActionTools.ActorOf(), McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var status = !changed ? "unchanged" : previous is null ? "set" : "updated";
+            if (changed)
             {
-                status = "unchanged";
-                stored = previous;
-            }
-            else
-            {
-                stored = await PerfCastMaintenanceJobStore.SetAsync(
-                    postgres, resolved.ServerId, name, jobKind, finishBy, DarlingMcpServerActionTools.ActorOf(), McpCommandDeadlines.ReadSeconds, cancellationToken);
-                status = previous is null ? "set" : "updated";
                 logger?.LogInformation("MCP write set_maintenance_job by {Identity}: {Status} #{Id} {Server} {Job} {Kind} {FinishBy}",
                     ReadCaller.WriteIdentity(), status, stored.Id, resolved.DisplayName, name, PerfCastMaintenanceJobStore.KindName(jobKind), Hhmm(finishBy));
             }
 
-            /* The tag is written by now, so a recent-run check that fails or times out answers the saved tag with a null
-               ran_in_last_7_days and a note, never a tool error for a committed write. */
+            /* The tag is written by now, so a recent-run check that fails, times out or is canceled answers the saved tag
+               with a null ran_in_last_7_days and a note, never a tool error for a committed write (#10632). */
             bool? ran;
             try
             {
                 ran = await DarlingPerfCastMaintenanceReader.RanInLastDaysAsync(
                     postgres, resolved.ServerId, name, now, RanWithinDays, McpCommandDeadlines.ReadSeconds, cancellationToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 logger?.LogWarning(ex, "MCP set_maintenance_job: the recent-run check for {Server} {Job} could not run after the tag was {Status}",
                     resolved.DisplayName, name, status);
@@ -243,8 +240,12 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
             }
 
             var name = job_name?.Trim() ?? "";
-            var current = name.Length == 0 ? null : await FindAsync(postgres, resolved.ServerId, name, cancellationToken);
-            if (current is null || !await PerfCastMaintenanceJobStore.RemoveAsync(postgres, resolved.ServerId, name, McpCommandDeadlines.ReadSeconds, cancellationToken))
+            /* The delete returns the row it removed (#10632), so the answer and the undo are that row even when a set
+               changed the tag a moment before. */
+            var current = name.Length == 0
+                ? null
+                : await PerfCastMaintenanceJobStore.RemoveReturningAsync(postgres, resolved.ServerId, name, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (current is null)
             {
                 return DarlingMcpAlertTools.Outcome("unchanged",
                     $"No job named '{name}' is tagged on server '{resolved.DisplayName}'. Nothing changed. get_maintenance_jobs lists the tags.");
@@ -265,9 +266,6 @@ public sealed class DarlingMcpPerfCastMaintenanceTools
             return McpHelpers.FormatError("remove_maintenance_job", ex);
         }
     }
-
-    private static Task<PerfCastMaintenanceJob?> FindAsync(NpgsqlDataSource postgres, int serverId, string name, CancellationToken cancellationToken) =>
-        PerfCastMaintenanceJobStore.FindAsync(postgres, serverId, name, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     private static string Hhmm(TimeOnly time) => time.ToString("HH:mm", CultureInfo.InvariantCulture);
 

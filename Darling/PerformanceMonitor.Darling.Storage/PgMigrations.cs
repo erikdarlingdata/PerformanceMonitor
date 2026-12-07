@@ -4237,6 +4237,10 @@ END $$;";
         /* V340 (#10531): saved PerfCast projections checked against what happened. A new empty table of checks and two nullable outcome
            columns on config.perfcast_saved_projections, so no row moves. An older build never reads them. */
         new Migration(PerfCastProjectionCheckStore.Version, "perfcast-projection-checks", PerfCastProjectionCheckStore.MigrationSql),
+        /* V341 (#10573): collect.server_properties.virtual_machine_type and database_name, the host type and connected database the PerfCast
+           edition limits read. Nullable, no DEFAULT, no backfill. The COPY names its columns, so an older build writes NULL there and reads
+           nothing different. */
+        new Migration(ServerPropertiesHostFacts.Version, "server-properties-host-facts", ServerPropertiesHostFacts.MigrationSql),
     };
 
     /// <summary>

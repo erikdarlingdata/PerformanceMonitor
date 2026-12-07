@@ -27,11 +27,14 @@ public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Li
 /// <summary>
 /// PerfCast (#10529): one server's CPU headroom projection, read only, over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>, the
 /// reader and engine <c>get_headroom_projection</c> calls. The chart draws the projected hourly 95th percentile, its inner 80% and outer
-/// 95% bands when the band is measured, the limit line and a level step's window, with the X axis held to <see cref="StepAxisSpan"/> when
+/// 95% bands when the band is measured (the 95% band only when the saved projection guardrail tripped, #10653, which also marks the
+/// answer low confidence with the guardrail's sentence and never quiet, as the tool's reply does), the limit line and a level step's window, with the X axis held to <see cref="StepAxisSpan"/> when
 /// there is a step, and draws the last result again on a theme change. The assumptions are the engine's own sentences, then the
-/// read's (<see cref="ViewerPerfCastRead.ReadAssumptions"/>), the list <c>get_headroom_projection</c> gives. The limits table has the
+/// read's (<see cref="ViewerPerfCastRead.ReadAssumptions"/>), the list <c>get_headroom_projection</c> gives, then the SQL Server and
+/// edition limits' own (<see cref="SqlLimitsAssumptions"/>), in a list that scrolls. The limits table has the
 /// CPU row and then one row per SQL Server and edition limit (<see cref="SqlLimitRows"/>), in the MCP section's order and uncapped (the
-/// table scrolls). Each picker change cancels the read in flight and starts a new one, and
+/// table scrolls). Each picker change cancels the read in flight and starts a new one, a server change first clears the last server's
+/// result, and
 /// the store read carries the Viewer's interactive command timeout. Load failures surface on the host status bar via
 /// <see cref="StatusChanged"/>.
 /// </summary>
@@ -56,6 +59,10 @@ public partial class PerfCastTab : UserControl
     /// <summary>The projection and note the chart last drew, so a theme change redraws them with no new read.</summary>
     private CpuProjection? _chartProjection;
     private string? _chartMessage;
+
+    /// <summary>Whether the shown read's saved projection guardrail tripped (#10653): the chart then draws the 95% band only, the band
+    /// get_headroom_projection's reply shows (guardrail.band_shown), and a theme change redraws it so.</summary>
+    private bool _guardrailTripped;
 
     /// <summary>The theme the chart was last drawn under.</summary>
     private string _drawnTheme = ThemeManager.CurrentTheme;
@@ -139,15 +146,23 @@ public partial class PerfCastTab : UserControl
             if (_loads.Superseded(nameof(RefreshAsync), gen)) return;
 
             var pickedId = (ServerComboBox.SelectedItem as DarlingServer)?.ServerId;
+            var picked = servers.FirstOrDefault(s => s.ServerId == pickedId);
             _binding = true;
             try
             {
                 ServerComboBox.ItemsSource = servers;
-                ServerComboBox.SelectedItem = servers.FirstOrDefault(s => s.ServerId == pickedId) ?? servers.FirstOrDefault();
+                ServerComboBox.SelectedItem = picked ?? servers.FirstOrDefault();
             }
             finally
             {
                 _binding = false;
+            }
+
+            if (picked is null)
+            {
+                /* The picked server is gone from the list, so the fallback server starts as a server change does (#10653). */
+                _levelShift = LevelShiftChoice.Unresolved;
+                ClearView();
             }
 
             await LoadProjectionAsync();
@@ -220,11 +235,14 @@ public partial class PerfCastTab : UserControl
     internal void Show(ViewerPerfCastRead? read)
     {
         var projection = read?.Projection;
+        var guardrail = projection is null ? null : read?.Guardrail;
+        _guardrailTripped = guardrail?.Tripped == true;
         if (read is null || projection is null)
         {
             StateLine.Text = "";
             LowConfidenceLine.Visibility = Visibility.Collapsed;
             LevelStepPanel.Visibility = Visibility.Collapsed;
+            _levelShift = LevelShiftChoice.Unresolved;
             AssumptionsList.ItemsSource = Array.Empty<PerfCastAssumption>();
             LimitsDataGrid.ItemsSource = Array.Empty<PerfCastLimitRow>();
             ShowChart(null, read?.Message ?? "Pick a server to see its projection.");
@@ -233,12 +251,21 @@ public partial class PerfCastTab : UserControl
 
         var summary = projection.Summary;
         var headroom = summary.Headroom;
-        string shown = ShownSentence(summary);
-        StateLine.Text = StateText(projection);
-        LowConfidenceLine.Text = "Low confidence: the read marks this projection low confidence. The assumptions say why.";
-        LowConfidenceLine.Visibility = summary.LowConfidence ? Visibility.Visible : Visibility.Collapsed;
-        AssumptionsList.ItemsSource = summary.Assumptions.Concat(read.ReadAssumptions ?? Array.Empty<PerfCastAssumption>()).ToList();
-        LimitsDataGrid.ItemsSource = LimitRows(new[] { summary }).Concat(SqlLimitRows(read.Limits)).ToList();
+        string shown = ShownSentence(summary, _guardrailTripped);
+        StateLine.Text = StateText(projection, _guardrailTripped);
+
+        /* #10653: a tripped guardrail makes the answer low confidence and gives its own sentence, as get_headroom_projection's reply
+           sets low_confidence and carries guardrail.sentence: the trip reason, then the band shown, none when the band was not measured. */
+        LowConfidenceLine.Text = _guardrailTripped
+            ? "Low confidence: " + PerfCastGuardrail.SentenceFor(guardrail!, projection.BandMeasured)
+                + (summary.LowConfidence ? " The read also marks this projection low confidence. The assumptions say why." : "")
+            : "Low confidence: the read marks this projection low confidence. The assumptions say why.";
+        LowConfidenceLine.Visibility = summary.LowConfidence || _guardrailTripped ? Visibility.Visible : Visibility.Collapsed;
+        AssumptionsList.ItemsSource = summary.Assumptions
+            .Concat(read.ReadAssumptions ?? Array.Empty<PerfCastAssumption>())
+            .Concat(SqlLimitsAssumptions(read.Limits))
+            .ToList();
+        LimitsDataGrid.ItemsSource = LimitRows(new[] { summary }).Concat(SqlLimitRows(read.Limits, projection.QueriesMultiplierApplied)).ToList();
         ShowLevelStep(projection.LevelStep);
 
         string? noChart = headroom.State switch
@@ -250,17 +277,18 @@ public partial class PerfCastTab : UserControl
         ShowChart(noChart is null ? projection : null, noChart is null || noChart == shown ? null : noChart);
     }
 
-    /// <summary>The sentence the state line shows: the quiet sentence on a quiet answer that has one, else the headroom sentence.</summary>
-    private static string ShownSentence(PerfCastSummary summary) =>
-        summary.Headroom.State == PerfCastHeadroomState.Quiet && summary.QuietSentence is not null
+    /// <summary>The sentence the state line shows: the quiet sentence on a quiet answer that has one, else the headroom sentence. A tripped
+    /// guardrail never shows the quiet sentence, as get_headroom_projection's reply gives no quiet_sentence then.</summary>
+    private static string ShownSentence(PerfCastSummary summary, bool guardrailTripped) =>
+        !guardrailTripped && summary.Headroom.State == PerfCastHeadroomState.Quiet && summary.QuietSentence is not null
             ? summary.QuietSentence
             : summary.Headroom.Sentence;
 
     /// <summary>The line over the chart, labeled as a projection, with a limit reached today called a current problem.</summary>
-    internal static string StateText(CpuProjection projection)
+    internal static string StateText(CpuProjection projection, bool guardrailTripped = false)
     {
         var summary = projection.Summary;
-        string sentence = ShownSentence(summary);
+        string sentence = ShownSentence(summary, guardrailTripped);
         return summary.Headroom.State == PerfCastHeadroomState.ReachedAtToday
             ? "Projection: the limit is reached at today's workload, a current problem. " + sentence
             : "Projection: " + sentence;
@@ -268,14 +296,18 @@ public partial class PerfCastTab : UserControl
 
     /// <summary>One limits row per summary, in the order given, so another resource's summary adds a row with no change here.</summary>
     internal static IReadOnlyList<PerfCastLimitRow> LimitRows(IEnumerable<PerfCastSummary> summaries) =>
-        summaries.Select(s => new PerfCastLimitRow(
-            string.IsNullOrEmpty(s.Subject.Name) ? s.Limit.Resource : $"{s.Limit.Resource}: {s.Subject.Name}",
-            s.TodayUse is double use ? Amount(use, s.Limit.Unit) : "not measured",
-            Amount(s.Limit.Value, s.Limit.Unit),
-            s.Limit.Basis,
-            StateWords(s.Headroom.State),
-            s.Headroom.Sentence,
-            s.Headroom.State == PerfCastHeadroomState.ReachedAtToday)).ToList();
+        summaries.Select(s =>
+        {
+            var (use, limit) = Amounts(s.TodayUse, s.Limit.Value, s.Limit.Unit);
+            return new PerfCastLimitRow(
+                string.IsNullOrEmpty(s.Subject.Name) ? s.Limit.Resource : $"{s.Limit.Resource}: {s.Subject.Name}",
+                use ?? "not measured",
+                limit,
+                s.Limit.Basis,
+                StateWords(s.Headroom.State),
+                s.Headroom.Sentence,
+                s.Headroom.State == PerfCastHeadroomState.ReachedAtToday);
+        }).ToList();
 
     /// <summary>The subject of the one row a limits read with no findings shows (not collected, unavailable, failed, or ok with none).</summary>
     internal const string SqlLimitsSubject = "SQL Server and edition limits";
@@ -291,9 +323,11 @@ public partial class PerfCastTab : UserControl
     /// <c>get_headroom_projection</c> lists in) and uncapped, with "untested" after the state words of a finding the read labels untested.
     /// A finding whose use is not known shows "not measured" and "no data", never 0 or a verdict. A read with no findings to give (not
     /// collected, unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence,
-    /// and an ok read with no findings is one row saying no limit was found near. None with no read.
+    /// and an ok read with no findings is one row saying no limit was found near. None with no read. A limit the queries multiplier scales
+    /// is judged at the multiplier applied, so with growth applied its use reads as the use at that load ("600 threads at 2x queries"),
+    /// never as today's (#10653). A finding reached today carries today's use, so it reads plain.
     /// </summary>
-    internal static IReadOnlyList<PerfCastLimitRow> SqlLimitRows(ViewerPerfCastLimits? limits)
+    internal static IReadOnlyList<PerfCastLimitRow> SqlLimitRows(ViewerPerfCastLimits? limits, double multiplierApplied)
     {
         if (limits is null)
         {
@@ -312,12 +346,54 @@ public partial class PerfCastTab : UserControl
 
         var ordered = SqlLimitsJudge.Ordered(limits.Summaries).SelectMany(g => g.Ordered).ToList();
         var rows = LimitRows(ordered.Select(s => s.Summary));
-        return rows.Select((row, i) => ordered[i].Untested ? row with { State = row.State + ", untested" } : row).ToList();
+        return rows.Select((row, i) =>
+        {
+            var s = ordered[i];
+            if (s.Untested)
+            {
+                row = row with { State = row.State + ", untested" };
+            }
+
+            if (multiplierApplied > 1d && SqlLimitsSummaries.IsScaled(s.Finding) && s.Summary.TodayUse is not null
+                && s.Summary.Headroom.State != PerfCastHeadroomState.ReachedAtToday)
+            {
+                row = row with { TodayUse = string.Create(CultureInfo.InvariantCulture, $"{row.TodayUse} at {multiplierApplied:0.##}x queries") };
+            }
+
+            return row;
+        }).ToList();
     }
 
-    /// <summary>A value in its limit's unit, to one decimal with the thousands separator the findings' sentences use: "52.5 percent of
-    /// today's CPUs", "10,240 MB".</summary>
-    private static string Amount(double value, string unit) => string.Create(CultureInfo.InvariantCulture, $"{value:#,0.#} {unit}");
+    /// <summary>The SQL Server and edition limits' own assumptions (#10653), listed after the CPU read's as
+    /// <c>get_headroom_projection</c>'s limits section lists them. None with no limits read.</summary>
+    internal static IEnumerable<PerfCastAssumption> SqlLimitsAssumptions(ViewerPerfCastLimits? limits) =>
+        (limits?.Assumptions ?? Array.Empty<SqlLimitAssumption>()).Select(a => new PerfCastAssumption(a.Key, a.Sentence));
+
+    /// <summary>A use and its limit in the limit's unit (#10653): to one decimal, or as many more, up to four, as keep a use that is not
+    /// its limit from printing as the limit's own amount (9,999.98 MB under a 10,000 MB cap). A null use gives a null use text.</summary>
+    internal static (string? Use, string Limit) Amounts(double? use, double limit, string unit)
+    {
+        for (int decimals = 1; ; decimals++)
+        {
+            string format = "#,0." + new string('#', decimals);
+            string limitText = Amount(limit, unit, format);
+            if (use is not double u)
+            {
+                return (null, limitText);
+            }
+
+            string useText = Amount(u, unit, format);
+            if (useText != limitText || u == limit || decimals == 4)
+            {
+                return (useText, limitText);
+            }
+        }
+    }
+
+    /// <summary>A value in its limit's unit, with the thousands separator the findings' sentences use, to the decimals the format gives
+    /// (<see cref="Amounts"/> starts at one): "52.5 percent of today's CPUs", "10,240 MB".</summary>
+    private static string Amount(double value, string unit, string format) =>
+        value.ToString(format, CultureInfo.InvariantCulture) + " " + unit;
 
     internal static string StateWords(PerfCastHeadroomState state) => state switch
     {
@@ -335,6 +411,8 @@ public partial class PerfCastTab : UserControl
     {
         if (step is null)
         {
+            /* With no step shown there is no choice to clear, so none is sent to the next read (#10653). */
+            _levelShift = LevelShiftChoice.Unresolved;
             LevelStepPanel.Visibility = Visibility.Collapsed;
             return;
         }
@@ -399,9 +477,14 @@ public partial class PerfCastTab : UserControl
             var outer = plot.Add.FillY(xs, hours.Select(h => h.Lower95).ToArray(), hours.Select(h => h.Upper95).ToArray());
             outer.FillStyle.Color = ScottPlot.Color.FromHex(lineColor).WithAlpha(0.18);
             outer.LegendText = "95% band";
-            var inner = plot.Add.FillY(xs, hours.Select(h => h.Lower80).ToArray(), hours.Select(h => h.Upper80).ToArray());
-            inner.FillStyle.Color = ScottPlot.Color.FromHex(lineColor).WithAlpha(0.35);
-            inner.LegendText = "80% band";
+
+            /* #10653: a tripped guardrail shows the 95% band only, as the tool's hours carry no lower_80 or upper_80 then. */
+            if (!_guardrailTripped)
+            {
+                var inner = plot.Add.FillY(xs, hours.Select(h => h.Lower80).ToArray(), hours.Select(h => h.Upper80).ToArray());
+                inner.FillStyle.Color = ScottPlot.Color.FromHex(lineColor).WithAlpha(0.35);
+                inner.LegendText = "80% band";
+            }
         }
 
         var line = plot.Add.Scatter(xs, hours.Select(h => h.ProjectedP95).ToArray());
@@ -458,7 +541,9 @@ public partial class PerfCastTab : UserControl
 
     private async void LevelStepChoice_Checked(object sender, RoutedEventArgs e)
     {
-        if (_binding) return;
+        /* A hidden panel belongs to a read no longer shown (a lookback change hides it until the new read shows), so its choice is never
+           sent (#10653). */
+        if (_binding || LevelStepPanel.Visibility != Visibility.Visible) return;
 
         _levelShift = sender == SinceStepChoice ? LevelShiftChoice.SinceStep
             : sender == ExcludeChoice ? LevelShiftChoice.Exclude
@@ -472,11 +557,33 @@ public partial class PerfCastTab : UserControl
 
         if (sender == ServerComboBox)
         {
-            /* A level step belongs to one server's history, so another server starts unresolved. */
+            /* A level step belongs to one server's history, so another server starts unresolved, and none of the last server's result
+               stays under the new server's name while its read runs or after it fails (#10653). */
             _levelShift = LevelShiftChoice.Unresolved;
+            ClearView();
+        }
+        else if (sender == LookbackComboBox)
+        {
+            /* A level step is found in the lookback, so another lookback starts unresolved, and the last read's step controls are hidden
+               until the new read shows (ShowLevelStep with no step does both), so a click while it runs cannot cancel it and send the
+               old step's choice for the new window (#10653). */
+            ShowLevelStep(null);
         }
 
         await LoadProjectionAsync();
+    }
+
+    /// <summary>The shell status a cleared view gives while its new read runs (#10653), in place of the last read's refreshed line.</summary>
+    internal const string LoadingStatus = "perfcast: loading";
+
+    /// <summary>Clears the shown result, its refreshed stamp and the shell's refreshed line (#10653), for a server change or a fallback
+    /// server.</summary>
+    private void ClearView()
+    {
+        Show(null);
+        ShowChart(null, null);
+        LastRefreshedIndicator.Text = "";
+        StatusChanged?.Invoke(LoadingStatus);
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
