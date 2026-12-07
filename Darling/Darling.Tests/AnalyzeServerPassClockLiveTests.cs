@@ -1,0 +1,224 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service.Mcp;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
+
+/// <summary>
+/// #10446, against a real store: an on-demand <c>analyze_server</c> call counts its pass instants from the tool's entry,
+/// and the read the reply makes after the drill-downs ends at the pass's last instant. The first test holds the call up
+/// ahead of the pass with the tool's test step. The second holds the reply's read with a table lock another session takes
+/// and fires the instant by hand once the store shows the read waiting, so it is the instant that ended the read.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class AnalyzeServerPassClockLiveTests
+{
+    private const string ServerName = "pass-clock-10446";
+    private const int ServerId = -1044601;
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+
+    private static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+
+    private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        using (var register = new NpgsqlCommand(@"
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
+        {
+            register.Parameters.AddWithValue(ServerId);
+            register.Parameters.AddWithValue(ServerName);
+            register.Parameters.AddWithValue(Naive(DateTime.UtcNow));
+            await register.ExecuteNonQueryAsync(ct);
+        }
+
+        /* More than a day of history and a reading every fifteen minutes over the default window, so the pass gets past its
+           history gate and reads an observed window. */
+        var now = DateTime.UtcNow;
+        var times = new List<DateTime> { now.AddHours(-30) };
+        for (var minutesAgo = 240; minutesAgo >= 0; minutesAgo -= 15)
+            times.Add(now.AddMinutes(-minutesAgo));
+        foreach (var at in times)
+        {
+            using var plant = new NpgsqlCommand(@"
+INSERT INTO wait_stats
+    (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms)
+VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
+            plant.Parameters.AddWithValue(CollectionIdGenerator.Next());
+            plant.Parameters.AddWithValue(Naive(at));
+            plant.Parameters.AddWithValue(ServerId);
+            plant.Parameters.AddWithValue(ServerName);
+            await plant.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static DarlingAnalysisService ServiceWithBudgets(NpgsqlDataSource postgres, TimeSpan drillDowns) =>
+        new(postgres)
+        {
+            OnDemandFamilyBudget = drillDowns,
+            OnDemandDetectorBudget = drillDowns,
+            OnDemandConfigCompareBudget = drillDowns,
+            OnDemandDrillDownBudget = drillDowns,
+            OnDemandPassEndBudget = drillDowns + TimeSpan.FromSeconds(0.25)
+        };
+
+    [Fact]
+    public async Task ADelayAheadOfThePass_CountsAgainstThePassEnd_AndTheOpeningReadsAreNamedAsCut()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live pass clock test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await SeedAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* Every stage instant is three seconds from the call's entry and the pass end a quarter second later. On this
+           store a pass that starts at once finishes every stage in far less. */
+        var budget = TimeSpan.FromSeconds(3);
+        var service = ServiceWithBudgets(postgres, budget);
+
+        var whole = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName).WaitAsync(Limit, ct);
+        using (var doc = JsonDocument.Parse(whole))
+        {
+            Assert.NotEqual("timed_out", doc.RootElement.GetProperty("status").GetString());
+            Assert.False(doc.RootElement.TryGetProperty("reads_left_out", out _));
+            Assert.False(doc.RootElement.TryGetProperty("families_left_out", out _));
+        }
+
+        /* The same call held up ahead of the pass for longer than the pass end: every instant has passed when the pass
+           starts, so its opening reads are cut and the reply says so. */
+        var heldFor = budget + TimeSpan.FromSeconds(0.75);
+        long afterTheHold = 0;
+        DarlingMcpTools.BeforeThePassForTests.Value = async () =>
+        {
+            await Task.Delay(heldFor, ct);
+            afterTheHold = System.Diagnostics.Stopwatch.GetTimestamp();
+        };
+        string late;
+        TimeSpan passAndReply;
+        try
+        {
+            late = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName).WaitAsync(Limit, ct);
+            passAndReply = System.Diagnostics.Stopwatch.GetElapsedTime(afterTheHold);
+        }
+        finally
+        {
+            DarlingMcpTools.BeforeThePassForTests.Value = null;
+        }
+
+        using var lateDoc = JsonDocument.Parse(late);
+        Assert.Equal("timed_out", lateDoc.RootElement.GetProperty("status").GetString());
+        var reads = lateDoc.RootElement.GetProperty("reads_left_out").EnumerateArray()
+            .Select(entry => entry.GetProperty("read").GetString()).ToList();
+        Assert.Contains(StageTimeBudget.OpeningReads, reads);
+
+        /* Nothing is left of the pass to run: the work after the hold is the cut and the reply, well inside the time the
+           pass gives itself. */
+        Assert.True(
+            passAndReply < budget,
+            $"the pass and the reply after a held entry took {passAndReply.TotalMilliseconds:0} ms, the pass gives itself {budget.TotalMilliseconds:0} ms in all");
+    }
+
+    private static async Task<long> WaitersAsync(NpgsqlConnection watcher, CancellationToken ct)
+    {
+        using var waiting = new NpgsqlCommand(
+            "SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", watcher);
+        return (long)(await waiting.ExecuteScalarAsync(ct))!;
+    }
+
+    private static async Task WaitForWaitersAsync(NpgsqlConnection watcher, bool anyWaiting, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(Limit);
+        while (true)
+        {
+            var waiters = await WaitersAsync(watcher, limit.Token);
+            if (anyWaiting ? waiters >= 1 : waiters == 0)
+                return;
+            await Task.Delay(TimeSpan.FromMilliseconds(20), limit.Token);
+        }
+    }
+
+    private static List<AnalysisFinding> ForcePlanFindings() =>
+    [
+        new AnalysisFinding
+        {
+            ServerId = ServerId,
+            ServerName = ServerName,
+            RootFactKey = "PLAN_REGRESSION",
+            Remediation = new RemediationAction("PLAN_REGRESSION", "force", new[] { new ForcePlanTarget("SalesDb", 11, 22) })
+        }
+    ];
+
+    [Fact]
+    public async Task TheForcePlanStateRead_HeldOnItsTable_StopsAtThePassEnd_AndIsNamedAsLeftOut()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live force-plan state read bound test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        using var watcher = new NpgsqlConnection(scratch.ConnectionString);
+        await watcher.OpenAsync(ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var findings = ForcePlanFindings();
+
+        /* Nothing held and the instant not fired: the read finishes, and it was not cut. */
+        using var neverFires = new CancellationTokenSource();
+        var free = await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, ServerId, findings, 120, neverFires.Token)
+            .WaitAsync(Limit, ct);
+        Assert.NotNull(free.States);
+        Assert.False(free.LeftOutForTime);
+
+        /* The table the read joins is locked by another session. A command timeout far past the test's limit means only
+           the instant can end the read. */
+        using var instant = new CancellationTokenSource();
+        using var locker = new NpgsqlConnection(scratch.ConnectionString);
+        await locker.OpenAsync(ct);
+        await using var held = await locker.BeginTransactionAsync(ct);
+        using (var lockTable = new NpgsqlCommand("LOCK TABLE plan_correction IN ACCESS EXCLUSIVE MODE", locker, held))
+            await lockTable.ExecuteNonQueryAsync(ct);
+
+        try
+        {
+            var read = DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, ServerId, findings, 120, instant.Token);
+            await WaitForWaitersAsync(watcher, anyWaiting: true, ct);
+            Assert.False(read.IsCompleted);
+            instant.Cancel();
+
+            /* The lock is still held: it is the instant that ends the wait. */
+            await WaitForWaitersAsync(watcher, anyWaiting: false, ct);
+            var cut = await read.WaitAsync(Limit, ct);
+            Assert.True(cut.LeftOutForTime);
+            Assert.Null(cut.States);
+            Assert.Equal(DarlingForcePlanTargetStateReader.LeftOutForTimeReason, cut.UnavailableReason);
+        }
+        finally
+        {
+            await held.RollbackAsync(CancellationToken.None);
+        }
+    }
+}
