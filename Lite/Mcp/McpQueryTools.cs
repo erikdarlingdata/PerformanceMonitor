@@ -871,7 +871,7 @@ public sealed class McpQueryTools
     /// Darling's #5506). Logical reads are not reported. Darling's twin builds the same row.</summary>
     private static Dictionary<string, object?> RegressionRowJson(
         QueryStoreRegressionRow r, bool full_text,
-        IReadOnlyDictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>? recentPlans = null)
+        Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>? recentPlans = null)
     {
         var row = new Dictionary<string, object?>
         {

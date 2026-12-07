@@ -270,7 +270,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     /// show), and its runs per hour only on a row whose reason names it, where they are the figure the reason was judged on (#5506).</summary>
     private static Dictionary<string, object?> RegressionRowJson(
         DarlingQueryStoreRegressionReader.RegressionRow r, bool full_text,
-        IReadOnlyDictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>? recentPlans = null)
+        Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>? recentPlans = null)
     {
         var row = new Dictionary<string, object?>
         {
@@ -331,7 +331,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         return (values.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal), plan.PlanId);
     }
 
-    private static async Task<IReadOnlyDictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>?> ReadRecentPlansAsync(
+    private static async Task<Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>?> ReadRecentPlansAsync(
         NpgsqlDataSource postgres, int serverId, List<DarlingQueryStoreRegressionReader.RegressionRow> shown,
         DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken)
     {
