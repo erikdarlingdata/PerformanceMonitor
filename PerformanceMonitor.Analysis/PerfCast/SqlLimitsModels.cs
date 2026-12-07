@@ -61,8 +61,8 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="ObjectivePredatesDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after the service objective was
-/// read (#10878), so the objective may be a dropped database's of the same name. The scale-up sentence and the database size notes then
-/// say so and do not call it the database's.
+/// read (#10878), so the objective may be a dropped database's of the same name. The scale-up, elastic pool, sibling and database size
+/// sentences then say so and do not call it the database's, and the database size is not checked against its cap at any size.
 /// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,

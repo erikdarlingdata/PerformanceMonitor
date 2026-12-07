@@ -745,7 +745,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Contains("The service objective BC_DC_16 was read before the database now under that name was created, so it may be a dropped database's.",
             bc.ScaleUp, StringComparison.Ordinal);
         Assert.Equal(
-            "The data files of AppDb were sized after the service objective BC_DC_16 was read, which was before the database now under that name was created, so the objective may be a dropped database's, and no crossing of its size cap is claimed.",
+            "The data files of AppDb were sized after the service objective BC_DC_16 was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against the size cap of the service objective BC_DC_16.",
             Assert.Single(bc.Result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
 
         var top = await ReadAsync(shapes[1].Server);
@@ -763,6 +763,35 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         var control = await ReadAsync(shapes[3].Server);
         Assert.Contains("not the vCores of the service objective GP_Gen5_40 the database had when it was read, ", control.ScaleUp, StringComparison.Ordinal);
         Assert.DoesNotContain("dropped database", control.ScaleUp, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task AnObjectiveReadBeforeTheDatabaseWasCreated_WithNoFileRowsInReach_IsNeverCreditedToThatDatabase() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10878 round 2: AppDb was created 2 h before as_of and its objective row read 3 h before, with no file rows in reach (a collection
+           gap, or rows aged out). The create-date comparison needs only the objective row's time, so the objective still predates the
+           database, and no files predate it because there are none. */
+        const string server = "sqllimits-objective-predates-no-files";
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, $5, $6, 5, $7, $7, 'AppDb')",
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server, "Azure SQL Database (General Purpose)", "GP_Gen5_128", 128);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1, $2, $3, $4, 'AppDb', $5)",
+                CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), IdOf(server), server, At(TimeSpan.FromHours(2)));
+        }
+
+        var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+        Assert.True(facts.Edition?.ObjectivePredatesDatabase);
+        Assert.False(facts.Edition?.FilesPredateDatabase);
+        Assert.False(facts.Edition?.ObjectiveOlderThanFiles);
+        var scaleUp = Assert.Single(SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!).Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+        Assert.DoesNotContain("has today", scaleUp, StringComparison.Ordinal);
+        Assert.StartsWith(
+            "The service objective GP_Gen5_128 was read before the database now under that name was created, so it may be a dropped database's. It had the 128 vCores",
+            scaleUp, StringComparison.Ordinal);
     });
 
     [Fact]

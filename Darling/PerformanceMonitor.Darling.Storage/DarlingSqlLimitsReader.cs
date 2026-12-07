@@ -584,8 +584,10 @@ LIMIT 1";
         // again under the same name pairs the new objective with the old files until the next size collection. The newest
         // database_protection row of that database carries sys.databases.create_date: files collected before it predate the database
         // now under that name, so the engine claims no size crossing from them. An objective row read before that create date may be the
-        // dropped database's too (#10878), so the engine's scale-up sentence and size notes do not call it that database's.
-        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && objectiveDbAt is { } filesOfDbAt)
+        // dropped database's too (#10878), so the engine's sentences and size verdicts do not call it that database's. That comparison
+        // needs only the objective row's time, so it runs with no file rows of the database in reach too (a collection gap, or rows aged
+        // out), and only the files' comparison needs them.
+        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && (objectiveDbAt is not null || propertiesAt is not null))
         {
             await using var command = postgres.CreateCommand(CreateDateSql);
             command.CommandTimeout = commandTimeoutSeconds;
@@ -595,7 +597,7 @@ LIMIT 1";
             command.Parameters.AddWithValue(end);
             var created = await command.ExecuteScalarAsync(cancellationToken);
             DateTime? createdAt = created is DateTime createdValue ? createdValue : null;
-            if (FilesPredate(createdAt, filesOfDbAt))
+            if (objectiveDbAt is { } filesOfDbAt && FilesPredate(createdAt, filesOfDbAt))
             {
                 info = info with { FilesPredateDatabase = true };
             }
