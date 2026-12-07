@@ -228,6 +228,76 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     }
 
     [Fact]
+    public Task DatabasesOnStaggeredStampsAreEachReadFromTheirOwnLatestCollection() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* A size run mid-sweep: Alpha committed at the new stamp, Beta still holds the one before, and Gone was last collected 4 days
+           before the newest stamp (dropped). Express caps each database at 10 GB, so both databases get a database size finding. */
+        const string name = "perfcast-limits-stagger";
+        var id = IdOf(name);
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, PropertiesInsert,
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), id, name, "Express Edition (64-bit)", "16.0.4135.4", 4, 4, 1, 4);
+            foreach (var (before, db, fileId, file, size) in new (TimeSpan, string, int, string, decimal)[]
+            {
+                (TimeSpan.FromMinutes(70), "Alpha", 1, "Alpha_old", 900m),
+                (TimeSpan.FromMinutes(10), "Alpha", 1, "Alpha_data", 1000m),
+                (TimeSpan.FromMinutes(70), "Beta", 1, "Beta_data", 2000m),
+                (TimeSpan.FromDays(4) + TimeSpan.FromMinutes(10), "Gone", 1, "Gone_data", 3000m),
+            })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct, FileInsert, CollectionIdGenerator.Next(), At(before), id, name, db, fileId, "ROWS", file, size, -1m);
+            }
+        }
+
+        var facts = await DarlingSqlLimitsReader.ReadAsync(ds, id, name, AsOf, HoursBack, cancellationToken: ct);
+
+        Assert.Equal(new[] { "Alpha_data", "Beta_data" }, facts.Files.Select(f => f.FileName).ToArray());
+        Assert.Equal((DateTime?)AsOf.AddMinutes(-10), facts.FilesCollectedAtUtc);
+        var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: null)!);
+        Assert.Equal(new[] { "Alpha Alpha_data", "Beta Beta_data" }, result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).Select(f => f.Subject).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(new[] { "Alpha", "Beta" }, result.Findings.Where(f => f.Kind == SqlLimitKind.DatabaseSize).Select(f => f.Subject).Order(StringComparer.Ordinal).ToArray());
+    });
+
+    [Fact]
+    public Task AnOfflineDatabaseIsCountedFromTheDatabaseStatesInventory() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* The size collector reads ONLINE databases only, so Offline has no file rows. The database_states snapshot names both. */
+        const string name = "perfcast-limits-offline";
+        var id = IdOf(name);
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, PropertiesInsert,
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), id, name, "Standard Edition (64-bit)", "16.0.4135.4", 2, 8, 1, 8);
+            await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
+                CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(10)), id, name, "Online", 1, "ROWS", "Online_data", 1000m, -1m);
+            foreach (var (db, state) in new[] { ("Online", "ONLINE"), ("Offline", "OFFLINE") })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, $5, $6)",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(5)), id, name, db, state);
+            }
+        }
+
+        var facts = await DarlingSqlLimitsReader.ReadAsync(ds, id, name, AsOf, HoursBack, cancellationToken: ct);
+        Assert.Equal((int?)2, facts.DatabaseCount);
+        Assert.False(facts.DatabaseCountIsLowerBound);
+        var dbs = Assert.Single(SqlLimitsEngine.Evaluate(facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: null)!).Findings,
+            f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.Equal(2d, dbs.Used);
+        Assert.False(dbs.Crossed);
+
+        /* With no database_states snapshot the count from the file rows is a lower bound, and no verdict is given. */
+        var bare = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(SqlServerName), SqlServerName, AsOf, HoursBack, cancellationToken: ct);
+        Assert.True(bare.DatabaseCountIsLowerBound);
+        var bareResult = SqlLimitsEngine.Evaluate(bare.ToRequest(1, queriesCheckPassed: true, coresNeeded: null)!);
+        Assert.DoesNotContain(bareResult.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.StartsWith("At least 2 databases are on the instance", Assert.Single(bareResult.Assumptions, a => a.Key == "databases_count_lower_bound").Sentence);
+    });
+
+    [Fact]
     public Task ASqlServerIsReadFromTheNewestRowsAtOrBeforeAsOf_AndFeedsTheEngine() => WithStoreAsync(async (ds, ct) =>
     {
         var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(SqlServerName), SqlServerName, AsOf, HoursBack, cancellationToken: ct);
