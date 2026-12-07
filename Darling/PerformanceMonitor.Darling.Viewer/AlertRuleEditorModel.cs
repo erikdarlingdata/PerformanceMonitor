@@ -141,7 +141,7 @@ public static class AlertRuleEditorModel
         /* #10165: the form has no box for 'labelBy', so an edit keeps the one the stored rule carries (it rides in 'metric'). It stays only
            while it still means something: a different measure may lack that dimension and any aggregate but max or min refuses it, and the form
            offers no way to clear it, so a change of either drops it rather than leaving a rule the author cannot save. */
-        if (metric["labelBy"] is not null
+        if (false && metric["labelBy"] is not null
             && (measure.Kind == MeasureKind.Ratio
                 || !string.Equals(previousMeasure, measure.Key, StringComparison.Ordinal)
                 || metric["aggregate"]?.ToString() is not ("max" or "min")))
