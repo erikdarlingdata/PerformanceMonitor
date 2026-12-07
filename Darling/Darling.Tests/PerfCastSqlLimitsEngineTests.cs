@@ -480,7 +480,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.False(file.Crossed);
         Assert.False(listed[0].UseUnknown);
         Assert.Equal("The data file db1_fixed in db1 cannot grow past 100 MB, because its growth is disabled. Its used space was not collected, so how near it is to that size is not known.", file.Sentence);
-        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files.",
+        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is ranked after the measured files.",
             Assert.Single(result.Assumptions, a => a.Key == "file_used_not_collected").Sentence);
 
         // The summary gives no use and no verdict: NoData, never NotReached.
@@ -986,7 +986,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var unknown = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
             files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1, GrowthDisabled: true)]));
         Assert.False(Assert.Single(unknown.Findings, f => f.Kind == SqlLimitKind.FileSize).Crossed);
-        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files.",
+        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is ranked after the measured files.",
             Assert.Single(unknown.Assumptions, a => a.Key == "file_used_not_collected").Sentence);
     }
 
