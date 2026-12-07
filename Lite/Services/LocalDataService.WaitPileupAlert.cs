@@ -118,10 +118,12 @@ GROUP BY collection_time, trim(wait_type), database_name
 
     /// <summary>
     /// The card's requests: the rows of the one snapshot collection <paramref name="collectionTimeUtc"/> whose trimmed wait type is in
-    /// <paramref name="waitTypes"/>, longest elapsed first, at most <paramref name="maxRows"/> rows. The same session rules as the counts.
+    /// <paramref name="waitTypes"/>, longest elapsed first, at most <paramref name="maxRows"/> rows for each wait type. The same session rules as the
+    /// counts. Rows in <paramref name="excludedDatabases"/> are left out in the query, ahead of the cap, with the entry rule the window read applies
+    /// in C# (<c>DatabaseNamePattern</c>, through the Long-Running Query builder), so the cap counts only rows the card can show (#10752).
     /// </summary>
     public async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
-        int serverId, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows)
+        int serverId, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows)
     {
         if (waitTypes.Count == 0)
         {
@@ -137,21 +139,36 @@ GROUP BY collection_time, trim(wait_type), database_name
 
             var waitClause = BuildDbInClause(waitTypes.Select(w => w.Trim()).ToList(), "trim(wait_type)", 3, out var waitValues);
             var limitIndex = 3 + waitValues.Count;
+            /* #10752: the excluded databases go in the query, ahead of the cap. The builder's database operands bind after the limit. */
+            var exclusionSql = LongRunningQueryExclusions.None.BuildSqlPredicates(
+                "program_name", "login_name", "database_name", excludedDatabases, firstParameterOrdinal: limitIndex + 1);
             command.CommandText = $"""
 SELECT
-    trim(wait_type) AS wait_type,
+    wait_type,
     database_name,
     login_name,
     program_name,
     query_hash,
     query_text,
     total_elapsed_time_ms
-FROM {relation}
-WHERE server_id = $1
-AND   collection_time = $2
-AND   session_id > 50{waitClause}{MonitorSnapshotClause("program_name", includeMonitor: false)}
-ORDER BY total_elapsed_time_ms DESC NULLS LAST, session_id
-LIMIT ${limitIndex}
+FROM (
+    SELECT
+        trim(wait_type) AS wait_type,
+        database_name,
+        login_name,
+        program_name,
+        query_hash,
+        query_text,
+        total_elapsed_time_ms,
+        row_number() OVER (PARTITION BY trim(wait_type) ORDER BY total_elapsed_time_ms DESC NULLS LAST, session_id) AS wait_rank
+    FROM {relation}
+    WHERE server_id = $1
+    AND   collection_time = $2
+    AND   session_id > 50{waitClause}{MonitorSnapshotClause("program_name", includeMonitor: false)}
+    AND   NOT {exclusionSql.DatabasePredicate}
+) AS ranked
+WHERE wait_rank <= ${limitIndex}
+ORDER BY wait_type, wait_rank
 """;
 
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -162,6 +179,10 @@ LIMIT ${limitIndex}
             }
 
             command.Parameters.Add(new DuckDBParameter { Value = Math.Clamp(maxRows, 1, 1000) });
+            foreach (var operand in exclusionSql.Operands)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = operand });
+            }
 
             var requests = new List<WaitPileupRequest>();
             using var reader = await command.ExecuteReaderAsync();
