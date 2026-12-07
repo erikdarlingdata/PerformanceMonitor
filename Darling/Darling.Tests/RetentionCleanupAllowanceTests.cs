@@ -27,6 +27,7 @@ namespace Darling.Tests;
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The live tests here go through ScratchPostgres.CreateAsync,
    which reaches DARLING_TEST_PG only to CREATE and DROP its own database and then works entirely inside it. */
+[Collection("timing")]
 public sealed class RetentionCleanupAllowanceTests
 {
     /// <summary>
