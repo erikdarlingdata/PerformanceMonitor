@@ -65,6 +65,119 @@ public sealed record SqlLimitsStoreFacts(
 }
 
 /// <summary>
+/// The SQL Server and edition limits judged from the store facts (#10526): <see cref="Status"/> is <c>ok</c> with <see cref="Result"/> and
+/// one <see cref="Summaries"/> entry per finding, or the read's own word (<c>not_collected</c> or <c>unavailable</c>) with
+/// <see cref="Reason"/> its sentence, a null result and no summaries.
+/// </summary>
+public sealed record SqlLimitsJudged(string Status, string? Reason, SqlLimitsResult? Result, IReadOnlyList<SqlLimitSummary> Summaries);
+
+/// <summary>
+/// Judges <see cref="DarlingSqlLimitsReader"/>'s facts with the CPU slice's figures, the one step <c>get_headroom_projection</c>'s limits
+/// section and the Viewer's PerfCast limits table both take (#10526, #10529). Pure apart from the CPU re-projection at today's queries
+/// when growth was applied.
+/// </summary>
+public static class SqlLimitsJudge
+{
+    /// <summary>The reason given when the facts are read but name no edition.</summary>
+    public const string NoEditionReason = "The store holds no edition for this server, so no SQL Server limit is stated.";
+
+    /// <summary>
+    /// The cores the CPU slice needs at the multiplier it applied: its projected weekly 95th percentile peak in percent of today's CPU
+    /// count, times that count, over 100. Null when there is no projection or no CPU count today.
+    /// </summary>
+    public static double? CoresNeeded(CpuProjection projection) =>
+        projection.NoProjectionReason is null && projection.TodayCpuCount is { } count && double.IsFinite(projection.ProjectedWeeklyPeak)
+            ? projection.ProjectedWeeklyPeak * count / 100d
+            : null;
+
+    /// <summary>
+    /// The limits the facts give at the CPU slice's applied multiplier. <paramref name="databaseName"/>, when set, narrows the file,
+    /// database size and identity column findings to that database, matched trimmed and then exactly. A limit the multiplier scales is
+    /// judged at today's queries too, so one already crossed today never reads as reached with growth.
+    /// </summary>
+    public static SqlLimitsJudged Judge(SqlLimitsStoreFacts facts, CpuProjectionRequest cpuRequest, CpuProjection projection, string? databaseName)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        ArgumentNullException.ThrowIfNull(cpuRequest);
+        ArgumentNullException.ThrowIfNull(projection);
+
+        var check = projection.Multiplier;
+        var passed = check?.Passed == true;
+        var applied = projection.QueriesMultiplierApplied;
+        var request = facts.ToRequest(applied, passed, CoresNeeded(projection));
+        if (request is null)
+        {
+            return new SqlLimitsJudged(facts.Status == DarlingSqlLimitsReader.StatusOk ? DarlingSqlLimitsReader.StatusUnavailable : facts.Status,
+                facts.Reason ?? NoEditionReason, null, Array.Empty<SqlLimitSummary>());
+        }
+
+        // The engine gives a finding for every file, so the MCP section's findings_total counts each file evaluated and its findings_note
+        // is the one count of the files it leaves out, and the Viewer's table lists every file.
+        request = request with { ListEveryFile = true };
+
+        // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
+        // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched
+        // trimmed, as the storage section and the reply's database field read it, and then exactly: on an MCP call
+        // McpDatabaseNameFilter has already resolved the caller's spelling to the stored one.
+        var narrowed = !string.IsNullOrWhiteSpace(databaseName);
+        var extra = new List<SqlLimitAssumption>();
+        if (narrowed)
+        {
+            databaseName = databaseName!.Trim();
+            var files = request.Files.Where(f => string.Equals(f.DatabaseName, databaseName, StringComparison.Ordinal)).ToList();
+            var identity = request.IdentityColumns.Where(c => string.Equals(c.DatabaseName, databaseName, StringComparison.Ordinal)).ToList();
+            if (files.Count == 0 && request.Files.Count > 0)
+            {
+                extra.Add(new("database_not_in_files",
+                    $"The newest database file snapshot holds no file of {databaseName}, so no file or database size is checked for it."));
+            }
+
+            request = request with { Files = files, IdentityColumns = identity };
+        }
+
+        var result = SqlLimitsEngine.Evaluate(request);
+        if (extra.Count > 0)
+        {
+            // The engine's files_not_collected says no snapshot was collected at all, which is not so when only the database is missing.
+            result = result with { Assumptions = result.Assumptions.Where(a => a.Key != "files_not_collected").Concat(extra).ToList() };
+        }
+
+        // A limit the multiplier scales is judged at today's queries too, so one already crossed today never reads as reached with growth.
+        SqlLimitsResult? today = null;
+        if (applied > 1d)
+        {
+            var todayProjection = CpuHeadroomEngine.Project(cpuRequest with { QueriesMultiplier = 1d });
+            today = SqlLimitsEngine.Evaluate(request with { QueriesMultiplier = 1d, CoresNeeded = CoresNeeded(todayProjection) });
+        }
+
+        var growthHolds = passed && check!.P95FitHolds;
+        var highest = passed ? check!.HighestMultiplier : 1d;
+        return new SqlLimitsJudged(DarlingSqlLimitsReader.StatusOk, null, result, SqlLimitsSummaries.Map(result, applied, highest, growthHolds, today));
+    }
+
+    /// <summary>
+    /// The summaries grouped by kind, in the order each kind first appears, and within each kind crossed first, then the measured ones
+    /// nearest their limit (used over the limit, highest first), then a file whose use is not known, ties in the engine's order. The order
+    /// <c>get_headroom_projection</c>'s limits section lists and caps by, and the Viewer's PerfCast limits table lists in, uncapped.
+    /// </summary>
+    public static IReadOnlyList<(SqlLimitKind Kind, IReadOnlyList<SqlLimitSummary> Ordered)> Ordered(IEnumerable<SqlLimitSummary> summaries)
+    {
+        ArgumentNullException.ThrowIfNull(summaries);
+        return summaries
+            .GroupBy(s => s.Finding.Kind)
+            .Select(group => (group.Key, (IReadOnlyList<SqlLimitSummary>)group
+                .Select((s, i) => (s, i))
+                .OrderByDescending(x => x.s.Finding.Crossed)
+                .ThenBy(x => x.s.Finding.UseUnknown)
+                .ThenByDescending(x => x.s.Finding.Limit.Value > 0 ? x.s.Finding.Used / x.s.Finding.Limit.Value : 0d)
+                .ThenBy(x => x.i)
+                .Select(x => x.s)
+                .ToList()))
+            .ToList();
+    }
+}
+
+/// <summary>
 /// Reads the PerfCast SQL Server and edition limits' facts from the store (#10526): the newest <c>server_properties</c> row (edition,
 /// engine edition, product version, service objective, sockets and cores per socket, and the CPU count as
 /// <see cref="ServerHardwareScope.OwnCpuCount"/> gives it, which is the vcore_count on an Azure SQL Database and none for a DTU-model

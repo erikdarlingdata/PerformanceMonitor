@@ -1401,4 +1401,17 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.False(capped.Crossed);
         Assert.Equal("The data file db1_data in db1 is 9,999 MB of the file's max size of 10,000 MB.", capped.Sentence);
     }
+
+    [Fact]
+    public void AnEditionReadWithNoFactsToCheckGivesNoFinding()
+    {
+        // The edition is read but no worker sample, file, buffer pool, database count, CPU count, cores needed, socket count or identity
+        // column is: every finding needs a fact, so there is none, and the Viewer's PerfCast table says no limit was found near (#10529).
+        var result = SqlLimitsEngine.Evaluate(new SqlLimitsRequest(
+            new SqlServerEditionInfo(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)"), null, 1, false, null, null, null,
+            Array.Empty<WorkerThreadSample>(), Array.Empty<DatabaseFileSize>(), Array.Empty<IdentityCapacityLink>(), null, null));
+
+        Assert.NotNull(result.EditionRow);
+        Assert.Empty(result.Findings);
+    }
 }
