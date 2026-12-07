@@ -643,18 +643,16 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
     private static readonly ConcurrentDictionary<(string Renderer, string Column), Regex> s_renderCalls = new();
 
-    /// <summary>A SQL projection alias. No trailing comma required: an alias that is the LAST column before
-    /// <c>FROM</c> carries a frame exactly like any other, and requiring the comma would drop it from a
-    /// census that calls itself closed.</summary>
-    private static readonly Regex ProjectionAlias =
-        new(@"([^\r\n]*?)\s+AS\s+([a-z][a-z0-9_]*)(?![\w])", RegexOptions.IgnoreCase);
-
+    /// <summary>The <c>AS alias</c> tail of a SQL projection alias. No trailing comma required: an alias that is
+    /// the LAST column before <c>FROM</c> carries a frame exactly like any other, and requiring the comma would
+    /// drop it from a census that calls itself closed.</summary>
     private static readonly Regex ProjectionAliasTail =
         new(@"\s+AS\s+([a-z][a-z0-9_]*)(?![\w])", RegexOptions.IgnoreCase);
 
     /// <summary>
-    /// The matches <see cref="ProjectionAlias"/> yields over <paramref name="text"/>, as (text before the AS on
-    /// its line, alias) pairs, found without its quadratic cost (#10700). The pattern's lazy head scans to the
+    /// The projection aliases in <paramref name="text"/>, as (text before the AS on its line, alias) pairs. They
+    /// are what the retired pattern <c>([^\r\n]*?)\s+AS\s+([a-z][a-z0-9_]*)(?![\w])</c> matched, found without
+    /// its quadratic cost (#10700). That pattern's lazy head scans to the
     /// end of the line from every start position that fails, which over the one-line MCP tool descriptions took
     /// about 40 s of this class's 166 s. A match is the first <c>\s+AS\s+alias</c> at or after the previous
     /// match's end, and its head begins at that match's line start or the previous match's end, whichever is
@@ -1959,13 +1957,13 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         Assert.Matches(RenderCall("FormatForDisplay", "sample_time"), "ViewerTimeHelper.FormatForDisplay(d.SampleTime, \"s\")");
         Assert.DoesNotMatch(RenderCall("ForDisplay", "sample_time"), "ViewerTimeHelper.FormatForDisplay(d.SampleTime, \"s\")");
 
-        /* ProjectionAlias takes an alias that is the LAST column before FROM, with no comma after it. */
+        /* ProjectionAliasesOf takes an alias that is the LAST column before FROM, with no comma after it (#10734). */
         Assert.Equal(
             "last_user_access",
-            ProjectionAlias.Match("    GREATEST(last_user_seek, last_user_scan) AS last_user_access\r\nFROM x").Groups[2].Value);
+            Assert.Single(ProjectionAliasesOf("    GREATEST(last_user_seek, last_user_scan) AS last_user_access\r\nFROM x")).Alias);
         Assert.Equal(
             "last_user_access",
-            ProjectionAlias.Match("    GREATEST(last_user_seek, last_user_scan) AS last_user_access,").Groups[2].Value);
+            Assert.Single(ProjectionAliasesOf("    GREATEST(last_user_seek, last_user_scan) AS last_user_access,")).Alias);
 
         /* WrapperSignature: the three real declaration shapes in the tree, and the shapes that are not
            one-hop formatters. Bounded on BOTH the return type and the parameter, because widening it

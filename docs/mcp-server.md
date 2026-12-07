@@ -120,9 +120,9 @@ GitHub Copilot in VS Code can use Lite or Darling as an MCP server. The steps ar
 
 ##### Why Darling uses /core
 
-VS Code allows at most 128 tools in one chat request. Over that, the chat fails with "Cannot have more than 128 tools per request." Darling's root URL (`http://localhost:5152/`) serves 220 tools even with the write tools off, which is too many.
+VS Code allows at most 128 tools in one chat request. Over 128 tools, VS Code groups the tools for on-demand discovery while the experimental `github.copilot.chat.virtualTools.threshold` setting is at its default of `128`. If you set it to `0`, grouping is off. Then a Local request over 128 tools fails. VS Code shows the error "Cannot have more than 128 tools per request." Darling's root URL (`http://localhost:5152/`) serves 219 tools even with the write tools off, which is over 128.
 
-The `http://localhost:5152/core` URL serves a subset of 75 tools. They are the diagnostic reads an assistant needs to investigate a server. A tool outside that set fails on `/core` as an unknown tool, the same as a tool that is switched off.
+The `http://localhost:5152/core` URL serves a subset of 88 tools, which leaves room for 40 more. They are the diagnostic reads an assistant needs to investigate a server. A tool outside that set fails on `/core` as an unknown tool, the same as a tool that is switched off.
 
 Tools from every other MCP server enabled in the same chat count toward the 128 as well. A chat that also uses other servers has less room. Turn tools off in the picker if you reach the cap.
 
@@ -142,11 +142,13 @@ Give each Copilot user an entry under `mcp.tokens` in `darling.json`, for exampl
 
 Lite listens on port `5151` and has no `/core` URL. Point Copilot at its only URL, `http://localhost:5151/`. Use the same entry with that URL and a `lite-token` input. Paste the token from Lite's Settings, Access, **Copy Token**.
 
-Lite's code defines 133 tools in all. The default list leaves out the twenty-one write tools, the three server administration tools and the three tools that claim, report and correct on investigation requests. That leaves 106 by default, which fits under 128. The most Lite serves at once is 130. That is the write and server administration tools on and the three investigation tools off, because they are served only while writes are off. 130 is over the cap, so VS Code fails the chat with "Cannot have more than 128 tools per request."
+Lite's code defines 133 tools in all. The default list leaves out three groups. They are the twenty-one write tools, the three server administration tools and the three tools that claim, report and correct on investigation requests. That leaves 106 by default, which fits under 128.
 
-VS Code gives two ways out, described in [Use tools with agents](https://code.visualstudio.com/docs/agents/run/tools). Turn tools off in the tools picker (**Configure Tools**), or set the experimental `github.copilot.chat.virtualTools.threshold` setting, which groups tools for on-demand discovery. The cap still counts every other MCP server in the same chat.
+The most Lite serves at once is 130. That is the write and server administration tools on and the three investigation tools off, because they are served only while writes are off. 130 is over 128. With the grouping setting at `0`, VS Code fails a Local chat with "Cannot have more than 128 tools per request."
 
-These steps were checked with VS Code and Copilot Free against a Darling service, where the server loaded its 75 `/core` tools and answered `list_servers`. Lite was not checked in Copilot, and the Lite steps follow the same entry with Lite's URL.
+To have VS Code serve every tool directly, stay under 128. Turn tools off in the tools picker (**Configure Tools**), as described in [Use tools with agents](https://code.visualstudio.com/docs/agents/run/tools). For Darling, use the `/core` URL. In a Local session, the count includes every other MCP server in the same chat.
+
+These steps were checked with VS Code and Copilot Free against a Darling service, where the server loaded its `/core` tools and answered `list_servers`. Lite was not checked in Copilot, and the Lite steps follow the same entry with Lite's URL.
 
 A Copilot Business or Enterprise user needs their admin to allow the "MCP servers in Copilot" policy. GitHub describes it in [Configure MCP server access for your organization or enterprise](https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-mcp-usage/configure-mcp-server-access).
 
