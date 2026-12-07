@@ -4244,6 +4244,9 @@ END $$;";
         /* V342 (#10153): the Wait Pile-up alert's switch, two bars and window on the alert settings. Catalog-only columns with defaults (the switch off),
            no backfill. An older build ignores them. */
         new Migration(WaitPileupAlertSettings.Version, "wait-pileup-alert-settings", WaitPileupAlertSettings.MigrationSql),
+        /* V343 (#10597): collect.database_size_stats.service_objective and max_size_bytes, an Azure SQL Database's own objective and max size on
+           its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there and reads nothing different, so no rollback line. */
+        new Migration(DatabaseSizeStatsObjective.Version, "database-size-stats-objective", DatabaseSizeStatsObjective.MigrationSql),
     };
 
     /// <summary>
