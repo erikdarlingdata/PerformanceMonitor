@@ -979,7 +979,8 @@ public sealed class PerfCastCpuHeadroomEngineTests
     public void QuietWeakNinetyFifthPercentileFitBelowOneTimesKeepsTheDropNotKnownCaveat()
     {
         // #10796: a small server with a weak 95th percentile fit is quiet at today's queries. At 0.5x its quiet is judged at today's
-        // queries, and the quiet sentence keeps the caveat that the drop at 0.5x is not known.
+        // queries, and the quiet sentence keeps the caveat that the drop at 0.5x is not known, with the reason (#10852): its 95th
+        // percentile rises with the load and goes flat past 105/sec, so the fit misses its busiest hours.
         var small = LookbackHours()
             .Select(h => new CpuHourSample(
                 h.Hour,
@@ -994,7 +995,10 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.False(half.Multiplier.P95FitHolds);
         Assert.Equal(0.5, half.QueriesMultiplierApplied);
         Assert.Equal(PerfCastHeadroomState.Quiet, half.Summary.Headroom.State);
-        Assert.Equal("No CPU limit within 4 weeks at today's queries. The CPU drop at 0.5x queries is not known.", half.Summary.QuietSentence);
+        Assert.Equal(P95FitFailure.BusiestHours, half.Multiplier.P95FitFailure);
+        Assert.Equal(
+            "No CPU limit within 4 weeks at today's queries. The CPU drop at 0.5x queries is not known, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.",
+            half.Summary.QuietSentence);
         Assert.Equal(half.Summary.QuietSentence, half.Summary.Headroom.Sentence);
     }
 
@@ -1084,6 +1088,24 @@ public sealed class PerfCastCpuHeadroomEngineTests
     }
 
     [Fact]
+    public void AFallingNinetyFifthPercentileFit_TheMultiplierCheckAndItsAssumption_SayItDoesNotRiseWithTheLoad()
+    {
+        // #10852: the multiplier check's sentence, which is also the queries_multiplier assumption, names the slope when only the slope
+        // fails, and gives no busiest-hours miss beside it.
+        var at1 = Project(FallingNinetyFifthPercentileHours(p95Base: 70.0), load: LoadHours());
+        string assumption = Assert.Single(at1.Summary.Assumptions, a => a.Key == "queries_multiplier").Sentence;
+
+        Assert.Equal(P95FitFailure.Slope, at1.Multiplier!.P95FitFailure);
+        Assert.Contains(" The hourly 95th percentile does not move along its own fit, because the hourly 95th percentile does not rise with batch requests (slope -0.", at1.Multiplier.Sentence, StringComparison.Ordinal);
+        Assert.Contains("). Above today's queries it moves by the larger of its slope and the mean's, ", at1.Multiplier.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(" points per batch request/sec, and below them it stays at today's.", at1.Multiplier.Sentence, StringComparison.Ordinal);
+        Assert.Equal(at1.Multiplier.Sentence, assumption);
+        // The mean's own check sentence names the busiest 20% it predicts, so only the 95th percentile's part is read for the miss.
+        string p95Part = at1.Multiplier.Sentence[at1.Multiplier.Sentence.IndexOf(" The hourly 95th percentile", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("busiest 20%", p95Part, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ANinetyFifthPercentileFitThatFailsBothHalves_NamesBoth()
     {
         // #10852: the 95th percentile falls 0.1 on the quieter hours and jumps 30 points at 110/sec and over, so its fit fails on its slope
@@ -1094,6 +1116,8 @@ public sealed class PerfCastCpuHeadroomEngineTests
 
         Assert.True(at1.Multiplier!.Passed, at1.Multiplier.Sentence);
         Assert.Equal(P95FitFailure.Both, at1.Multiplier.P95FitFailure);
+        Assert.Contains(" The hourly 95th percentile does not move along its own fit, because the hourly 95th percentile does not rise with batch requests, and its own fit misses the busiest 20% (slope -0.", at1.Multiplier.Sentence, StringComparison.Ordinal);
+        Assert.Contains(", busiest 20% missed by ", at1.Multiplier.Sentence, StringComparison.Ordinal);
         Assert.EndsWith(
             "No reach with growth is given, because the hourly 95th percentile does not rise with batch requests, and its own fit misses the busiest 20%.",
             at1.Summary.Headroom.Sentence,

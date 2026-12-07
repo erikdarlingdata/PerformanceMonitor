@@ -549,6 +549,39 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
             Assert.Equal(0.24, check.GetProperty("slope").GetDouble(), 3);
             Assert.Equal(0.6, check.GetProperty("p95_slope").GetDouble(), 3);
             Assert.True(check.GetProperty("p95_fit_holds").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, check.GetProperty("p95_fit_failure").ValueKind);
+        });
+    }
+
+    [Fact]
+    public async Task MultiplierCheckNamesTheSlopeAsThePartOfAFallingNinetyFifthPercentilesFitCheckThatFailed()
+    {
+        // #10852: hour h of the day runs 10 + 5h batch requests/sec, 54 minutes at 5 + h% and 6 at 60 - h%, so the hourly mean (10.5 + 0.8h)
+        // rises and holds, and the hourly 95th percentile (60 - h) falls on a line that predicts its busiest hours: only its slope fails.
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
+       CASE WHEN extract(minute FROM t) < 54 THEN 5 + extract(hour FROM t)::int ELSE 60 - extract(hour FROM t)::int END, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(AsOf));
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            for (DateTime hour = from; hour < AsOf; hour = hour.AddHours(1))
+            {
+                await PerfmonAsync(c, ct, BoxId, BoxServer, hour.AddMinutes(10), (10 + 5 * hour.Hour) * 60L, 60);
+            }
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var check = root.GetProperty("cpu").GetProperty("multiplier_check");
+            Assert.True(check.GetProperty("passed").GetBoolean(), check.ToString());
+            // A weak fit moves by the larger of its slope and the mean's: the mean's 0.16.
+            Assert.Equal(0.16, check.GetProperty("p95_slope").GetDouble(), 3);
+            Assert.False(check.GetProperty("p95_fit_holds").GetBoolean(), check.ToString());
+            Assert.Equal("slope", check.GetProperty("p95_fit_failure").GetString());
         });
     }
 

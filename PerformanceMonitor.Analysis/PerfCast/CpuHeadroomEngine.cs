@@ -591,7 +591,7 @@ public static class CpuHeadroomEngine
             quietSentence = growthHolds
                 ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {highestOffered:0.0#}x queries.")
                 : dropNotKnown
-                    ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries. The CPU drop {dropAt} is not known.")
+                    ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries. The CPU drop {dropAt} is not known, because {p95Reason}.")
                     : string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries.");
             headroomSentence = quietSentence;
         }
@@ -974,9 +974,14 @@ public static class CpuHeadroomEngine
         double highestMultiplier = typicalPeak > 0 ? Math.Max(1.0, Math.Floor(highestLoad / typicalPeak * 100 + 1e-9) / 100) : 1.0;
 
         bool passed = meanLine.PassesCheck;
+        // A weak fit names the half of its check that failed, in the headroom and resize sentences' words (#10852), and gives the
+        // busiest hours' miss only when that half failed.
+        string p95Figures = p95Line.Failure == P95FitFailure.Slope
+            ? string.Create(CultureInfo.InvariantCulture, $"slope {p95Line.Slope:0.###}")
+            : string.Create(CultureInfo.InvariantCulture, $"slope {p95Line.Slope:0.###}, busiest 20% missed by {p95Line.BusyError:0.##} points against {p95Line.InError:0.##} in sample");
         string p95Words = p95Holds
             ? string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile moves along its own fit, {p95Slope:0.###} points per {label.PerUnit} against {slope:0.###} for the mean.")
-            : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile's own fit is weak (slope {p95Line.Slope:0.###}, busiest 20% missed by {p95Line.BusyError:0.##} points against {p95Line.InError:0.##} in sample), so above today's queries it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per {label.PerUnit}, and below them it stays at today's.");
+            : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile does not move along its own fit, because {P95FitFailureWords.Words(p95Line.Failure, label)} ({p95Figures}). Above today's queries it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per {label.PerUnit}, and below them it stays at today's.");
         string sentence = passed
             ? string.Create(CultureInfo.InvariantCulture, $"CPU fitted against {label.Load} on the quieter 80% of hours predicts the busiest 20% within {BusyErrorRatioLimit:0.#} times its in-sample error ({busyError:0.##} against {inError:0.##} points), so the queries multiplier scales CPU along that line up to {highestMultiplier:0.0#}x, the highest load the server has shown.{p95Words}")
             : slope <= 0
