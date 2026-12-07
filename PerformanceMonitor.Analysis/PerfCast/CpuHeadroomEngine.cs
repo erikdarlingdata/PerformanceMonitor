@@ -109,6 +109,8 @@ public static class CpuHeadroomEngine
         int lookaheadDays = Math.Clamp(request.LookaheadDays, 1, MaxLookaheadDays);
         double limitPercent = request.LimitPercent > 0 && double.IsFinite(request.LimitPercent) ? request.LimitPercent : DefaultLimitPercent;
         double requestedMultiplier = double.IsFinite(request.QueriesMultiplier) ? request.QueriesMultiplier : 1.0;
+        // #10528: how the sentences name the load the multiplier rides on.
+        var label = request.LoadLabel ?? CpuLoadLabel.BatchRequests;
 
         // An hour with a non-finite mean or 95th percentile (a feeder with no 95th percentile for an hour passes NaN) is
         // left out and counted, never read as a value.
@@ -284,7 +286,7 @@ public static class CpuHeadroomEngine
         {
             assumptions.Add(new("edge_hours", string.Create(
                 CultureInfo.InvariantCulture,
-                $"The partial hours at both edges of the lookback ({used[0].SampledMinutes} and {used[^1].SampledMinutes} sampled minutes) fall in the same hour of the week, so they are one sample in the CPU fits and in the load medians: their mean, 95th percentile and batch requests/sec averaged, weighted by sampled CPU minutes (one hour's batch requests/sec when only one has a load row). The weighted 95th percentile is an approximation of the whole hour's.")));
+                $"The partial hours at both edges of the lookback ({used[0].SampledMinutes} and {used[^1].SampledMinutes} sampled minutes) fall in the same hour of the week, so they are one sample in the CPU fits and in the load medians: their mean, 95th percentile and {label.Unit} averaged, weighted by sampled CPU minutes (one hour's {label.Unit} when only one has a load row). The weighted 95th percentile is an approximation of the whole hour's.")));
         }
 
         var p95Model = HourOfWeekModel.Fit(fit, clock, h => h.P95);
@@ -346,7 +348,7 @@ public static class CpuHeadroomEngine
         {
             assumptions.Add(new("non_finite_load_hours", string.Create(
                 CultureInfo.InvariantCulture,
-                $"{nonFiniteLoadHours} load hour{(nonFiniteLoadHours == 1 ? " has" : "s have")} no finite batch requests/sec and {(nonFiniteLoadHours == 1 ? "is" : "are")} left out.")));
+                $"{nonFiniteLoadHours} load hour{(nonFiniteLoadHours == 1 ? " has" : "s have")} no finite {label.Unit} and {(nonFiniteLoadHours == 1 ? "is" : "are")} left out.")));
         }
 
         var loadByHour = request.LoadHours
@@ -355,7 +357,7 @@ public static class CpuHeadroomEngine
             .ToDictionary(g => g.Key, g => g.First().BatchRequestsPerSecond);
         // The load medians take the two edge halves as one vote when the CPU fits do (LoadVotes).
         var loadVotes = LoadVotes(used, loadByHour, fit.Count < used.Count);
-        var check = CheckMultiplier(used, loadByHour, loadVotes, clock);
+        var check = CheckMultiplier(used, loadByHour, loadVotes, clock, label);
         var loadModel = HourOfWeekModel.Fit(loadVotes, clock);
         // The multiplier applied: the requested one when the check passes, clamped to the highest offered, else 1. State,
         // date and sentence are all judged at it.
@@ -378,7 +380,7 @@ public static class CpuHeadroomEngine
 
         if (check.Passed)
         {
-            assumptions.Add(new("measured_load_only", string.Create(CultureInfo.InvariantCulture, $"The queries multiplier stops at the highest load the server has shown ({check.HighestLoad:0.#} batch requests/sec), so no hour is projected past measured load.")));
+            assumptions.Add(new("measured_load_only", string.Create(CultureInfo.InvariantCulture, $"The queries multiplier stops at the highest load the server has shown ({check.HighestLoad:0.#} {label.Unit}), so no hour is projected past measured load.")));
         }
 
         // The projected hours.
@@ -537,8 +539,8 @@ public static class CpuHeadroomEngine
             // The hours still move by the larger slope, but a reach with growth, its date and a quiet past today's queries
             // would come from a 95th percentile fit that missed its own busiest hours, so none is given.
             headroomSentence = multiplier == 1.0
-                ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. No reach with growth is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.")
-                : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries, and {peakAtMultiplier:0.#}% {atApplied} on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.");
+                ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. No reach with growth is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.")
+                : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries, and {peakAtMultiplier:0.#}% {atApplied} on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.");
         }
         else
         {
@@ -914,7 +916,7 @@ public static class CpuHeadroomEngine
     /// <summary>The (load, CPU) regression takes one pair per hour from <paramref name="hours"/>. The typical peak, the
     /// highest hour-of-the-week median load, takes <paramref name="loadVotes"/>, which hold the two partial edge hours as one
     /// vote (<see cref="LoadVotes"/>).</summary>
-    private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, IReadOnlyList<(DateTime HourUtc, double Value)> loadVotes, HeadroomClock clock)
+    private static QueriesMultiplierCheck CheckMultiplier(List<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, IReadOnlyList<(DateTime HourUtc, double Value)> loadVotes, HeadroomClock clock, CpuLoadLabel label)
     {
         var pairs = hours
             .Where(h => loadByHour.ContainsKey(h.HourUtc))
@@ -925,7 +927,7 @@ public static class CpuHeadroomEngine
         {
             return new QueriesMultiplierCheck(
                 false, pairs.Count, 0, 0, 0, 0, pairs.Count == 0 ? 0 : pairs.Max(p => p.Load), 1.0,
-                string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: only {pairs.Count} hours have both CPU and batch requests, and the check needs {MultiplierMinimumHours}."),
+                string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: only {pairs.Count} hours have both CPU and {label.Load}, and the check needs {MultiplierMinimumHours}."),
                 0,
                 false);
         }
@@ -948,13 +950,13 @@ public static class CpuHeadroomEngine
 
         bool passed = meanLine.PassesCheck;
         string p95Words = p95Holds
-            ? string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile moves along its own fit, {p95Slope:0.###} points per batch request/sec against {slope:0.###} for the mean.")
-            : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile's own fit is weak (slope {p95Line.Slope:0.###}, busiest 20% missed by {p95Line.BusyError:0.##} points against {p95Line.InError:0.##} in sample), so it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per batch request/sec.");
+            ? string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile moves along its own fit, {p95Slope:0.###} points per {label.PerUnit} against {slope:0.###} for the mean.")
+            : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile's own fit is weak (slope {p95Line.Slope:0.###}, busiest 20% missed by {p95Line.BusyError:0.##} points against {p95Line.InError:0.##} in sample), so it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per {label.PerUnit}.");
         string sentence = passed
-            ? string.Create(CultureInfo.InvariantCulture, $"CPU fitted against batch requests on the quieter 80% of hours predicts the busiest 20% within {BusyErrorRatioLimit:0.#} times its in-sample error ({busyError:0.##} against {inError:0.##} points), so the queries multiplier scales CPU along that line up to {highestMultiplier:0.0#}x, the highest load the server has shown.{p95Words}")
+            ? string.Create(CultureInfo.InvariantCulture, $"CPU fitted against {label.Load} on the quieter 80% of hours predicts the busiest 20% within {BusyErrorRatioLimit:0.#} times its in-sample error ({busyError:0.##} against {inError:0.##} points), so the queries multiplier scales CPU along that line up to {highestMultiplier:0.0#}x, the highest load the server has shown.{p95Words}")
             : slope <= 0
-                ? "The queries multiplier is not offered: CPU does not rise with batch requests on this server."
-                : string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: CPU fitted against batch requests on the quieter 80% of hours misses the busiest 20% by {busyError:0.##} points against {inError:0.##} in sample, more than {BusyErrorRatioLimit:0.#} times.");
+                ? $"The queries multiplier is not offered: CPU does not rise with {label.Load} on this server."
+                : string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: CPU fitted against {label.Load} on the quieter 80% of hours misses the busiest 20% by {busyError:0.##} points against {inError:0.##} in sample, more than {BusyErrorRatioLimit:0.#} times.");
         return new QueriesMultiplierCheck(passed, pairs.Count, slope, intercept, inError, busyError, highestLoad, passed ? highestMultiplier : 1.0, sentence, p95Slope, p95Holds);
     }
 

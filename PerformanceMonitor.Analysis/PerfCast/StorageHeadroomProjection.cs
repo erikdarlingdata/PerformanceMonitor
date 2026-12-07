@@ -129,6 +129,23 @@ public sealed record StorageFileRef(string DatabaseName, int FileId, string File
 /// with many log files gives one short entry, not one per file.</summary>
 public sealed record StorageFilesLeftOut(StorageLeftOutKind Kind, string Reason, int Count, IReadOnlyList<StorageFileRef> FirstFiles);
 
+/// <summary>
+/// New databases added beside the files (#10528): their used size now, at as_of, and their growth per day, both in MB. New databases
+/// grow no existing file, so they take room only on a volume: each file's volume free space limit is lowered by the room they hold by
+/// the lookahead's end (<see cref="RoomByMb"/>), as if they landed on that file's volume. Taking the whole room at as_of is
+/// conservative: a file that reaches its volume limit with them reaches it no later than the projection says.
+/// </summary>
+public sealed record StorageVolumeAddition(decimal SizeMb, double GrowthMbPerDay)
+{
+    /// <summary>The room the added databases hold by <paramref name="lookaheadDays"/> days after as_of: their size now plus their
+    /// growth over the lookahead, never below 0.</summary>
+    public decimal RoomByMb(int lookaheadDays)
+    {
+        var growth = double.IsFinite(GrowthMbPerDay) ? Math.Max(0, GrowthMbPerDay) * lookaheadDays : 0;
+        return Math.Max(0m, SizeMb) + (decimal)Math.Min(growth, (double)decimal.MaxValue / 2);
+    }
+}
+
 /// <summary>The storage headroom projection for a set of files (#10525).</summary>
 public sealed record StorageHeadroomResult(
     DateTime AsOfUtc,
@@ -242,9 +259,11 @@ public static class StorageHeadroomProjection
     /// <paramref name="dataMultiplier"/> (above 0 and at most <see cref="MaxDataMultiplier"/>, 1 for today's data). Data
     /// files are projected, the rest are left out and named. A file whose <see cref="StorageFileSeries.LastSeenUtc"/>
     /// is older than its own <see cref="StorageFileSeries.DatabaseLatestUtc"/> is not in its database's latest size
-    /// collection, so it is left out.</summary>
+    /// collection, so it is left out. <paramref name="addedOnVolume"/>, when set, lowers every volume free space limit by the room
+    /// the added databases hold by the lookahead's end (#10528).</summary>
     public static StorageHeadroomResult Project(
-        IReadOnlyList<StorageFileSeries> files, DateTime asOfUtc, int lookaheadDays, decimal dataMultiplier, bool boxedSqlServer = true)
+        IReadOnlyList<StorageFileSeries> files, DateTime asOfUtc, int lookaheadDays, decimal dataMultiplier, bool boxedSqlServer = true,
+        StorageVolumeAddition? addedOnVolume = null)
     {
         ArgumentNullException.ThrowIfNull(files);
         if (lookaheadDays < 1 || lookaheadDays > MaxLookaheadDays)
@@ -256,6 +275,7 @@ public static class StorageHeadroomProjection
             throw new ArgumentOutOfRangeException(nameof(dataMultiplier), dataMultiplier, $"The data multiplier must be above 0 and at most {MaxDataMultiplier.ToString("0", CultureInfo.InvariantCulture)}.");
         }
 
+        var volumeTaken = addedOnVolume?.RoomByMb(lookaheadDays) ?? 0m;
         var projected = new List<StorageFileProjection>();
         var leftOut = new List<(StorageLeftOutKind Kind, string Reason, StorageFileSeries File)>();
         var recentFrom = asOfUtc.AddDays(-RecentSampleDays);
@@ -304,14 +324,14 @@ public static class StorageHeadroomProjection
                 continue;
             }
             var settings = Settings(samples[^1], file, asOfUtc);
-            var limits = Limits(settings, boxedSqlServer);
+            var limits = Limits(settings, boxedSqlServer, volumeTaken);
             if (limits.Count == 0)
             {
                 leftOut.Add((StorageLeftOutKind.NoLimit,
                     "No limit applies: the file can grow, has no max size and no volume free space was collected, and the 16 TB data file cap is SQL Server's, not this platform's.", file));
                 continue;
             }
-            projected.Add(ProjectFile(file, samples, settings, asOfUtc, lookaheadDays, dataMultiplier, limits));
+            projected.Add(ProjectFile(file, samples, settings, asOfUtc, lookaheadDays, dataMultiplier, limits, volumeTaken));
         }
 
         var assumptions = new List<PerfCastAssumption>
@@ -324,6 +344,10 @@ public static class StorageHeadroomProjection
         if (dataMultiplier != 1m)
         {
             assumptions.Add(new("data_multiplier", $"Used size is scaled by {dataMultiplier.ToString("0.##", CultureInfo.InvariantCulture)}x, and so is its growth."));
+        }
+        if (addedOnVolume is not null)
+        {
+            assumptions.Add(new("added_databases", $"The added databases grow no existing file, so they lower each volume's free space by the {Mb(volumeTaken)} they hold by the lookahead's end ({Mb(Math.Max(0m, addedOnVolume.SizeMb))} now and {Math.Max(0, addedOnVolume.GrowthMbPerDay).ToString("0.#", CultureInfo.InvariantCulture)} MB a day), taken at as_of and as if they landed on each file's volume, so a date against volume free space comes no later than one with their growth spread over the days."));
         }
 
         var grouped = leftOut
@@ -381,7 +405,7 @@ public static class StorageHeadroomProjection
 
     private static StorageFileProjection ProjectFile(
         StorageFileSeries file, List<StorageFileSample> samples, StorageFileSample settings, DateTime asOfUtc, int lookaheadDays,
-        decimal multiplier, List<StorageLimit> limits)
+        decimal multiplier, List<StorageLimit> limits, decimal volumeTaken)
     {
         var latest = samples[^1];
         var currentUsed = latest.UsedSizeMb!.Value;
@@ -476,7 +500,7 @@ public static class StorageHeadroomProjection
             sharedSentence = string.Create(CultureInfo.InvariantCulture,
                 $"{todaySentence} The {limitName} is reached within {lookaheadDays} days at {served:0.0#}x data.{dateClause}");
         }
-        var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, settings));
+        var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, settings, volumeTaken));
         var sharedHeadroom = new PerfCastHeadroom(
             state, "data", reach, (double)MaxDataMultiplier, reachedAt, sharedSentence);
         var lowConfidence = status is StorageProjectionStatus.TooLittleHistory or StorageProjectionStatus.GrowthUneven;
@@ -557,7 +581,7 @@ public static class StorageHeadroomProjection
     /// <summary>Up to the hundredth, so the multiplier served reaches the limit. The 1e-9 keeps an exact hundredth.</summary>
     private static double RoundUp(double value) => Math.Ceiling(value * 100 - 1e-9) / 100;
 
-    private static string LimitBasis(StorageLimitKind kind, StorageFileSample latest)
+    private static string LimitBasis(StorageLimitKind kind, StorageFileSample latest, decimal volumeTaken)
     {
         var allocated = latest.TotalSizeMb ?? latest.UsedSizeMb!.Value;
         return kind switch
@@ -565,6 +589,7 @@ public static class StorageHeadroomProjection
             StorageLimitKind.AllocatedSize => $"The file cannot grow, so its allocated {Mb(allocated)}.",
             StorageLimitKind.MaxSize => $"The file's max size, {Mb(latest.MaxSizeMb ?? 0m)}.",
             StorageLimitKind.EngineCap => "The engine's 16 TB cap on one data file.",
+            _ when volumeTaken > 0m => $"The file's allocated {Mb(allocated)} plus the volume's {Mb(latest.VolumeFreeMb ?? 0m)} free, less the {Mb(volumeTaken)} the added databases hold by the lookahead's end.",
             _ => $"The file's allocated {Mb(allocated)} plus the volume's {Mb(latest.VolumeFreeMb ?? 0m)} free.",
         };
     }
@@ -575,7 +600,7 @@ public static class StorageHeadroomProjection
 
     /// <summary>A file's limits. The 16 TB data file cap is boxed SQL Server's, so an Azure SQL Database or managed instance file
     /// (<paramref name="boxedSqlServer"/> false) never gets it, and keeps its allocated size, max size and volume limits.</summary>
-    private static List<StorageLimit> Limits(StorageFileSample latest, bool boxedSqlServer)
+    private static List<StorageLimit> Limits(StorageFileSample latest, bool boxedSqlServer, decimal volumeTaken)
     {
         var limits = new List<StorageLimit>();
         var allocated = latest.TotalSizeMb ?? latest.UsedSizeMb!.Value;
@@ -593,7 +618,8 @@ public static class StorageHeadroomProjection
         }
         if (latest.VolumeFreeMb.HasValue)
         {
-            limits.Add(new StorageLimit(StorageLimitKind.VolumeFree, allocated + latest.VolumeFreeMb.Value, 0m));
+            // #10528: added databases take their room from the volume, never below none left.
+            limits.Add(new StorageLimit(StorageLimitKind.VolumeFree, allocated + Math.Max(0m, latest.VolumeFreeMb.Value - volumeTaken), 0m));
         }
         return limits;
     }

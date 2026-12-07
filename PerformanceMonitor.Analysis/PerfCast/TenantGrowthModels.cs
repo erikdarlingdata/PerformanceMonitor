@@ -77,8 +77,9 @@ public sealed record TenantCpuCheck(
 /// <paramref name="UpperMultiplier"/> the same with the busiest tenth's tenant. <paramref name="LoadHours"/> are the counted hours'
 /// CPU tied to databases, in percent of today's CPUs, carried in <see cref="LoadHourSample.BatchRequestsPerSecond"/>: the wiring
 /// passes them as <see cref="CpuProjectionRequest.LoadHours"/> and a multiplier as <see cref="CpuProjectionRequest.QueriesMultiplier"/>,
-/// so the CPU engine fits the checked line and moves each projected hour by the line's slope times the multiplier less 1 times that
-/// hour's CPU tied to databases. The part of server CPU not tied to a database moves with it along the line, in proportion.
+/// so the CPU engine fits the checked line and moves each projected hour's mean by the line's slope times the multiplier less 1 times
+/// the hour-of-the-week median of the CPU tied to databases, and its 95th percentile and band by the 95th percentile's own slope. The
+/// part of server CPU not tied to a database moves with it along the line, in proportion.
 /// </summary>
 public sealed record TenantCpuGrowth(
     double AttributedMeanPercent,
