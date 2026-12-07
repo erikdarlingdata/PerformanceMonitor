@@ -184,6 +184,64 @@ check("the classes plan dry run exits 0", code == 0, f"exit {code}; output tail:
 zero, notes = note_count(out)
 check("the classes plan notes each empty slice once, not twice", zero >= 1 and notes == zero, f"{zero} empty slices, {notes} notes; output tail: {out[-300:]!r}")
 
+# #10889: each suite is cut on its own, so a suite's partition does not depend on the other suite's class list. A leg starts its Lite
+# processes before it has the Darling build, so every leg must derive the same Lite partition whatever the Darling list is. The same
+# 12 legs and the same Lite list run beside five Darling lists, and the Lite slice of every leg must be the same under all of them.
+# The joint cut (#10623) placed a Lite class where the leg's modelled time grew least, which depended on the Darling main load of each
+# leg, so it moved Lite classes between legs when the Darling list changed.
+def simple_names(path, keep=None):
+    with open(os.path.join(scripts, path), encoding="utf-8") as f:
+        weights = json.load(f)["classes"]
+    out = []
+    for n in sorted(weights, key=lambda n: -weights[n]):
+        simple = re.split(r"[.+/]", n)[-1]
+        if simple not in out and (keep is None or simple in keep):
+            out.append(simple)
+    return out
+
+
+separate_temp, separate_env = temp_env()
+lite_list = simple_names("lite-shard-weights.json", lite_pack.declared_class_names())
+darling_all = simple_names("darling-shard-weights.json")
+third = len(darling_all) // 3
+darling_lists = {"none": [], "heaviest": darling_all[:25], "lightest": darling_all[-300:], "all": darling_all, "middle": darling_all[third:third + 400]}
+separate_files = {}
+for name, names in [("lite", lite_list)] + list(darling_lists.items()):
+    separate_files[name] = os.path.join(out_dir.name, f"separate-{name}.txt")
+    with open(separate_files[name], "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(names) + ("\n" if names else ""))
+separate_runs = {}
+for name in darling_lists:
+    extra = ["-OnlyDarlingClassesFile", separate_files[name]] if darling_lists[name] else []
+    separate_runs[name] = dry_run(f"separate-{name}", ["-LegCount", "12", "-Areas", "classes", "-OnlyLiteClassesFile", separate_files["lite"], "-AllLegs"] + extra, separate_env)
+
+
+def lite_slices(out):
+    """{leg: sorted classes} of the `Lite.Tests slice, leg K` groups of an all-legs dry run."""
+    legs, current = {}, None
+    for ln in out.splitlines():
+        m = re.match(r"::group::Lite\.Tests slice, leg (\d+) - ", ln)
+        if m:
+            current = legs.setdefault(int(m.group(1)), [])
+        elif ln.startswith("::endgroup::"):
+            current = None
+        elif current is not None and ln.strip():
+            current.append(ln.strip())
+    return {k: sorted(v) for k, v in legs.items()}
+
+
+separate_results = {}
+for name, p in separate_runs.items():
+    code, out = finish(f"separate-{name}", p)
+    check(f"[Darling list {name}] the dry run exits 0 with every class in one slice", code == 0 and "0 in more than one slice" in out, f"exit {code}; output tail: {out[-300:]!r}")
+    separate_results[name] = lite_slices(out)
+base = separate_results.get("none", {})
+check("the Lite cut gives each of 12 legs a slice entry", len(base) == 12 and sum(len(v) for v in base.values()) == len(lite_list),
+      f"{len(base)} legs, {sum(len(v) for v in base.values())} classes of {len(lite_list)}")
+for name, got in separate_results.items():
+    moved = sorted(k for k in set(base) | set(got) if base.get(k) != got.get(k))
+    check(f"the Lite partition is the same with Darling list '{name}' as with none", not moved, f"legs whose Lite slice changed: {moved}")
+
 if failures:
     print("\n".join("FAIL " + f for f in failures))
     sys.exit(1)

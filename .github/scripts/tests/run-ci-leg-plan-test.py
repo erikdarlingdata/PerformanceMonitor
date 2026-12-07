@@ -2,7 +2,8 @@
 """run-ci-leg.ps1's leg plan (#10859): the plan job cuts every leg's slices and parts once, and a leg reads its own part.
 Run: python -I .github/scripts/tests/run-ci-leg-plan-test.py
 
-  - `-DryRun -AllLegs -WriteLegPlan` writes a plan whose legs hold every class of each suite exactly once, and each leg's classes are
+  - `-DryRun -AllLegs -WriteLegPlan` writes a plan whose legs hold every class of each suite exactly once (#10889: each suite is cut on its
+    own, the Lite cut apart from the Darling cut), and each leg's classes are
     the ones the leg's own cut (`-DryRun -Leg K`, no plan) gives it;
   - a leg that reads the plan (`-LegPlanFile`) prints the same slice and the same P and M parts as its own cut does;
   - a class the plan does not know (new since the tables were made) runs on exactly one leg, the one its name hashes to, so no class

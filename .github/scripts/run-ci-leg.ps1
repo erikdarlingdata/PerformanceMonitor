@@ -27,11 +27,16 @@
                   in the test host's listing, or the leg fails.
           lite    the whole Lite suite, and of Darling.Tests the Stage=Guard classes plus the classes that read a Lite
                   path (ci-select.py reads-classes), which is the scope build.yml gives a Lite-only change.
-  Both slices are cut here together (shard Leg-1 of LegCount, by darling-shard-pack.py pack-legs and the weights tables, #10623:
-  by the time a leg's phases take, max(Darling main, Darling P, Lite) + M, not by one sum of weights), and each Darling part
+  Each suite is cut here on its own (shard Leg-1 of LegCount, by darling-shard-pack.py pack-legs given one suite and the weights tables,
+  #10889: the Lite partition does not depend on the Darling class list, because a leg starts its Lite processes before it has the Darling
+  build), and each Darling part
   runs through run-darling-pg-shard.ps1 with -ShardCount 1, which cuts nothing (run-lite-shard.ps1 cuts by a pinned timing
   run or a hash and has no weights-file path, so the Lite chunk loop is here). Both write the per-test timing
   xml and the runner log under TestResults/, named by the 0-based shard (Leg-1) and the part (below).
+
+  #10889: a leg has two stages. Stage L lists Lite, takes the leg's Lite slice and starts the Lite process. Wait-DarlingBuild is next (stage 1:
+  returns at once, the Darling build output is in place. Stage 2 waits for the Darling build there). Stage D lists Darling, takes its slice
+  and starts the Darling processes. The stage gap line says how long after stage L started stage D started.
 
   #10541: a leg runs its slices as several test processes, in two phases. A collection declared DisableParallelization runs
   alone inside its process, so in one process it left the other three collection threads idle, and the Lite slice waited for
@@ -40,7 +45,8 @@
                         <shard>-main  the Darling classes that are in no sorted collection (live-postgres included);
                         <shard>-p     the Darling classes of the P collections, which guard only process-wide state (a
                                       second process has its own);
-                        <shard>-main  the Lite slice, its P collections included (they still run alone inside it).
+                        <shard>-main  the Lite slice, its P collections included (they still run alone inside it). It starts in
+                                      stage L, the Darling ones in stage D.
     final phase       after every process above has ended, the M classes, which guard state outside the process or time
                       their own work: the Darling ones (<shard>-m), then the Lite ones (<shard>-m), each alone.
   Each process keeps the 32,767-character chunking, and its files carry its part: TestResults/<prefix>-<shard>-<part>-<chunk>.trx,
@@ -252,7 +258,7 @@ function Get-WeightedNames([string] $weightsFile, [string] $prefix) {
 }
 
 # One test host listing: the same `-list classes/json` call the shard scripts make (see run-darling-pg-shard.ps1).
-# #10859: a leg that lists both suites starts the listings at once (Start-ClassListings) and leaves each result here by exe and
+# #10859: a leg that lists two things of one suite starts the listings at once (Start-ClassListings) and leaves each result here by exe and
 # arguments. A listing nobody started (the quarantine's -method- listings) runs here, one at a time as before.
 $script:listedRaw = @{}
 $script:listingReport = ''
@@ -271,17 +277,18 @@ function Get-ListedClasses([string] $exe, [string[]] $extra) {
     return @($json[0] | ConvertFrom-Json)
 }
 
-# #10859: the listings a leg's class lists start from, run at the same time. Each test host listing costs about 9 s on its own
-# (it loads the assembly and reads every test class), so a leg that listed Darling.Tests and Lite.Tests one after the other paid
-# the sum. A listing whose executable is missing is left out, and Get-ListedClasses then throws its usual message. The results are
+# #10859: the listings a suite's class list starts from, run at the same time. Each test host listing costs about 9 s on its own
+# (it loads the assembly and reads every test class), so a leg that listed the Darling classes and the Darling Stage=Guard classes one
+# after the other paid the sum. #10889: a leg lists one suite at a time (Lite in stage L, Darling in stage D), so only the Darling
+# scope under -Areas lite has two listings to run together. A listing whose executable is missing is left out, and Get-ListedClasses then throws its usual message. The results are
 # the raw exit code and lines: Get-ListedClasses checks both exactly as it does for a listing it runs itself.
-function Start-ClassListings {
+function Start-ClassListings([string] $suite) {
     $wanted = @()
-    if ($runDarling -and (Test-Path -LiteralPath $darlingDll)) {
+    if ($suite -eq 'darling' -and $runDarling -and (Test-Path -LiteralPath $darlingDll)) {
         $wanted += , @($darlingExe, @())
         if ($Areas -eq 'lite') { $wanted += , @($darlingExe, @('-trait', 'Stage=Guard')) }
     }
-    if ($runLite -and (Test-Path -LiteralPath 'Lite.Tests/bin/Release') -and (Test-Path -LiteralPath $liteExe)) { $wanted += , @($liteExe, @()) }
+    if ($suite -eq 'lite' -and $runLite -and (Test-Path -LiteralPath 'Lite.Tests/bin/Release') -and (Test-Path -LiteralPath $liteExe)) { $wanted += , @($liteExe, @()) }
     if ($wanted.Count -lt 2) { return }
     $groupWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $done = @($wanted | ForEach-Object -ThrottleLimit $wanted.Count -Parallel {
@@ -379,73 +386,64 @@ function Get-LiteClasses {
     return @($names | Where-Object { $reads -contains $_ })
 }
 
-# darling-shard-pack.py pack-legs (#10623): the Darling and the Lite slice of one shard, cut together by the time a leg takes
-# (its processes run at once, then the M classes), with the same weights and proof as `pack`. Each suite's classes are sent with
-# the part (P or M) Split-Slice gives them, so every leg derives the same partition from the same lists. Returns Darling and Lite,
-# each the header line and this shard's classes ($null for a suite the leg does not run). A packer failure stops the leg:
-# guessing a cut here could run a class twice or never.
+# darling-shard-pack.py pack-legs: one suite's slice of one shard. #10889: each suite is cut on its own (pack-legs takes one suite alone,
+# `--lite-classes` or `--darling-classes`), so the Lite partition does not depend on the Darling class list: a leg cuts and starts its
+# Lite processes before it has the Darling build. Before that (#10623) both suites were cut together by the time a leg takes,
+# max(Darling main, Darling P, Lite) + M, with Lite modelled beside Darling main. The suite's classes are sent with the part (P or M)
+# Split-Slice gives them, so every leg derives the same partition from the same list. Returns the header line and this shard's classes
+# ($null for a suite the leg does not run). A packer failure stops the leg: guessing a cut here could run a class twice or never.
 #
-# #10636: with -DryRun -AllLegs the cut is made once for every leg (pack-legs --all-shards) and not once a leg. Each cut reads both
-# test trees and packs every class, and it is the same on every leg, so a dry run of 62 legs took minutes. The first call cuts, and
-# each later call hands its leg that shard of the one cut.
-$script:allShardSlices = $null
-function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [string] $label) {
-    if ($script:allShardSlices) { return $script:allShardSlices[$shard] }
-    $packArgs = @('pack-legs', '--shards', $LegCount)
-    $packArgs += if ($AllLegs) { @('--all-shards') } else { @('--shard', $shard) }
-    $packSuites = 0
-    foreach ($spec in @(@('darling', $darling, $darlingWeights, $runDarling), @('lite', $lite, $liteWeights, $runLite))) {
-        $suite, $classes, $weightsFile, $runs = $spec
-        if (-not $runs) { continue }
-        # #10859: the plan job cuts from the weights table, which does not know a class a pull request adds. A suite whose picked classes
-        # are all new has none to cut there, and its legs place every class by name hash (an empty slice below). When every suite the
-        # area runs is in that case there is nothing to pack, and pack-legs refuses a call with no class list, so it is not called.
-        if ($classes.Count -eq 0) { if ($WriteLegPlan) { continue } else { throw "$suite $label has no classes to cut" } }
+# #10636: with -DryRun -AllLegs the cut is made once for every leg (pack-legs --all-shards) and not once a leg. A cut reads the test
+# tree and packs every class, and it is the same on every leg, so a dry run of 62 legs took minutes. The first call of a suite cuts,
+# and each later call hands its leg that shard of the one cut.
+$script:allShardSlices = @{}
+function Get-SuiteSlice([string] $suite, [string[]] $classes, [int] $shard, [string] $label) {
+    $runs = if ($suite -eq 'darling') { $runDarling } else { $runLite }
+    if (-not $runs) { return $null }
+    if ($script:allShardSlices.ContainsKey($suite)) { return $script:allShardSlices[$suite][$shard] }
+    $weightsFile = if ($suite -eq 'darling') { $darlingWeights } else { $liteWeights }
+    $shardCount = if ($AllLegs) { $LegCount } else { 1 }
+    $packed = @()
+    # #10859: the plan job cuts from the weights table, which does not know a class a pull request adds. A suite whose picked classes
+    # are all new has none to cut there, and its legs place every class by name hash (an empty slice below). pack-legs refuses a call
+    # with no class list, so it is not called.
+    if ($classes.Count -eq 0) { if (-not $WriteLegPlan) { throw "$suite $label has no classes to cut" } }
+    else {
+        $packArgs = @('pack-legs', '--shards', $LegCount)
+        $packArgs += if ($AllLegs) { @('--all-shards') } else { @('--shard', $shard) }
         $file = Join-Path $tmp "$label-$suite-classes.txt"
         [System.IO.File]::WriteAllLines($file, [string[]]$classes)
         $split = Split-Slice $classes $suite
         $partsFile = Join-Path $tmp "$label-$suite-parts.txt"
         [System.IO.File]::WriteAllLines($partsFile, [string[]]@(@($split.P | ForEach-Object { "$_`tP" }) + @($split.M | ForEach-Object { "$_`tM" })))
         $packArgs += @("--$suite-classes", $file, "--$suite-weights", $weightsFile, "--$suite-parts", $partsFile)
-        $packSuites++
-    }
-    $packed = @()
-    if ($packSuites -gt 0 -or -not $WriteLegPlan) {
         $packWatch = [System.Diagnostics.Stopwatch]::StartNew()
         $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') @packArgs)
-        if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $label with exit code $LASTEXITCODE" }
-        Write-SetupPhase 'darling-shard-pack.py pack-legs' $packWatch
+        if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $suite $label with exit code $LASTEXITCODE" }
+        Write-SetupPhase "darling-shard-pack.py pack-legs ($suite alone)" $packWatch
     }
     # `<suite><TAB><class>` for the one shard, `<suite><TAB><shard><TAB><class>` for every shard.
-    $shardCount = if ($AllLegs) { $LegCount } else { 1 }
-    $headers = @{}
-    $lists = @{}
-    foreach ($suite in 'darling', 'lite') {
-        $headers[$suite] = (@($packed | Where-Object { $_ -like "# $suite *" }) -join ' ')
-        $lists[$suite] = @(foreach ($k in 1..$shardCount) { , [System.Collections.Generic.List[string]]::new() })
-    }
+    $header = (@($packed | Where-Object { $_ -like "# $suite *" }) -join ' ')
+    $lists = @(foreach ($k in 1..$shardCount) { , [System.Collections.Generic.List[string]]::new() })
     foreach ($line in $packed) {
         if ($line.StartsWith('#')) { continue }
         $f = $line.Split("`t")
-        if ($AllLegs) { $lists[$f[0]][[int]$f[1]].Add($f[2]) } else { $lists[$f[0]][0].Add($f[1]) }
+        if ($AllLegs) { $lists[[int]$f[1]].Add($f[2]) } else { $lists[0].Add($f[1]) }
     }
     $perShard = @(foreach ($k in 0..($shardCount - 1)) {
-        $slices = @{}
-        foreach ($suite in 'darling', 'lite') {
-            $slices[$suite] = $null
-            if ($headers[$suite]) { $slices[$suite] = [pscustomobject]@{ Header = $headers[$suite].Substring(2); Classes = @($lists[$suite][$k]) } }
-            elseif ($WriteLegPlan -and $(if ($suite -eq 'darling') { $runDarling } else { $runLite })) { $slices[$suite] = [pscustomobject]@{ Header = "$suite no class of this list is in the weights table"; Classes = @() } }
-        }
-        , [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
+        $slice = $null
+        if ($header) { $slice = [pscustomobject]@{ Header = $header.Substring(2); Classes = @($lists[$k]) } }
+        elseif ($WriteLegPlan) { $slice = [pscustomobject]@{ Header = "$suite no class of this list is in the weights table"; Classes = @() } }
+        , $slice
     })
-    if ($AllLegs) { $script:allShardSlices = $perShard; return $perShard[$shard] }
+    if ($AllLegs) { $script:allShardSlices[$suite] = $perShard; return $perShard[$shard] }
     return $perShard[0]
 }
 
 # #10636: a suite's slice that is empty on one leg runs nothing and does not fail the leg, in every plan. The packer places a class
 # where the leg's modelled time grows least and proves every class is in exactly one leg, and Lite runs beside Darling main, so
 # while the Lite load stays under a leg's Darling main time every Lite class goes to the same light leg. Forcing a class onto
-# each leg would undo that placement. A suite with no class at all still throws in Get-LegSlices.
+# each leg would undo that placement. A suite with no class at all still throws in Get-SuiteSlice.
 function Write-EmptySlice([string] $suite, [int] $shard) {
     Write-Host "$suite shard ${shard}: no class in this slice, so it runs no test. The other legs run them."
 }
@@ -697,10 +695,11 @@ function Read-LegPlan([string] $path) {
     return $plan
 }
 
-# This leg's slice and parts of the plan, over the classes the built assemblies list.
-function Use-LegPlan($plan, [string[]] $darling, [string[]] $lite, [int] $shard) {
+# This leg's slice and parts of the plan, over the classes the built assemblies list. #10889: $suites says which suite's part is read, a
+# leg reads Lite in stage L and Darling in stage D.
+function Use-LegPlan($plan, [string[]] $darling, [string[]] $lite, [int] $shard, [string[]] $suites = @('darling', 'lite')) {
     $result = @{ darling = $null; lite = $null }
-    foreach ($suite in 'darling', 'lite') {
+    foreach ($suite in $suites) {
         $runs = if ($suite -eq 'darling') { $runDarling } else { $runLite }
         if (-not $runs) { continue }
         $classes = if ($suite -eq 'darling') { $darling } else { $lite }
@@ -751,7 +750,7 @@ if ($DryRun) {
     }
     foreach ($i in $legs) {
         Write-Host "=== leg $i of $LegCount (areas $Areas) ==="
-        $legSlices = if ($planned) { [pscustomobject]@{ Darling = $planned.darling.Slice; Lite = $planned.lite.Slice } } else { Get-LegSlices $darlingClasses $liteClasses ($i - 1) "leg-$i" }
+        $legSlices = if ($planned) { [pscustomobject]@{ Darling = $planned.darling.Slice; Lite = $planned.lite.Slice } } else { [pscustomobject]@{ Darling = (Get-SuiteSlice 'darling' $darlingClasses ($i - 1) "leg-$i"); Lite = (Get-SuiteSlice 'lite' $liteClasses ($i - 1) "leg-$i") } }
         if ($runDarling) {
             $s = $legSlices.Darling
             if ($WriteLegPlan) { $planLegs['darling'].Add([string[]]@($s.Classes)); $planHeaders['darling'] = $s.Header }
@@ -800,51 +799,16 @@ Write-Host "leg $Leg of ${LegCount}: areas $Areas, shard $shard"
 . (Join-Path $scripts 'crash-dumps.ps1')
 Enable-CrashDumps
 
-# The slices and their parts first, so a log that dies early still names what the leg was to run. Each part's class list is
-# handed to its process as it is (the shard script lists nothing and cuts nothing with -ShardCount 1, #7098).
+# The slices and their parts come first in each stage, so a log that dies early still names what the leg was to run. Each part's class
+# list is handed to its process as it is (the shard script lists nothing and cuts nothing with -ShardCount 1, #7098).
 $setupWatch = [System.Diagnostics.Stopwatch]::StartNew()
 if ($StartPostgres) { Start-PostgresBeside }
-
 $darlingClasses = @()
 $liteClasses = @()
 $darlingSlice = $null
 $darlingSplit = $null
-$phaseWatch = [System.Diagnostics.Stopwatch]::StartNew()
-Start-ClassListings
-if ($runDarling) { $darlingClasses = @(Get-DarlingClasses) }
-if ($runLite) { $liteClasses = @(Get-LiteClasses) }
-Write-SetupPhase 'listing the classes' $phaseWatch
-if ($script:listingReport) { Write-Host "  setup phase (#10859): $($script:listingReport)" }
-# #10859: the plan job's cut, when it made one for this run. The self-test leg runs its own small lists and cuts them here.
-$phaseWatch.Restart()
-$legPlan = if ($LegPlanFile -and -not $isSelfTestLeg) { Read-LegPlan $LegPlanFile } else { $null }
-$planned = if ($legPlan) { Use-LegPlan $legPlan $darlingClasses $liteClasses $shard } else { $null }
-if ($legPlan) { Write-SetupPhase 'reading the plan job''s cut' $phaseWatch }
-$legSlices = if ($planned) { [pscustomobject]@{ Darling = $planned.darling.Slice; Lite = $planned.lite.Slice } } else { Get-LegSlices $darlingClasses $liteClasses $shard "leg-$Leg" }
-if ($runDarling) {
-    $darlingSlice = $legSlices.Darling
-    Write-Slice "Darling.Tests slice, leg $Leg" $darlingSlice $darlingClasses.Count
-    if ($darlingSlice.Classes.Count -gt 0) {
-        $phaseWatch.Restart()
-        $darlingSplit = if ($planned) { $planned.darling.Split } else { Split-Slice $darlingSlice.Classes 'darling' }
-        Write-SetupPhase 'splitting the Darling slice into its processes' $phaseWatch
-        Write-Parts "Darling.Tests parts, leg $Leg" $darlingSplit
-    }
-}
 $liteSlice = $null
 $liteSplit = $null
-if ($runLite) {
-    $liteSlice = $legSlices.Lite
-    Write-Slice "Lite.Tests slice, leg $Leg" $liteSlice $liteClasses.Count
-    if ($liteSlice.Classes.Count -gt 0) {
-        $phaseWatch.Restart()
-        $liteSplit = if ($planned) { $planned.lite.Split } else { Split-Slice $liteSlice.Classes 'lite' }
-        Write-SetupPhase 'splitting the Lite slice into its processes' $phaseWatch
-        Write-Parts "Lite.Tests parts, leg $Leg (main and P share one process)" $liteSplit
-    }
-}
-
-Write-Host "leg setup (#10625): listing, cutting and splitting the classes took $([int]$setupWatch.Elapsed.TotalSeconds) s"
 
 # #10400 the CI quarantine: the plan decided once which live entries of .github/ci-quarantine.txt this run honors. A pull request
 # leaves them out (-method- arguments below). A dev run runs them, and a shard that failed only on them does not fail the leg
@@ -865,25 +829,6 @@ function Invoke-Piece([string] $name, [scriptblock] $body) {
         Write-Host "::error title=$name::$($_.Exception.Message)"
     }
     Write-Host '::endgroup::'
-}
-
-# #10625: the first test process is next, so the clusters must be up. A failed start fails the leg here.
-Wait-PostgresStart
-
-# The environment the Darling live classes read, from start-test-pg.ps1 (one place for the ports).
-$testEnv = @(& (Join-Path $scripts 'start-test-pg.ps1') -Mode Env -Root (Get-Location).Path)
-if ($testEnv.Count -eq 0) { throw 'start-test-pg.ps1 -Mode Env printed nothing' }
-
-# Whole-tree guards (leg 1): the whole Darling suite, no store, as build.yml's darling-tree-guards job ran it.
-if ($Leg -eq 1 -and $runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) {
-    Invoke-Piece 'Whole-tree guards' {
-        $saved = @{}
-        foreach ($n in (Get-ChildItem Env: | Where-Object { $_.Name -like 'DARLING_TEST_*' }).Name) { $saved[$n] = [Environment]::GetEnvironmentVariable($n); Remove-Item "Env:$n" }
-        try {
-            & $darlingExe -trx "TestResults/$ResultPrefix-treeguards.trx" -xml "TestResults/darling-timing-treeguards-a$RunAttempt.xml" -longRunning 300 | Tee-Object -FilePath 'TestResults/darling-runner-treeguards.log' -Append
-        }
-        finally { foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) } }
-    }
 }
 
 # ---- the leg's test processes (#10541) ------------------------------------------------------------------------------
@@ -976,10 +921,12 @@ function Get-ReportedTestCount($spec) {
     return $total
 }
 
-# Runs the given parts at once and waits for every one of them. A part given no class starts no process.
-function Invoke-Parts([string] $phase, [object[]] $specs) {
+# Starts the given parts at once. A part given no class starts no process. Returns the started group for Wait-Parts, $null when no part
+# had a class. #10889: starting and waiting are two calls because a leg starts its Lite processes (stage L) before the Darling ones
+# (stage D) and waits for all of them together.
+function Start-Parts([string] $phase, [object[]] $specs) {
     $specs = @($specs | Where-Object { $_ -and $_.Classes.Count -gt 0 })
-    if ($specs.Count -eq 0) { return }
+    if ($specs.Count -eq 0) { return $null }
     # #10662: a rerun in the same checkout keeps the leg's tags and attempt, so a part's files from an earlier run would be read as
     # this run's: an extra chunk's timing xml counted as its tests (a run with more chunks, or a chunk that writes no file this time),
     # and the appended runner log judged by the quarantine verdict. They go before the part starts.
@@ -994,6 +941,14 @@ function Invoke-Parts([string] $phase, [object[]] $specs) {
     $runs = @(foreach ($spec in $specs) {
             [pscustomobject]@{ Spec = $spec; Job = (Start-ThreadJob -ScriptBlock $partBody -ArgumentList $spec -Name "$($spec.Suite)-$($spec.Tag)"); Exit = $null; Started = Get-Date; Seconds = $null }
         })
+    return [pscustomobject]@{ Phase = $phase; Runs = $runs; Start = $phaseStart }
+}
+
+# Waits for every process of the started groups and judges each one.
+function Wait-Parts([object[]] $groups) {
+    $groups = @($groups | Where-Object { $_ })
+    if ($groups.Count -eq 0) { return }
+    $runs = @($groups | ForEach-Object { $_.Runs })
     while ($true) {
         foreach ($run in $runs) {
             Receive-PartOutput $run
@@ -1017,33 +972,122 @@ function Invoke-Parts([string] $phase, [object[]] $specs) {
         elseif ($tests -eq 0) { $failed.Add("$name (was given classes and reported no test)") }
         Write-Host "== $($run.Spec.Suite) $($run.Spec.Tag): $tests tests, $([math]::Round($run.Seconds)) s, exit $($run.Exit)"
     }
-    Write-Host "== $phase took $([math]::Round(((Get-Date) - $phaseStart).TotalSeconds)) s"
+    foreach ($group in $groups) { Write-Host "== $($group.Phase) took $([math]::Round(((Get-Date) - $group.Start).TotalSeconds)) s" }
+}
+
+# Runs the given parts at once and waits for every one of them.
+function Invoke-Parts([string] $phase, [object[]] $specs) { Wait-Parts @(Start-Parts $phase $specs) }
+
+# #10889 stage 1: the place where the leg gets the Darling build. Stage 1 returns at once, because the legs start after both builds and
+# the Darling build output is already in place, as it always was. Stage 2 (#10889) fills this in: it waits for the Darling build job
+# and its artifact (and exits 1 after the Lite results are saved when that job failed), downloads the artifact, checks its SHA-256
+# and the Darling origin file and ci-collections-darling.txt. Stage D below lists the Darling classes only after this returns, and
+# the Lite processes started in stage L run meanwhile.
+function Wait-DarlingBuild {
+    if (-not $runDarling) { return }
+    if (Test-Path -LiteralPath $darlingDll) { Write-Host 'Darling build (#10889 stage 1): the build output is in place, nothing to wait for'; return }
+    # No build output: Get-DarlingClasses fails the leg with its usual message (a dry run reads the weights table).
+}
+
+# ---- the leg's two stages (#10889) ----------------------------------------------------------------------------------------
+# Stage L lists Lite, takes this leg's Lite slice (the plan job's, or its own cut) and starts the Lite main and P process. Wait-DarlingBuild
+# is next (stage 2 puts the wait for the Darling build there). Stage D lists Darling, takes its slice and starts the Darling main and P
+# processes. Then every process is waited for and the M phases run: Darling M, then Lite M. Each suite is cut on its own
+# (Get-SuiteSlice), so the Lite partition does not depend on the Darling class list.
+$legPlan = $null
+$stageLStart = Get-Date
+$phaseWatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+# Stage L.
+if ($runLite) {
+    $liteClasses = @(Get-LiteClasses)
+    Write-SetupPhase 'stage L: listing the Lite classes' $phaseWatch
+}
+# #10859: the plan job's cut, when it made one for this run. The self-test leg runs its own small lists and cuts them here.
+$phaseWatch.Restart()
+$legPlan = if ($LegPlanFile -and -not $isSelfTestLeg) { Read-LegPlan $LegPlanFile } else { $null }
+if ($legPlan) { Write-SetupPhase 'reading the plan job''s cut' $phaseWatch }
+if ($runLite) {
+    $plannedLite = if ($legPlan) { Use-LegPlan $legPlan @() $liteClasses $shard @('lite') } else { $null }
+    $liteSlice = if ($plannedLite) { $plannedLite.lite.Slice } else { Get-SuiteSlice 'lite' $liteClasses $shard "leg-$Leg" }
+    Write-Slice "Lite.Tests slice, leg $Leg" $liteSlice $liteClasses.Count
+    if ($liteSlice.Classes.Count -gt 0) {
+        $phaseWatch.Restart()
+        $liteSplit = if ($plannedLite) { $plannedLite.lite.Split } else { Split-Slice $liteSlice.Classes 'lite' }
+        Write-SetupPhase 'splitting the Lite slice into its processes' $phaseWatch
+        Write-Parts "Lite.Tests parts, leg $Leg (main and P share one process)" $liteSplit
+    }
+}
+Write-Host "leg setup (#10625): stage L, listing, cutting and splitting the Lite classes took $([int]((Get-Date) - $stageLStart).TotalSeconds) s"
+
+# #10625: the first test process is next, so the clusters must be up. A failed start fails the leg here.
+Wait-PostgresStart
+
+# The environment the Darling live classes read, from start-test-pg.ps1 (one place for the ports).
+$testEnv = @(& (Join-Path $scripts 'start-test-pg.ps1') -Mode Env -Root (Get-Location).Path)
+if ($testEnv.Count -eq 0) { throw 'start-test-pg.ps1 -Mode Env printed nothing' }
+
+# Whole-tree guards (leg 1): the whole Darling suite, no store, as build.yml's darling-tree-guards job ran it.
+if ($Leg -eq 1 -and $runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) {
+    Invoke-Piece 'Whole-tree guards' {
+        $saved = @{}
+        foreach ($n in (Get-ChildItem Env: | Where-Object { $_.Name -like 'DARLING_TEST_*' }).Name) { $saved[$n] = [Environment]::GetEnvironmentVariable($n); Remove-Item "Env:$n" }
+        try {
+            & $darlingExe -trx "TestResults/$ResultPrefix-treeguards.trx" -xml "TestResults/darling-timing-treeguards-a$RunAttempt.xml" -longRunning 300 | Tee-Object -FilePath 'TestResults/darling-runner-treeguards.log' -Append
+        }
+        finally { foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) } }
+    }
 }
 
 if ($runDarling) { foreach ($line in $testEnv) { $kv = $line -split '=', 2; [Environment]::SetEnvironmentVariable($kv[0], $kv[1]) } }
-$concurrent = [System.Collections.Generic.List[object]]::new()
-$final = [System.Collections.Generic.List[object]]::new()
-foreach ($suite in @('darling', 'lite')) {
-    $slice = if ($suite -eq 'darling') { $darlingSlice } else { $liteSlice }
-    $split = if ($suite -eq 'darling') { $darlingSplit } else { $liteSplit }
-    $label = if ($suite -eq 'darling') { "Darling.Tests slice $Leg of $LegCount" } else { "Lite.Tests slice $Leg of $LegCount" }
-    if ($null -eq $slice) { continue }
-    if ($slice.Classes.Count -eq 0) {
+$litePartLabel = "Lite.Tests slice $Leg of $LegCount"
+$liteStarted = $null
+$liteFinal = $null
+if ($null -ne $liteSlice) {
+    if ($liteSlice.Classes.Count -eq 0) {
         # Any plan may hand a leg none of a suite's classes: the other legs run them all (the packer proves it, #10636).
-        Write-EmptySlice $suite $shard
-        continue
+        Write-EmptySlice 'lite' $shard
     }
-    if ($suite -eq 'darling') {
-        $concurrent.Add((New-PartSpec $suite 'main' $split.Main "$label, main part"))
-        $concurrent.Add((New-PartSpec $suite 'p' $split.P "$label, P part"))
+    else {
+        $liteStarted = Start-Parts 'concurrent phase (Lite, stage L)' @(New-PartSpec 'lite' 'main' (@($liteSplit.Main) + @($liteSplit.P)) "$litePartLabel, main and P part")
+        $liteFinal = New-PartSpec 'lite' 'm' $liteSplit.M "$litePartLabel, M part"
     }
-    else { $concurrent.Add((New-PartSpec $suite 'main' (@($split.Main) + @($split.P)) "$label, main and P part")) }
-    $final.Add((New-PartSpec $suite 'm' $split.M "$label, M part"))
 }
-Invoke-Parts 'concurrent phase' $concurrent.ToArray()
-# The M classes after every process above has ended, one process at a time, so each runs with nothing else on the runner.
-foreach ($spec in $final) { Invoke-Parts "final phase ($($spec.Suite) M classes)" @($spec) }
 
+Wait-DarlingBuild
+
+# Stage D.
+$stageDStart = Get-Date
+Write-Host "stage gap (#10889): stage D started $([math]::Round(($stageDStart - $stageLStart).TotalSeconds, 1)) s after stage L started"
+$phaseWatch.Restart()
+Start-ClassListings 'darling'
+if ($runDarling) {
+    $darlingClasses = @(Get-DarlingClasses)
+    Write-SetupPhase 'stage D: listing the Darling classes' $phaseWatch
+    if ($script:listingReport) { Write-Host "  setup phase (#10859): $($script:listingReport)" }
+}
+$darlingFinal = $null
+$darlingStarted = $null
+if ($runDarling) {
+    $plannedDarling = if ($legPlan) { Use-LegPlan $legPlan $darlingClasses @() $shard @('darling') } else { $null }
+    $darlingSlice = if ($plannedDarling) { $plannedDarling.darling.Slice } else { Get-SuiteSlice 'darling' $darlingClasses $shard "leg-$Leg" }
+    Write-Slice "Darling.Tests slice, leg $Leg" $darlingSlice $darlingClasses.Count
+    if ($darlingSlice.Classes.Count -gt 0) {
+        $phaseWatch.Restart()
+        $darlingSplit = if ($plannedDarling) { $plannedDarling.darling.Split } else { Split-Slice $darlingSlice.Classes 'darling' }
+        Write-SetupPhase 'splitting the Darling slice into its processes' $phaseWatch
+        Write-Parts "Darling.Tests parts, leg $Leg" $darlingSplit
+        $darlingLabel = "Darling.Tests slice $Leg of $LegCount"
+        $darlingStarted = Start-Parts 'concurrent phase (Darling, stage D)' @((New-PartSpec 'darling' 'main' $darlingSplit.Main "$darlingLabel, main part"), (New-PartSpec 'darling' 'p' $darlingSplit.P "$darlingLabel, P part"))
+        $darlingFinal = New-PartSpec 'darling' 'm' $darlingSplit.M "$darlingLabel, M part"
+    }
+    else { Write-EmptySlice 'darling' $shard }
+}
+Write-Host "leg setup (#10625): stage D, listing, cutting and splitting the Darling classes took $([int]((Get-Date) - $stageDStart).TotalSeconds) s, setup in all $([int]$setupWatch.Elapsed.TotalSeconds) s"
+
+Wait-Parts @($liteStarted, $darlingStarted)
+# The M classes after every process above has ended, one process at a time, so each runs with nothing else on the runner: Darling M, then Lite M.
+foreach ($spec in @($darlingFinal, $liteFinal)) { if ($spec) { Invoke-Parts "final phase ($($spec.Suite) M classes)" @($spec) } }
 
 if ($failed.Count -gt 0) {
     Write-Host "leg $Leg of ${LegCount} FAILED: $($failed -join '; ')"

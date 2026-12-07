@@ -49,7 +49,7 @@ DRIVER = r'''
 param([string] $LegScript, [string] $Root, [string] $RunAttempt)
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($LegScript, [ref]$null, [ref]$null)
-$names = 'Invoke-Parts', 'Get-ReportedTestCount', 'Receive-PartOutput', 'Test-QuarantineEmptiedPart', 'Assert-RunAttempt'
+$names = 'Invoke-Parts', 'Start-Parts', 'Wait-Parts', 'Get-ReportedTestCount', 'Receive-PartOutput', 'Test-QuarantineEmptiedPart', 'Assert-RunAttempt'
 $wanted = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names }, $true))
 if ($wanted.Count -ne $names.Count) { throw "expected the functions $($names -join ', ') in $LegScript, found $($wanted.Count)" }
 foreach ($f in $wanted) { . ([scriptblock]::Create($f.Extent.Text)) }
