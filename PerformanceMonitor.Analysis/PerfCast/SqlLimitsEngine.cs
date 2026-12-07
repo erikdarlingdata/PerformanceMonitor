@@ -20,7 +20,10 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// </summary>
 public static class SqlLimitsEngine
 {
-    /// <summary>How many files below their cap a result lists, nearest their cap first. Every crossed file is listed.</summary>
+    /// <summary>
+    /// How many files below their cap a result lists, nearest their cap first, unless the request sets
+    /// <see cref="SqlLimitsRequest.ListEveryFile"/>. Every crossed file is listed.
+    /// </summary>
     public const int NearestFilesListed = 10;
 
     /// <summary>How far back the newest database file snapshot is looked for, in days.</summary>
@@ -91,7 +94,7 @@ public static class SqlLimitsEngine
         }
 
         WorkerThreads(request, findings, assumptions);
-        FileSizes(request.Files, findings, assumptions);
+        FileSizes(request.Files, e.Platform == PerfCastPlatform.SqlServer, request.ListEveryFile ? int.MaxValue : NearestFilesListed, findings, assumptions);
         DatabaseSizes(request, row, findings, assumptions);
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
@@ -122,7 +125,11 @@ public static class SqlLimitsEngine
         // no task waiting either. At a multiplier above 1 no sample observes the projected load, and every count carries the same idle
         // and system workers, so every sample whose projection reaches the max crosses, labeled untested. A busier sample never reads
         // as having more headroom than a quieter one.
-        bool Reaches(WorkerThreadSample s) => Settled(s.CurrentWorkers * applied) >= s.MaxWorkers;
+        // A projected count is the exact decimal product of the whole count and the multiplier as given (a double's 15 significant
+        // digits), never a rounded double: 640 x 1.0999999999 is 703.999999936, under a 704 max, and 640 x 1.1 is 704, which meets it.
+        var appliedExact = (decimal)applied;
+        decimal Projected(int workers) => workers * appliedExact;
+        bool Reaches(WorkerThreadSample s) => Projected(s.CurrentWorkers) >= s.MaxWorkers;
         static bool AtMaxToday(WorkerThreadSample s) => s.CurrentWorkers >= s.MaxWorkers;
         static bool Waited(WorkerThreadSample s) => AtMaxToday(s) && s.WorkQueueCount > 0;
         bool Crosses(WorkerThreadSample s) => Reaches(s) && (applied > 1d || s.WorkQueueCount > 0);
@@ -198,10 +205,10 @@ public static class SqlLimitsEngine
         assumptions.Add(new("worker_threads_untested",
             "Worker threads scale with the queries multiplier along a straight line. No lab window has scored that yet, so the worker thread limit is labeled untested."));
 
-        // The projected count is settled before it is stored or shown, as a database size is, so a count that meets the max carries
-        // the max (45 x 1.4 is 63, never 62.99999999999999). The shown count is the whole count at or above it, held under the max when
-        // the projection does not reach it, so an uncrossed 511.5 of 512 reads 511 and never the max.
-        var used = Settled(peak * applied);
+        // The projected count is the exact product, so a count that meets the max carries the max (45 x 1.4 is 63, never
+        // 62.99999999999999). The shown count is the whole count at or above it, held under the max when the projection does not reach
+        // it, so an uncrossed 511.5 of 512 reads 511 and 703.999999936 of 704 reads 703, never the max.
+        var used = (double)Projected(peak);
         var shown = Reaches(pick) ? CeilingOf(used) : Math.Min(CeilingOf(used), max - 1);
         string sentence;
         if (crossing.Count == 0)
@@ -251,7 +258,8 @@ public static class SqlLimitsEngine
             null));
     }
 
-    private static void FileSizes(IReadOnlyList<DatabaseFileSize> files, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    private static void FileSizes(
+        IReadOnlyList<DatabaseFileSize> files, bool boxed, int nearestListed, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
     {
         var dataCap = PlatformLimitReference.EngineCap("data file size")!;
         var logCap = PlatformLimitReference.EngineCap("log file size")!;
@@ -265,6 +273,7 @@ public static class SqlLimitsEngine
         var ranked = new List<(SqlLimitFinding Finding, double Ratio, bool Unmeasured)>();
         var usedUnknown = 0;
         var containers = 0;
+        var noFileCap = 0;
         foreach (var f in files)
         {
             if (f.IsFilestream)
@@ -281,34 +290,51 @@ public static class SqlLimitsEngine
             {
                 // max_size 0 and a growth increment of 0 (FILEGROWTH = 0, whatever the max size) both mean the file cannot autogrow: its
                 // cap is its current size, and how near it is the space used inside it. With no used space collected (a database the probe
-                // could not enter) no crossing is claimed, because an uncollected value never crosses. The file is still listed, beside every
-                // crossed file, so it never takes one of the nearest slots.
-                var fill = f.UsedSizeMb ?? f.SizeMb;
-                if (f.UsedSizeMb is null)
+                // could not enter) its use and verdict are unknown: UseUnknown, no crossing, and it ranks after every measured file. The
+                // file is still listed, beside every crossed file, so it never takes one of the nearest slots.
+                if (f.UsedSizeMb is not { } used)
                 {
                     usedUnknown++;
+                    ranked.Add((new SqlLimitFinding(
+                        SqlLimitKind.FileSize,
+                        subject,
+                        0d,
+                        new($"{kind} file size", f.SizeMb, "MB", "the file's current size, because its growth is disabled"),
+                        Crossed: false,
+                        Untested: false,
+                        $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled. Its used space was not collected, so how near it is to that size is not known.",
+                        null,
+                        null,
+                        null) { UseUnknown = true }, -1d, true));
+                    continue;
                 }
 
-                var (usedText, sizeText) = MbShown(fill, f.SizeMb);
+                var (usedText, sizeText) = MbShown(used, f.SizeMb);
                 ranked.Add((new(
                     SqlLimitKind.FileSize,
                     subject,
-                    fill,
+                    used,
                     new($"{kind} file size", f.SizeMb, "MB", "the file's current size, because its growth is disabled"),
-                    Crossed: f.UsedSizeMb is { } used && used >= f.SizeMb,
+                    Crossed: used >= f.SizeMb,
                     Untested: false,
-                    f.UsedSizeMb is not null
-                        ? $"The {kind} file {f.FileName} in {f.DatabaseName} has {usedText} used of {sizeText} and cannot grow past {sizeText}, because its growth is disabled."
-                        : $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled.",
+                    $"The {kind} file {f.FileName} in {f.DatabaseName} has {usedText} used of {sizeText} and cannot grow past {sizeText}, because its growth is disabled.",
                     null,
                     null,
-                    null), f.SizeMb > 0d ? fill / f.SizeMb : 1d, f.UsedSizeMb is null));
+                    null), f.SizeMb > 0d ? used / f.SizeMb : 1d, false));
                 continue;
             }
 
             var engine = f.IsLog ? logCap : dataCap;
             var ownMax = f.MaxSizeMb is > 0 ? f.MaxSizeMb.Value : (double?)null;
-            var useOwn = ownMax is not null && ownMax.Value < engine.Value;
+            if (!boxed && ownMax is null)
+            {
+                // The engine's file caps are boxed SQL Server's. An Azure SQL Database or managed instance file with no max size of its own
+                // has no file cap stated here, and its database's size limit still applies.
+                noFileCap++;
+                continue;
+            }
+
+            var useOwn = ownMax is not null && (!boxed || ownMax.Value < engine.Value);
             var cap = useOwn ? ownMax!.Value : engine.Value;
             var (sizeShown, capShown) = MbShown(f.SizeMb, cap);
             var basis = useOwn
@@ -327,9 +353,11 @@ public static class SqlLimitsEngine
                 null), f.SizeMb / cap, false));
         }
 
-        var ordered = ranked.OrderByDescending(x => x.Finding.Crossed).ThenByDescending(x => x.Ratio).ToList();
-        var listed = ordered.Where(x => x.Finding.Crossed || x.Unmeasured)
-            .Concat(ordered.Where(x => !x.Finding.Crossed && !x.Unmeasured).Take(NearestFilesListed))
+        // Crossed first, then measured files nearest their cap, then the unmeasured files, which every listing keeps.
+        var ordered = ranked.OrderByDescending(x => x.Finding.Crossed).ThenBy(x => x.Unmeasured).ThenByDescending(x => x.Ratio).ToList();
+        var listed = ordered.Where(x => x.Finding.Crossed)
+            .Concat(ordered.Where(x => !x.Finding.Crossed && !x.Unmeasured).Take(nearestListed))
+            .Concat(ordered.Where(x => x.Unmeasured))
             .Select(x => x.Finding)
             .ToList();
         findings.AddRange(listed);
@@ -343,8 +371,15 @@ public static class SqlLimitsEngine
         if (usedUnknown > 0)
         {
             assumptions.Add(new("file_used_not_collected", usedUnknown == 1
-                ? "The used space of 1 file whose growth is disabled was not collected, so it is listed without a crossing being claimed."
-                : $"The used space of {usedUnknown.ToString("N0", Inv)} files whose growth is disabled was not collected, so they are listed without a crossing being claimed."));
+                ? "The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files."
+                : $"The used space of {usedUnknown.ToString("N0", Inv)} files whose growth is disabled was not collected, so their use and whether they reached their size are not known, and they are listed after the measured files."));
+        }
+
+        if (noFileCap > 0)
+        {
+            assumptions.Add(new("file_cap_not_applicable", noFileCap == 1
+                ? "1 file has no max size of its own, and the engine's file size caps are SQL Server's, not this platform's, so no file size limit is checked for it. Its database's size limit still applies."
+                : $"{noFileCap.ToString("N0", Inv)} files have no max size of their own, and the engine's file size caps are SQL Server's, not this platform's, so no file size limit is checked for them. Their databases' size limit still applies."));
         }
 
         if (containers > 0)
@@ -671,6 +706,14 @@ public static class SqlLimitsEngine
 
         var engine = PlatformLimitReference.EngineCap("databases per instance")!;
         var cap = engine.Value;
+        if (r.DatabaseCountIsLowerBound)
+        {
+            // Offline and excluded databases have no file rows, so a count from them alone is a floor, never the instance's count.
+            assumptions.Add(new("databases_count_lower_bound",
+                $"At least {(count == 1 ? "1 database is" : count.ToString("N0", Inv) + " databases are")} on the instance: the count is of the databases with collected file sizes, and the store holds no recent database states snapshot to count the offline and excluded ones, so the instance's databases are not compared with the {cap.ToString("N0", Inv)} SQL Server allows."));
+            return;
+        }
+
         findings.Add(new(
             SqlLimitKind.DatabasesPerInstance,
             "databases",
@@ -678,7 +721,7 @@ public static class SqlLimitsEngine
             new("databases per instance", cap, "databases", "the most databases per instance SQL Server allows"),
             count >= cap,
             Untested: false,
-            $"The instance has {count.ToString("N0", Inv)} collected databases of the {cap.ToString("N0", Inv)} SQL Server allows.",
+            $"The instance has {count.ToString("N0", Inv)} databases of the {cap.ToString("N0", Inv)} SQL Server allows.",
             engine.SourceUrl,
             engine.CheckedOn,
             null));
@@ -732,9 +775,9 @@ public static class SqlLimitsEngine
     /// sum of doubles can land a hair over a whole number (800 x 1.1 is 880.0000000000001, 0.4 x 24 x 2.5 is 24.000000000000004) or a
     /// hair under one (45 x 1.4 is 62.99999999999999, 9.98 + 8,235.22 + 1,994.8 is 10239.999999999998). Unrounded, a count that only
     /// meets a cap could read one more and cross it, or fall short of a max it meets while its sentence shows the max. The round moves a
-    /// value by at most 5e-7. For the inputs settled here, a whole worker count times a multiplier to 2 decimals and a sum of sizes to
-    /// 2 decimals, a true value that is not whole is at least 0.01 from a whole limit, so the round never carries it onto one. It is
-    /// not a rule for any double: a true 62.9999996 would be carried to 63.
+    /// value by at most 5e-7. For the inputs settled here, a sum of sizes to 2 decimals and a CPU need rounded up to a whole count, a
+    /// true value that is not whole is at least 0.01 from a whole limit, so the round never carries it onto one. It is not a rule for
+    /// any double: a true 62.9999996 would be carried to 63, which is why worker threads compare an exact decimal product instead.
     /// </summary>
     private static double Settled(double x) => Math.Round(x, 6);
 

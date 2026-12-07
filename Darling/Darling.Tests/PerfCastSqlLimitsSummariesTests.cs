@@ -84,6 +84,32 @@ public sealed class PerfCastSqlLimitsSummariesTests
     }
 
     [Fact]
+    public void ACrossingAtTodaysQueriesUnderGrowthStatesTodaysUseAndSaysSo()
+    {
+        // SQL Server 2022 Standard can use 24 cores. At 1.6x queries CPU needs 29.2 cores (30), and at today's queries 25, so it is crossed today.
+        var growth = SqlLimitsEngine.Evaluate(Request(multiplier: 1.6, coresNeeded: 29.2, cpuCount: 16, sockets: 2, coresPerSocket: 8));
+        var today = SqlLimitsEngine.Evaluate(Request(multiplier: 1, coresNeeded: 25, cpuCount: 16, sockets: 2, coresPerSocket: 8));
+        var cores = Assert.Single(SqlLimitsSummaries.Map(growth, 1.6, 2, growthHolds: true, today), s => s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject);
+
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, cores.Summary.Headroom.State);
+        Assert.Equal(1d, cores.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Equal(
+            "At today's queries, CPU needs 25 cores, and this edition can use 24. Today's queries already reach this limit. At 1.6x queries, CPU needs 30 cores, and this edition can use 24.",
+            cores.Finding.Sentence);
+        Assert.Equal(25d, cores.Finding.Used);
+        Assert.Equal(25d, cores.Summary.TodayUse);
+        Assert.Equal(cores.Finding.Sentence, cores.Summary.Headroom.Sentence);
+        Assert.True(cores.Finding.Crossed);
+
+        // Crossed only with growth, the finding keeps the use and sentence at the multiplier applied.
+        var notToday = SqlLimitsEngine.Evaluate(Request(multiplier: 1, coresNeeded: 12, cpuCount: 16, sockets: 2, coresPerSocket: 8));
+        var withGrowth = Assert.Single(SqlLimitsSummaries.Map(growth, 1.6, 2, growthHolds: true, notToday), s => s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject);
+        Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, withGrowth.Summary.Headroom.State);
+        Assert.Equal("At 1.6x queries, CPU needs 30 cores, and this edition can use 24.", withGrowth.Finding.Sentence);
+        Assert.Equal(30d, withGrowth.Finding.Used);
+    }
+
+    [Fact]
     public void ALimitNoMultiplierMovesIsJudgedAtTodaysUse()
     {
         // 6 sockets cross the 4 SQL Server 2022 Standard can use, whatever multiplier the CPU slice applied: reached today, no growth offered.

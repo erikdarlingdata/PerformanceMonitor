@@ -81,7 +81,7 @@ internal static class DarlingMcpHeadroomLimits
         try
         {
             var facts = await DarlingSqlLimitsReader.ReadAsync(
-                postgres, serverId, serverName, windowEnd, lookbackDays * 24, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                postgres, serverId, serverName, windowEnd, lookbackDays * 24, McpCommandDeadlines.ReadSeconds, logger, cancellationToken);
             return Build(facts, cpuRequest, projection, databaseName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -114,6 +114,7 @@ internal static class DarlingMcpHeadroomLimits
             .Select(group => (Kind: group.Key, Ordered: group
                 .Select((s, i) => (s, i))
                 .OrderByDescending(x => x.s.Finding.Crossed)
+                .ThenBy(x => x.s.Finding.UseUnknown)
                 .ThenByDescending(x => x.s.Finding.Limit.Value > 0 ? x.s.Finding.Used / x.s.Finding.Limit.Value : 0d)
                 .ThenBy(x => x.i)
                 .Select(x => x.s)
@@ -154,7 +155,7 @@ internal static class DarlingMcpHeadroomLimits
             string? findingsNote = cuts.Count == 0
                 ? null
                 : string.Create(Inv,
-                    $"{listed.Count:N0} of {total:N0} findings are listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes of the reply" : "")}. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
+                    $"{listed.Count:N0} of {total:N0} findings {(listed.Count == 1 ? "is" : "are")} listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes of the reply" : "")}. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
 
             return Render(listed, findingsNote);
         }
@@ -175,7 +176,7 @@ internal static class DarlingMcpHeadroomLimits
                 kind = Snake(s.Finding.Kind.ToString()),
                 subject = s.Finding.Subject,
                 subject_kind = s.Summary.Subject.Kind,
-                used = s.Finding.Used,
+                used = s.Summary.TodayUse,
                 limit = new { resource = s.Finding.Limit.Resource, value = s.Finding.Limit.Value, unit = s.Finding.Limit.Unit, basis = s.Finding.Limit.Basis },
                 crossed = s.Finding.Crossed,
                 untested = s.Untested,
