@@ -20,6 +20,7 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
 
 namespace Darling.Tests;
@@ -613,6 +614,86 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
 
             await PassAsync(postgres, day.AddDays(2).AddHours(1), ct);
             Assert.Equal(2, (await ChecksAsync(postgres, id, ct)).Count);
+        });
+    }
+
+    /// <summary>A database states snapshot at <paramref name="at"/> listing <paramref name="databases"/>, each ONLINE.</summary>
+    private static async Task SnapshotAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, params string[] databases)
+    {
+        foreach (var db in databases)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, $5, 'ONLINE')",
+                (long)Interlocked.Increment(ref s_sizeId), DarlingMcpTestData.Naive(at), ServerId, Server, db);
+        }
+    }
+
+    /* #10793: a storage projection saved for SalesDb and OrdersDb, both dropped after the save: the newest database states snapshot, at
+       D+2 22:00, lists only KeptDb. SalesDb's saved days D and D+1 are judged on its samples from before the drop, not left unchecked. A
+       database created again as OrdersDb after the snapshot collects a far larger size on D+2, which is not the saved database's, so it
+       adds no sample: OrdersDb's D+2 gets no row and no miss. KeptDb's collections carry the server past the end of D+2. */
+    [Fact]
+    public async Task ADatabaseDroppedAfterTheSave_IsJudgedOnItsSamplesBeforeTheDrop_AndASameNameDatabaseCreatedAfterAddsNone()
+    {
+        var day = S.Date;
+        await WithStoreAsync(async (c, ct) =>
+        {
+            foreach (var db in new[] { "SalesDb", "OrdersDb" })
+            {
+                await SizeAsync(c, ct, db, 1, day.AddHours(6), 1000m);
+                await SizeAsync(c, ct, db, 1, day.AddDays(1).AddHours(6), 1010m);
+            }
+
+            foreach (var at in new[] { day.AddHours(6), day.AddDays(1).AddHours(6), day.AddDays(2).AddHours(6), day.AddDays(3).AddMinutes(30) })
+            {
+                await SizeAsync(c, ct, "KeptDb", 1, at, 500m);
+            }
+
+            await SnapshotAsync(c, ct, day.AddDays(2).AddHours(22), "KeptDb");
+            await SizeAsync(c, ct, "OrdersDb", 1, day.AddDays(2).AddHours(23), 5000m);
+        }, async (postgres, ct) =>
+        {
+            var sales = PerfCastSavedMetricKeys.StorageUsedMb("SalesDb", 1);
+            var orders = PerfCastSavedMetricKeys.StorageUsedMb("OrdersDb", 1);
+            var hours = new List<PerfCastProjectionHour>();
+            foreach (var key in new[] { sales, orders })
+            {
+                hours.Add(new PerfCastProjectionHour(key, day, 1005, 990, 1020, 980, 1030));
+                hours.Add(new PerfCastProjectionHour(key, day.AddDays(1), 1015, 1000, 1030, 990, 1040));
+                hours.Add(new PerfCastProjectionHour(key, day.AddDays(2), 1020, 1005, 1035, 995, 1045));
+            }
+
+            var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), hours);
+            await PassAsync(postgres, day.AddDays(3).AddHours(1), ct);
+            var checks = await ChecksAsync(postgres, id, ct);
+            Assert.Equal(
+                new[] { (orders, day, 1000.0, false), (orders, day.AddDays(1), 1010.0, false), (sales, day, 1000.0, false), (sales, day.AddDays(1), 1010.0, false) },
+                checks.OrderBy(k => k.Metric, StringComparer.Ordinal).ThenBy(k => k.Period).ToArray());
+        });
+    }
+
+    /* #10793: a file row collected with no database name, beside a snapshot that lists every named database, stays under its own label
+       (""), as it does with no snapshot, and is never counted as a dropped database. */
+    [Fact]
+    public async Task AFileRowWithNoDatabaseName_StaysUnderItsOwnLabel_AndIsNotTakenForADroppedDatabase()
+    {
+        var day = S.Date;
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SizeAsync(c, ct, "KeptDb", 1, day.AddHours(6), 500m);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
+     used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 100000, 64)",
+                (long)Interlocked.Increment(ref s_sizeId), DarlingMcpTestData.Naive(day.AddHours(6)), ServerId, Server);
+            await SnapshotAsync(c, ct, day.AddHours(7), "KeptDb");
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, ServerId, null, day.AddHours(8), 30, ct);
+            Assert.Equal(new[] { "", "KeptDb" }, read.Series.Select(s => s.DatabaseName).ToArray());
+            Assert.Equal(700m, Assert.Single(read.Series[0].Samples).UsedSizeMb);
+            Assert.Empty(read.DroppedDatabases);
         });
     }
 

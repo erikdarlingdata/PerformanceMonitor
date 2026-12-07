@@ -195,6 +195,22 @@ FROM generate_series($11::int, $10::int) AS d",
     }
 
     [Fact]
+    public async Task ARulePassWhoseStorageSnapshotReadFails_LogsTheFailOpenWarning()
+    {
+        /* #10793: the storage read's database states snapshot read fails (the table renamed away) and fails open, so the storage rule
+           still runs on every database. The pass's logger takes the warning, so the failure is never silent. */
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, connection, ct) =>
+        {
+            await MarkAsync(postgres, Box, FullKey, null, Now.AddDays(-8), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.database_states RENAME TO database_states_away");
+            var logger = new CapturingTestLogger();
+            var pass = await PerfCastMarkRulePass.RunPassAsync(postgres, Now, TimeSpan.FromSeconds(60), TimeProvider.System, logger, ct);
+            Assert.True(logger.Lines.Any(l => l.Contains("newest database_states snapshot", StringComparison.Ordinal)), logger.Joined);
+            Assert.Equal((1, 0), (pass.Seen, pass.Failed));
+        });
+    }
+
+    [Fact]
     public async Task AFileWithANullName_RaisesNoKey_AndTheReadAndThePassStillAnswer()
     {
         await WithStoreAsync(async (c, ct) =>

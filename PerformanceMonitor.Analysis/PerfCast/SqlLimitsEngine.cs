@@ -314,8 +314,9 @@ public static class SqlLimitsEngine
                 // file is still listed, beside every crossed file, so it never takes one of the nearest slots.
                 if (f.UsedSizeMb is not { } used)
                 {
-                    usedUnknown++;
-                    ranked.Add((new SqlLimitFinding(
+                    // A file collected before the database now under its name was created (#10651) says only that, through Ranked, and is
+                    // not counted as a file whose used space was not collected.
+                    var unmeasured = new SqlLimitFinding(
                         SqlLimitKind.FileSize,
                         subject,
                         0d,
@@ -325,7 +326,17 @@ public static class SqlLimitsEngine
                         $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled. Its used space was not collected, so how near it is to that size is not known.",
                         null,
                         null,
-                        null) { UseUnknown = true }, -1d, true));
+                        null) { UseUnknown = true };
+                    if (PredatesDatabase(edition, f.DatabaseName))
+                    {
+                        ranked.Add(Ranked(unmeasured, -1d, f, kind));
+                    }
+                    else
+                    {
+                        usedUnknown++;
+                        ranked.Add((unmeasured, -1d, true));
+                    }
+
                     continue;
                 }
 
@@ -349,8 +360,14 @@ public static class SqlLimitsEngine
             if (!boxed && ownMax is null)
             {
                 // The engine's file caps are boxed SQL Server's. An Azure SQL Database or managed instance file with no max size of its own
-                // has no file cap stated here, and its database's size limit still applies.
-                noFileCap++;
+                // has no file cap stated here, and its database's size limit still applies. A file collected before the database now under
+                // its name was created (#10651) is not counted: its database's size finding claims no size from it, so no limit is said to
+                // apply to it.
+                if (!PredatesDatabase(edition, f.DatabaseName))
+                {
+                    noFileCap++;
+                }
+
                 continue;
             }
 
@@ -627,14 +644,17 @@ public static class SqlLimitsEngine
             ? $"the most cores {product} can use on {perSocket!.Value.ToString(Inv)} cores per socket"
             : $"the most cores {product} can use";
         var limit = new SqlLimitValue("cores", physicalCap, "cores", basis);
-        // virtualCap is below coreCap only where the socket cap binds, which needs both a socket count and a logical CPU count.
-        var virtualBasis = virtualCap < coreCap && logical is { } bl && sockets is { } bs
-            ? $"the most logical CPUs {product} can use in a virtual machine on {(bl / bs).ToString(Inv)} logical CPUs per socket"
-            : $"the most logical CPUs {product} can use in a virtual machine";
-        var virtualLimit = new SqlLimitValue("cores", virtualCap, "logical CPUs", virtualBasis);
         // With sockets and no logical CPU count, or fewer logical CPUs than sockets, the socket size in logical CPUs is not known, so the
         // socket cap in a virtual machine is not known and may bind below the core cap, and virtualCap is only an upper bound there.
         var virtualAtMost = (logical is null || logical < sockets) && sockets is not null && row.MaxSockets is not null;
+        // virtualCap is below coreCap only where the socket cap binds, which needs both a socket count and a logical CPU count. Where it is
+        // only an upper bound the basis says so, as the sentences do (#10793).
+        var virtualBasis = virtualCap < coreCap && logical is { } bl && sockets is { } bs
+            ? $"the most logical CPUs {product} can use in a virtual machine on {(bl / bs).ToString(Inv)} logical CPUs per socket"
+            : virtualAtMost
+                ? $"at most the most logical CPUs {product} can use in a virtual machine, its socket size in logical CPUs not known"
+                : $"the most logical CPUs {product} can use in a virtual machine";
+        var virtualLimit = new SqlLimitValue("cores", virtualCap, "logical CPUs", virtualBasis);
         var both = $"{who} can use {Count(physicalCap, "core")} on a physical host or {(virtualAtMost ? "at most " : "")}{N(virtualCap)} logical CPUs in a virtual machine";
         const string NotRecorded = "the store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed";
 

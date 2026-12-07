@@ -326,12 +326,20 @@ public partial class PerfCastTab : UserControl
     /// <summary>The use column of the cores needed when they are in logical CPUs and do not convert to the limit's cores (#10651).</summary>
     internal const string CoresUseNotInUnit = "not in the limit's unit";
 
+    /// <summary>The use column of the cores needed over the logical CPUs a virtual machine shows when it shows fewer than its sockets, so
+    /// its socket size in logical CPUs, and with it the limit, is not known (#10793).</summary>
+    internal const string CoresUseSocketSizeUnknown = "socket size not known";
+
+    /// <summary>The unit of a virtual machine's edition core limit, the logical CPUs the cores needed are counted in.</summary>
+    private const string LogicalCpusUnit = "logical CPUs";
+
     /// <summary>
     /// The SQL Server and edition limits rows (#10529): one per summary through <see cref="LimitRows"/>, in
     /// <see cref="SqlLimitsJudge.Ordered"/>'s order (by kind, crossed first, then nearest the limit, the order
     /// <c>get_headroom_projection</c> lists in) and uncapped, with "untested" after the state words of a finding the read labels untested.
     /// A finding whose use is not known shows "not measured" and "no data", never 0 or a verdict, except the cores needed in logical CPUs
-    /// over a cap in cores they do not convert to, which shows <see cref="CoresUseNotInUnit"/>. A read with no findings to give (not
+    /// over a cap in cores they do not convert to, which shows <see cref="CoresUseNotInUnit"/>, and those over the logical CPUs of a virtual
+    /// machine whose socket size is not known, which show <see cref="CoresUseSocketSizeUnknown"/>. A read with no findings to give (not
     /// collected, unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence,
     /// and an ok read with no findings is one row saying no limit was found near. None with no read. A limit the queries multiplier scales
     /// is judged at the multiplier applied, so with growth applied its use reads as the use at that load ("600 threads at 2x queries"),
@@ -364,10 +372,11 @@ public partial class PerfCastTab : UserControl
                 row = row with { State = row.State + ", untested" };
             }
 
-            // The cores needed were measured, in logical CPUs, and do not convert to the limit's cores (#10651).
+            // The cores needed were measured, in logical CPUs. Against a limit in cores they do not convert to it (#10651). Against a
+            // virtual machine's limit in logical CPUs, the need's own unit, the limit is not known because the socket size is not (#10793).
             if (s.Finding.UseUnknown && s.Finding.Kind == SqlLimitKind.EditionCores)
             {
-                row = row with { TodayUse = CoresUseNotInUnit };
+                row = row with { TodayUse = s.Finding.Limit.Unit == LogicalCpusUnit ? CoresUseSocketSizeUnknown : CoresUseNotInUnit };
             }
 
             if (multiplierApplied > 1d && SqlLimitsSummaries.IsScaled(s.Finding) && s.Summary.TodayUse is not null

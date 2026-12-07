@@ -124,10 +124,13 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
     public sealed record FileSeriesRead(List<StorageFileSeries> Series, IReadOnlyList<string> DroppedDatabases);
 
     /// <summary><see cref="GetFileSeriesAsync"/> with the databases its snapshot rule left out, so a caller whose series is empty
-    /// because of that rule can say so rather than say no rows were collected (#10651).</summary>
+    /// because of that rule can say so rather than say no rows were collected (#10651). With <paramref name="keepSamplesBeforeDrop"/>
+    /// (the saved projection check, #10793) a database the snapshot does not list keeps its files and its samples not newer than the
+    /// snapshot, the days before the drop, and loses every sample newer than it, so a database created again under the name adds none.
+    /// It is still named in <see cref="FileSeriesRead.DroppedDatabases"/> when the default rule would leave it out.</summary>
     public static async Task<FileSeriesRead> ReadFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
-        CancellationToken cancellationToken, ILogger? logger = null)
+        CancellationToken cancellationToken, ILogger? logger = null, bool keepSamplesBeforeDrop = false)
     {
         var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
         var windowStart = asOf.AddDays(-StorageHeadroomProjection.LongLineDays);
@@ -219,10 +222,14 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
                 .GroupBy(s => s.DatabaseName, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Max(s => s.DatabaseLatestUtc ?? s.LastSeenUtc ?? DateTime.MinValue), StringComparer.Ordinal);
             dropped.AddRange(newest
-                .Where(n => CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, n.Key, n.Value))
+                .Where(n => CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, SnapshotName(n.Key), n.Value))
                 .Select(n => n.Key)
                 .OrderBy(n => n, StringComparer.Ordinal));
-            series = series.FindAll(s => !CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, s.DatabaseName, newest[s.DatabaseName]));
+            series = keepSamplesBeforeDrop
+                ? series.ConvertAll(s => CurrentDatabaseScope.IsDropped(inventory.Databases, SnapshotName(s.DatabaseName))
+                    ? s with { Samples = s.Samples.Where(x => !(x.CollectionTimeUtc > inventory.TakenAt)).ToList() }
+                    : s)
+                : series.FindAll(s => !CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, SnapshotName(s.DatabaseName), newest[s.DatabaseName]));
         }
 
         return new(series
@@ -242,6 +249,10 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
         return StorageHeadroomProjection.Project(
             series, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), lookaheadDays, dataMultiplier);
     }
+
+    /// <summary>The name the snapshot rule judges a file's database by. A row collected with no database name is read as "" and keeps that
+    /// label: no snapshot can list it, so it is never taken for a dropped database (#10793).</summary>
+    private static string? SnapshotName(string databaseName) => databaseName.Length == 0 ? null : databaseName;
 
     private static NpgsqlCommand CreateCommand(
         NpgsqlDataSource dataSource, string sql, int serverId, DateTime windowStart, DateTime asOf, string? databaseName,
