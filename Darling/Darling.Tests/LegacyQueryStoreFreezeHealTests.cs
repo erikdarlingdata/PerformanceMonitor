@@ -1581,13 +1581,15 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
                 await raw.ExecuteNonQueryAsync(ct);
             }
 
-            await using (var drop = new NpgsqlCommand($"SELECT count(*) FROM drop_chunks('{mat}'::regclass, older_than => $1::timestamp)", connection))
+            /* The retention path: drop_chunks on the interval hourly (a continuous aggregate), not on its materialization. */
+            var beforeDrop = await PendingInvalidationsAsync(connection, ct);
+            await using (var drop = new NpgsqlCommand($"SELECT count(*) FROM drop_chunks('collect.{IntervalHourly}'::regclass, older_than => $1::timestamp)", connection))
             {
                 drop.Parameters.AddWithValue(chunkEnd);
                 Assert.True((long)(await drop.ExecuteScalarAsync(ct))! > 0);
             }
 
-            var pending = await PendingInvalidationsAsync(connection, ct);
+            var pending = $"{await PendingInvalidationsAsync(connection, ct)} (before the drop: {beforeDrop})";
             var floor = await FloorAsync(connection, IntervalHourly, ct);
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
 
