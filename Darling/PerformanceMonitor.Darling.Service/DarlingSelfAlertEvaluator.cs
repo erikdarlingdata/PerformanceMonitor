@@ -6631,9 +6631,18 @@ internal sealed class DarlingSelfAlertEvaluator
             }
             if (freeBytes is long free && store.GrowthBytes > 0)
             {
-                var days = free / (double)store.GrowthBytes;
-                text.Append(CultureInfo.InvariantCulture,
-                    $"The store volume has {StoreGrowthReader.FormatGb(free)} free. At that rate it is full in about {days.ToString("0.#", CultureInfo.InvariantCulture)} days. ");
+                if (verdict.TakingIn)
+                {
+                    /* #10868: the store's growth holds the part of a change taken in so far, so free space over it is not a count of days. */
+                    text.Append(CultureInfo.InvariantCulture,
+                        $"The store volume has {StoreGrowthReader.FormatGb(free)} free. The days until it is full are left out while a day mean is still taking in a change. ");
+                }
+                else
+                {
+                    var days = free / (double)store.GrowthBytes;
+                    text.Append(CultureInfo.InvariantCulture,
+                        $"The store volume has {StoreGrowthReader.FormatGb(free)} free. At that rate it is full in about {days.ToString("0.#", CultureInfo.InvariantCulture)} days. ");
+                }
             }
         }
 
@@ -6642,6 +6651,19 @@ internal sealed class DarlingSelfAlertEvaluator
             text.Append("Objects at a new high, or growing two days running, at least 3 times faster than their own typical day: ");
             text.Append(string.Join(", ", verdict.Objects.Take(5).Select(DescribeStoreGrowthLine)));
             text.Append(". ");
+        }
+
+        if (verdict.TakingIn)
+        {
+            var names = new List<string>();
+            if (verdict.Store is { Crossed: true, TakingIn: true })
+            {
+                names.Add("the store");
+            }
+
+            names.AddRange(verdict.Objects.Where(o => o.TakingIn).Take(5).Select(o => o.Name));
+            text.Append(CultureInfo.InvariantCulture,
+                $"Still taking in a change from the last 24 hours: {string.Join(", ", names)}. A day's size is the mean of its hourly samples, so a change shows in full only a day after it, and until then its growth is the part taken in so far, not a daily rate. ");
         }
 
         text.Append("Find what is writing more than before. Shorten retention (config_collector_schedules), enable TimescaleDB compression, or move the store to a larger disk.");
