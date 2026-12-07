@@ -126,7 +126,8 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
     /// <summary><see cref="GetFileSeriesAsync"/> with the databases its snapshot rule left out, so a caller whose series is empty
     /// because of that rule can say so rather than say no rows were collected (#10651). With <paramref name="keepSamplesBeforeDrop"/>
     /// (the saved projection check, #10793) a database the snapshot does not list keeps its files and its samples not newer than the
-    /// snapshot, the days before the drop, and loses every sample newer than it. It is still named in <see cref="FileSeriesRead.DroppedDatabases"/> when the default rule would leave it out.</summary>
+    /// snapshot, the days before the drop, and loses every sample newer than it. It is still named in
+    /// <see cref="FileSeriesRead.DroppedDatabases"/> when the default rule would leave it out.</summary>
     public static async Task<FileSeriesRead> ReadFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
         CancellationToken cancellationToken, ILogger? logger = null, bool keepSamplesBeforeDrop = false)
