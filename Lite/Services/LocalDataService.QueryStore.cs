@@ -1249,6 +1249,13 @@ OPTION(RECOMPILE);',
                 foreach (var (planId, planXml) in found)
                     plans[(databaseName, planId)] = planXml;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                problems[databaseName] = "the budget ran out while this database was being read";
+                for (var j = i + 1; j < databases.Count; j++)
+                    problems[databases[j].Key] = "the budget ran out before this database was read";
+                break;
+            }
             catch (SqlException ex)
             {
                 problems[databaseName] = "the database could not be read (" + ex.Message.ReplaceLineEndings(" ") + ")";

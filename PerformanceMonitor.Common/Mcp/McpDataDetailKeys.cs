@@ -117,6 +117,9 @@ public static class McpDataDetailKeys
             "definition", "index_definition", "original_index_definition",
             // Schema history (#7643): a check constraint's text, a computed column's and a default's expression, an index filter and a view's text.
             "check_definition", "computed_definition", "default_definition", "filter_definition", "view_definition",
+            // get_query_store_regressions (#10842): why a row's compiled_parameters is null. A failed live fetch puts the monitored
+            // server's error text in it ("Login failed for user '...'"), so it is judged as error text is.
+            "compiled_parameters_note",
         }),
         (McpDataDetailClass.ParameterValue, new[]
         {
