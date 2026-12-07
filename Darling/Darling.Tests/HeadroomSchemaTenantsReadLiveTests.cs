@@ -1,0 +1,358 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10539: the tenants section of get_headroom_projection with tenant_unit schema, on a live scratch store, through the tool. Server CPU
+/// is 10% plus the hour of the day (twice that from 20:00 on one burst day). One database, app, holds half of it as statement CPU, and
+/// its three schemas s1, s2 and s3 hold 10%, 15% and 25% of server CPU as module CPU, so the CPU tied to schemas is all of the statement
+/// CPU (the placement floor passes) and server CPU is exactly twice it: the check passes, the median tenant schema is app.s2 and the
+/// busiest tenth's is app.s3. The schemas' index sizes are 1,000, 2,000 and 4,000 MB growing 10, 20 and 40 MB a day, and app has one
+/// data file of 20,000 MB allocated, 8,000 used, on a volume with 50,000 MB free.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class HeadroomSchemaTenantsReadLiveTests
+{
+    private const string BoxServer = "darling-headroom-schema-tenants-box";
+    private const string PostgresServer = "darling-headroom-schema-tenants-pg";
+    private static readonly int BoxId = ServerIdHelper.GetDeterministicHashCode(BoxServer);
+    private static readonly int PostgresId = ServerIdHelper.GetDeterministicHashCode(PostgresServer);
+
+    /* The clock: every read is anchored at as_of, never the wall clock. */
+    private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+    private static string AsOfText => AsOf.ToString("o", CultureInfo.InvariantCulture);
+    private const int LookbackDays = 21;
+    private const int LookaheadDays = 28;
+    private static readonly DateTime From = AsOf.AddDays(-LookbackDays);
+    private static readonly DateTime BurstDay = From.AddDays(3);
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the headroom schema tenants live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
+            }
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, BoxId, BoxServer, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await seed(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The server's SQL Server CPU percent at hour <c>t</c>: 10 plus the hour of the day, doubled from 20:00 on the burst day.</summary>
+    private const string ServerPercentSql =
+        "((10 + extract(hour FROM t)::int) * CASE WHEN date_trunc('day', t) = $5::timestamp AND extract(hour FROM t) >= 20 THEN 2 ELSE 1 END)";
+
+    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server)
+    {
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, " + ServerPercentSql + @", 5
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+            serverId, server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay));
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, t, $1, $2, 960, 8, 8, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+            serverId, server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf));
+    }
+
+    /// <summary>app's statement CPU every hour, collected at half past: half of 8 CPUs at the server's percent, the placement floor's denominator.</summary>
+    private static Task StatementCpuAsync(NpgsqlConnection c, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 10 + 1, t + interval '30 minutes', $1, $2, 'app', '0x01', '0x11',
+       round(0.5 * " + ServerPercentSql + @" / 100.0 * 8 * 3600 * 1000000)::bigint,
+       1000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay));
+
+    /// <summary>Each schema's module CPU every hour, collected at half past: its share of 8 CPUs at the server's percent, times
+    /// <paramref name="scale"/>. At 0.4 the CPU tied to schemas is 40% of the statement CPU, under the floor.</summary>
+    private static Task ModuleCpuAsync(NpgsqlConnection c, CancellationToken ct, double scale = 1.0) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 100 + d.n, t + interval '30 minutes', $1, $2, 'app', d.s, 'p' || d.n::text, '0x0b' || d.n::text,
+       round($6 * d.share * " + ServerPercentSql + @" / 100.0 * 8 * 3600 * 1000000)::bigint,
+       1000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (1, 's1', 0.10), (2, 's2', 0.15), (3, 's3', 0.25)) AS d(n, s, share)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay), scale);
+
+    /// <summary>One index per schema, a row a day for 20 days ending an hour before as_of, and app's one data file under them.</summary>
+    private static async Task SizesAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.index_object_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, schema_name, object_id, table_name, index_id, reserved_mb, used_mb, row_lock_wait_in_ms, index_lock_promotion_count)
+SELECT 9000 + d.n * 100 + g, $1::timestamp - g * interval '1 day', $2, $3, 'app', 5, d.s, d.n, 't' || d.n::text, 1, d.size - d.growth * g, d.size - d.growth * g, 0, 0
+FROM generate_series(0, 19) AS g
+CROSS JOIN (VALUES (1, 's1', 1000, 10), (2, 's2', 2000, 20), (3, 's3', 4000, 40)) AS d(n, s, size, growth)",
+            DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT 7000 + g, $1::timestamp - g * interval '1 day', $2, $3, 'app', 1, 'app_data', 'ROWS', 8000 - 70 * g, 20000, -1, 'D:\', 50000, 64
+FROM generate_series(0, 19) AS g",
+            DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
+    }
+
+    private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct, double scale = 1.0)
+    {
+        await CpuAsync(c, ct, BoxId, BoxServer);
+        await StatementCpuAsync(c, ct);
+        await ModuleCpuAsync(c, ct, scale);
+        await SizesAsync(c, ct);
+    }
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+
+    private static Task<string> ToolAsync(NpgsqlDataSource postgres, int? tenants, string? unit, CancellationToken ct,
+        TimeSpan? deadline = null, string server = BoxServer, string? template = null, string? include = null, string? exclude = null) =>
+        DarlingMcpHeadroomTools.ProjectAsync(postgres, server, null, LookbackDays, LookaheadDays, 1.0, null, false, AsOfText, 0,
+            tenants, template, unit, include, exclude, deadline ?? TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), null, null, ct);
+
+    private static async Task<JsonElement> AnswerAsync(NpgsqlDataSource postgres, int? tenants, string? unit, CancellationToken ct, TimeSpan? deadline = null, string server = BoxServer)
+    {
+        var root = Parse(await ToolAsync(postgres, tenants, unit, ct, deadline, server));
+        Assert.False(root.TryGetProperty("status", out _), root.ToString());
+        return root;
+    }
+
+    private static string? Assumption(JsonElement root, string key) =>
+        root.GetProperty("cpu").GetProperty("assumptions").EnumerateArray()
+            .Where(a => a.GetProperty("key").GetString() == key)
+            .Select(a => a.GetProperty("sentence").GetString())
+            .FirstOrDefault();
+
+    private static JsonElement FileOf(JsonElement root, string database) =>
+        root.GetProperty("storage").GetProperty("files").EnumerateArray().First(f => f.GetProperty("database").GetString() == database);
+
+    private static double FileValue(JsonElement root, string database, string name) => FileOf(root, database).GetProperty(name).GetDouble();
+
+    private static double VolumeLimit(JsonElement root, string database) =>
+        FileOf(root, database).GetProperty("limit").GetProperty("value").GetDouble();
+
+    private static string? Text(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    [Fact]
+    public async Task Schema_tenants_apply_cpu_at_their_multiplier_and_storage_on_the_host_databases_files()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var today = await AnswerAsync(postgres, null, null, ct);
+            var root = await AnswerAsync(postgres, 2, "schema", ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.Equal("schema", tenants.GetProperty("unit").GetString());
+            Assert.Equal("app.s2", tenants.GetProperty("tenant").GetProperty("schema").GetString());
+            Assert.Equal("app.s3", tenants.GetProperty("upper_tenant").GetProperty("schema").GetString());
+            var placed = tenants.GetProperty("placed_share");
+            Assert.True(placed.GetProperty("passed").GetBoolean());
+            Assert.Equal(100, placed.GetProperty("placed_of_statement_percent").GetDouble(), 0);
+            Assert.Equal("app.s3", placed.GetProperty("largest_schema").GetString());
+            Assert.Equal("procedure_stats", tenants.GetProperty("collector").GetProperty("collector_name").GetString());
+            Assert.True(tenants.GetProperty("check").GetProperty("passed").GetBoolean());
+
+            // Two tenants at 15% each on 50% tied to schemas: 1 + 2 x 0.3. The busiest tenth's (25%): 1 + 2 x 0.5.
+            var cpu = tenants.GetProperty("cpu");
+            Assert.True(cpu.GetProperty("offered").GetBoolean());
+            Assert.Equal(1.6, cpu.GetProperty("multiplier").GetDouble(), 3);
+            Assert.Equal(2.0, cpu.GetProperty("upper_multiplier").GetDouble(), 3);
+            Assert.Equal(1.6, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble(), 3);
+            Assert.NotNull(Assumption(root, "tenants"));
+            Assert.NotNull(Assumption(root, "tenants_schema_placement"));
+            Assert.NotNull(Assumption(root, "tenants_schema_unplaced"));
+            Assert.Contains("app", Assumption(root, "tenants_schema_file_split"), StringComparison.Ordinal);
+            Assert.Contains("app", Assumption(root, "tenants_schema_host_database"), StringComparison.Ordinal);
+            Assert.Null(Assumption(root, "tenants_not_applied"));
+
+            // Storage: two of s2's 2,000 MB now and 20 MB a day go on app's one data file, not on the volume alone.
+            var storage = tenants.GetProperty("storage");
+            Assert.Equal("app", tenants.GetProperty("host_database").GetString());
+            Assert.Equal(4000, storage.GetProperty("added_size_mb").GetDouble(), 0);
+            Assert.Equal(40, storage.GetProperty("added_growth_mb_per_day").GetDouble(), 0);
+            Assert.True(storage.GetProperty("applied").GetBoolean());
+            Assert.Equal(4000, FileValue(root, "app", "used_mb") - FileValue(today, "app", "used_mb"), 0);
+            Assert.Equal(VolumeLimit(today, "app"), VolumeLimit(root, "app"));
+            var storageKeys = root.GetProperty("storage").GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+            Assert.Contains("added_to_database", storageKeys);
+            Assert.DoesNotContain("added_databases", storageKeys);
+        });
+    }
+
+    [Fact]
+    public async Task A_tenant_unit_without_tenants_to_add_and_an_unknown_unit_word_are_refused()
+    {
+        // Both refusals come before any read, so the data source is never opened.
+        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Timeout=1");
+        var ct = TestContext.Current.CancellationToken;
+        var alone = await ToolAsync(postgres, null, "schema", ct);
+        Assert.Contains("tenant_unit needs tenants_to_add", alone, StringComparison.Ordinal);
+        var unknown = await ToolAsync(postgres, 2, "workgroup", ct);
+        // The reply is JSON, which escapes the quotes around the value, so the test reads the words on either side.
+        Assert.Contains("Invalid tenant_unit value", unknown, StringComparison.Ordinal);
+        Assert.Contains("Must be database or schema", unknown, StringComparison.Ordinal);
+        var tooMany = await ToolAsync(postgres, 2, "schema", ct, include: string.Join(",", Enumerable.Range(1, 51).Select(i => "s" + i.ToString(CultureInfo.InvariantCulture))));
+        Assert.Contains("it has 51 entries, and the most it takes is 50", tooMany, StringComparison.Ordinal);
+        var tooLong = await ToolAsync(postgres, 2, "schema", ct, exclude: new string('x', 258));
+        Assert.Contains("an entry has 258 characters", tooLong, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_failing_placement_floor_keeps_cpu_at_today_and_storage_takes_the_tenants()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct, scale: 0.4), async (postgres, ct) =>
+        {
+            var today = await AnswerAsync(postgres, null, null, ct);
+            var root = await AnswerAsync(postgres, 2, "schema", ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.False(tenants.GetProperty("placed_share").GetProperty("passed").GetBoolean());
+            Assert.Equal(40, tenants.GetProperty("placed_share").GetProperty("placed_of_statement_percent").GetDouble(), 0);
+            var cpu = tenants.GetProperty("cpu");
+            Assert.False(cpu.GetProperty("offered").GetBoolean());
+            Assert.Contains("under the 50% the check needs", cpu.GetProperty("reason").GetString(), StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+            Assert.Equal(today.GetProperty("cpu").GetProperty("projected_weekly_peak_percent").GetDouble(),
+                root.GetProperty("cpu").GetProperty("projected_weekly_peak_percent").GetDouble());
+            Assert.Contains("Storage still uses the tenants", Assumption(root, "tenants_not_applied"), StringComparison.Ordinal);
+            Assert.True(tenants.GetProperty("storage").GetProperty("applied").GetBoolean());
+            Assert.Equal(4000, FileValue(root, "app", "used_mb") - FileValue(today, "app", "used_mb"), 0);
+        });
+    }
+
+    [Fact]
+    public async Task A_PostgreSQL_target_answers_at_today_with_schema_tenants_not_collected()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, PostgresId, PostgresServer, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", PostgresId);
+            await CpuAsync(c, ct, PostgresId, PostgresServer);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, "schema", ct, server: PostgresServer);
+            Assert.Equal("not_collected", Text(root, "tenants_status"));
+            Assert.False(root.TryGetProperty("tenants", out var t) && t.ValueKind != JsonValueKind.Null);
+            Assert.Contains("collects no SQL Server module CPU or index sizes", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+            Assert.NotNull(Assumption(root, "tenants_not_applied"));
+        });
+    }
+
+    /// <summary>A second connection holds an ACCESS EXCLUSIVE lock on collect.procedure_stats, so the schema read's module CPU statement
+    /// waits on it until the 1 s deadline ends the read. No other section reads procedure_stats. The lock is released in finally.</summary>
+    [Fact]
+    public async Task A_schema_read_past_its_deadline_leaves_every_section_at_today()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var today = await AnswerAsync(postgres, null, null, ct);
+            await using var holder = await postgres.OpenConnectionAsync(ct);
+            await using var hold = await holder.BeginTransactionAsync(ct);
+            JsonElement root;
+            try
+            {
+                await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.procedure_stats IN ACCESS EXCLUSIVE MODE", holder, hold))
+                {
+                    await lockCommand.ExecuteNonQueryAsync(ct);
+                }
+
+                root = await AnswerAsync(postgres, 2, "schema", ct, deadline: TimeSpan.FromSeconds(1));
+            }
+            finally
+            {
+                await hold.RollbackAsync(CancellationToken.None);
+            }
+
+            Assert.Equal("failed", Text(root, "tenants_status"));
+            Assert.Contains("their read did not finish", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+            Assert.Contains("their read did not finish", Assumption(root, "tenants_not_applied"), StringComparison.Ordinal);
+            Assert.Equal(FileValue(today, "app", "used_mb"), FileValue(root, "app", "used_mb"));
+            Assert.Equal(today.GetProperty("ceilings").GetProperty("state").GetString(), root.GetProperty("ceilings").GetProperty("state").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task A_server_with_no_module_cpu_and_no_index_rows_answers_empty()
+    {
+        await WithStoreAsync((c, ct) => CpuAsync(c, ct, BoxId, BoxServer), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, "schema", ct);
+            Assert.Equal("empty", Text(root, "tenants_status"));
+            Assert.Contains("No module CPU and no index size tied to a schema were read", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+        });
+    }
+
+    /// <summary>Twelve more schemas in a database with a 128-character name, each schema name 128 characters, so each unit name is 257
+    /// characters. They have module CPU and no index row, so both storage lists and both storage sentences name them.</summary>
+    [Fact]
+    public async Task With_long_schema_names_the_section_stays_within_its_bytes_and_keeps_every_count()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 100 + 10 + n, t + interval '30 minutes', $1, $2, repeat('d', 128), 's' || lpad(n::text, 2, '0') || repeat('s', 125), 'q', '0x0c',
+       1000000, 1000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN generate_series(1, 12) AS n",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, "schema", ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.True(Encoding.UTF8.GetByteCount(tenants.GetRawText()) <= DarlingMcpHeadroomTenants.SectionBytes, tenants.GetRawText().Length.ToString(CultureInfo.InvariantCulture));
+            var storage = tenants.GetProperty("storage");
+            Assert.Equal(12, storage.GetProperty("databases_without_size").GetProperty("count").GetInt32());
+            Assert.Equal(12, storage.GetProperty("databases_without_growth").GetProperty("count").GetInt32());
+            Assert.True(storage.GetProperty("databases_without_size").GetProperty("first").GetArrayLength() < DarlingMcpHeadroomTenants.NamesShown);
+            Assert.Contains("6,144 bytes", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(4000, storage.GetProperty("added_size_mb").GetDouble(), 0);
+        });
+    }
+}

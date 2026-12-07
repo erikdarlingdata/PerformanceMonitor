@@ -38,6 +38,11 @@ internal static class DarlingMcpHeadroomTenants
     /// <summary>The most database names each storage list in the section names. Every count is kept.</summary>
     internal const int NamesShown = 10;
 
+    /// <summary>#10539: the most the tenants section takes, in bytes. A schema's name is up to 257 characters (database.schema), so past
+    /// it each name list names one fewer, down to none, every count kept, then the storage sentence, which names units, is left out,
+    /// and names_note says so.</summary>
+    internal const int SectionBytes = 6144;
+
     internal const string StateOk = "ok";
     internal const string StateNotCollected = "not_collected";
     internal const string StateEmpty = "empty";
@@ -56,17 +61,39 @@ internal static class DarlingMcpHeadroomTenants
     /// PostgreSQL target), empty (the read found no tenant database) or failed (the read threw or passed its deadline) with
     /// <see cref="Note"/> saying why the tenants were not applied, or invalid with <see cref="Refusal"/> set, the answer instead (a
     /// template that matches no tenant database, on a server that has one).</summary>
-    internal sealed record TenantAnswer(string Status, TenantGrowthResult? Result, PerfCastTenantRead? Read, string? Note, string? Refusal);
+    internal sealed record TenantAnswer(string Status, TenantGrowthResult? Result, PerfCastTenantRead? Read, string? Note, string? Refusal)
+    {
+        /// <summary>#10539: the unit the tenants are.</summary>
+        public TenantUnitKind Unit { get; init; } = TenantUnitKind.Database;
+
+        /// <summary>#10539: the schema read behind a schema unit's answer, null for the database unit.</summary>
+        public PerfCastSchemaRead? SchemaRead { get; init; }
+    }
+
+    /// <summary>#10539: what the tenants are asked as. <paramref name="Include"/> and <paramref name="Exclude"/> are names or LIKE
+    /// patterns, null when not asked. <paramref name="DatabaseName"/> is the tool's database_name, which for the schema unit limits the
+    /// tenant schemas to that database and hosts their storage.</summary>
+    internal sealed record TenantAsk(TenantUnitKind Unit, IReadOnlyList<string>? Include, IReadOnlyList<string>? Exclude, string? DatabaseName)
+    {
+        /// <summary>The #10528 ask: databases, no lists.</summary>
+        internal static readonly TenantAsk Databases = new(TenantUnitKind.Database, null, null, null);
+    }
+
+    /// <summary>The unit's noun in the section's sentences.</summary>
+    internal static string Noun(TenantUnitKind unit) => unit == TenantUnitKind.Schema ? "schema" : "database";
 
     /// <summary>
-    /// Reads the server's databases' hourly CPU and sizes over the lookback ending at <paramref name="windowEnd"/> and runs the engine with
+    /// Reads the server's databases' hourly CPU and sizes (or, for the schema unit, its schemas' module CPU and index sizes and the
+    /// statement CPU the placement floor divides by) over the lookback ending at <paramref name="windowEnd"/> and runs the engine with
     /// the server's hourly CPU and CPU counts from <paramref name="cpuRead"/>. A PostgreSQL target is not_collected and nothing is read. A
     /// read past <paramref name="deadline"/>, or one that fails, is unavailable with a note. A caller's cancel propagates.
     /// </summary>
     internal static async Task<TenantAnswer> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, HeadroomCpuRead cpuRead, DateTime windowEnd, int lookbackDays,
-        int tenantsToAdd, string? template, TimeSpan deadline, ILogger? logger, CancellationToken cancellationToken)
+        int tenantsToAdd, string? template, TenantAsk ask, TimeSpan deadline, ILogger? logger, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(ask);
+        var unit = ask.Unit;
         int seconds = Math.Max(1, (int)Math.Ceiling(deadline.TotalSeconds));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         linked.CancelAfter(deadline);
@@ -84,29 +111,64 @@ internal static class DarlingMcpHeadroomTenants
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
                 return new(StateNotCollected, null, null,
-                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server database CPU or file sizes, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.",
-                    null);
+                    unit == TenantUnitKind.Schema
+                        ? $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server module CPU or index sizes, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage."
+                        : $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server database CPU or file sizes, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.",
+                    null) { Unit = unit };
             }
 
             var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
             var lookback = TimeSpan.FromDays(lookbackDays);
-            var read = await DarlingPerfCastTenantReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
             var templateName = string.IsNullOrWhiteSpace(template) ? null : template.Trim();
-
-            // #10893: the window the database CPU read takes, (as_of minus the lookback, as_of], so a partial edge hour's CPU is put in
-            // percent of its part inside the window.
-            var result = TenantGrowthEngine.Project(new TenantGrowthRequest(
-                Inputs(read), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, read.SizeInventory,
-                WindowStartUtc: asOf - lookback, WindowEndUtc: asOf));
-            if (result.RefusalReason is { } reason)
+            PerfCastTenantRead? read = null;
+            PerfCastSchemaRead? schemaRead = null;
+            TenantGrowthRequest request;
+            if (unit == TenantUnitKind.Schema)
             {
-                // Only a template that matches no tenant database is the request's fault. A server with no tenant database is empty, template or not.
-                return result.TemplateMismatch && templateName is not null
-                    ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}"))
-                    : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}", null);
+                /* #10539: the schema unit's load is the module CPU procedure stats place in each schema, and the statement CPU the tenant
+                   reader reads is only the placement floor's denominator. Sizes come from index_object_stats, so no size inventory. */
+                schemaRead = await DarlingPerfCastSchemaReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
+                var (units, statement) = schemaRead.ToEngineInputs();
+                request = new TenantGrowthRequest(units, cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, null,
+                    WindowStartUtc: asOf - lookback, WindowEndUtc: asOf)
+                {
+                    Unit = TenantUnitKind.Schema,
+                    StatementCpuHours = statement,
+                    HostDatabaseName = string.IsNullOrWhiteSpace(ask.DatabaseName) ? null : ask.DatabaseName.Trim(),
+                    Include = ask.Include,
+                    Exclude = ask.Exclude,
+                };
+            }
+            else
+            {
+                read = await DarlingPerfCastTenantReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
+                // #10893: the window the database CPU read takes, (as_of minus the lookback, as_of], so a partial edge hour's CPU is put in
+                // percent of its part inside the window.
+                request = new TenantGrowthRequest(
+                    Inputs(read), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, read.SizeInventory,
+                    WindowStartUtc: asOf - lookback, WindowEndUtc: asOf)
+                {
+                    Include = ask.Include,
+                    Exclude = ask.Exclude,
+                };
             }
 
-            return new(StateOk, result, read, null, null);
+            var result = TenantGrowthEngine.Project(request);
+            if (result.RefusalReason is { } reason)
+            {
+                /* Only the request's own faults are refused: a template that matches no tenant unit, or an include or exclude list that leaves
+                   out every unit or the template. A server with no tenant unit is empty, template or lists or not. */
+                if (result.ListMismatch)
+                {
+                    string param = ask.Include is { Count: > 0 } ? "tenant_include" : "tenant_exclude";
+                    return new(StateInvalid, null, read, null, McpHelpers.Refusal(param, $"Invalid {param} value. {reason}")) { Unit = unit, SchemaRead = schemaRead };
+                }
+                return result.TemplateMismatch && templateName is not null
+                    ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}")) { Unit = unit, SchemaRead = schemaRead }
+                    : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}", null) { Unit = unit, SchemaRead = schemaRead };
+            }
+
+            return new(StateOk, result, read, null, null) { Unit = unit, SchemaRead = schemaRead };
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -115,7 +177,7 @@ internal static class DarlingMcpHeadroomTenants
             return new(StateFailed, null, null, timedOut
                 ? string.Create(Inv, $"The tenants were not applied, because their read did not finish within {seconds} s, so every section answers at today's queries.")
                 : $"The tenants were not applied, because their read failed ({ex.GetType().Name}), so every section answers at today's queries.",
-                null);
+                null) { Unit = unit };
         }
     }
 
@@ -156,17 +218,34 @@ internal static class DarlingMcpHeadroomTenants
     private const double BytesPerMb = 1048576.0;
 
     /// <summary>The storage addition the tenants make for the answer (the median tenant, or the template), or null when no database has
-    /// a size or growth.</summary>
+    /// a size or growth. Null for added schemas (a host database set): they grow their database's files, not only a volume, and
+    /// <see cref="DatabaseAddition"/> carries them.</summary>
     internal static StorageVolumeAddition? Addition(TenantStorageGrowth? storage) =>
-        storage is null || (storage.AddedSizeBytes is null && storage.AddedGrowthBytesPerDay is null)
+        storage is null || storage.HostDatabase is not null || (storage.AddedSizeBytes is null && storage.AddedGrowthBytesPerDay is null)
             ? null
             : new StorageVolumeAddition((decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.SizeIncludesLog);
 
     /// <summary>The storage addition for the band's upper edge (the busiest tenth, or the template).</summary>
     internal static StorageVolumeAddition? UpperAddition(TenantStorageGrowth? storage) =>
-        storage is null || (storage.UpperAddedSizeBytes is null && storage.UpperAddedGrowthBytesPerDay is null)
+        storage is null || storage.HostDatabase is not null || (storage.UpperAddedSizeBytes is null && storage.UpperAddedGrowthBytesPerDay is null)
             ? null
             : new StorageVolumeAddition((decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.UpperSizeIncludesLog);
+
+    /// <summary>#10539: the added schemas' size and growth on their host database's data files (the median schema, or the template), or
+    /// null for the database unit or when no tenant schema has a size or growth.</summary>
+    internal static StorageDatabaseAddition? DatabaseAddition(TenantStorageGrowth? storage) =>
+        storage?.HostDatabase is not { } host || (storage.AddedSizeBytes is null && storage.AddedGrowthBytesPerDay is null)
+            ? null
+            : new StorageDatabaseAddition(host, (decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb);
+
+    /// <summary>#10539: the same for the band's upper edge (the busiest tenth, or the template).</summary>
+    internal static StorageDatabaseAddition? UpperDatabaseAddition(TenantStorageGrowth? storage) =>
+        storage?.HostDatabase is not { } host || (storage.UpperAddedSizeBytes is null && storage.UpperAddedGrowthBytesPerDay is null)
+            ? null
+            : new StorageDatabaseAddition(host, (decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb);
+
+    /// <summary>True when the tenants add a size or growth to storage, on a volume or on a host database's files.</summary>
+    internal static bool AddsStorage(TenantStorageGrowth? storage) => Addition(storage) is not null || DatabaseAddition(storage) is not null;
 
     /// <summary>The tenants applied to CPU: the projection at the tenant multiplier and at the upper multiplier, or null with the reason
     /// CPU is not offered (the tenant check, or the CPU engine's own check on the CPU tied to databases).</summary>
@@ -174,7 +253,7 @@ internal static class DarlingMcpHeadroomTenants
 
     /// <summary>Projects the CPU with the tenants, or gives the reason CPU is not offered. Offered only when the tenant check passes
     /// (<see cref="TenantGrowthResult.Cpu"/> set) and the CPU engine's own multiplier check on the CPU tied to databases passes too.</summary>
-    internal static (TenantCpuApplied? Applied, string? NotOffered) ApplyCpu(TenantGrowthResult result, CpuProjectionRequest today)
+    internal static (TenantCpuApplied? Applied, string? NotOffered) ApplyCpu(TenantGrowthResult result, CpuProjectionRequest today, TenantUnitKind unit = TenantUnitKind.Database)
     {
         if (result.Cpu is not { } cpu)
             return (null, $"The tenants are not offered for CPU, because the tenant check did not pass: {result.CpuNotOfferedReason}");
@@ -182,7 +261,7 @@ internal static class DarlingMcpHeadroomTenants
         var request = today with { LoadHours = cpu.LoadHours, QueriesMultiplier = cpu.Multiplier, LoadLabel = CpuLoadLabel.DatabaseCpu };
         var projection = CpuHeadroomEngine.Project(request);
         if (projection.Multiplier is not { Passed: true })
-            return (null, $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to databases did not pass: {projection.Multiplier?.Sentence ?? "it has no load hours."}");
+            return (null, $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass: {projection.Multiplier?.Sentence ?? "it has no load hours."}");
 
         var upper = CpuHeadroomEngine.Project(request with { QueriesMultiplier = cpu.UpperMultiplier });
         return (new TenantCpuApplied(request, projection, upper,
@@ -203,46 +282,112 @@ internal static class DarlingMcpHeadroomTenants
             return list;
         }
 
+        string noun = Noun(answer.Unit);
         if (applied is null)
         {
-            list.Add(new("tenants_not_applied", Addition(answer.Result.Storage) is null
-                ? $"{notOffered} CPU is projected at today's queries. Storage does not use the tenants either: no tenant database has a size or growth measured."
+            list.Add(new("tenants_not_applied", !AddsStorage(answer.Result.Storage)
+                ? $"{notOffered} CPU is projected at today's queries. Storage does not use the tenants either: no tenant {noun} has a size or growth measured."
                 : $"{notOffered} CPU is projected at today's queries. Storage still uses the tenants."));
-            return list;
+        }
+        else
+        {
+            var cpu = answer.Result.Cpu!;
+            list.Add(new("tenants", cpu.Sentence));
+            if (answer.Result.Share is { } share)
+                list.Add(new("tenants_attributed_share", share.Sentence));
+            if (applied.Clamped)
+            {
+                list.Add(new("tenants_clamped", string.Create(Inv,
+                    $"The tenants ask {cpu.Multiplier:0.00}x the CPU tied to {noun}s, past the highest load the server has shown, so they were projected only to that edge, at {applied.Projection.QueriesMultiplierApplied:0.00}x.")));
+            }
         }
 
-        var cpu = answer.Result.Cpu!;
-        list.Add(new("tenants", cpu.Sentence));
-        if (answer.Result.Share is { } share)
-            list.Add(new("tenants_attributed_share", share.Sentence));
-        if (applied.Clamped)
+        if (answer.Unit == TenantUnitKind.Schema)
+            list.AddRange(SchemaAssumptions(answer.Result));
+        return list;
+    }
+
+    /// <summary>#10539: the schema unit's stated assumptions, applied to CPU or not: where its CPU is placed, how the CPU it cannot place
+    /// moves, and, when storage takes the added schemas, how their size is split on the host database's files and which database that is.</summary>
+    internal static List<PerfCastAssumption> SchemaAssumptions(TenantGrowthResult result)
+    {
+        var list = new List<PerfCastAssumption>
         {
-            list.Add(new("tenants_clamped", string.Create(Inv,
-                $"The tenants ask {cpu.Multiplier:0.00}x the CPU tied to databases, past the highest load the server has shown, so they were projected only to that edge, at {applied.Projection.QueriesMultiplierApplied:0.00}x.")));
+            new("tenants_schema_placement",
+                "A schema's CPU is the module CPU procedure stats place in the schema of the procedure, trigger or function that runs it, not the schemas of the tables it touches: a procedure in dbo that reads tenant tables is dbo's CPU. A module whose schema did not resolve is read in dbo."),
+        };
+        if (result.Placed is { } placed)
+        {
+            list.Add(new("tenants_schema_unplaced",
+                $"{placed.Sentence} The statement CPU outside any module procedure stats count moves with the checked line, as the CPU not tied to a database does for the database unit."));
+        }
+
+        if (DatabaseAddition(result.Storage) is not null && result.Storage is { HostDatabase: { } host } storage)
+        {
+            list.Add(new("tenants_schema_file_split",
+                $"The added schemas' size and growth are spread on {host}'s data files in proportion to each file's used size now. SQL Server's proportional fill goes by free space, so a file with more free space can take more than this split gives it."));
+            string where = storage.TenantDatabases > 1
+                ? string.Create(Inv, $"The tenant schemas live in {storage.TenantDatabases} databases, and the added schemas are taken to live in {host}, the template's database, else database_name, else the database of the median schema by size.")
+                : $"The added schemas are taken to live in {host}, the database the tenant schemas live in.";
+            list.Add(new("tenants_schema_host_database",
+                $"{where} Neither the databases-per-instance limit nor a database's size against an Azure SQL Database objective's max size moves with them, so a cap the added schemas grow {host} toward is not checked."));
         }
         return list;
     }
 
-    /// <summary>The tenants section, bounded: every list names at most <see cref="NamesShown"/> databases and counts the rest.</summary>
+    /// <summary>The tenants section, bounded: every list names at most <see cref="NamesShown"/> units and counts the rest, and the section
+    /// takes at most <see cref="SectionBytes"/> (#10539): past it each list names one fewer, down to none, then the storage sentence is
+    /// left out, every count kept, and names_note says so.</summary>
     internal static object? Node(
         TenantAnswer? answer, int tenantsToAdd, string? template, TenantCpuApplied? applied, string? notOffered,
         StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper)
     {
-        if (answer?.Result is not { } r)
+        if (answer?.Result is null)
             return null;
 
-        object? Profile(TenantProfile? p) => p is null ? null : new
-        {
-            database = p.DatabaseName,
-            mean_cpu_percent = Math.Round(p.MeanCpuPercent, 4),
-            counted_hours = p.CountedHours,
-        };
+        var node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, NamesShown, true);
+        for (int shown = NamesShown - 1; shown >= 0 && SectionSize(node) > SectionBytes; shown--)
+            node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, shown, true);
+        if (SectionSize(node) > SectionBytes)
+            node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, 0, false);
+        return node;
+    }
+
+    /// <summary>The section's size in bytes, as the reply serializes it.</summary>
+    internal static int SectionSize(object? node) => node is null ? 0 : JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length;
+
+    private static object? Node(
+        TenantAnswer answer, int tenantsToAdd, string? template, TenantCpuApplied? applied, string? notOffered,
+        StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper, int shown, bool storageSentence)
+    {
+        var r = answer.Result!;
+        bool schema = answer.Unit == TenantUnitKind.Schema;
+
+        object? Profile(TenantProfile? p) => p is null ? null : schema
+            ? (object)new
+            {
+                schema = p.DatabaseName,
+                mean_cpu_percent = Math.Round(p.MeanCpuPercent, 4),
+                counted_hours = p.CountedHours,
+            }
+            : new
+            {
+                database = p.DatabaseName,
+                mean_cpu_percent = Math.Round(p.MeanCpuPercent, 4),
+                counted_hours = p.CountedHours,
+            };
 
         object Names(IReadOnlyList<string> names) => new
         {
             count = names.Count,
-            first = names.Take(NamesShown).ToList(),
+            first = names.Take(shown).ToList(),
         };
+
+        string? namesNote = shown >= NamesShown
+            ? null
+            : storageSentence
+                ? string.Create(Inv, $"Each name list names {(shown == 1 ? "1 unit" : $"{shown} units")}, not {NamesShown}, because the tenants section would pass its {SectionBytes:N0} bytes. Every count is kept.")
+                : string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and storage.sentence is left out, because the tenants section with them would pass its {SectionBytes:N0} bytes. Every count and number is kept.");
 
         object? Nearest(StorageHeadroomResult? result)
         {
@@ -261,10 +406,13 @@ internal static class DarlingMcpHeadroomTenants
             };
         }
 
-        var collector = answer.Read?.Collector;
+        // The schema unit's collector facts are the procedure stats collector's, the database unit's the query stats collector's.
+        var collector = schema ? answer.SchemaRead?.Collector : answer.Read?.Collector;
+        string? cpuSource = schema ? answer.SchemaRead?.CpuSource : answer.Read?.CpuSource;
         var upperHeadroom = applied?.Upper.Summary.Headroom;
         return new
         {
+            unit = schema ? "schema" : "database",
             tenants_to_add = tenantsToAdd,
             template = template,
             tenant = Profile(r.Tenant),
@@ -277,9 +425,23 @@ internal static class DarlingMcpHeadroomTenants
                 database_cpu_not_collected_hours = s.DatabaseCpuNotCollectedHours,
                 sentence = s.Sentence,
             },
+            placed_share = r.Placed is not { } pl ? null : new
+            {
+                placed_share_percent = pl.PlacedSharePercent,
+                placed_of_statement_percent = pl.PlacedOfStatementPercent,
+                counted_hours = pl.CountedHours,
+                floor_percent = TenantGrowthEngine.SchemaPlacedFloorPercent,
+                passed = pl.Passed,
+                largest_schema = pl.LargestUnitName,
+                largest_schema_share_percent = pl.LargestUnitSharePercent,
+                sentence = pl.Sentence,
+            },
+            unplaced_statement_percent = r.Placed?.UnplacedStatementPercent,
             collector = collector is null ? null : new
             {
-                cpu_source = answer.Read!.CpuSource,
+                collector_name = schema ? "procedure_stats" : "query_stats",
+                cpu_source = cpuSource,
+                statement_cpu_source = schema ? answer.SchemaRead?.StatementCpuSource : null,
                 runs_cut = collector.RunsCut,
                 rows_cut = collector.RowsCut,
                 runs_at_candidate_cap = collector.RunsAtCandidateCap,
@@ -288,8 +450,12 @@ internal static class DarlingMcpHeadroomTenants
                 gap_hours = collector.GapHoursUtc.Count,
                 excluded_databases = Names(collector.ExcludedDatabases ?? []),
                 legacy_hourly_hours = collector.LegacyHourlyHoursUtc.Count,
-                sentence = CollectorSentence(collector),
+                sentence = CollectorSentence(collector, shown),
             },
+            host_database = r.Storage?.HostDatabase,
+            newest_index_run_utc = schema ? Format(answer.SchemaRead?.NewestIndexRunUtc) : null,
+            schemas_without_recent_sample = schema && answer.SchemaRead is { } sr ? Names(sr.SchemasWithoutRecentSample) : null,
+            names_note = namesNote,
             check = r.Check is not { } c ? null : new
             {
                 passed = c.Passed,
@@ -327,22 +493,25 @@ internal static class DarlingMcpHeadroomTenants
                 nearest_at_upper = Nearest(storageAtUpper),
                 databases_without_size = Names(st.DatabasesWithoutSize),
                 databases_without_growth = Names(st.DatabasesWithoutGrowth),
-                sentence = st.Sentence,
+                sentence = storageSentence ? st.Sentence : null,
             },
             io = IoSentence,
         };
     }
 
     /// <summary>What the attributed share cannot see, or null when the collector excludes no database and no hour came from the legacy
-    /// hourly. Names are cut as the section's lists are: <see cref="NamesShown"/>, then how many more.</summary>
-    internal static string? CollectorSentence(PerfCastTenantCollectorFacts collector)
+    /// hourly. Names are cut as the section's lists are: <paramref name="shown"/> (<see cref="NamesShown"/> unless the section's bytes
+    /// cut it), then how many more.</summary>
+    internal static string? CollectorSentence(PerfCastTenantCollectorFacts collector, int shown = NamesShown)
     {
         var parts = new List<string>();
         if (collector.ExcludedDatabases is { Count: > 0 } excluded)
         {
-            string names = excluded.Count <= NamesShown
+            string names = excluded.Count <= shown
                 ? string.Join(", ", excluded)
-                : string.Create(Inv, $"{string.Join(", ", excluded.Take(NamesShown))} and {excluded.Count - NamesShown} more");
+                : shown == 0
+                    ? string.Create(Inv, $"{excluded.Count} of them")
+                    : string.Create(Inv, $"{string.Join(", ", excluded.Take(shown))} and {excluded.Count - shown} more");
             parts.Add(string.Create(Inv, $"The share leaves out the server's excluded databases, which the collector never reads ({names})."));
         }
 
