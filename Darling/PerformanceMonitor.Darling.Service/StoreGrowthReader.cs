@@ -22,8 +22,9 @@ namespace PerformanceMonitor.Darling.Service;
 /// <see cref="StoreGrowthJudge.MinDaySamples"/> samples. A mean does not depend on where one sample lands on a compressed table's sawtooth (#10789).
 /// <see cref="LastDayRise"/> is the mean of the last day's newest <see cref="StoreGrowthJudge.RiseHours"/> hours less the mean of the same
 /// hours of the day before (see <see cref="StoreGrowthJudge.LastDayRise"/>), or null when either span has fewer than
-/// <see cref="StoreGrowthJudge.MinRiseSamples"/> samples.</summary>
-internal sealed record StoreGrowthSeries(string Name, bool IsStore, long?[] Sizes, long? LastDayRise = null);
+/// <see cref="StoreGrowthJudge.MinRiseSamples"/> samples. <see cref="Kind"/> is the object's kind in <c>collect.store_metrics</c>, so two
+/// objects of different kinds that share a name are two lines with two marks (#10897).</summary>
+internal sealed record StoreGrowthSeries(string Name, bool IsStore, long?[] Sizes, long? LastDayRise = null, string Kind = "");
 
 /// <summary>What one read of <c>collect.store_metrics</c> found: the whole store and each object, one mean size per day.</summary>
 internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Series);
@@ -39,14 +40,18 @@ internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Serie
 /// #10897). <see cref="Stepped"/> is true when, below an older high, the line grew two days running
 /// over its line but its last day is known not to climb and no open alert holds it: a change that has ended, still being taken into the day
 /// mean, so its growth is not a daily rate either (#10881). An open line in that state stays crossed, as taking in (#10897).
+/// <see cref="Kept"/> is true when the line crossed only as an open line: below an older high, with its last day not known to climb, so
+/// it is not shown to be still climbing (#10897). <see cref="Kind"/> is its series' kind.
 /// <see cref="NotClimbing"/> is true when, below an older high, the last day is known not to climb, whether or not its growth passes its
 /// line or the floor: its growth is the rest of a change still being taken into the day mean, or a flat day, not a daily rate. Every
 /// stepped line is one, and so is a finished step whose growth has fallen under the floor (#10900).</summary>
-internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false, bool Stepped = false, bool NotClimbing = false);
+internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false, bool Stepped = false, bool Kept = false, string Kind = "", bool NotClimbing = false);
 
 /// <summary>The verdict of one judgment: the whole store's line, and the objects that crossed their own line, largest growth first.
-/// <see cref="HeldObjects"/> counts the objects whose line is <see cref="StoreGrowthLine.Held"/>.</summary>
-internal sealed record StoreGrowthVerdict(StoreGrowthLine? Store, IReadOnlyList<StoreGrowthLine> Objects, int HeldObjects = 0)
+/// <see cref="HeldObjects"/> counts the objects whose line is <see cref="StoreGrowthLine.Held"/>. <see cref="Ended"/> holds the
+/// <see cref="StoreGrowthJudge.LineKey"/> of each open line this reading judged against its typical day that neither crossed nor was held:
+/// its growth two days running over its line has ended, so it is no longer open (#10897).</summary>
+internal sealed record StoreGrowthVerdict(StoreGrowthLine? Store, IReadOnlyList<StoreGrowthLine> Objects, int HeldObjects = 0, IReadOnlyList<string>? Ended = null)
 {
     public bool Crossed => Store is { Crossed: true } || Objects.Count > 0;
 
@@ -162,8 +167,9 @@ internal static class StoreGrowthJudge
         return high;
     }
 
-    /// <summary>The key of one line's mark in the evaluator: the store line, or one object by name.</summary>
-    internal static string LineKey(bool isStore, string name) => isStore ? "store" : "object:" + name;
+    /// <summary>The key of one line's mark in the evaluator: the store line, or one object by kind and name, so two objects of different
+    /// kinds that share a name never share a mark (#10897). A kind holds no colon, so the key reads back one way.</summary>
+    internal static string LineKey(bool isStore, string name, string kind = "") => isStore ? "store" : "object:" + kind + ":" + name;
 
     /// <summary>A line crosses when the last day grew by at least <see cref="BaselineMultiple"/> times its typical day and by at least the floor,
     /// and either the last day's size is above every day of the <see cref="BaselineDays"/> before it or the day before also grew (see
@@ -171,9 +177,9 @@ internal static class StoreGrowthJudge
     /// sawtooth is back at a size it has held before and does not grow two days running, so it does not fire. A table that runs away is at a
     /// new high, or, when it starts below an older high (after a purge, a truncate or a cut in retention), grows two days running and is
     /// still growing. The climb check starts a below-high alert and does not end one (#10897): an <paramref name="open"/> line (one that
-    /// crossed on the alert still standing) stays crossed while it grows two days running over its line, as every line did before #10881,
-    /// so it never crosses where that rule would not. Its growth then is not shown to be a daily rate, so it is taking in. An unknown rise
-    /// below an older high keeps the line's state: crossed when open, held otherwise.</summary>
+    /// crossed on the alert still standing, and no reading since judged it neither crossed nor held) stays crossed while it grows two days
+    /// running over its line, as every line did before #10881, so it never crosses where that rule would not. Its growth then is not shown
+    /// to be a daily rate, so it is taking in. An unknown rise below an older high keeps the line's state: crossed when open, held otherwise.</summary>
     internal static StoreGrowthLine? Judge(StoreGrowthSeries series, int floorGb, bool open = false)
     {
         if (DayGrowth(series.Sizes, 0) is not long growth)
@@ -190,8 +196,10 @@ internal static class StoreGrowthJudge
         var grewBefore = baseline is long gb && GrewTheDayBefore(series.Sizes, gb, floorGb);
         /* #10881: a one-off step that straddles a day boundary puts part of itself in the day before's mean and the rest in the last day's,
            so day means alone read it as growth two days running. Its newest hours sit where they sat a day before, while a climb's sit a
-           day's growth higher. Null when either span has too few samples: the line is held (#10897). Limit: a large step that lands in the first hours of a day (under RiseHours before the last day began) can still
-           cross for about an hour, as taking in, with no days-until-full figure. */
+           day's growth higher. Null when either span has too few samples: the line is held (#10897). Limit: a large step that lands in
+           the first hours of a day (under RiseHours before the last day began) can still cross, as taking in, with no days-until-full
+           figure. It is then open, so it stays crossed until its growth stops being two days running over its line, which can be most of
+           a day. */
         bool? climbing = series.LastDayRise is long rise ? rise > 0 && rise >= ClimbRiseShare * growth : null;
         /* #10897: the climb check reads a 4-hour rise against a day-mean growth that still carries yesterday's rate, and one sample that
            jitters across a span edge moves the rise. On an open line it would end the alert while the line still grows two days running,
@@ -215,7 +223,8 @@ internal static class StoreGrowthJudge
            #10871). Below an older high it also needs a last day known to climb (#10881). */
         var settled = grewBefore && dayBefore is long before && before * 2 >= growth && (atNewHigh || climbing == true);
         var takingIn = crossed && !settled;
-        return new StoreGrowthLine(series.Name, series.IsStore, growth, baseline, crossed, takingIn, held, stepped, notClimbing);
+        var kept = crossed && !atNewHigh && climbing != true;
+        return new StoreGrowthLine(series.Name, series.IsStore, growth, baseline, crossed, takingIn, held, stepped, kept, series.Kind, notClimbing);
     }
 
     /// <summary>The day before the last grew by at least <see cref="BaselineMultiple"/> times the typical day and by at least half the floor.
@@ -228,34 +237,40 @@ internal static class StoreGrowthJudge
         && (floorGb <= 0 || before >= floorGb * BytesPerGb / 2);
 
     /// <summary>Judges every series of one reading. <paramref name="openKeys"/> holds the <see cref="LineKey"/> of each line that crossed on
-    /// the alert still standing (#10897).</summary>
+    /// the alert still standing (#10897). An open line judged against its typical day that neither crosses nor is held goes in
+    /// <see cref="StoreGrowthVerdict.Ended"/>. One with no growth value or no typical day this reading has no verdict, so it keeps its state.</summary>
     internal static StoreGrowthVerdict Judge(StoreGrowthReading reading, StoreGrowthSettings settings, IReadOnlySet<string>? openKeys = null)
     {
         StoreGrowthLine? store = null;
         var objects = new List<StoreGrowthLine>();
         var held = 0;
+        var ended = new List<string>();
         foreach (var series in reading.Series)
         {
-            var open = openKeys?.Contains(LineKey(series.IsStore, series.Name)) == true;
+            var key = LineKey(series.IsStore, series.Name, series.Kind);
+            var open = openKeys?.Contains(key) == true;
+            var line = Judge(series, series.IsStore ? settings.StoreFloorGb : settings.ObjectFloorGb, open);
+            if (open && line is { Crossed: false, Held: false, BaselineBytes: not null })
+            {
+                ended.Add(key);
+            }
+
             if (series.IsStore)
             {
-                store = Judge(series, settings.StoreFloorGb, open);
+                store = line;
             }
-            else if (Judge(series, settings.ObjectFloorGb, open) is { } line)
+            else if (line is { Crossed: true })
             {
-                if (line.Crossed)
-                {
-                    objects.Add(line);
-                }
-                else if (line.Held)
-                {
-                    held++;
-                }
+                objects.Add(line);
+            }
+            else if (line is { Held: true })
+            {
+                held++;
             }
         }
 
         objects.Sort((a, b) => b.GrowthBytes.CompareTo(a.GrowthBytes));
-        return new StoreGrowthVerdict(store, objects, held);
+        return new StoreGrowthVerdict(store, objects, held, ended);
     }
 }
 
@@ -329,7 +344,7 @@ GROUP BY 1, 2, 3, 6";
         {
             var last = ends.GetValueOrDefault((e.Key.Name, e.Key.IsStore, e.Key.Kind, 0));
             var before = ends.GetValueOrDefault((e.Key.Name, e.Key.IsStore, e.Key.Kind, 1));
-            return new StoreGrowthSeries(e.Key.Name, e.Key.IsStore, e.Value, StoreGrowthJudge.LastDayRise(last.Mean, last.Samples, before.Mean, before.Samples));
+            return new StoreGrowthSeries(e.Key.Name, e.Key.IsStore, e.Value, StoreGrowthJudge.LastDayRise(last.Mean, last.Samples, before.Mean, before.Samples), e.Key.Kind);
         }
 
         return new StoreGrowthReading(series.Select(ToSeries).ToList());
