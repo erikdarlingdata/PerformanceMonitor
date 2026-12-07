@@ -71,11 +71,13 @@ public sealed class PerfCastManagedInstanceTierTests
         return await DarlingSqlLimitsReader.ReadAsync(ds, id, name, AsOf, HoursBack, cancellationToken: ct);
     }
 
+    /* storageUsedMb: every data and log file of the six databases is 7,500 MB. Business Critical keeps tempdb on the instance storage, and
+       General Purpose keeps it on local SSD storage of its own, so its 1,250 MB is left out there. */
     [Theory]
-    [InlineData("General Purpose", 100, 80, 16d * 1024 * 1024)]
-    [InlineData("Business Critical", 100, 128, 16d * 1024 * 1024)]
-    [InlineData("Next-gen General Purpose", 500, 128, 32d * 1024 * 1024)]
-    public async Task AManagedInstanceWithItsTierRecorded_IsCheckedAgainstThatTiersCaps(string tier, int userDatabases, int vcores, double storageMb)
+    [InlineData("General Purpose", 100, 80, 16d * 1024 * 1024, 6250d)]
+    [InlineData("Business Critical", 100, 128, 16d * 1024 * 1024, 7500d)]
+    [InlineData("Next-gen General Purpose", 500, 128, 32d * 1024 * 1024, 6250d)]
+    public async Task AManagedInstanceWithItsTierRecorded_IsCheckedAgainstThatTiersCaps(string tier, int userDatabases, int vcores, double storageMb, double storageUsedMb)
     {
         var facts = await ReadManagedInstanceAsync("perfcast-mi-" + tier.Replace(' ', '-'), $"Azure SQL Managed Instance ({tier})", 16);
         Assert.Equal(DarlingSqlLimitsReader.StatusOk, facts.Status);
@@ -97,9 +99,9 @@ public sealed class PerfCastManagedInstanceTierTests
         Assert.Equal(ResourceLimitsUrl, databases.SourceUrl);
         Assert.Equal($"The instance has 2 user databases of the {userDatabases:N0} Azure SQL Managed Instance {tier} allows. System databases and tempdb are not counted.", databases.Sentence);
 
-        // Every data and log file counts toward instance storage, the system databases' too.
+        // Every data and log file counts toward instance storage, the system databases' too, and tempdb's where the tier keeps it there.
         var storage = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
-        Assert.Equal(7500d, storage.Used);
+        Assert.Equal(storageUsedMb, storage.Used);
         Assert.Equal(storageMb, storage.Limit.Value);
         Assert.Equal("instance storage", storage.Limit.Resource);
         Assert.False(storage.Crossed);

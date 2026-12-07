@@ -55,6 +55,10 @@ public enum PerfCastPlatform
 /// For an Azure SQL Managed Instance tier, the most instance storage, in MB, the tier allows on scale-up (its largest vCores, on the
 /// hardware that allows the most), or null.
 /// </param>
+/// <param name="TempdbInInstanceStorage">
+/// For an Azure SQL Managed Instance tier, true when tempdb's files count toward the instance storage: Business Critical, where tempdb
+/// shares the local SSD storage with the data and log files. In General Purpose tempdb is on local SSD storage of its own.
+/// </param>
 public sealed record PlatformLimitRow(
     PerfCastPlatform Platform,
     int? MajorVersion,
@@ -71,7 +75,8 @@ public sealed record PlatformLimitRow(
     int? GenerallyAvailableCores = null,
     bool ObjectiveSizeCap = false,
     int? MaxUserDatabases = null,
-    double? MaxInstanceStorageMb = null);
+    double? MaxInstanceStorageMb = null,
+    bool TempdbInInstanceStorage = false);
 
 /// <summary>One cap of the SQL Server engine itself, the same for every edition (#10526).</summary>
 /// <param name="Name">What is capped, for example "log file size".</param>
@@ -369,12 +374,15 @@ public static class PlatformLimitReference
         // regions that offer it, 5.5 TB in the others) and memory optimized premium-series. User databases: 100 for General Purpose and
         // Business Critical, 500 for Next-gen General Purpose (Service tier characteristics comparison, Max number of databases per
         // instance). A Managed Instance's per-database size is up to the instance's available storage, so no row has a database size cap.
+        // tempdb uses local SSD storage in General Purpose and shares it with the data and log files in Business Critical (Data and log
+        // storage), so only the Business Critical row counts tempdb in the instance storage.
         rows.Add(ManagedInstance("General Purpose", 80, 16 * MbPerTb, 100,
             "Up to 80 vCores and 16 TB of instance storage, 100 user databases"));
         rows.Add(ManagedInstance("Next-gen General Purpose", 128, 32 * MbPerTb, 500,
             "Up to 128 vCores (premium-series) and 32 TB of instance storage, 500 user databases"));
         rows.Add(ManagedInstance("Business Critical", 128, 16 * MbPerTb, 100,
-            "Up to 128 vCores (premium-series) and 16 TB of instance storage (5.5 TB in regions without 16 TB), 100 user databases"));
+            "Up to 128 vCores (premium-series) and 16 TB of instance storage (5.5 TB in regions without 16 TB), 100 user databases")
+            with { TempdbInInstanceStorage = true });
 
         return rows;
     }

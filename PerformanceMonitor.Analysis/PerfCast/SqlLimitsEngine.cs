@@ -1248,8 +1248,9 @@ public static class SqlLimitsEngine
 
     /// <summary>
     /// #10566: a Managed Instance's storage against the most its tier allows on scale-up. The resource limits page counts the data and log
-    /// files of the user and system databases in the instance storage size, so every collected data and log file is summed. FILESTREAM
-    /// containers are left out, as a Managed Instance has no FILESTREAM. With no tier row, or no files, nothing is stated.
+    /// files of the user and system databases in the instance storage size, so every collected data and log file is summed, tempdb's only
+    /// where the tier keeps it on the instance storage (<see cref="PlatformLimitRow.TempdbInInstanceStorage"/>). FILESTREAM containers are
+    /// left out, as a Managed Instance has no FILESTREAM. With no tier row, or no files, nothing is stated.
     /// </summary>
     private static void ManagedInstanceStorage(SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings)
     {
@@ -1258,7 +1259,8 @@ public static class SqlLimitsEngine
             return;
         }
 
-        var files = r.Files.Where(f => !f.IsFilestream).ToList();
+        var files = r.Files.Where(f => !f.IsFilestream
+            && (row.TempdbInInstanceStorage || !string.Equals(f.DatabaseName, "tempdb", StringComparison.Ordinal))).ToList();
         if (files.Count == 0)
         {
             return;
