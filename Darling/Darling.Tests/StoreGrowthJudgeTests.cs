@@ -461,4 +461,38 @@ public sealed class StoreGrowthJudgeTests
         Assert.DoesNotContain("0 GB", detail);
         Assert.DoesNotContain("full in about", detail);
     }
+
+    /// <summary>A store 100 GB below a high it held until 10 days before hour 0, on 0.5 GB a day.</summary>
+    private static double BelowHighStore(int hour) => (hour < -10 * 24 ? 300.0 : 200.0) * Gb + 0.5 * Gb * hour / 24.0;
+
+    /// <summary>A reading of the store line alone at <paramref name="hour"/>.</summary>
+    private static StoreGrowthReading StoreOnlyAt(int hour, Func<int, double> storeBytes) =>
+        new(new List<StoreGrowthSeries> { new("store", true, DaySizesAt(hour, storeBytes)) });
+
+    [Fact]
+    public async Task AOneOffStepBelowAnOlderHigh_ThatStraddlesADayBoundary_DoesNotPage()
+    {
+        /* #10881: the store, with a 16 GB floor, takes one 24 GB step at hour 0 and stays flat. At hour 31 the day before holds 8 hours of
+           the step and the last day the rest, so the day means grow two days running: 8.5 GB (over half the floor) and then 16.5 GB (over
+           the floor). The store has not grown since hour 0, so no hour to 72 pages, and no page gives a days-until-full figure. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 24.0 * Gb : 0);
+        var h = new DarlingSelfAlertTests.Harness { StoreGrowth = new StoreGrowthSettings(true, 16, 2) };
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 73, hour => StoreOnlyAt(hour, Store), 500 * Gb);
+
+        Assert.DoesNotContain(h.Deliverer.Outcomes, o => o.DetailText?.Contains("full in about", StringComparison.Ordinal) == true);
+        Assert.Empty(firedAt);
+    }
+
+    [Fact]
+    public async Task ASteadyClimbBelowAnOlderHigh_StillPagesOnItsSecondDay()
+    {
+        /* #10881: the same store climbs 20 GB a day from hour 0. Late in its second day the day before passes half the floor, and the
+           last day is still climbing, so that day pages once. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 20.0 * Gb * hour / 24.0 : 0);
+        var h = new DarlingSelfAlertTests.Harness { StoreGrowth = new StoreGrowthSettings(true, 16, 2) };
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 48, hour => StoreOnlyAt(hour, Store), 500 * Gb);
+
+        var first = Assert.Single(firedAt);
+        Assert.InRange(first, 24, 47);
+    }
 }
