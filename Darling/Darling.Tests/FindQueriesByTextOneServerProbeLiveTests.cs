@@ -339,9 +339,10 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.All(bound, type => Assert.Equal(Digests, type));
     }
 
-    /// <summary>#10916: the plan-cache source runs while the Query Store source does, so the call ends within one budget and not two. The Query Store
-    /// statement is held until the plan-cache source's first statement has started, which it can do only if it does not wait for the Query Store
-    /// source to finish. The hold gives up after 30 s, so a source that waits fails the test rather than hanging it.</summary>
+    /// <summary>#10916: the plan-cache source runs while the Query Store source does, so the call ends within one budget and not two. Each source's
+    /// first statement is held until the other source's first statement has started (a two-way barrier), which both can pass only if neither waits
+    /// for the other to finish, so either order run one after the other fails it. Each hold gives up after 30 s, so a source that waits fails the
+    /// test rather than hanging it.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -351,29 +352,264 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
         await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
         var tracker = indexReady ? await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct) : new QueryTextTrigramIndexTracker();
+        var queryStoreStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var planCacheStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var planCacheStartedFirst = false;
+        bool? queryStoreSawPlanCache = null;
+        bool? planCacheSawQueryStore = null;
+
+        /* The first statement of a source says it has started and waits for the other's; the statements after it pass. */
+        static async Task<bool?> Barrier(bool? seen, TaskCompletionSource mine, TaskCompletionSource theirs, CancellationToken token)
+        {
+            if (seen is not null)
+            {
+                return seen;
+            }
+
+            mine.TrySetResult();
+            return await Task.WhenAny(theirs.Task, Task.Delay(TimeSpan.FromSeconds(30), token)) == theirs.Task;
+        }
+
         var queryStoreBudget = Roomy with
         {
             BeforeStatement = async (_, _, token) =>
-                planCacheStartedFirst = await Task.WhenAny(planCacheStarted.Task, Task.Delay(TimeSpan.FromSeconds(30), token)) == planCacheStarted.Task,
+                queryStoreSawPlanCache = await Barrier(queryStoreSawPlanCache, queryStoreStarted, planCacheStarted, token),
         };
         var planCacheBudget = Roomy with
         {
-            BeforeStatement = (_, _, _) =>
-            {
-                planCacheStarted.TrySetResult();
-                return Task.CompletedTask;
-            },
+            BeforeStatement = async (_, _, token) =>
+                planCacheSawQueryStore = await Barrier(planCacheSawQueryStore, planCacheStarted, queryStoreStarted, token),
         };
 
         var reply = JsonDocument.Parse(await DarlingMcpFindQueriesByTextTools.FindQueriesByText(
             data, RarePattern, "ix-a", null, 20, McpDataDetail.Full, queryStoreBudget, planCacheBudget, ct, tracker)).RootElement;
         var planCache = reply.GetProperty("sources").GetProperty("plan_cache");
 
-        Assert.True(planCacheStartedFirst, "the Query Store statement ran before the plan-cache source started, so that source waited for it");
+        Assert.True(queryStoreSawPlanCache == true, "the Query Store statement ran before the plan-cache source started, so that source waited for it");
+        Assert.True(planCacheSawQueryStore == true, "the plan-cache source ran before the Query Store source started, so that source waited for it");
         Assert.Equal("ok", planCache.GetProperty("status").GetString());
         Assert.Equal(["0xA001@Sales"], Keys(planCache));
+    }
+
+    /// <summary>#10916: a budget whose match read is held until the first span's statement is bound, so that span tests its texts. Just before that
+    /// statement runs, the hold is let go and the span waits for the match read to have come back (30 s at most, so a match read that never does
+    /// fails the test rather than hanging it), then runs <paramref name="atFirstSpan"/>. Every span after the first therefore finds the match read's
+    /// answer in: no timing decides which read a span takes.</summary>
+    private static DarlingMcpFindQueriesByTextTools.SourceBudget HeldUntilTheFirstSpan(
+        DarlingMcpFindQueriesByTextTools.SourceBudget budget, Func<Task>? atFirstSpan = null)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? matchRead = null;
+        var statements = 0;
+        return budget with
+        {
+            MatchHeld = token => release.Task.WaitAsync(token),
+            MatchReadStarted = task => matchRead = task,
+            BeforeStatement = async (_, _, token) =>
+            {
+                if (statements++ > 0)
+                {
+                    return;
+                }
+
+                release.TrySetResult();
+                Assert.NotNull(matchRead);
+                await matchRead.WaitAsync(TimeSpan.FromSeconds(30), token);
+                if (atFirstSpan is not null)
+                {
+                    await atFirstSpan();
+                }
+            },
+        };
+    }
+
+    /// <summary>#10916: the newest-hour sample of 0xA001 (its fixture samples are older), and two statements of the same text in older spans, so the
+    /// rare pattern matches in more than one span and the newest span finds a row.</summary>
+    private static async Task SeedAcrossSpansAsync(NpgsqlDataSource data, CancellationToken ct)
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        async Task Stat(string database, string hash, DateTime at) =>
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+                  VALUES ($1,$2,1,'ix-a',$3,$4,sha256('77'::text::bytea))",
+                CollectionIdGenerator.Next(), at, database, hash);
+
+        await Stat("Sales", "0xA001", now - TimeSpan.FromMinutes(10));
+        await Stat("Sales", "0xA00F", now - TimeSpan.FromDays(2));
+        await Stat("Ops", "0xA00E", now - TimeSpan.FromDays(2.5));
+    }
+
+    /// <summary>#10916: the match read comes back with the matching text after the first span, and the budget is spent before the next span can
+    /// start (the clock is moved past it as the first span runs), so no span was read by the digests: the reply says plain with matched_texts
+    /// null, not probe with a count.</summary>
+    [Fact]
+    public async Task IndexReady_AMatchReadBackOnceTheBudgetIsSpent_SaysPlain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var clock = TimeSpan.Zero;
+        var budget = Recording(bound, HeldUntilTheFirstSpan(
+            Roomy with { MatchHeadStartMilliseconds = 0, ElapsedClock = () => clock },
+            () =>
+            {
+                clock = TimeSpan.FromMilliseconds(Roomy.Milliseconds + 1);
+                return Task.CompletedTask;
+            }));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+
+        Assert.Equal("stopped", planCache.GetProperty("status").GetString());
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadPlain, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(JsonValueKind.Null, planCache.GetProperty("matched_texts").ValueKind);
+        Assert.Equal(NpgsqlDbType.Text, Assert.Single(bound));
+    }
+
+    /// <summary>#10916: the match read finds no text, the text arrives after it read the store and before the first span runs, and that span finds
+    /// a row by testing its texts. The zero-match end would stop there with probe and matched_texts 0 beside that row: the spans left stay on the
+    /// span read instead, so the reply says plain and lists what the index-off read lists, an older span's row included.</summary>
+    [Fact]
+    public async Task IndexReady_NoMatchedTextAfterASpanFoundARow_TheSpansLeftStayOnTheSpanRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        const string pattern = "late_arrival_marker";
+
+        async Task TheTextArrives()
+        {
+            await using var c = await data.OpenConnectionAsync(ct);
+            var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_text_dim (digest, query_text, last_seen)
+                  VALUES (sha256('late-arrival'::bytea), 'SELECT * FROM dbo.Late_Arrival_Marker WHERE Id = @p', timezone('UTC', now()))");
+            foreach (var (hash, at) in new[] { ("0xC001", now - TimeSpan.FromMinutes(10)), ("0xC002", now - TimeSpan.FromDays(2)) })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+                      VALUES ($1,$2,1,'ix-a','Sales',$3,sha256('late-arrival'::bytea))",
+                    CollectionIdGenerator.Next(), at, hash);
+            }
+        }
+
+        var budget = Recording(bound, HeldUntilTheFirstSpan(Roomy with { MatchHeadStartMilliseconds = 0 }, TheTextArrives));
+
+        var planCache = await PlanCacheAsync(data, pattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, pattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(["0xC001@Sales", "0xC002@Sales"], Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadPlain, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(JsonValueKind.Null, planCache.GetProperty("matched_texts").ValueKind);
+        Assert.True(bound.Count > 1, "the rows sit in more than one span, so the search ran more than one sample statement");
+        Assert.All(bound, type => Assert.Equal(NpgsqlDbType.Text, type));
+    }
+
+    /// <summary>The handover the two tests below drive: the newest span tests its texts, every span after it is read by the digests, and the page is
+    /// the index-off read's, a statement the newest span found and older spans hold too listed once.</summary>
+    private static void AssertHandedOverAfterTheNewestSpan(JsonElement planCache, JsonElement plain, List<NpgsqlDbType> bound)
+    {
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(["0xA001@Sales", "0xA00F@Sales", "0xA00E@Ops"], Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(1, planCache.GetProperty("matched_texts").GetInt32());
+        Assert.True(bound.Count > 1, "the rows sit in more than one span, so the search ran more than one sample statement");
+        Assert.Equal(NpgsqlDbType.Text, bound[0]);
+        Assert.All(bound.Skip(1), type => Assert.Equal(Digests, type));
+    }
+
+    /// <summary>#10916: a match read that comes back in the middle of the spans hands the spans not yet read to the probe. The spans start at once
+    /// (head start 0) and the match read is held until the newest span has started, so that span tests its texts and the next one finds the
+    /// matched digests in.</summary>
+    [Fact]
+    public async Task IndexReady_AMatchReadBackBetweenSpans_HandsTheSpansLeftToTheProbe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAcrossSpansAsync(data, ct);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, HeldUntilTheFirstSpan(Roomy with { MatchHeadStartMilliseconds = 0 }));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        AssertHandedOverAfterTheNewestSpan(planCache, plain, bound);
+    }
+
+    /// <summary>#10916 with #9150, at the tool's own budget and the head start it gives (an eighth of it): a match read held past the head start
+    /// leaves the newest span to the span read, and once it is back, after that span has started, the spans left take the probe. The clock the
+    /// budget is spent against stays at zero, so the budget never decides the result; the head start runs out on the held match read.</summary>
+    [Fact]
+    public async Task IndexReady_AtTheToolsBudget_AMatchReadPastTheHeadStartHandsTheSpansLeftToTheProbe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAcrossSpansAsync(data, ct);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, HeldUntilTheFirstSpan(DarlingMcpFindQueriesByTextTools.SourceBudget.Default with { ElapsedClock = () => TimeSpan.Zero }));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        AssertHandedOverAfterTheNewestSpan(planCache, plain, bound);
+    }
+
+    /// <summary>#10916: one query_hash and database sighted with two matching texts at the same time. Both reads list the text with the lower digest,
+    /// so the excerpt is the same whichever read a span takes.</summary>
+    [Fact]
+    public async Task TwoTextsTiedOnTheirNewestSighting_BothReadsListTheLowerDigest()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        const string pattern = "tie_break_marker";
+        var texts = new[] { ("tie-a", "Tie_First"), ("tie-b", "Tie_Second") };
+        await using (var c = await data.OpenConnectionAsync(ct))
+        {
+            var at = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) - TimeSpan.FromMinutes(10);
+            foreach (var (key, table) in texts)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.query_text_dim (digest, query_text, last_seen)
+                      VALUES (sha256($1::text::bytea), 'SELECT tie_break_marker FROM dbo.' || $2, timezone('UTC', now()))",
+                    key, table);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+                      VALUES ($1,$2,1,'ix-a','Sales','0xD001',sha256($3::text::bytea))",
+                    CollectionIdGenerator.Next(), at, key);
+            }
+        }
+
+        var lower = texts.OrderBy(t => System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(t.Item1)), ByteOrder.Instance).First().Item2;
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+
+        var probe = await PlanCacheAsync(data, pattern, "ix-a", null, 20, tracker, ct);
+        var plain = await PlanCacheAsync(data, pattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, probe.GetProperty("sample_read").GetString());
+        Assert.Equal(2, probe.GetProperty("matched_texts").GetInt32());
+        Assert.Equal(["0xD001@Sales"], Keys(probe));
+        Assert.Contains("dbo." + lower, probe.GetProperty("rows")[0].GetProperty("excerpt").GetString());
+        Assert.Contains("dbo." + lower, plain.GetProperty("rows")[0].GetProperty("excerpt").GetString());
+        AssertSameRows(probe, plain);
+    }
+
+    /// <summary>bytea order: byte by byte, unsigned.</summary>
+    private sealed class ByteOrder : IComparer<byte[]>
+    {
+        public static ByteOrder Instance { get; } = new();
+
+        public int Compare(byte[]? x, byte[]? y) => x.AsSpan().SequenceCompareTo(y);
     }
 
     [Fact]
