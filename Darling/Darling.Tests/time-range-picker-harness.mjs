@@ -323,7 +323,8 @@ const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, prev
   const now30 = () => NOW + 30000;
   found.liveSeconds = {
     relative: detailOf(make({ now: now30, spec: tr.relativeSpec(3600000) })),
-    since: detailOf(make({ now: now30, spec: tr.sinceSpec(NOW - 3600000) })),
+    /* The since start sits at :30 seconds, so a start that showed its seconds would show in this text (#10715). */
+    since: detailOf(make({ now: now30, spec: tr.sinceSpec(NOW - 3600000 + 30000) })),
     today: detailOf(make({ now: now30, spec: tr.calendarSpec("today") })),
   };
 }
@@ -436,6 +437,104 @@ const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, prev
   } finally {
     Intl.DateTimeFormat = RealDateTimeFormat;
   }
+}
+
+/* 22. #10715: changing only the start of a fixed range keeps the untouched end's instant. The end 01:30:15 is on the first pass of the
+   fall-back hour (05:30:15Z, -04:00); the end box shows 01:30, which read back would be the second pass (06:30Z) without its seconds. */
+{
+  const { root, button, changes } = make({ spec: tr.fixedSpec(Date.parse("2025-11-02T04:00:00Z"), Date.parse("2025-11-02T05:30:15Z")) });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  const opened = { from: from.value, to: to.value };
+  from.value = "2025-11-02T00:30";
+  fire(from, "change");
+  const startOnly = previewState(popup);
+  fire(byClass(popup, "trp-text")[0], "keydown", { key: "Enter" });
+  found.keptEnd = { opened, startOnly, applied: changes.map((c) => c.id) };
+}
+
+/* 23. #10715: pasting the text the boxes wrote back into the text box hands the range to the text, so clearing a box afterwards leaves it
+   and its Apply alone. */
+{
+  const { root, button, changes } = make();
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  const box = byClass(popup, "trp-text")[0];
+  from.value = "2026-10-01T13:00";
+  fire(from, "change");
+  to.value = "2026-10-01T15:00";
+  fire(to, "change");
+  const written = box.value;
+  box.value = written;
+  fire(box, "input");
+  to.value = "";
+  fire(to, "change");
+  const afterClear = previewState(popup);
+  fire(byClass(popup, "btn")[0], "click");
+  found.pastedRange = { written, afterClear, applied: changes.map((c) => c.id) };
+}
+
+/* 24. #10715: moving a live range's end away and back to the minute the popup opened on leaves an edited end, a fixed one, not "now": a
+   later clock does not slide it. */
+{
+  let clock = NOW;
+  const { p, root, button, changes } = make({ now: () => clock, spec: tr.relativeSpec(4 * 3600000) });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [, to] = byClass(popup, "trp-pick");
+  const opening = to.value;
+  to.value = "2026-10-08T07:00";
+  fire(to, "change");
+  to.value = opening;
+  fire(to, "change");
+  clock = NOW + 600000;
+  const restored = previewState(popup);
+  fire(byClass(popup, "trp-text")[0], "keydown", { key: "Enter" });
+  found.restoredEnd = { opening, restored, applied: changes.map((c) => c.id), live: p.window().live };
+}
+
+/* 25. #10715: a since draft that was inside a two-hour page's reach when previewed and is past it by Apply is refused with the reason in the
+   preview, and Apply goes off, instead of doing nothing. */
+{
+  let clock = NOW;
+  const { p, root, button, changes } = make({ now: () => clock, reachHours: 2 });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const drafted = typeInto(root, "since 5:02 am");
+  clock = NOW + 120000;
+  fire(byClass(popup, "btn")[0], "click");
+  found.agedSince = { drafted, afterApply: previewState(popup), changes: changes.length, open: p.isOpen() };
+}
+
+/* 26. #10715: with both boxes picked, a range typed over their text stays when a box is then cleared. */
+{
+  const { root, button } = make();
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  from.value = "2026-10-01T13:00";
+  fire(from, "change");
+  to.value = "2026-10-01T15:00";
+  fire(to, "change");
+  typeInto(root, "45m");
+  to.value = "";
+  fire(to, "change");
+  found.typedOverPick = previewState(popup);
+}
+
+/* 27. #10715: with a picked start held (the second 01:30:15 of the fall-back night), a different fixed range typed in keeps the start it
+   was typed with. */
+{
+  const { root, button } = make({ spec: tr.fixedSpec(Date.parse("2025-11-02T06:30:15Z"), Date.parse("2025-11-02T08:00:00Z")) });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [, to] = byClass(popup, "trp-pick");
+  to.value = "2025-11-02T04:00";
+  fire(to, "change");
+  const held = previewState(popup);
+  found.typedOverKeptStart = { held, typed: typeInto(root, "2025-11-02 01:20 - 2025-11-02 04:00") };
 }
 
 console.log(JSON.stringify(found));
