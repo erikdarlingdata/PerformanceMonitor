@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -115,27 +117,62 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// #10720: the day the day-grain daily's refresh must leave alone, or null. The interval hourly's oldest bucket is not a midnight and
-    /// that day D is held in part by it. With no interval daily row for D the interval daily's own repair builds D from the part (the
-    /// floor above allows it), so the interval daily's D is partial, and a forced refresh of the day-grain daily over D would read that
-    /// partial day as whole and replace the totals the day-grain daily holds for D. D is skipped only when the day-grain daily holds a row
-    /// for it: with none there nothing whole can be overwritten, and the refresh builds D from the interval daily's row. Only the
-    /// day-grain daily is asked: the interval daily's own D is handled by <see cref="ReadIntervalDailyRefreshFloorAsync"/>.
-    /// A day-grain refresh over a D the interval daily holds whole is skipped too, because the interval daily's row can't be told apart
-    /// from a partial one, and a skipped day keeps its retained totals.
+    /// #10720, #10775: the days the day-grain daily's refresh must leave alone, oldest first. The interval hourly's oldest bucket is not a
+    /// midnight and that day D is held in part by it. With no interval daily row for D the interval daily's own repair builds D from the
+    /// part (the floor above allows it), so the interval daily's D is partial, and a forced refresh of the day-grain daily over D would read
+    /// that partial day as whole and replace the totals the day-grain daily holds for D. Once the interval hourly's retention moves on, its
+    /// oldest bucket is on a later day and D is no longer found there, so every day the interval daily built from part of a day is also
+    /// read from the record <see cref="RecordIntervalDailyPartialDayAsync"/> keeps (#10775). A day is skipped only when the day-grain
+    /// daily holds a row for it: with none there nothing whole can be overwritten, and the refresh builds the day from the interval
+    /// daily's row. Only the day-grain daily is asked: the interval daily's own D is handled by
+    /// <see cref="ReadIntervalDailyRefreshFloorAsync"/>. A day-grain refresh over a D the interval daily holds whole is skipped too,
+    /// because the interval daily's row can't be told apart from a partial one, and a skipped day keeps its retained totals.
     /// </summary>
-    public static async Task<DateTime?> ReadDayGrainDailyPartialDayAsync(
-        NpgsqlConnection connection, string view, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<DateTime>> ReadDayGrainDailyPartialDaysAsync(
+        NpgsqlConnection connection, string view, CancellationToken cancellationToken, DateTime? utcNow = null)
+        => (await ReadDayGrainDailyPartialDaySourcesAsync(connection, view, cancellationToken, utcNow)).Days;
+
+    /// <summary>
+    /// <see cref="ReadDayGrainDailyPartialDaysAsync"/> with each day's source (#10775 review): <c>Recorded</c> holds the days the record
+    /// names, which the interval daily built from part of the day, and a day not in it is the interval hourly's own non-midnight oldest
+    /// day, which the interval hourly holds in part whether or not the interval daily built it partial. A caller's notice words the two
+    /// apart.
+    /// </summary>
+    internal static async Task<(IReadOnlyList<DateTime> Days, IReadOnlySet<DateTime> Recorded)> ReadDayGrainDailyPartialDaySourcesAsync(
+        NpgsqlConnection connection, string view, CancellationToken cancellationToken, DateTime? utcNow = null)
     {
-        if (!string.Equals(view, QueryStoreStatsDayGrainDailyView, StringComparison.Ordinal)
-            || await ReadOldestBucketOfAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime oldest
-            || oldest <= oldest.Date)
+        var none = (Array.Empty<DateTime>() as IReadOnlyList<DateTime>, new HashSet<DateTime>() as IReadOnlySet<DateTime>);
+        if (!string.Equals(view, QueryStoreStatsDayGrainDailyView, StringComparison.Ordinal))
         {
-            return null;
+            return none;
+        }
+
+        var recorded = await ReadIntervalDailyPartialDaysAsync(connection, cancellationToken, utcNow);
+        var candidates = new SortedSet<DateTime>(recorded);
+        if (await ReadOldestBucketOfAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is DateTime oldest && oldest > oldest.Date)
+        {
+            candidates.Add(oldest.Date);
+        }
+
+        if (candidates.Count == 0)
+        {
+            return none;
         }
 
         var materialization = await ReadMaterializationFromCatalogAsync(connection, view, cancellationToken);
-        return await AggregateHoldsDayAsync(connection, view, materialization, oldest.Date, cancellationToken) ? oldest.Date : null;
+        var relation = materialization is { } mat ? $"\"{mat.Schema}\".\"{mat.Name}\"" : $"collect.{view}";
+        var held = new HashSet<DateTime>();
+        using var read = new NpgsqlCommand($"SELECT DISTINCT bucket FROM {relation} WHERE bucket = ANY($1::timestamp[])", connection) { CommandTimeout = SetupTimeoutSeconds };
+        read.Parameters.AddWithValue(candidates.ToArray());
+        using (var reader = await read.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                held.Add(reader.GetDateTime(0));
+            }
+        }
+
+        return (candidates.Where(held.Contains).ToList(), recorded.Where(held.Contains).ToHashSet());
     }
 
     private static async Task<bool> AggregateHoldsDayAsync(
