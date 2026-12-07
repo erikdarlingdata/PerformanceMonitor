@@ -245,11 +245,13 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         await WithStoreAsync(tagged: true, null, async (postgres, ct) =>
         {
             using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            /* The caller cancels as the maintenance read sends its runs read, so the section's catch sees the caller's own cancel. */
+            /* The caller cancels as the maintenance read sends its runs read, and that read ends cancelled, so the section's catch sees the
+               caller's own cancel. */
             DarlingPerfCastMaintenanceReader.CommandSeam.Value = (sql, _) =>
             {
-                if (ReferenceEquals(sql, DarlingPerfCastMaintenanceReader.RunsSql)) caller.Cancel();
-                return Task.CompletedTask;
+                if (!string.Equals(sql, DarlingPerfCastMaintenanceReader.RunsSql, StringComparison.Ordinal)) return Task.CompletedTask;
+                caller.Cancel();
+                return Task.FromCanceled(caller.Token);
             };
             try
             {

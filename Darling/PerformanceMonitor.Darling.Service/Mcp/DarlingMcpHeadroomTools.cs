@@ -85,7 +85,7 @@ public sealed class DarlingMcpHeadroomTools
     public static async Task<string> GetHeadroomProjection(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Database name. Narrows storage to its files and limits to its file, database size and identity column findings. CPU headroom and the maintenance section are server-wide and not narrowed.")] string? database_name = null,
+        [Description("Database name. Narrows storage to its files and limits to its file, database size and identity column findings. CPU headroom and the maintenance section are server-wide.")] string? database_name = null,
         [Description("Days of history ending at as_of (default and most 28).")] int lookback_days = MaxLookbackDays,
         [Description("Days to project ahead (default and most 28).")] int lookahead_days = MaxLookaheadDays,
         [Description("Queries multiplier (default 1). Applied only on a server whose check passes, and at most the highest it offers.")] double queries_multiplier = 1.0,
