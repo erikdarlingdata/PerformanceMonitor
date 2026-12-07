@@ -280,15 +280,17 @@ _CONST = re.compile(r'\bconst\s+string\s+([A-Za-z_]\w*)\s*=\s*"([^"]*)"')
 
 
 def _source_texts(dirs):
-    """The .cs sources under dirs, with every line that starts as a comment blanked: a doc comment quotes attributes."""
+    """The .cs sources under dirs, with every line that starts as a comment blanked: a doc comment quotes attributes.
+    A file under a bin or obj folder is build output, not a test class, and a build writes there while the scan runs, so it is
+    left out. A source that cannot be read raises the OSError, which names the file (#10655): a scan that skipped it would report
+    success without the collections it declares."""
     out = []
     for d in dirs:
         for p in sorted(glob.glob(os.path.join(d, "**", "*.cs"), recursive=True)) if os.path.isdir(d) else []:
-            try:
-                with open(p, encoding="utf-8-sig") as f:
-                    text = f.read()
-            except OSError:
+            if {"bin", "obj"} & set(os.path.relpath(os.path.dirname(p), d).replace("\\", "/").split("/")):
                 continue
+            with open(p, encoding="utf-8-sig") as f:
+                text = f.read()
             out.append("\n".join("" if ln.lstrip().startswith("//") else ln for ln in text.split("\n")))
     return out
 
@@ -424,7 +426,11 @@ def main(argv):
         if not tests_dir or not os.path.isdir(tests_dir):
             print("collections: --tests-dir DIR (an existing test project folder) is required", file=sys.stderr)
             return 2
-        uses, _ = class_collections(tests_dir)
+        try:
+            uses, _ = class_collections(tests_dir)
+        except OSError as e:
+            print(f"collections: cannot read the test source {e.filename}: {e.strerror or e}", file=sys.stderr)
+            return 1
         for cls in sorted(uses):
             for name in sorted(uses[cls]):
                 print(f"use\t{cls}\t{name}")
