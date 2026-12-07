@@ -237,12 +237,14 @@ CREATE TABLE IF NOT EXISTS config.perfcast_problem_marks
         "WHERE dismissed_again_at IS NULL AND (last_checked_at IS NULL OR last_checked_at < $1) AND split_part(problem_key, ':', 1) = ANY($3) " +
         "ORDER BY last_checked_at ASC NULLS FIRST, server_id, mark_id LIMIT $2";
 
-    /// <summary>Marks one problem resolved. A problem already marked keeps its row: the answer is the row as it stands.</summary>
+    /// <summary>Marks one problem resolved and answers the row it wrote (#10631), so the answer is this call's mark even when another call
+    /// removes it and marks the problem again before the answer is built. A problem already marked keeps its row and answers no row.</summary>
     public const string MarkSql = """
 INSERT INTO config.perfcast_problem_marks (server_id, problem_key, marked_at, marked_by, reason)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (server_id, problem_key) DO NOTHING
-""";
+RETURNING
+""" + " " + MarkColumns;
 
     /// <summary>Removes one server's mark of one problem and answers the row it removed, or no row when there was no such mark.</summary>
     public const string RemoveMarkSql = "DELETE FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = $2 RETURNING " + MarkColumns;
@@ -560,8 +562,9 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
             reader.IsDBNull(10) ? null : reader.GetString(10),
             reader.IsDBNull(11) ? null : AsUtc(reader.GetDateTime(11)));
 
-    /// <summary>Marks a problem resolved; true when the mark is new, false when the problem was already marked.</summary>
-    public static async Task<bool> MarkAsync(
+    /// <summary>Marks a problem resolved. Answers the mark this call wrote, read from the INSERT itself (#10631), or null when the problem was
+    /// already marked and nothing was written.</summary>
+    public static async Task<PerfCastProblemMark?> MarkAsync(
         NpgsqlDataSource postgres, int serverId, string problemKey, DateTime markedAt, string markedBy, string? reason,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
@@ -573,7 +576,8 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(markedAt) });
         command.Parameters.AddWithValue(markedBy);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)reason ?? DBNull.Value });
-        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadMark(reader) : null;
     }
 
     /// <summary>Removes one server's mark of one problem. Answers the mark as it was, or null when the problem had no mark there.</summary>
