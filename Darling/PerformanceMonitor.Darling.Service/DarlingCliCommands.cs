@@ -6724,7 +6724,7 @@ public static partial class DarlingCliCommands
     /// <summary>The reason a skipped <c>--backfill-rollups</c> slice adds to the short-cause list (#10809 review): the partial day, or the
     /// refresh floor worded through <see cref="FloorReason"/>, so the SHORT line names an hourly floor's hour the way the slice line does.</summary>
     internal static string SliceSkipReason(RefreshResult slice)
-        => slice.SkipReason;
+        => PartialDayReason(slice) ?? FloorReason(slice.SkippedBelowFloor!.Value);
 
     /// <summary>A refresh floor as text: the day for a midnight, which every daily's floor is, and the day with its hour for the corrected
     /// hourly's floor, which is the interval hourly's oldest bucket and can fall on any hour (#10809).</summary>
