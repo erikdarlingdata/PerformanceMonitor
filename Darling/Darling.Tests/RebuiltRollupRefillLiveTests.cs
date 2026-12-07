@@ -966,6 +966,48 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>#10809: raw gains a row two days below its oldest while the last slice of the plan runs, so every slice ran and the
+    /// measured floor still stops short of the source's oldest row. The pass warns of the shortfall and does not also say the rollup holds
+    /// its source's history again.</summary>
+    [Fact]
+    public async Task ARollupThatEndsShortAfterEverySlice_WarnsOfTheShortfall_AndDoesNotSayItHoldsItsSourcesHistory()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var oldest = now.AddHours(-RawHours);
+            var older = now.AddHours(-RawHours - 48);
+            var inserted = false;
+            var logger = new ListLogger();
+            for (var pass = 1; pass <= 20; pass++)
+            {
+                var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
+                    afterSlice: (view, from, _) =>
+                    {
+                        if (!inserted && string.Equals(view, Dropped, StringComparison.Ordinal) && from <= oldest)
+                        {
+                            inserted = true;
+                            using var insert = RawRowCommand(connection, older, 900_003);
+                            insert.ExecuteNonQuery();
+                        }
+                    });
+                if (summary.MarkersLeft == 0)
+                {
+                    break;
+                }
+            }
+
+            Assert.True(inserted, "the last slice of the hourly's plan must have run");
+            Assert.True(logger.Warnings.Any(w => w.Contains(Dropped, StringComparison.Ordinal) && w.Contains("after every slice", StringComparison.Ordinal)),
+                $"a rollup that ends short must warn of it; warned: {string.Join(" | ", logger.Warnings)}");
+            Assert.True(logger.Informations.All(i => !(i.Contains(Dropped, StringComparison.Ordinal) && i.Contains("holds its source's history again", StringComparison.Ordinal))),
+                $"a rollup that ends short must not read as refilled; said: {string.Join(" | ", logger.Informations)}");
+        });
+    }
+
     [Fact]
     public async Task OneRollupFailing_TheOthersStillRefill()
     {
