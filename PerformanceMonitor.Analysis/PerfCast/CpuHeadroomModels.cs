@@ -160,8 +160,9 @@ public sealed record QueriesMultiplierCheck(
 /// null with a today_use assumption when those hours hold no counted hour. <paramref name="Hours"/> is empty on a quiet
 /// answer, which carries only its sentence. <paramref name="QueriesMultiplierApplied"/> is the requested multiplier
 /// clamped to the highest offered when the check passes, else 1. <paramref name="ProjectedWeeklyPeak"/> is the highest
-/// projected hourly 95th percentile over the first week at it (the whole lookahead when it is under a week), the same multiplier as <paramref name="Hours"/> and the
-/// peak in the headroom sentence.
+/// projected hourly 95th percentile over the lookahead's hours at it, to 2 places, the same multiplier as <paramref name="Hours"/> and the
+/// peak in the headroom sentence. <see cref="UnroundedPeakPercent"/> and <see cref="UnroundedTodayPeakPercent"/> are the same peak unrounded,
+/// at that multiplier and at today's queries.
 /// <paramref name="BandMeasured"/> is false when the history is too thin for a band (or there is no projection): the
 /// band fields of <paramref name="Hours"/> then equal the projection and carry no measured spread, so a consumer shows
 /// no band.
@@ -204,4 +205,12 @@ public sealed record CpuProjection(
     /// <summary>The CPU count changes inside the lookback that <see cref="CpuCountChanges"/> leaves out, between its first and its newest
     /// (#10640). 0 when every change is listed.</summary>
     public int CpuCountChangesLeftOut { get; init; }
+
+    /// <summary>The highest projected hourly 95th percentile over the lookahead's hours at <see cref="QueriesMultiplierApplied"/>, unrounded,
+    /// in percent of today's CPUs (#10534): <see cref="ProjectedWeeklyPeak"/> before its rounding, so a peak a hair over a limit is over it.
+    /// Set on a quiet answer too, and null with no projection.</summary>
+    public double? UnroundedPeakPercent { get; init; }
+
+    /// <summary>The same peak at today's queries (1x), unrounded, over the same hours (#10534). Null with no projection.</summary>
+    public double? UnroundedTodayPeakPercent { get; init; }
 }

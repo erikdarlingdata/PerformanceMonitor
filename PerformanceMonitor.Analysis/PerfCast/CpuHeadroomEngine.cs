@@ -464,6 +464,10 @@ public static class CpuHeadroomEngine
         var peakHours = Enumerable.Range(0, lookaheadHours).Select(i => start.AddHours(i)).ToList();
         double peakToday = peakHours.Max(h => p95Model.Predict(h));
         double peakAtMultiplier = peakHours.Max(h => ProjectHour(h, multiplier).ProjectedP95);
+        // The same two peaks unrounded (#10534), as each projected hour's 95th percentile is before its rounding, so a consumer that
+        // judges the peak against a limit is not moved across it by the 2 places shown.
+        double unroundedPeak = peakHours.Max(h => Math.Max(0, p95Model.Predict(h) + P95Shift(h, multiplier)));
+        double unroundedTodayPeak = peakHours.Max(h => Math.Max(0, p95Model.Predict(h)));
         int dateHours = lookaheadHours;
         DateTime? FirstHourOver(double m)
         {
@@ -623,6 +627,8 @@ public static class CpuHeadroomEngine
             HeadroomHours = peakHours.Select(h => new CeilingHour(h, p95Model.Predict(h) + P95Shift(h, headroomMultiplier))).ToList(),
             HourOfWeek = h => HourOfWeek(clock.Local(h)),
             CpuCountChangesLeftOut = changesLeftOut,
+            UnroundedPeakPercent = unroundedPeak,
+            UnroundedTodayPeakPercent = unroundedTodayPeak,
             // #10686: the hours the fit used, so the ceilings attribute a crossing over the hours the projection was fit on.
             FitHoursUtc = used.Select(h => h.HourUtc).ToHashSet(),
         };
