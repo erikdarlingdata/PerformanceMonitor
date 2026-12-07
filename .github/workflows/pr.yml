@@ -423,6 +423,13 @@ jobs:
         shell: bash
         run: python -I .github/scripts/ci-collections-scan.py wait darling
 
+      # #10719: the class listing every leg made again (`Darling.Tests.exe -list classes/json`, and its Stage=Guard twin) is made once
+      # here and rides in the artifact. A leg that finds no file, or one from another commit, lists live as before.
+      - name: List the darling test classes
+        if: steps.go.outputs.go == 'true'
+        shell: pwsh
+        run: ./.github/scripts/ci-list-classes.ps1 -Suite darling
+
       # #5320, #8756: the statement filter release gate, before the tag. StatementCensus_PendingEntries_BlockARelease fails
       # while any statement-column census entry or watched writer is pending, in every normal Darling test run, so a pull
       # request that adds an unjudged column fails on its own. On the release pull request (base main, head dev) this step
@@ -491,6 +498,7 @@ jobs:
           path: |
             guard-build-origin-darling.txt
             ci-collections-darling.txt
+            ci-classes-darling.txt
             Darling/Darling.Tests/bin/Release
             Darling/PerformanceMonitor.Darling.Service/bin/Release
             Darling/Darling.Tests/obj/project.assets.json
@@ -616,6 +624,12 @@ jobs:
         shell: bash
         run: python -I .github/scripts/ci-collections-scan.py wait lite
 
+      # #10719: the lite class listing, made once here for every leg (see the darling step).
+      - name: List the lite test classes
+        if: steps.go.outputs.go == 'true'
+        shell: pwsh
+        run: ./.github/scripts/ci-list-classes.ps1 -Suite lite
+
       # Where this lite build was made and from what, for the legs' check (each build job writes its own file, so a fetch that lacks one fails). No dot-prefix (upload-artifact skips hidden files).
       - name: Record where the lite build was made
         if: steps.go.outputs.go == 'true'
@@ -660,6 +674,7 @@ jobs:
           path: |
             guard-build-origin-lite.txt
             ci-collections-lite.txt
+            ci-classes-lite.txt
             Lite.Tests/bin/Release
             Lite/bin/**/PerformanceMonitorLite.runtimeconfig.json
             Lite.Tests/obj/project.assets.json

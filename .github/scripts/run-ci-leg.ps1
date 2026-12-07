@@ -120,7 +120,7 @@ function Wait-PostgresStart([bool] $quiet = $false) {
     Write-Host "::group::Start PostgreSQL (beside the class listing and packing, #10625)"
     foreach ($f in @($start.Out, $start.Err)) { if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f } }
     Write-Host '::endgroup::'
-    Write-Host "PostgreSQL start: took $([int]$start.Watch.Elapsed.TotalSeconds) s in all, the leg waited $([int]$waited.Elapsed.TotalSeconds) s for it"
+    Write-Host "PostgreSQL start: took $([int]($start.Process.ExitTime - $start.Process.StartTime).TotalSeconds) s from its start to its exit, the leg waited $([int]$waited.Elapsed.TotalSeconds) s for it"
     if ($start.Process.ExitCode -ne 0) { throw "start-test-pg.ps1 -Mode Start failed with exit code $($start.Process.ExitCode)" }
 }
 # A trap covers its whole scope, the parameter checks and the dry run included, so the functions it calls come first in the script.
@@ -222,6 +222,46 @@ function Get-ListedClasses([string] $exe, [string[]] $extra) {
     return @($json[0] | ConvertFrom-Json)
 }
 
+# #10719: the build job listed the classes once (ci-list-classes.ps1) and put ci-classes-<suite>.txt in the artifact, so a leg reads
+# the file instead of starting the test host for the same listing (about 3 starts a leg). Only the two listings the file carries
+# are read from it: every class (no extra arguments) and the Stage=Guard one. Anything else, a missing or unreadable file, an empty
+# listing, or a file made from another commit than this checkout's lists live, so a listing that is missing or stale never drops a
+# class. Writes the reason of a fallback beside the leg's other setup lines.
+function Get-SuiteClasses([string] $suite, [string] $exe, [string[]] $extra) {
+    $kind = ''
+    if ($extra.Count -eq 0) { $kind = 'all' }
+    elseif ($extra.Count -eq 2 -and $extra[0] -eq '-trait' -and $extra[1] -eq 'Stage=Guard') { $kind = 'guard' }
+    if ($CollectionScanDir -and $kind) {
+        $file = Join-Path $CollectionScanDir "ci-classes-$suite.txt"
+        $why = ''
+        if (-not (Test-Path -LiteralPath $file)) { $why = 'there is no listing file' }
+        else {
+            try {
+                $listLines = @(Get-Content -LiteralPath $file)
+                $listRev = @($listLines | Where-Object { $_ -like "rev`t*" } | Select-Object -First 1)
+                $legSha = (git -C $scripts rev-parse HEAD 2>&1 | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0) { $why = "git rev-parse HEAD failed: $legSha" }
+                elseif (-not $listRev -or ($listRev[0] -split "`t")[1] -ne $legSha) { $why = "the listing is not from this commit ($legSha)" }
+                else {
+                    $listed = @($listLines | Where-Object { $_ -like "$kind`t*" } | Select-Object -First 1)
+                    if (-not $listed) { $why = "the file has no $kind line" }
+                    else {
+                        $classes = @(($listed[0] -split "`t", 2)[1] | ConvertFrom-Json)
+                        if ($classes.Count -eq 0) { $why = "its $kind listing is empty" }
+                        else {
+                            Write-Host "class listing ($suite $kind): $($classes.Count) classes read from $file, the build job's listing"
+                            return $classes
+                        }
+                    }
+                }
+            }
+            catch { $why = "the file could not be read: $($_.Exception.Message)" }
+        }
+        Write-Host "class listing ($suite $kind): $why, so the test host lists them"
+    }
+    return @(Get-ListedClasses $exe $extra)
+}
+
 # #10400 the CI quarantine's helpers (Get-QuarantineArgs), here so the dry run below can use them too.
 . (Join-Path $scripts 'quarantine-leg.ps1')
 
@@ -259,7 +299,7 @@ function Write-QuarantineVerdicts([string] $suite, $split) {
 
 function Get-DarlingClasses {
     if ($Areas -eq 'classes') {
-        if (Test-Path -LiteralPath $darlingDll) { return @(Select-ByKey @(Get-ListedClasses $darlingExe @()) $OnlyDarlingClasses) }
+        if (Test-Path -LiteralPath $darlingDll) { return @(Select-ByKey @(Get-SuiteClasses 'darling' $darlingExe @()) $OnlyDarlingClasses) }
         if (-not $DryRun) { throw "no built Darling.Tests at $darlingDll - the build artifact was not unpacked" }
         return @(Select-ByKey @(Get-WeightedNames $darlingWeights '') $OnlyDarlingClasses)
     }
@@ -277,9 +317,9 @@ function Get-DarlingClasses {
         }
         return $names
     }
-    if ($Areas -ne 'lite') { return @(Get-ListedClasses $darlingExe @()) }
-    $every = @(Get-ListedClasses $darlingExe @())
-    $guard = @(Get-ListedClasses $darlingExe @('-trait', 'Stage=Guard'))
+    if ($Areas -ne 'lite') { return @(Get-SuiteClasses 'darling' $darlingExe @()) }
+    $every = @(Get-SuiteClasses 'darling' $darlingExe @())
+    $guard = @(Get-SuiteClasses 'darling' $darlingExe @('-trait', 'Stage=Guard'))
     $reads = @(python -I (Join-Path $scripts 'ci-select.py') reads-classes --suite darling | Where-Object { $_ })
     if ($LASTEXITCODE -ne 0) { throw 'ci-select.py reads-classes failed' }
     return @($every | Where-Object { $reads -contains $_ -or $guard -contains $_ })
@@ -297,7 +337,7 @@ function Get-LiteClasses {
         Write-Host '(dry run, no built Lite.Tests: Lite classes read from lite-shard-weights.json)'
         $names = @(Get-WeightedNames $liteWeights '')
     }
-    else { $names = @(Get-ListedClasses $liteExe @()) }
+    else { $names = @(Get-SuiteClasses 'lite' $liteExe @()) }
     if ($Areas -eq 'classes') { return @(Select-ByKey $names $OnlyLiteClasses) }
     if ($Areas -ne 'darling') { return $names }
     Write-Host "(darling scope: only the Lite classes that read a Darling file, $($reads.Count) named by the source scan)"
