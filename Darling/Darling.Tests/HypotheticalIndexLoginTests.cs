@@ -590,7 +590,8 @@ public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<PostgresKill
                 /* #10736: the product's own open (DarlingWorker.TestHypotheticalIndex opens the same way). A server that refuses a password
                    sends its FATAL reply and closes, and on Windows the close can reset the connection before a busy client has read the
                    reply, so a bare open fails with a transport error and not the PostgresException this test is about. The product's open
-                   signs in once more when that happens (#10242), and the second sign-in gets the server's answer. */
+                   signs in once more when that happens (#10242). Measured on a Windows test machine, 12 runs of this test alone failed 6
+                   times with a bare open and 2 times with this open: the second sign-in can lose the reply too. */
                 await PostgresConnectionOpen.OpenAsync(connection, ct);
             });
 
