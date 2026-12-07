@@ -563,8 +563,10 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// The day a forced refresh of <paramref name="aggregateView"/> must stay above because its source's retention job can drop the source
     /// rows under it (#10692, #10720 item 6). Returns <paramref name="floor"/> raised to the first midnight at or after the range end of
     /// the newest source chunk that is eligible within <see cref="RetentionEligibleMargin"/>, or <paramref name="floor"/> unchanged.
+    /// <paramref name="droppable"/> is that chunk's range end, which the caller reads with <see cref="ReadDroppableSourceChunkEndAsync"/>
+    /// (null when no chunk is eligible), so it can read it before the source's oldest bucket (#10830).
     /// <para>The retention job does not take the copy's lock and drops a chunk once its range end is older than the policy's
-    /// <paramref name="sourceRetention"/>. A refresh of [floor, to) recomputes each day from the source, so a day whose source chunk is
+    /// retention window. A refresh of [floor, to) recomputes each day from the source, so a day whose source chunk is
     /// dropped while it runs is rebuilt from nothing and the aggregate's rows for it are deleted, with nothing to put them back. Every
     /// chunk counts, not only the oldest: when the job is behind, two chunks are eligible, and a floor past the first leaves the second
     /// open to the same loss.</para>
@@ -575,7 +577,7 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// carries as its <c>drop_after</c>.</para>
     /// <para>The floor moves only when the aggregate holds a row in the part of those days that [<paramref name="fromUtc"/>,
     /// <paramref name="toUtc"/>) covers: with no row there nothing can be deleted, and a rebuilt aggregate still fills those days from
-    /// the source until the retention takes them. One catalog read for the chunks, no chunk is opened.</para>
+    /// the source until the retention takes them. This method makes that one read of the aggregate and none of the chunk catalog.</para>
     /// </summary>
     internal static async Task<DateTime> RaiseFloorPastDroppableSourceChunksAsync(
         NpgsqlConnection connection, DateTime? droppable, string aggregateView,
