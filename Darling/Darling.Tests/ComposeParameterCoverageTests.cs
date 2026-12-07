@@ -519,7 +519,8 @@ public sealed class ComposeParameterCoverageTests
            dimension, and the ordered comparisons need a real column to compare. */
         foreach (var op in MeasureCatalog.FilterOpWireNames)
         {
-            var likeOnly = string.Equals(op, "like", StringComparison.Ordinal);
+            var likeOnly = string.Equals(op, "like", StringComparison.Ordinal)
+                || string.Equals(op, "not_like", StringComparison.Ordinal);
             foreach (var measure in MeasureCatalog.Measures.Where(m => m.Kind == MeasureKind.Scalar && m.AllowedDimensions.Count > 0))
             {
                 var dimension = MeasureCatalog.Dimensions.FirstOrDefault(d =>
