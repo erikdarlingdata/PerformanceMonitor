@@ -73,6 +73,17 @@ public sealed class DarlingMcpQueryStoreAbortsTools
 
         try
         {
+            var scopeName = databases.Describe();
+
+            /* #10565: the engine first. A PostgreSQL target collects no Query Store rows, so it answers not_collected before any read
+               whose fault (a gate's coverage read that times out) would answer unavailable in its place. */
+            if (McpHelpers.WithDatabase(
+                    await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
+                    scopeName) is { } notCollected)
+            {
+                return notCollected;
+            }
+
             var requestedStart = windowEnd.AddHours(-hours_back);
             /* One row past the page, so a cut page is observed (Count > top) and never inferred. */
             var read = await DarlingQueryStoreAbortsReader.ReadAsync(postgres, resolved.ServerId, requestedStart, windowEnd, top + 1, databases, cancellationToken);
@@ -115,7 +126,6 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                 }
             }
 
-            var scopeName = databases.Describe();
             if (page.Count == 0)
             {
                 var hints = new
@@ -152,10 +162,9 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                         scopeName, hints);
                 }
 
-                /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
+                /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. The engine was checked first. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.WithDatabase(
-                           await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
-                           ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
+                           await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
                            scopeName)
                        ?? McpHelpers.StatusForDatabase(

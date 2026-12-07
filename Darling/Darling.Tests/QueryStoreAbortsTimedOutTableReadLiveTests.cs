@@ -26,6 +26,7 @@ namespace Darling.Tests;
 /// rows. The answer must not be a measured zero: the window held failed runs the read never counted. The timeout is forced, not raced:
 /// another session holds an ACCESS EXCLUSIVE lock on the wide table while the read runs under a 1 s <c>lock_timeout</c>, and the lock is
 /// released at the read scope's first warning (the fallback's), so the probe that follows reads the table.
+/// <para>#10565: the same window on a PostgreSQL target.</para>
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Each fact works inside its own ScratchPostgres database. */
 public sealed class QueryStoreAbortsTimedOutTableReadLiveTests
@@ -140,6 +141,33 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
         Assert.False(answer.TryGetProperty("queries", out _), text);
         Assert.DoesNotContain("this is a measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal("unavailable", answer.GetProperty("status").GetString());
+    });
+
+    /// <summary>#10565: a PostgreSQL target answers not_collected even when the gate's coverage read times out. The coverage table is held under
+    /// ACCESS EXCLUSIVE for the whole call and the read runs under a 1 s lock_timeout, so the gate fails by the held lock, not by a race.</summary>
+    [Fact]
+    public Task APostgresTarget_WithATimedOutCoverageRead_IsNotCollected() => RunLiveAsync(withFailures: true, async (scratch, _, ct) =>
+    {
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await ExecAsync(connection, $"UPDATE collect.servers SET engine_kind = 'postgres' WHERE server_id = {ServerId}", ct);
+        }
+
+        var timed = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c lock_timeout=1000" };
+        await using var shortTimeout = NpgsqlDataSource.Create(timed.ConnectionString);
+        await using var locker = new NpgsqlConnection(scratch.ConnectionString);
+        await locker.OpenAsync(ct);
+        await using var hold = await locker.BeginTransactionAsync(ct);
+        await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.query_store_interval_wide_coverage IN ACCESS EXCLUSIVE MODE", locker, hold))
+        {
+            await lockCommand.ExecuteNonQueryAsync(ct);
+        }
+
+        var answer = await AbortsAsync(shortTimeout, ct);
+        await hold.RollbackAsync(ct);
+
+        Assert.Equal("not_collected", answer.GetProperty("status").GetString());
     });
 
     [Fact]
