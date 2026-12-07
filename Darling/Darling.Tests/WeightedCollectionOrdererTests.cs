@@ -177,5 +177,156 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
         Assert.Contains("Darling.Tests.AbandonedRunEraInvariantReadTests", byName["live-postgres"]);
     }
 
+    // #10693: a run filter limits every collection to the classes it runs. "shared" holds three classes of 20 each (60), and the
+    // others weigh big 50, nested 45, single 40, small 1. A filter that runs one shared class has to name the other classes
+    // too, as the real command line does, or they weigh nothing.
+    static readonly string[] OthersRun = ["-class", "N.SmallTests", "-class", "N.BigTests", "-class", "N.SingleTests", "-class", "N.Outer+InnerTests"];
+
+    static string[] CommandLine(params string[] filter) => ["Darling.Tests.exe", .. OthersRun, .. filter];
+
+    string[] OrderWith(string[] commandLine)
+    {
+        var input = Collections("small", "single", "big", "shared", "nested");
+        var lines = new List<string>();
+
+        var ordered = WeightedCollectionOrderer.Order(
+            input, WriteTable(Table), c => c.TestCollectionDisplayName, Classes, lines.Add, commandLine);
+
+        // The table was used: a line that says the order is the default one would mean the weights were not read.
+        Assert.DoesNotContain("default order", Assert.Single(lines));
+        return Names(ordered);
+    }
+
+    static void Same(string[] expected, string[] actual) => Assert.Equal(string.Join(" > ", expected), string.Join(" > ", actual));
+
+    static readonly string[] SharedLast = ["big", "nested", "single", "shared", "small"];
+    static readonly string[] SharedFirst = ["shared", "big", "nested", "single", "small"];
+
+    [Fact]
+    public void A_filter_that_runs_one_class_of_a_collection_ranks_it_by_that_class_alone()
+    {
+        // The filter keeps 1 of the 3 classes of "shared": 20, so it ranks below single (40). Summed over all 3 it is 60 and first.
+        Same(SharedLast, OrderWith(CommandLine("-class", "N.SharedATests")));
+        Same(SharedLast, OrderWith(CommandLine("--filter-class", "N.SharedATests")));
+    }
+
+    [Fact]
+    public void A_wildcard_filter_weighs_the_classes_it_matches_the_way_xunit_matches_a_class()
+    {
+        // A leading and trailing * match anywhere in the full name, and the match ignores case: 1 shared class, 20.
+        Same(SharedLast, OrderWith(CommandLine("-class", "*sharedB*")));
+
+        // A trailing * matches a prefix: all 3 shared classes run, 60, first.
+        Same(SharedFirst, OrderWith(CommandLine("-class", "N.Shared*")));
+
+        // A leading * matches a suffix, and a name with no * matches the whole name: 1 class each.
+        Same(SharedLast, OrderWith(CommandLine("-class", "*SharedCTests")));
+        Same(SharedLast, OrderWith(CommandLine("-class", "N.SharedCTests")));
+
+        // Each -class value adds its classes: A and B run, 40, which ties single (40) and keeps the default order, single first.
+        Same(["big", "nested", "single", "shared", "small"], OrderWith(CommandLine("-class", "N.SharedATests", "-class", "N.SharedBTests")));
+
+        // Only a first or last * is a wildcard: a ? is itself, so no shared class matches and the collection weighs nothing.
+        Same(["big", "nested", "single", "small", "shared"], OrderWith(CommandLine("-class", "N.Shared?Tests")));
+        Same(["big", "nested", "single", "small", "shared"], OrderWith(CommandLine("-class", "N.NoSuchTests")));
+    }
+
+    [Fact]
+    public void With_no_class_filter_every_class_of_a_collection_counts()
+    {
+        Same(SharedFirst, OrderWith([]));
+        Same(SharedFirst, OrderWith(["x.exe", "--parallel", "none", "-method", "*Shared*"]));
+        // A -class with no value after it is not a filter.
+        Same(SharedFirst, OrderWith(["x.exe", "-class"]));
+    }
+
+    [Fact]
+    public void A_live_postgres_class_ranks_by_its_seconds_not_by_its_larger_table_weight()
+    {
+        // The packer weighs a live-postgres class x0.8 and a parallel class x0.25: 30 / 0.8 is 37.5 s, and 20 * 4 is 80 s.
+        // By table weight the chain collection (30) would start first, by run seconds the parallel one does.
+        var input = Collections("live-postgres", "parallel");
+        var table = WriteTable("""{"classes": {"N.ChainLiveTests": 30, "N.ParallelTests": 20}}""");
+        var classes = () => (IReadOnlyDictionary<string, List<string>>)new Dictionary<string, List<string>>
+        {
+            ["live-postgres"] = ["N.ChainLiveTests"], ["parallel"] = ["N.ParallelTests"],
+        };
+
+        var ordered = WeightedCollectionOrderer.Order(input, table, c => c.TestCollectionDisplayName, classes, _ => { });
+
+        Assert.Equal(["parallel", "live-postgres"], Names(ordered));
+    }
+
+    [Fact]
+    public void A_collection_that_runs_alone_ranks_by_its_weight_as_seconds()
+    {
+        // A DisableParallelization class weighs x1, a parallel class x0.25: 10 s against 5 * 4 = 20 s. The parallel one is longer
+        // although its weight is lower, and the table weight alone would put the serial collection first.
+        var input = Collections("serial", "parallel");
+        var table = WriteTable("""{"classes": {"N.SerialTests": 10, "N.ParallelTests": 5}}""");
+        var classes = () => (IReadOnlyDictionary<string, List<string>>)new Dictionary<string, List<string>>
+        {
+            ["serial"] = ["N.SerialTests"], ["parallel"] = ["N.ParallelTests"],
+        };
+
+        var ordered = WeightedCollectionOrderer.Order(
+            input, table, c => c.TestCollectionDisplayName, classes, _ => { }, null, name => name == "serial");
+
+        Assert.Equal(["parallel", "serial"], Names(ordered));
+    }
+
+    [Fact]
+    public void A_class_the_table_lacks_converts_its_fill_by_its_collections_kind()
+    {
+        // The other-kind fill is the mean of the table's other classes: (8 + 12) / 2 = 10, and it is a weight. In a serial collection
+        // it is 10 s, in a parallel one 40 s, so "unknown-par" starts before "known-serial" (12 s) and "unknown-serial" does not.
+        var input = Collections("known-serial", "unknown-serial", "unknown-par");
+        var table = WriteTable("""{"classes": {"N.KnownSerialTests": 12, "N.OtherTests": 8}}""");
+        var classes = () => (IReadOnlyDictionary<string, List<string>>)new Dictionary<string, List<string>>
+        {
+            ["known-serial"] = ["N.KnownSerialTests"], ["unknown-serial"] = ["N.NewSerialTests"], ["unknown-par"] = ["N.NewParTests"],
+        };
+
+        var ordered = WeightedCollectionOrderer.Order(
+            input, table, c => c.TestCollectionDisplayName, classes, _ => { }, null, name => name.EndsWith("serial", StringComparison.Ordinal));
+
+        Assert.Equal(["unknown-par", "known-serial", "unknown-serial"], Names(ordered));
+    }
+
+    [Fact]
+    public void With_no_weights_path_the_serial_lookup_is_never_called()
+    {
+        var input = Collections("zz", "yy", "xx").AsEnumerable().Reverse().ToList();
+
+        var ordered = WeightedCollectionOrderer.Order(
+            input, null, c => c.TestCollectionDisplayName, () => throw new InvalidOperationException("must not scan"), _ => { },
+            ["x.exe"], _ => throw new InvalidOperationException("must not look up"));
+
+        Assert.Equal(["zz", "yy", "xx"], Names(ordered));
+    }
+
+    [Fact]
+    public void A_serial_lookup_that_throws_keeps_the_default_order_and_says_so_once()
+    {
+        var input = Collections("small", "single", "big");
+        var lines = new List<string>();
+
+        var ordered = WeightedCollectionOrderer.Order(
+            input, WriteTable(Table), c => c.TestCollectionDisplayName, Classes, lines.Add,
+            null, _ => throw new InvalidOperationException("boom"));
+
+        Assert.Equal(["small", "single", "big"], Names(ordered));
+        Assert.Contains("default order", Assert.Single(lines));
+    }
+
+    [Fact]
+    public void The_scan_names_the_collections_that_run_alone_and_not_the_chain_collection()
+    {
+        var serial = WeightedCollectionOrderer.SerialCollectionNames();
+
+        Assert.Contains("application-theme", serial);
+        Assert.DoesNotContain("live-postgres", serial);
+    }
+
     sealed class NestedProbe;
 }

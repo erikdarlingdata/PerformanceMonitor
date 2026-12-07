@@ -681,6 +681,95 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         });
     }
 
+    /* #10629: the newest capture before the window has no offset. It stays the series' seed for the count, and the clock is also
+       seeded by the newest capture before the window that has one, so the hours before the window's first offset keep -240. An
+       older capture with an offset, -180, is not the newest and is left out. */
+    [Fact]
+    public async Task SeedCaptureWithNoOffsetLeavesTheClockToTheNewestCaptureWithOne()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 25);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 4);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count, utc_offset_minutes, time_zone_id) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL, -240, NULL), ($5, $6, $3, $4, 'Enterprise Edition', 3, 4, NULL, NULL, NULL), ($7, $8, $3, $4, 'Enterprise Edition', 3, 4, NULL, -300, NULL), ($9, $10, $3, $4, 'Enterprise Edition', 3, 4, NULL, -180, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-30)), BoxId, BoxServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)),
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-7)),
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-40)));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, from, AsOf, 30, ct);
+            var clock = read.ClockCaptures!;
+            Assert.Equal(new DateTime?[] { AsOf.AddDays(-30), AsOf.AddDays(-20), AsOf.AddDays(-7) }, clock.Select(c => (DateTime?)c.CapturedAtUtc).ToArray());
+            Assert.Equal(new int?[] { -240, null, -300 }, clock.Select(c => c.UtcOffsetMinutes).ToArray());
+            Assert.All(clock, c => Assert.Equal(DateTimeKind.Utc, c.CapturedAtUtc.Kind));
+        });
+    }
+
+    /* #10629: a server on -300 with that offset captured, at 60% so the answer is not quiet and lists its days. Its days are cut at
+       its local midnight, 05:00 UTC, so a 3-day lookahead from as_of at 00:00 UTC (local 19:00 the day before) spans four local days
+       of 5, 24, 24 and 19 hours. 04:00 UTC (local 23:00) runs at 70% and 05:00 UTC (local midnight) at 75%, so each day's peak
+       hour shows where the day was cut: the first day's is 04:00 UTC and every other day's is 05:00 UTC. */
+    [Fact]
+    public async Task DaysAreCutAtTheServersLocalMidnight()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = CASE WHEN date_part('hour', sample_time) = 4 THEN 70 ELSE 75 END WHERE server_id = $1 AND date_part('hour', sample_time) IN (4, 5)",
+                BoxId);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count, utc_offset_minutes, time_zone_id) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL, -300, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, lookahead_days: 3, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("quiet_sentence").ValueKind);
+            var days = cpu.GetProperty("days").EnumerateArray().ToList();
+            Assert.Equal(new[] { "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02" }, days.Select(d => d.GetProperty("day").GetString()).ToArray());
+            var peaks = days.Select(d => DateTime.Parse(d.GetProperty("peak").GetProperty("hour_utc").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)).ToArray();
+            Assert.Equal(new[] { AsOf.AddHours(4), AsOf.AddHours(5), AsOf.AddDays(1).AddHours(5), AsOf.AddDays(2).AddHours(5) }, peaks);
+            Assert.Contains("days[].day is the server's local date, cut at its local midnight", root.GetProperty("note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /* #10629: an offset-only server on +60 until 23:15 UTC on 11-29 and on -60 from then, with as_of at 23:45. The first projected
+       hour, 23:00 UTC, is still on +60 and opens local 11-30, and the next, 00:00 UTC, is 23:00 on local 11-29, so the clock moves
+       back over midnight. The days are listed in date order, 11-29 then 11-30, each peak at its UTC hour (flat CPU, so the earliest
+       hour of each day). */
+    [Fact]
+    public async Task DaysAreListedInDateOrderWhenTheClockMovesBackOverMidnight()
+    {
+        var asOf = AsOf.AddMinutes(-15);
+        var from = asOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, asOf, 60);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, asOf, 8);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count, utc_offset_minutes, time_zone_id) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 4, NULL, 60, NULL), ($5, $6, $3, $4, 'Enterprise Edition', 3, 4, NULL, -60, NULL)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-20)), BoxId, BoxServer,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddMinutes(-45)));
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, lookahead_days: 1, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal(JsonValueKind.Null, cpu.GetProperty("quiet_sentence").ValueKind);
+            var days = cpu.GetProperty("days").EnumerateArray().ToList();
+            Assert.Equal(new[] { "2026-11-29", "2026-11-30" }, days.Select(d => d.GetProperty("day").GetString()).ToArray());
+            var peaks = days.Select(d => DateTime.Parse(d.GetProperty("peak").GetProperty("hour_utc").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)).ToArray();
+            Assert.Equal(new[] { AsOf, AsOf.AddHours(-1) }, peaks);
+        });
+    }
+
     /* A box server on 8 CPUs before the window, with no cpu_scheduler_stats row in its first hour and 16 CPUs from the second: the
        newest collection before the window carries the 8 in, so the first hour is counted on 8 and the scale is a change. */
     [Fact]

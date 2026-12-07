@@ -27,11 +27,11 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   legs_json        [1, 2, ..., N], for the test job's matrix
   actionlint       true when a workflow file changed
   check_web_js     true when a dashboard JavaScript file changed
-  script_tests     true when leg 1 runs the Python script tests of .github/scripts/tests (#7743, #10424): a pull request or push that
+  script_tests     true when the script-tests job runs the Python script tests of .github/scripts/tests (#7743, #10424): a pull request or push that
                    changes any file under .github/scripts/, in SCRIPT_TOOL_FILES or under .github/workflows/, whatever else the change
                    touches and whatever areas the plan picks, and a run that is not a pull request and plans every area (a dev push the
                    map cannot narrow, the hourly dispatch), which catches merges nobody ran together. A pull request that plans every
-                   area for a product file runs no script test: they take about 150 s on leg 1, which the leg packer does not count
+                   area for a product file runs no script test (#10424). The job is pr.yml's script-tests, beside the build and the legs (#10698)
   self_test_darling, self_test_lite, self_test_note
                    the map-selected self-test leg's class lists and a sentence on where they came from (#7743; empty unless the
                    change touches a selection or leg script). With --class-lists-dir they are files, see write_leg_extras.
@@ -723,7 +723,7 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         # "scripts only", and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a
         # failure. A run that is not a pull request and plans every area (a dev push the map cannot narrow, the hourly run) runs them
         # as well: it catches merges nobody ran together. A pull request that plans every area for a product file does not: the
-        # tests take about 150 s on leg 1, which the leg packer does not count, so leg 1 would set the run's wall time for no script.
+        # tests are about 3 minutes of runner time, spent for no script. They run in the script-tests job (#10698), not on a leg.
         # The event names that reach this plan are pull_request, push and workflow_dispatch (the --event choices).
         out["script_tests"] = _bool(c.get("scripts_only", False)
                                     or any(_is_ci_script(f) or f.startswith(".github/workflows/") for f in files)
@@ -899,8 +899,8 @@ def fetch_nightly_map(dest: str) -> "tuple[str, str]":
 
 
 def write_leg_extras(directory: str, out: "dict[str, str]", root: str = ROOT) -> None:
-    """Beside the class lists, the files the legs of a CI scripts change read (#7743): script-tests.txt (the Python tests leg 1
-    runs, one repo path a line); and, when the plan added the self-test leg, self-test.txt (its note) with
+    """Beside the class lists, the files the legs of a CI scripts change read (#7743): script-tests.txt (the Python tests the
+    script-tests job runs, one repo path a line); and, when the plan added the self-test leg, self-test.txt (its note) with
     self-test-darling-classes.txt and self-test-lite-classes.txt (an empty list writes no file). run-ci-leg.ps1 finds the self-test
     leg by self-test.txt: the last leg runs those lists, the others cut the class lists over one leg fewer."""
     if out.get("script_tests") == "true":

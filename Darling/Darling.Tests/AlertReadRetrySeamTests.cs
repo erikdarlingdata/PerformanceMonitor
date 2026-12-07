@@ -477,8 +477,9 @@ public sealed class AlertReadRetrySeamTests
            read (GetAttentionBaselineAsync), seamed under "client timeouts". The sixteenth is #8882's TempDB growth fit read
            (GetTempDbFilesAsync), seamed under "TempDB growth fit". The seventeenth is #8884's instance events read
            (GetInstanceEventsAsync), seamed under "instance events". The eighteenth is #8890's severe error read
-           (GetSevereErrorsAsync), seamed under "severe errors". */
-        Assert.Equal(18, forwarders.Count);
+           (GetSevereErrorsAsync), seamed under "severe errors". The nineteenth and twentieth are #10153's Wait Pile-up window and requests
+           reads (GetWaitPileupWindowAsync, GetWaitPileupRequestsAsync), seamed under "wait pile-up" and "wait pile-up requests". */
+        Assert.Equal(20, forwarders.Count);
 
         /* No public read is left in the old self-executing shape. The control below proves this pattern
            can match, so its silence here is a real absence. */
@@ -520,7 +521,7 @@ public sealed class AlertReadRetrySeamTests
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();
 
-        Assert.Equal(18, seamNames.Count);
+        Assert.Equal(20, seamNames.Count);
         /* One name is shared on purpose (#5736): the Client Timeouts window read and its baseline read both fail into the engine's one
            "client timeouts" catch arm, so both are counted under that name. Every other name stays one read. */
         Assert.Equal(new[] { "client timeouts" },

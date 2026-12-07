@@ -1449,7 +1449,6 @@ public sealed partial class DarlingWorker : BackgroundService
     private Task? _queryStoreLongBatchStep;
 
     private DateTime _nextQueryStoreLongBatchUtc = DateTime.MinValue;
-    internal Task? QueryStoreLongBatchStepForTests => _queryStoreLongBatchStep;
 
     /* MinValue = the first loop pass after startup runs the fleet sweep (#3466 lane 2), then on the
        operator-configured cadence (fleet_sweep_interval_minutes, default hourly, clamped by
