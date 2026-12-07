@@ -93,7 +93,7 @@ public sealed class DatabaseGuidFactsRungTests
             "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 5)",
             CollectionIdGenerator.Next(), at, id, name);
 
-        Assert.Equal(1, await PgMigrations.MigrateAsync(c, ct));
+        Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= DatabaseGuidFacts.Version), await PgMigrations.MigrateAsync(c, ct));
 
         foreach (var table in new[] { "server_properties", "database_size_stats" })
         {

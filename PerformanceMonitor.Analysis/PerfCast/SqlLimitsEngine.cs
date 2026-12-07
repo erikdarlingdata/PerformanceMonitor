@@ -174,9 +174,9 @@ public static class SqlLimitsEngine
     /// database had when it was read, never of what the database has today, at the top objective and below it (#10875).
     /// <paramref name="scaledKnown"/> says the database's size was judged against another objective its files name (#10906). With
     /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.CreateDateBeforeReads"/>, a create date at or before both reads,
-    /// from a protection row collected at or after both) the sentence says it was scaled since, and without it that it was scaled since,
-    /// or the reads may describe different databases under that name (one dropped and created again under it, or one renamed into it), as that size finding does
-    /// (#10928). An objective
+    /// from a protection row collected at or after both, and the same database guid on both reads) the sentence says it was scaled since,
+    /// and without it that it was scaled since, or the reads may describe different databases under that name (one dropped and created
+    /// again under it, or one renamed into it), as that size finding does (#10928, #10935). An objective
     /// read before the database now under that name was created (<paramref name="objectivePredates"/>,
     /// <see cref="SqlServerEditionInfo.ObjectivePredatesDatabase"/>) may be a dropped database's, so it is never credited to the database
     /// and is spoken of in the past tense, older than the files or not (#10878). An objective below the row's most vCores, or one whose vCores its name does not give, keeps the hedge on its vCores. Its
@@ -741,9 +741,9 @@ public static class SqlLimitsEngine
             : $"the size cap that is the most {product} allows on scale-up";
 
         // #10906: an objective read before these files that they do not confirm (ObjectiveOlderThanFiles) is not the size cap when the files
-        // all name one other objective: the database was scaled after the read, or the reads may describe different databases under that name (#10928), and
-        // the files were sized under theirs either way, so the size is judged
-        // against that objective's row, a verdict at every size. A scale-down lowers the cap, a scale-up raises it. A dropped database's
+        // all name one other objective: the database was scaled after the read, or the reads may describe different databases under that
+        // name (#10928), and the files were sized under theirs either way, so the size is judged against that objective's row, a verdict at
+        // every size. A scale-down lowers the cap, a scale-up raises it. A dropped database's
         // objective (#10878) keeps its own rule below.
         var filesObjective = r.Edition.FilesObjective;
         var filesRow = azure && !droppedObjective && r.Edition.ObjectiveOlderThanFiles
@@ -777,9 +777,10 @@ public static class SqlLimitsEngine
             {
                 rescaled++;
                 var (filesSizeShown, filesCapShown) = MbShown(size, filesCap);
-                // #10928: only a create date at or before both reads, from a row collected at or after both, says the database is the
-                // one the objective was read for. Without one, another database under that name with another objective (one dropped and
-                // created again under it, or one renamed into it) reads the same as a scaled one.
+                // #10928, #10935: only a create date at or before both reads, from a row collected at or after both, with the same
+                // database guid on both reads, says the database is the one the objective was read for. Without it, another database under
+                // that name with another objective (one dropped and created again under it, or one renamed into it) reads the same as a
+                // scaled one.
                 var read = r.Edition.CreateDateBeforeReads
                     ? $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since"
                     : $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since, or the reads may describe different databases under that name";
