@@ -435,8 +435,9 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
 
             await using var other = new NpgsqlConnection(ScratchConnectionString.Value);
             await other.OpenAsync(ct);
+            /* SHARE mode blocks the refresh's writes to the day-grain daily and lets the partial-day and floor reads through. */
             var hold = await other.BeginTransactionAsync(ct);
-            await using (var lockChild = new NpgsqlCommand($"LOCK TABLE {relation} IN ACCESS EXCLUSIVE MODE", other, hold))
+            await using (var lockChild = new NpgsqlCommand($"LOCK TABLE {relation} IN SHARE MODE", other, hold))
             {
                 await lockChild.ExecuteNonQueryAsync(ct);
             }
