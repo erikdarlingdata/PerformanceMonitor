@@ -250,6 +250,15 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
+        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, logger, cancellationToken);
+        return (states, reason);
+    }
+
+    /// <summary><see cref="TryReadAsync"/> and the exception a failed read ended with (null when it did not fail), so a caller can tell why it failed.</summary>
+    private static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, Exception? Failure)> TryReadWithFailureAsync(
+        NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
+        DateTime? nowUtc, ILogger? logger, CancellationToken cancellationToken)
+    {
         var targets = new List<ForcePlanTarget>();
         foreach (var finding in findings)
         {
@@ -258,11 +267,11 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         }
 
         if (targets.Count == 0)
-            return (new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer), null);
+            return (new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer), null, null);
 
         try
         {
-            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, cancellationToken), null);
+            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, cancellationToken), null, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -277,7 +286,7 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
                only the type and (for a Postgres fault) the SQLSTATE. */
             logger?.LogWarning(ex, "The forcing and automatic-plan-correction state read failed for server {ServerId}.", serverId);
 
-            return (null, $"the forcing and automatic-plan-correction state read failed ({CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)}); eligible reflects only the finding's own evidence. Check get_plan_corrections and sys.query_store_plan before forcing.");
+            return (null, $"the forcing and automatic-plan-correction state read failed ({CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)}); eligible reflects only the finding's own evidence. Check get_plan_corrections and sys.query_store_plan before forcing.", ex);
         }
     }
 
@@ -300,8 +309,10 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     {
         try
         {
-            var (states, reason) = await TryReadAsync(postgres, serverId, findings, commandTimeoutSeconds, logger: logger, cancellationToken: passEnd);
-            return states is null && passEnd.IsCancellationRequested
+            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, logger, passEnd);
+            /* A read is left out for time only when the instant ended it. One that failed for its own reason just before the
+               instant fired keeps its failed reason, so the reply does not say time ended a read that a fault ended. */
+            return states is null && passEnd.IsCancellationRequested && IsCancellation(failure)
                 ? (null, LeftOutForTimeReason, true)
                 : (states, reason, false);
         }
@@ -310,6 +321,13 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
             return (null, LeftOutForTimeReason, true);
         }
     }
+
+    /// <summary>
+    /// Whether a failed read's exception is a cancellation: the token's own <see cref="OperationCanceledException"/>, or the
+    /// server's answer to the cancel Npgsql sends for a running statement (SQLSTATE 57014, query_canceled).
+    /// </summary>
+    private static bool IsCancellation(Exception? failure) =>
+        failure is OperationCanceledException or PostgresException { SqlState: PostgresErrorCodes.QueryCanceled };
 
     /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across
     /// replicas, #1882).</summary>

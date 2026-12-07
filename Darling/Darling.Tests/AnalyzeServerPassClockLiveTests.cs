@@ -227,6 +227,126 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
             await held.RollbackAsync(CancellationToken.None);
         }
     }
+
+    [Fact]
+    public async Task AnalyzeServer_WithTheForcePlanStateTableHeld_ReturnsAtThePassEnd_AndNamesTheReadAsLeftOut()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live analyze_server force-plan state wiring test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await SeedAsync(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            /* The drill-down stages end three seconds from the call's entry and the pass a quarter second later. The pass finds
+               nothing of its own on the seeded benign wait, so the test hands the reply a finding with a force-plan target in
+               its place, and the read the reply makes for it is the one under test. */
+            var budget = TimeSpan.FromSeconds(3);
+            var service = ServiceWithBudgets(postgres, budget);
+            await DarlingMcpTools.AnalyzeServer(new DarlingAnalysisService(postgres).WithNoStageBudgets(), postgres, ServerName).WaitAsync(Limit, ct);
+
+            using var locker = new NpgsqlConnection(scratch.ConnectionString);
+            await locker.OpenAsync(ct);
+            await using var held = await locker.BeginTransactionAsync(ct);
+            DarlingMcpTools.FindingsForTests.Value = async () =>
+            {
+                /* The lock goes on once the pass is over, so only the reply's read waits on it. The store read's command
+                   timeout is 75 seconds and the lock is held for the whole call, so only the pass end can end the read. */
+                using var lockTable = new NpgsqlCommand("LOCK TABLE plan_correction IN ACCESS EXCLUSIVE MODE", locker, held);
+                await lockTable.ExecuteNonQueryAsync(ct);
+                return ForcePlanFindings();
+            };
+
+            string reply;
+            TimeSpan took;
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
+            {
+                reply = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName).WaitAsync(Limit, ct);
+                took = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            }
+            finally
+            {
+                DarlingMcpTools.FindingsForTests.Value = null;
+                await held.RollbackAsync(CancellationToken.None);
+            }
+
+            using var doc = JsonDocument.Parse(reply);
+            Assert.Equal("findings", doc.RootElement.GetProperty("status").GetString());
+            var reads = doc.RootElement.GetProperty("hints").GetProperty("reads_left_out").EnumerateArray()
+                .Select(entry => entry.GetProperty("read").GetString()).ToList();
+            Assert.Contains(StageTimeBudget.ForcePlanState, reads);
+
+            /* The call came back with the lock still held, at the pass end and nowhere near the read's own 75 seconds. */
+            Assert.True(
+                took < budget + TimeSpan.FromSeconds(6),
+                $"the call took {took.TotalMilliseconds:0} ms with the pass end at {(budget + TimeSpan.FromSeconds(0.25)).TotalMilliseconds:0} ms");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task AReadThatFailsForItsOwnReason_AsThePassEndFires_IsNotLabelledLeftOutForTime()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live force-plan state failure label test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        /* An empty store has no plan_correction table, so the read fails for its own reason. */
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        var bodySucceeded = false;
+        try
+        {
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            /* The pass end fires the moment the failure is logged: the read has failed already, and the token is cancelled by
+               the time the reader decides what to call it. */
+            using var instant = new CancellationTokenSource();
+            var logger = new FiresOnLog(instant);
+            var read = await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, ServerId, ForcePlanFindings(), 120, instant.Token, logger)
+                .WaitAsync(Limit, ct);
+
+            Assert.True(instant.IsCancellationRequested);
+            Assert.True(logger.Warned);
+            Assert.False(read.LeftOutForTime);
+            Assert.Null(read.States);
+            Assert.NotEqual(DarlingForcePlanTargetStateReader.LeftOutForTimeReason, read.UnavailableReason);
+            Assert.Contains("state read failed", read.UnavailableReason, StringComparison.Ordinal);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private sealed class FiresOnLog(CancellationTokenSource instant) : Microsoft.Extensions.Logging.ILogger
+    {
+        public bool Warned { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+                Warned = true;
+            instant.Cancel();
+        }
+    }
 }
 
 /// <summary>#10446: what a reply says when the pass's last instant ended the force-plan state read. No store is read.</summary>
