@@ -46,7 +46,7 @@ public class FreshTablesOptionalWarningTests
 
         var (exit, _) = await Runs.Go(Settings(r, "deadlocks", "pg_log_events"), child, Now);
 
-        Assert.Equal(RunScheduler.ExitOk, exit);
+        Assert.Equal(RunScheduler.ExitOptionalFailed, exit);
         var state = r.ReadState();
         Assert.Equal("2026-09-28T13:00:00.0000000Z", state["fresh"]!["last_to"]!.GetValue<string>());
         var failure = Assert.Single(state["optional_failures"]!.AsArray())!;
@@ -72,7 +72,7 @@ public class FreshTablesOptionalWarningTests
 
         var (exit, _) = await Runs.Go(settings, child, Now);
 
-        Assert.Equal(RunScheduler.ExitOk, exit);
+        Assert.Equal(RunScheduler.ExitOptionalFailed, exit);
         var failures = r.ReadState()["optional_failures"]!.AsArray();
         Assert.Equal(["plan_correction", "pg_log_events"], failures.Select(f => f!["table"]!.GetValue<string>()));
         Assert.Equal(["connection reset", "store timeout"], failures.Select(f => f!["error"]!.GetValue<string>()));

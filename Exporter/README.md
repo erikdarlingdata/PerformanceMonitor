@@ -34,6 +34,9 @@ It opens the store once to check the collation (see "The store collation"). A st
 After each window `run` prints the exit code and `log:`, the daily log `export-<store>-<date>.log` in the log folder that holds the window's output.
 `--now` sets the clock for a plan.
 
+`run` exits 0 when nothing failed, 1 when a window or the post-run hook failed, and 2 for a configuration error.
+It exits 3 when nothing failed but an optional table failed in a window. The core tables of that window exported and the window moves on, so the optional table's rows for it are not exported and the window is not retried. The state file's `optional_failures` lists each such table and window. A 1 or a 2 wins over a 3.
+
 The three families are `fresh_fast` (the fast window), `fresh` (hourly) and `query_store` (Query Store, a few hours behind).
 The config sets the windows, the lag and the limits. See the sample file.
 

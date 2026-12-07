@@ -1133,6 +1133,11 @@ DO $$ BEGIN IF to_regclass('config.perfcast_saved_projections') IS NOT NULL THEN
         new(341, "hasServerPropertiesHostFacts", "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS database_name; ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS virtual_machine_type;"),
         // V342 (#10153): the Wait Pile-up settings on the alert settings. The switch column is the probe's newest sentinel. The rewind drops the four columns, so a re-run of V342 adds them again, off, at 10 / 20 / 5.
         new(342, "hasWaitPileupAlertSettings", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS wait_pileup_enabled, DROP COLUMN IF EXISTS wait_pileup_warning_requests, DROP COLUMN IF EXISTS wait_pileup_critical_requests, DROP COLUMN IF EXISTS wait_pileup_window_minutes;"),
+        // V343 (#10597): the database_size_stats service objective and max size columns, the probe's sentinel. The rewind drops the view, both columns and re-creates the view (V270's shape), so a re-run of V343
+        // adds them again, NULL on every row.
+        new(343, "hasDatabaseSizeStatsObjective", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
+ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS max_size_bytes, DROP COLUMN IF EXISTS service_objective;
+CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
     ];
 
     /// <summary>

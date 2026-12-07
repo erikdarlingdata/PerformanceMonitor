@@ -647,6 +647,9 @@ public sealed partial class DarlingCollectorRunner
         /* #10573: a server_properties batch stamps the host type and connected database (V341) onto the row it copies. */
         var hostFactsBatch = string.Equals(definition.TargetTable, ServerPropertiesCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase);
 
+        /* #10597: a database_size_stats batch stamps each Azure SQL Database's own service objective and max size (V343) onto the file rows it copies. */
+        var sizeObjectiveBatch = string.Equals(definition.TargetTable, DatabaseSizeStatsCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase);
+
         /* #9357: a procedure_stats batch also adds its non-restart row count to the procedure hour ledger (V300), tallied and written exactly
            as the query_stats ledger above is: the writer's tally of the value sent into sample_interval_seconds, one upsert on the COPY's own
            transaction. Chosen by the table this COPY writes, so an import or backfill aimed at procedure_stats is counted too, or fails loudly. */
@@ -701,7 +704,7 @@ public sealed partial class DarlingCollectorRunner
                not add a transaction; it is named so that the ledger upsert can never be left without the transaction its
                atomicity with the COPY depends on. server_properties diverts nothing, so its term is what opens one for the
                stamp, which runs behind its own savepoint and never fails the batch. */
-            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch
+            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch || sizeObjectiveBatch
                 ? await pgConnection.BeginTransactionAsync(cancellationToken)
                 : null;
 
@@ -923,6 +926,15 @@ public sealed partial class DarlingCollectorRunner
                     await ServerPropertiesHostFacts.StampAsync(
                         pgConnection, transaction, server.ServerId, storedCollectionTime,
                         rows.OfType<ServerPropertiesCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
+                }
+
+                /* #10597: each database's service objective and max size, onto the file rows just copied, on this transaction behind its own
+                   savepoint. A fault leaves both NULL on those rows, which the limits read as unknown. */
+                if (sizeObjectiveBatch)
+                {
+                    await DatabaseSizeStatsObjective.StampAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rows.OfType<DatabaseSizeStatsCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
                 }
 
                 /* #5638: the collection's per-database totals, read back from the rows the store now holds for this

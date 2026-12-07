@@ -292,18 +292,42 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
         });
     }
 
+    /// <summary>
+    /// #10843: a second connection holds an ACCESS EXCLUSIVE lock on collect.query_stats, so the tenant read's database CPU statement
+    /// waits on it until the 1 s deadline ends the read, however busy the thread pool is. The engine kind read (servers) comes first and is
+    /// not locked. The CPU section reads cpu_utilization_stats, cpu_scheduler_stats and server_properties, storage reads
+    /// database_size_stats, and ceilings reads query_stats only when a projected hour reaches the limit, so ceilings' state matching
+    /// today's shows the lock held no other section. The lock is released in finally, so a failed assertion never leaves the table locked.
+    /// </summary>
     [Fact]
     public async Task A_tenant_read_past_its_deadline_leaves_every_section_at_today()
     {
         await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
         {
             var today = await AnswerAsync(postgres, null, null, ct);
-            var root = await AnswerAsync(postgres, 2, null, ct, deadline: TimeSpan.Zero);
+            await using var holder = await postgres.OpenConnectionAsync(ct);
+            await using var hold = await holder.BeginTransactionAsync(ct);
+            JsonElement root;
+            try
+            {
+                await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.query_stats IN ACCESS EXCLUSIVE MODE", holder, hold))
+                {
+                    await lockCommand.ExecuteNonQueryAsync(ct);
+                }
+
+                root = await AnswerAsync(postgres, 2, null, ct, deadline: TimeSpan.FromSeconds(1));
+            }
+            finally
+            {
+                await hold.RollbackAsync(CancellationToken.None);
+            }
+
             Assert.Equal("failed", Text(root, "tenants_status"));
             Assert.Contains("their read did not finish", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
             Assert.Contains("their read did not finish", Assumption(root, "tenants_not_applied"), StringComparison.Ordinal);
             Assert.Equal(VolumeLimit(today, "alpha"), VolumeLimit(root, "alpha"));
+            Assert.Equal(today.GetProperty("ceilings").GetProperty("state").GetString(), root.GetProperty("ceilings").GetProperty("state").GetString());
         });
     }
 
