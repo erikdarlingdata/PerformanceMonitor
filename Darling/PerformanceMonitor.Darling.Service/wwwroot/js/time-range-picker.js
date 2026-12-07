@@ -93,6 +93,11 @@ export function timeRangePicker(opts = {}) {
   let toBox = null;
   /* The end box's prefilled value while the held range is live; an end left at it still means "now" (#5562 review r1 M3). */
   let prefilledLiveEnd = null;
+  /* The start box's prefilled value and the held start instant it came from. The box shows whole minutes and cannot say which pass of
+     a repeated hour it means, so a start left at it keeps that instant, seconds and pass included (#10688). */
+  let prefilledStart = null;
+  /* The text the date boxes last wrote into the text box, so clearing a box clears that text and its preview, not a range typed since. */
+  let pickedText = null;
   let removeDocumentListeners = null;
 
   const button = el("button", { type: "button", class: "trp-button", "aria-haspopup": "dialog", "aria-expanded": "false" });
@@ -174,8 +179,9 @@ export function timeRangePicker(opts = {}) {
     return b;
   }
 
-  /* Shows what the text box means, or why it does not mean anything, before Apply. */
-  function showPreview() {
+  /* Shows what the text box means, or why it does not mean anything, before Apply. `keptStartMs`, from the date boxes, is the instant
+     the start stands for when the start box is untouched: the text's start is read as that instant instead of its wall clock. */
+  function showPreview(keptStartMs = null) {
     pending = null;
     const text = textBox.value;
     if (text.trim() === "") {
@@ -185,7 +191,12 @@ export function timeRangePicker(opts = {}) {
       return;
     }
     const nowMs = now();
-    const r = parseRange(text, nowMs, zone);
+    let r = parseRange(text, nowMs, zone);
+    if (r.ok && keptStartMs !== null && (r.spec.kind === "fixed" || r.spec.kind === "since")) {
+      const kept = { ...r.spec, startMs: keptStartMs };
+      const k = resolveSpec(kept, nowMs, zone);
+      r = k.ok ? { ok: true, range: k.range, spec: kept, error: null } : { ok: false, error: k.error.message };
+    }
     let error = r.ok ? null : r.error;
     if (r.ok) {
       const tooLong = refusalFor(r.spec, r.range);
@@ -214,12 +225,21 @@ export function timeRangePicker(opts = {}) {
 
   /* The date and time boxes write the typed form (in the picker's zone), so one path parses, previews and applies. */
   function pickChanged() {
-    if (!fromBox.value || !toBox.value) return;
+    if (!fromBox.value || !toBox.value) {
+      /* A cleared box names no range: the text it wrote, the preview of that text and Apply go with it (#10688). */
+      if (pickedText !== null && textBox.value === pickedText) textBox.value = "";
+      pickedText = null;
+      showPreview();
+      return;
+    }
     /* A live range stays live when only the start moves: the end box still holding the value the popup filled in is "now", not a typed end,
        so the text reads "<start> - now" (a since-range, kept refreshing by the page's poll) instead of freezing at the popup-open minute. */
     const endText = prefilledLiveEnd !== null && toBox.value === prefilledLiveEnd ? "now" : toBox.value.replace("T", " ");
-    textBox.value = fromBox.value.replace("T", " ") + " - " + endText;
-    showPreview();
+    const startKept = prefilledStart !== null && fromBox.value === prefilledStart.value;
+    const startText = startKept ? wallText(prefilledStart.ms, zone) : fromBox.value.replace("T", " ");
+    textBox.value = startText + " - " + endText;
+    pickedText = textBox.value;
+    showPreview(startKept ? prefilledStart.ms : null);
   }
 
   function buildPopup() {
@@ -234,8 +254,13 @@ export function timeRangePicker(opts = {}) {
       fromBox.value = wallText(r.range.startMs, zone).replace(" ", "T").slice(0, 16);
       toBox.value = wallText(r.range.endMs, zone).replace(" ", "T").slice(0, 16);
       prefilledLiveEnd = r.range.live ? toBox.value : null;
+      prefilledStart = { value: fromBox.value, ms: r.range.startMs };
+    } else {
+      prefilledLiveEnd = null;
+      prefilledStart = null;
     }
-    textBox.addEventListener("input", showPreview);
+    pickedText = null;
+    textBox.addEventListener("input", () => showPreview());
     textBox.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();

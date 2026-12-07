@@ -317,6 +317,77 @@ public sealed class WebTimeRangeTests
         Assert.Equal("4d  12/30/2025 12:00 AM - 01/03/2026 12:00 AM (UTC-05:00)", german.GetProperty("usOtherYear").GetString());
     }
 
+    /// <summary>#10688: a picker given no locale shows the browser's own, in the picker's zone. The harness runs Node at UTC and makes its
+    /// default locale German, so a hardcoded English default or a display zone left to the host shows in the text. An empty or null
+    /// locale on a cold module is the browser's too, not a RangeError.</summary>
+    [Fact]
+    public void APickerWithNoLocale_ShowsTheBrowsersLocale_InThePickersZone()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var d = r.GetProperty("defaultLocale");
+        Assert.Equal("UTC", d.GetProperty("host").GetProperty("zone").GetString());
+        Assert.Equal(0, d.GetProperty("host").GetProperty("offsetMinutes").GetInt32());
+        Assert.Equal("de-DE", d.GetProperty("defaultLocale").GetString());
+        Assert.Equal("07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("detail").GetString());
+        Assert.Equal("Time range: Past day, 07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("ariaLabel").GetString());
+        Assert.Equal("45m  08.10. 06:16 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("preview").GetString());
+        Assert.Equal("07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("coldEmpty").GetString());
+        Assert.Equal("07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("coldNull").GetString());
+        Assert.Equal("1d  07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("coldNullLabel").GetString());
+    }
+
+    /// <summary>#10688: the seconds show only on a fixed range, so a live range at a now with seconds reads in whole minutes; the year
+    /// follows the locale's own calendar, so a Persian-calendar picker shows it for a range in an earlier Persian year that a Gregorian
+    /// picker shows without one; a bound in the fall-back hour carries its offset.</summary>
+    [Fact]
+    public void TheLocaleText_ShowsSecondsOnlyOnAFixedRange_TheLocalesYearLine_AndTheRepeatedHoursOffset()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var live = r.GetProperty("liveSeconds");
+        Assert.Equal("10/08 6:01 AM - 10/08 7:01 AM (UTC-04:00)", live.GetProperty("relative").GetString());
+        Assert.Equal("10/08 6:01 AM - 10/08 7:01 AM (UTC-04:00)", live.GetProperty("since").GetString());
+        Assert.Equal("10/08 12:00 AM - 10/08 7:01 AM (UTC-04:00)", live.GetProperty("today").GetString());
+
+        var calendar = r.GetProperty("otherCalendar");
+        Assert.Equal("1d  01/05 12:00 AM - 01/06 12:00 AM (UTC-05:00)", calendar.GetProperty("gregorian").GetString());
+        Assert.Equal("1d  10/15/1404 AP 12:00 AM - 10/16/1404 AP 12:00 AM (UTC-05:00)", calendar.GetProperty("persian").GetString());
+
+        var fallBack = r.GetProperty("fallBack");
+        Assert.Equal("1h 40m  11/02/2025 1:10 AM -04:00 - 11/02/2025 1:50 AM -05:00 (UTC-04:00 to UTC-05:00)", fallBack.GetProperty("us").GetString());
+        Assert.Equal("1h 40m  02.11.2025 01:10 -04:00 - 02.11.2025 01:50 -05:00 (UTC-04:00 to UTC-05:00)", fallBack.GetProperty("de").GetString());
+    }
+
+    /// <summary>#10688: clearing a date box before Apply clears the text it wrote, the preview and Apply, so Enter and Apply raise nothing;
+    /// a range typed after that is left alone. Editing only the end keeps the held start instant: a start at the second 01:30:15 of
+    /// the fall-back night stays that instant, its seconds and its -05:00, instead of being read back from the box's 01:30.</summary>
+    [Fact]
+    public void TheDateBoxes_ClearingOneClearsThePreview_AndAnUntouchedStartKeepsItsInstant()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var c = r.GetProperty("clearedBox");
+        Assert.Equal("2h  10/01 1:00 PM - 10/01 3:00 PM (UTC-04:00)", c.GetProperty("picked").GetProperty("preview").GetString());
+        Assert.False(c.GetProperty("picked").GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal(string.Empty, c.GetProperty("cleared").GetProperty("text").GetString());
+        Assert.Equal("Type a range, or pick one on the left.", c.GetProperty("cleared").GetProperty("preview").GetString());
+        Assert.Equal("trp-preview", c.GetProperty("cleared").GetProperty("previewClass").GetString());
+        Assert.True(c.GetProperty("cleared").GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal(0, c.GetProperty("afterEnterAndApply").GetProperty("changes").GetInt32());
+        Assert.True(c.GetProperty("afterEnterAndApply").GetProperty("open").GetBoolean());
+        Assert.Equal("45m", c.GetProperty("typedThenCleared").GetProperty("text").GetString());
+        Assert.Equal("45m  10/08 6:16 AM - 10/08 7:01 AM (UTC-04:00)", c.GetProperty("typedThenCleared").GetProperty("preview").GetString());
+        Assert.False(c.GetProperty("typedThenCleared").GetProperty("applyDisabled").GetBoolean());
+
+        var k = r.GetProperty("keptStart");
+        Assert.Equal("2025-11-02T01:30", k.GetProperty("opened").GetProperty("from").GetString());
+        Assert.Equal("2025-11-02T03:00", k.GetProperty("opened").GetProperty("to").GetString());
+        Assert.Equal("2025-11-02 01:30:15 - 2025-11-02 04:00", k.GetProperty("endOnly").GetProperty("text").GetString());
+        Assert.Equal("2h 29m  11/02/2025 1:30:15 AM -05:00 - 11/02/2025 4:00 AM (UTC-05:00)", k.GetProperty("endOnly").GetProperty("preview").GetString());
+        Assert.Equal(new[] { "fixed:2025-11-02T06:30:15Z/2025-11-02T09:00:00Z" }, Strings(k, "applied"));
+    }
+
     /// <summary>On the server page a range under an hour is fetched as the whole hour that holds it (the reads take integer hours) with
     /// the range's end as <c>as_of</c>, then trimmed to the exact pair; the label says where the hour's totals begin.</summary>
     [Fact]

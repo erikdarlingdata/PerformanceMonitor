@@ -3,11 +3,14 @@
        node time-range-picker-harness.mjs <path to wwwroot/js>
    The js tree is copied into a scratch folder (so util.js's `el` builder, the picker's one import beside time-range.js, loads as an
    ES module) and imported. The DOM is a node tree of plain objects that can fire events up through their parents; the clock and the
-   zone are the picker's own options, so the run does not depend on the machine's. */
+   zone are the picker's own options, so the run does not depend on the machine's. The process runs at UTC (#10688), so a display
+   zone the picker ignored shows as UTC wall times, not as the New York ones a host in New York would print anyway. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
+process.env.TZ = "UTC";
 
 const jsDir = process.argv[process.argv.length - 1];
 
@@ -99,11 +102,16 @@ const text = (node) => (node ? flat(node.textContent) : null);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "time-range-picker-"));
 let picker;
 let tr;
+/* Two more instances of time-range.js, each with its own empty formatter cache: a cold module, as a page's first call finds it. */
+let coldEmpty;
+let coldNull;
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   picker = await import(pathToFileURL(path.join(scratch, "time-range-picker.js")).href);
   tr = await import(pathToFileURL(path.join(scratch, "time-range.js")).href);
+  coldEmpty = await import(pathToFileURL(path.join(scratch, "time-range.js")).href + "?cold-empty");
+  coldNull = await import(pathToFileURL(path.join(scratch, "time-range.js")).href + "?cold-null");
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
@@ -304,6 +312,119 @@ const found = {};
   fire(us.button, "click");
   const usOtherYear = typeInto(us.root, "Dec 30 2025 - Jan 2 2026").preview;
   found.german = { ...closed, title: flat(compact.p.node.attrs.title), preview: typed.preview, applied: changes.map((c) => c.label), afterApply: text(byClass(p.node, "trp-detail")[0]), otherYear, seconds, usOtherYear };
+}
+
+const detailOf = (made) => text(byClass(made.p.node, "trp-detail")[0]);
+const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, preview: text(byClass(root, "trp-preview")[0]), previewClass: byClass(root, "trp-preview")[0].className, applyDisabled: byClass(root, "btn")[0].disabled });
+
+/* 16. #10688: seconds show only on a fixed range. At a now with seconds (07:01:30 in New York) a live range's bounds carry them, and
+   the text still shows whole minutes. */
+{
+  const now30 = () => NOW + 30000;
+  found.liveSeconds = {
+    relative: detailOf(make({ now: now30, spec: tr.relativeSpec(3600000) })),
+    since: detailOf(make({ now: now30, spec: tr.sinceSpec(NOW - 3600000) })),
+    today: detailOf(make({ now: now30, spec: tr.calendarSpec("today") })),
+  };
+}
+
+/* 17. #10688: the year shows when the range crosses the locale's own calendar's year line. Jan 5 2026 is in the Persian year 1404 and
+   the now (Oct 8 2026) in 1405, so a Persian-calendar picker shows the year where a Gregorian one does not. */
+{
+  const persian = make({ locale: "en-US-u-ca-persian" });
+  fire(persian.button, "click");
+  const gregorian = make();
+  fire(gregorian.button, "click");
+  found.otherCalendar = { persian: typeInto(persian.root, "Jan 5 2026 - Jan 6 2026").preview, gregorian: typeInto(gregorian.root, "Jan 5 2026 - Jan 6 2026").preview };
+}
+
+/* 18. #10688: a bound in the fall-back hour carries its offset in the locale text: the first 01:10 and the second 01:50. */
+{
+  const us = make();
+  fire(us.button, "click");
+  const de = make({ locale: "de-DE" });
+  fire(de.button, "click");
+  found.fallBack = { us: typeInto(us.root, "Nov 2 2025 1:10 am - 1:50 am").preview, de: typeInto(de.root, "Nov 2 2025 1:10 am - 1:50 am").preview };
+}
+
+/* 19. #10688: clearing a date box before Apply clears the text it wrote, its preview and Apply; Enter and Apply then raise nothing. A
+   range typed after that is not the boxes' text, so clearing a box again leaves it and its preview alone. */
+{
+  const { p, root, button, changes } = make();
+  fire(button, "click");
+  /* The popup's nodes are held here, so a popup an old build closes on Enter still reads back. */
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  const box = byClass(popup, "trp-text")[0];
+  from.value = "2026-10-01T13:00";
+  fire(from, "change");
+  to.value = "2026-10-01T15:00";
+  fire(to, "change");
+  const picked = previewState(popup);
+  to.value = "";
+  fire(to, "change");
+  const cleared = previewState(popup);
+  fire(box, "keydown", { key: "Enter" });
+  fire(byClass(popup, "btn")[0], "click");
+  const afterEnterAndApply = { changes: changes.length, open: p.isOpen() };
+  box.value = "45m";
+  fire(box, "input");
+  from.value = "";
+  fire(from, "change");
+  found.clearedBox = { picked, cleared, afterEnterAndApply, typedThenCleared: previewState(popup) };
+}
+
+/* 20. #10688: editing only the end keeps the held start instant. The held range starts at the second 01:30:15 of the fall-back night
+   (06:30:15Z, -05:00); the start box shows 01:30, which read back would be the first pass (05:30Z, -04:00) without its seconds. */
+{
+  const start = Date.parse("2025-11-02T06:30:15Z");
+  const { root, button, changes } = make({ spec: tr.fixedSpec(start, Date.parse("2025-11-02T08:00:00Z")) });
+  fire(button, "click");
+  const [from, to] = byClass(root, "trp-pick");
+  const opened = { from: from.value, to: to.value };
+  to.value = "2025-11-02T04:00";
+  fire(to, "change");
+  const endOnly = previewState(root);
+  fire(byClass(root, "trp-text")[0], "keydown", { key: "Enter" });
+  found.keptStart = { opened, endOnly, applied: changes.map((c) => c.id) };
+}
+
+/* 21. #10688: a picker given no locale shows the browser's own, in the picker's zone. Node runs at UTC and its default locale is made
+   German here, so a hardcoded English default or a display zone left to the host shows in the text. On a cold module an empty or
+   null locale is the browser's too, not Intl's refusal. */
+{
+  const RealDateTimeFormat = Intl.DateTimeFormat;
+  const germanDefault = function DateTimeFormat(locales, options) {
+    return new RealDateTimeFormat(locales === undefined ? "de-DE" : locales, options);
+  };
+  germanDefault.prototype = RealDateTimeFormat.prototype;
+  germanDefault.supportedLocalesOf = RealDateTimeFormat.supportedLocalesOf.bind(RealDateTimeFormat);
+  const host = { zone: new RealDateTimeFormat().resolvedOptions().timeZone, offsetMinutes: new Date(NOW).getTimezoneOffset() };
+  const attempt = (fn) => {
+    try {
+      return flat(fn());
+    } catch (e) {
+      return e.name + ": " + e.message;
+    }
+  };
+  Intl.DateTimeFormat = germanDefault;
+  try {
+    const { p, root, button } = make({ locale: undefined });
+    const closed = { detail: detailOf({ p }), ariaLabel: flat(button.attrs["aria-label"]) };
+    fire(button, "click");
+    const day = tr.relativeSpec(86400000);
+    found.defaultLocale = {
+      host,
+      defaultLocale: new Intl.DateTimeFormat().resolvedOptions().locale,
+      ...closed,
+      preview: typeInto(root, "45m").preview,
+      coldEmpty: attempt(() => coldEmpty.displayRange(coldEmpty.resolveSpec(day, NOW, ZONE).range, "")),
+      coldNull: attempt(() => coldNull.displayRange(coldNull.resolveSpec(day, NOW, ZONE).range, null)),
+      coldNullLabel: attempt(() => coldNull.displayLabel(coldNull.resolveSpec(day, NOW, ZONE).range, null)),
+    };
+  } finally {
+    Intl.DateTimeFormat = RealDateTimeFormat;
+  }
 }
 
 console.log(JSON.stringify(found));
