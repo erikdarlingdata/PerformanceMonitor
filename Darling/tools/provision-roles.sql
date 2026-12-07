@@ -57,7 +57,8 @@
 --
 -- PREREQUISITE: the V8 migration (which the service applies on startup) must already have created
 -- the collect and config schemas and moved the tables into them. Run this AFTER the service has
--- started at least once against your store. Re-running after a later schema upgrade is safe and
+-- started at least once against your store. Against a database with no config or collect schema the script stops at
+-- its first guard with one error, creates nothing and psql exits 3 (#10737). Re-running after a later schema upgrade is safe and
 -- idempotent: the GRANT ... ON ALL TABLES statements below re-cover every table that now exists
 -- (including the V17 control-plane tables config_monitored_servers / config_alert_settings /
 -- config_notification / config_collector_schedules / config_service / config_command), and the
@@ -285,6 +286,12 @@ BEGIN
    IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
       AND NOT (SELECT rolcreaterole FROM pg_roles WHERE rolname = current_user) THEN
       RAISE EXCEPTION 'The role running this script, %, is not a superuser and does not have CREATEROLE. It cannot change the passwords of the roles admin, viewer, web and mcp. The script created and changed nothing. It stopped here so that a failed ALTER ROLE line does not write a password to the server log. Run this script again as a superuser, or as a role that has CREATEROLE.', quote_ident(current_user);
+   END IF;
+   -- The store must exist (#10737). Before the service has started once against this database there is no config or collect
+   -- schema, and every grant below fails: about 200 errors, a psql exit code of 0, and four logins with no grants. This
+   -- stops the run first, before any role is created. It runs with ON_ERROR_STOP on, so psql ends here with exit code 3.
+   IF to_regnamespace('config') IS NULL OR to_regnamespace('collect') IS NULL THEN
+      RAISE EXCEPTION 'The config or collect schema does not exist in this database, so the service has not created the store here yet. Start the service once so that it creates the store, then run this script again. Nothing was changed.';
    END IF;
    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'admin') THEN
       CREATE ROLE admin LOGIN NOSUPERUSER;
