@@ -197,6 +197,15 @@ public sealed record SqlLimitFinding(
     /// today's use.
     /// </summary>
     public bool UseUnknown { get; init; }
+
+    /// <summary>
+    /// True when the use was measured but the limit it is read against is not known to be this database's or server's (#10888): an Azure
+    /// SQL Database size against a service objective read before the database now under that name was created, at any size, or read
+    /// before the files were sized, at or over its cap, and the cores needed against the family of an objective read before that create
+    /// date. <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
+    /// <see cref="PerfCastHeadroomState.NoDate"/>, no verdict, with the use kept as today's use.
+    /// </summary>
+    public bool Unverified { get; init; }
 }
 
 /// <summary>The SQL Server and edition limits for one server, with their assumptions (#10526).</summary>

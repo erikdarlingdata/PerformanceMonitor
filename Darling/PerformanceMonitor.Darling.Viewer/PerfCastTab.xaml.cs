@@ -331,6 +331,10 @@ public partial class PerfCastTab : UserControl
     /// can use (#10793).</summary>
     internal const string CoresUseSocketSizeUnknown = "socket size not known";
 
+    /// <summary>The state words of a limit whose use was measured against a limit that may not be its own (#10888), never a pass or a
+    /// crossing.</summary>
+    internal const string NotCheckedState = "not checked";
+
     /// <summary>The unit of a virtual machine's edition core limit, the logical CPUs the cores needed are counted in.</summary>
     private const string LogicalCpusUnit = "logical CPUs";
 
@@ -340,7 +344,8 @@ public partial class PerfCastTab : UserControl
     /// <c>get_headroom_projection</c> lists in) and uncapped, with "untested" after the state words of a finding the read labels untested.
     /// A finding whose use is not known shows "not measured" and "no data", never 0 or a verdict, except the cores needed in logical CPUs
     /// over a cap in cores they do not convert to, which shows <see cref="CoresUseNotInUnit"/>, and those with no verdict against a virtual
-    /// machine whose socket size is not known, which show <see cref="CoresUseSocketSizeUnknown"/>. A read with no findings to give (not
+    /// machine whose socket size is not known, which show <see cref="CoresUseSocketSizeUnknown"/>. A finding measured against a limit that
+    /// may not be its own (<see cref="SqlLimitFinding.Unverified"/>) shows its use and <see cref="NotCheckedState"/>. A read with no findings to give (not
     /// collected, unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence,
     /// and an ok read with no findings is one row saying no limit was found near. None with no read. A limit the queries multiplier scales
     /// is judged at the multiplier applied, so with growth applied its use reads as the use at that load ("600 threads at 2x queries"),
@@ -368,6 +373,12 @@ public partial class PerfCastTab : UserControl
         return rows.Select((row, i) =>
         {
             var s = ordered[i];
+            // A measured use against a limit that may not be this database's or server's gives no verdict (#10888).
+            if (s.Finding.Unverified)
+            {
+                row = row with { State = NotCheckedState };
+            }
+
             if (s.Untested)
             {
                 row = row with { State = row.State + ", untested" };
