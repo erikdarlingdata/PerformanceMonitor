@@ -296,6 +296,157 @@ public sealed class PerfCastMaintenanceJobToolsLiveTests
         });
     }
 
+    /// <summary>#10632: a recent-run check canceled after the tag is written answers the saved tag with no run answer and
+    /// the note, never a tool failure for a committed write. The hook throws on the check's first read.</summary>
+    [Fact]
+    public async Task ARecentRunCheckCanceled_AfterTheWrite_AnswersTheSavedTag_WithANote()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            DarlingPerfCastMaintenanceReader.CommandSeam.Value = (_, _) => throw new OperationCanceledException("The recent-run check's deadline passed.");
+            JsonElement set;
+            try
+            {
+                set = Parse(await AsCaller("named token ops", () =>
+                    DarlingMcpPerfCastMaintenanceTools.SetMaintenanceJobAsync(postgres, ServerName, IndexJob, "index_maintenance", "06:00", AsOf, null, ct)));
+            }
+            finally
+            {
+                DarlingPerfCastMaintenanceReader.CommandSeam.Value = null;
+            }
+
+            Assert.Equal("set", set.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, set.GetProperty("ran_in_last_7_days").ValueKind);
+            Assert.Contains(DarlingMcpPerfCastMaintenanceTools.RanCheckFailedNote, set.GetProperty("message").GetString());
+            Assert.Equal(IndexJob, Assert.Single(await PerfCastMaintenanceJobStore.ReadAsync(postgres, ServerId, 30, ct)).JobName);
+        });
+    }
+
+    /// <summary>#10632: another session holds an uncommitted change of the tag to backup at 04:00. A set to other at 07:30
+    /// waits on that row, and once the change commits, previous and the undo are the change it replaced, not the tag as it
+    /// read before the change. The change commits only once a session of the scratch store is seen waiting on a lock.</summary>
+    [Fact]
+    public async Task ASetRacingAChange_AnswersTheRowItReplaced()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await PerfCastMaintenanceJobStore.SetAsync(postgres, ServerId, IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0), "test", 30, ct);
+            var json = await RaceAsync(postgres, ct,
+                "UPDATE config.perfcast_maintenance_jobs SET job_kind = 'backup', must_finish_by = '04:00' WHERE server_id = $1",
+                () => DarlingMcpPerfCastMaintenanceTools.SetMaintenanceJobAsync(postgres, ServerName, IndexJob, "other", "07:30", AsOf, null, ct));
+
+            var updated = Parse(json);
+            Assert.Equal("updated", updated.GetProperty("status").GetString());
+            Assert.Equal("backup", updated.GetProperty("previous").GetProperty("kind").GetString());
+            Assert.Equal("04:00", updated.GetProperty("previous").GetProperty("must_finish_by").GetString());
+            var undo = updated.GetProperty("undo").GetProperty("arguments");
+            Assert.Equal("backup", undo.GetProperty("kind").GetString());
+            Assert.Equal("04:00", undo.GetProperty("must_finish_by").GetString());
+            var row = Assert.Single(await PerfCastMaintenanceJobStore.ReadAsync(postgres, ServerId, 30, ct));
+            Assert.Equal(MaintenanceJobKind.Other, row.Kind);
+        });
+    }
+
+    /// <summary>#10632: another session holds an uncommitted insert of the tag. A set of the same name waits on it, and once
+    /// it commits, the set answers updated with that tag as previous and an undo that sets it back, not set with an undo
+    /// that removes the other session's tag.</summary>
+    [Fact]
+    public async Task ASetRacingAnInsert_AnswersUpdated_WithTheInsertedTagAsPrevious()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var json = await RaceAsync(postgres, ct,
+                "INSERT INTO config.perfcast_maintenance_jobs (server_id, job_name, job_kind, must_finish_by, created_by, modified_by) VALUES ($1, 'Nightly index work', 'backup', '04:00', 'other', 'other')",
+                () => DarlingMcpPerfCastMaintenanceTools.SetMaintenanceJobAsync(postgres, ServerName, IndexJob, "other", "07:30", AsOf, null, ct));
+
+            var updated = Parse(json);
+            Assert.Equal("updated", updated.GetProperty("status").GetString());
+            Assert.Equal("backup", updated.GetProperty("previous").GetProperty("kind").GetString());
+            Assert.Equal("set_maintenance_job", updated.GetProperty("undo").GetProperty("tool").GetString());
+            Assert.Equal("04:00", updated.GetProperty("undo").GetProperty("arguments").GetProperty("must_finish_by").GetString());
+        });
+    }
+
+    /// <summary>#10632: a remove racing a change answers the row it removed: the undo sets back the committed change.</summary>
+    [Fact]
+    public async Task ARemoveRacingAChange_AnswersTheRowItRemoved()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await PerfCastMaintenanceJobStore.SetAsync(postgres, ServerId, IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0), "test", 30, ct);
+            var json = await RaceAsync(postgres, ct,
+                "UPDATE config.perfcast_maintenance_jobs SET job_kind = 'backup', must_finish_by = '04:00' WHERE server_id = $1",
+                () => DarlingMcpPerfCastMaintenanceTools.RemoveMaintenanceJobAsync(postgres, ServerName, IndexJob, null, ct));
+
+            var removed = Parse(json);
+            Assert.Equal("removed", removed.GetProperty("status").GetString());
+            Assert.Equal("backup", removed.GetProperty("removed").GetProperty("kind").GetString());
+            var undo = removed.GetProperty("undo").GetProperty("arguments");
+            Assert.Equal("backup", undo.GetProperty("kind").GetString());
+            Assert.Equal("04:00", undo.GetProperty("must_finish_by").GetString());
+            Assert.Empty(await PerfCastMaintenanceJobStore.ReadAsync(postgres, ServerId, 30, ct));
+        });
+    }
+
+    /// <summary>#10632: the other server has no job history. Registered with its engine not yet known, as a SQL Server target
+    /// is before its first connect, it has none collected yet. Recorded as a PostgreSQL target, it has none to collect.</summary>
+    [Fact]
+    public async Task AServerWithNoJobHistory_HasNoneYet_UnlessItsEngineHasNone()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await PerfCastMaintenanceJobStore.SetAsync(postgres, OtherServerId, IndexJob, MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0), "test", 30, ct);
+
+            var fresh = Assumptions(await DarlingMcpPerfCastMaintenanceTools.GetMaintenanceJobsAsync(postgres, OtherServerName, AsOf, ct));
+            Assert.DoesNotContain(MaintenanceWindowProjection.JobHistoryNotCollectedAssumption, fresh);
+            Assert.Contains(fresh, a => a.StartsWith("No Agent job history is collected for this server yet", StringComparison.Ordinal));
+
+            await using (var command = postgres.CreateCommand("UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1"))
+            {
+                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = OtherServerId });
+                Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
+            }
+
+            var postgresTarget = Assumptions(await DarlingMcpPerfCastMaintenanceTools.GetMaintenanceJobsAsync(postgres, OtherServerName, AsOf, ct));
+            Assert.Contains(MaintenanceWindowProjection.JobHistoryNotCollectedAssumption, postgresTarget);
+            Assert.DoesNotContain(postgresTarget, a => a.StartsWith("No Agent job history is collected for this server yet", StringComparison.Ordinal));
+        });
+    }
+
+    private static List<string> Assumptions(string json) =>
+        Parse(json).GetProperty("assumptions").EnumerateArray().Select(a => a.GetString()!).ToList();
+
+    /// <summary>Runs <paramref name="change"/> uncommitted in another session, starts <paramref name="call"/>, waits until a
+    /// session of the scratch store waits on a lock (or the call ends first), then commits the change and returns the
+    /// call's answer.</summary>
+    private static async Task<string> RaceAsync(NpgsqlDataSource postgres, CancellationToken ct, string change, Func<Task<string>> call)
+    {
+        await using var other = await postgres.OpenConnectionAsync(ct);
+        await using var transaction = await other.BeginTransactionAsync(ct);
+        await using (var command = new NpgsqlCommand(change, other, transaction))
+        {
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+            Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
+        }
+
+        var running = AsCaller("named token ops", call);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        await using (var probe = await postgres.OpenConnectionAsync(ct))
+        {
+            while (!running.IsCompleted)
+            {
+                await using var waiting = new NpgsqlCommand(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'", probe);
+                if (Convert.ToInt64(await waiting.ExecuteScalarAsync(deadline.Token), System.Globalization.CultureInfo.InvariantCulture) > 0) break;
+                await Task.Delay(20, deadline.Token);
+            }
+        }
+
+        await transaction.CommitAsync(ct);
+        return await running;
+    }
+
     [Fact]
     public async Task AServersTags_GoWithTheServer()
     {

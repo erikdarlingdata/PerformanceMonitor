@@ -120,6 +120,40 @@ RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created
     /// <summary>Removes a job's tag. $1 server_id, $2 job name, matched without case.</summary>
     public const string DeleteSql = "DELETE FROM config.perfcast_maintenance_jobs WHERE server_id = $1 AND lower(job_name) = lower($2)";
 
+    /// <summary><see cref="FindSql"/> with the row locked to the end of the transaction, so the row a set replaces is the
+    /// row it read (#10632). $1 server_id, $2 job name.</summary>
+    public const string FindForUpdateSql = FindSql + " FOR UPDATE";
+
+    /// <summary>Inserts a tag for a name that has none, and returns no row when the name has one. $1 server_id, $2 job
+    /// name, $3 kind, $4 must finish by, $5 who.</summary>
+    public const string InsertSql = """
+INSERT INTO config.perfcast_maintenance_jobs AS j (server_id, job_name, job_kind, must_finish_by, created_by, modified_by)
+VALUES ($1, $2, $3, $4, $5, $5)
+ON CONFLICT (server_id, lower(job_name)) DO NOTHING
+RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created_by, j.created_at, j.modified_by, j.modified_at
+""";
+
+    /// <summary>Replaces one row's kind, finish time and the name's spelling. $1 id, $2 job name, $3 kind, $4 must finish
+    /// by, $5 who.</summary>
+    public const string UpdateByIdSql = """
+UPDATE config.perfcast_maintenance_jobs AS j
+SET job_name = $2,
+    job_kind = $3,
+    must_finish_by = $4,
+    modified_by = $5,
+    modified_at = now()
+WHERE j.id = $1
+RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created_by, j.created_at, j.modified_by, j.modified_at
+""";
+
+    /// <summary>Removes a job's tag and returns the removed row. $1 server_id, $2 job name, matched without case.</summary>
+    public const string DeleteReturningSql =
+        "DELETE FROM config.perfcast_maintenance_jobs AS j WHERE j.server_id = $1 AND lower(j.job_name) = lower($2) RETURNING " + Columns;
+
+    /// <summary>How many times <see cref="SetWithPreviousAsync"/> reads the name again when another set inserts it between
+    /// the locking read and the insert.</summary>
+    public const int MaxSetAttempts = 3;
+
     /// <summary>The stored text of a kind.</summary>
     public static string KindName(MaintenanceJobKind kind) => kind switch
     {
@@ -196,6 +230,103 @@ RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created
         command.Parameters.Add(new NpgsqlParameter<TimeOnly> { TypedValue = mustFinishBy });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = who.Trim() });
         return (await ReadRowsAsync(command, cancellationToken)).Single();
+    }
+
+    /// <summary>
+    /// Sets a job's tag and returns the stored row, the row it replaced (null when it inserted) and whether it wrote
+    /// (#10632). The name is trimmed. <paramref name="who"/> is the caller's token identity. The name's row is read under
+    /// its lock in the write's own transaction, so a set racing this one waits, and the row returned as replaced is the one
+    /// this write replaced. A row that already holds the kind, finish time and spelling is not written.
+    /// </summary>
+    public static async Task<(PerfCastMaintenanceJob Stored, PerfCastMaintenanceJob? Previous, bool Changed)> SetWithPreviousAsync(
+        NpgsqlDataSource postgres, int serverId, string jobName, MaintenanceJobKind kind, TimeOnly mustFinishBy, string who,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var problem = JobNameProblem(jobName);
+        if (problem is not null) throw new ArgumentException(problem, nameof(jobName));
+        ArgumentException.ThrowIfNullOrWhiteSpace(who);
+        var name = jobName.Trim();
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        for (var attempt = 1; ; attempt++)
+        {
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            PerfCastMaintenanceJob? previous;
+            await using (var find = Command(connection, transaction, FindForUpdateSql, commandTimeoutSeconds, serverId, name))
+            {
+                previous = (await ReadRowsAsync(find, cancellationToken)).SingleOrDefault();
+            }
+
+            if (previous is null)
+            {
+                PerfCastMaintenanceJob? inserted;
+                await using (var insert = Command(connection, transaction, InsertSql, commandTimeoutSeconds, serverId, name, KindName(kind), mustFinishBy, who.Trim()))
+                {
+                    inserted = (await ReadRowsAsync(insert, cancellationToken)).SingleOrDefault();
+                }
+
+                if (inserted is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                    return (inserted, null, true);
+                }
+
+                /* Another set inserted the name after the locking read found none: read it again, locked. */
+                await transaction.RollbackAsync(cancellationToken);
+                if (attempt >= MaxSetAttempts)
+                {
+                    throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                        $"The tag for job '{name}' changed under {MaxSetAttempts} attempts to set it. Nothing was changed."));
+                }
+                continue;
+            }
+
+            if (previous.Kind == kind && previous.MustFinishBy == mustFinishBy && string.Equals(previous.JobName, name, StringComparison.Ordinal))
+            {
+                await transaction.CommitAsync(cancellationToken);
+                return (previous, previous, false);
+            }
+
+            PerfCastMaintenanceJob updated;
+            await using (var update = Command(connection, transaction, UpdateByIdSql, commandTimeoutSeconds, previous.Id, name, KindName(kind), mustFinishBy, who.Trim()))
+            {
+                updated = (await ReadRowsAsync(update, cancellationToken)).Single();
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return (updated, previous, true);
+        }
+    }
+
+    /// <summary>Removes a job's tag and returns the removed row, or null when the name has no tag (#10632). The name is
+    /// trimmed and matched without case.</summary>
+    public static async Task<PerfCastMaintenanceJob?> RemoveReturningAsync(
+        NpgsqlDataSource postgres, int serverId, string jobName, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(DeleteReturningSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = (jobName ?? "").Trim() });
+        return (await ReadRowsAsync(command, cancellationToken)).SingleOrDefault();
+    }
+
+    private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql, int timeout, params object[] values)
+    {
+        var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = timeout };
+        foreach (var value in values)
+        {
+            NpgsqlParameter parameter = value switch
+            {
+                int i => new NpgsqlParameter<int> { TypedValue = i },
+                long l => new NpgsqlParameter<long> { TypedValue = l },
+                TimeOnly t => new NpgsqlParameter<TimeOnly> { TypedValue = t },
+                string s => new NpgsqlParameter<string> { TypedValue = s },
+                _ => throw new ArgumentException("Unsupported parameter type " + value.GetType().Name, nameof(values)),
+            };
+            command.Parameters.Add(parameter);
+        }
+        return command;
     }
 
     /// <summary>Removes a job's tag; true when a row was removed.</summary>

@@ -130,14 +130,17 @@ public sealed record MaintenanceJobProjection(
 /// size. <see cref="ClockCollected"/> is false when no time zone or UTC offset is collected, so run starts were read as
 /// UTC. <see cref="StaleDataSizeAtUtc"/> is the collection time of the newest total when it is more than
 /// <see cref="MaintenanceWindowProjection.MaxDataSizeAgeHours"/> hours before the as-of instant: today's size is then
-/// not known, and no job gets a growth number.</summary>
+/// not known, and no job gets a growth number. <see cref="JobHistoryEngineCapable"/> is true when nothing known about the
+/// server's engine keeps the job history collector from running on it (#10632), so a server with no job history has none
+/// collected yet, and false when its engine has no Agent job history or the caller does not know.</summary>
 public sealed record MaintenanceServerFacts(
     bool JobHistoryCollected = true,
     bool HasAgentBackupJob = true,
     decimal? CurrentDataSizeMb = null,
     int UnreadDatabases = 0,
     bool ClockCollected = true,
-    DateTime? StaleDataSizeAtUtc = null);
+    DateTime? StaleDataSizeAtUtc = null,
+    bool JobHistoryEngineCapable = false);
 
 /// <summary>The maintenance window projection for one server's tagged jobs (#10527). <see cref="Untested"/> is true until
 /// a lab window scores the duration fit.</summary>
@@ -202,10 +205,15 @@ public static class MaintenanceWindowProjection
     public const string ServerTotalSizeAssumption =
         "Data size is the server's total used data file size, because job history does not record which databases a job touches.";
 
-    /// <summary>The sentence a server with no job history at all gets, in place of the backup sentence: a PostgreSQL
-    /// target, an Azure SQL Database or a stopped Agent has no history to judge.</summary>
+    /// <summary>The sentence a server with no job history at all gets, in place of the backup sentence, when its engine has
+    /// no Agent job history (a PostgreSQL target or an Azure SQL Database) or the caller does not know its engine.</summary>
     public const string JobHistoryNotCollectedAssumption =
         "No Agent job history is collected for this server, so its Agent jobs, backups among them, cannot be judged here.";
+
+    /// <summary>The sentence a server with no job history gets when its engine can keep job history (#10632): a SQL Server
+    /// target before the job history collector's first stored run, or one whose engine is not yet known.</summary>
+    public const string JobHistoryNotCollectedYetAssumption =
+        "No Agent job history is collected for this server yet, so its Agent jobs, backups among them, are judged once the job history collector stores its runs.";
 
     /// <summary>The sentence a server with no collected time zone or UTC offset gets: its run starts were read as UTC.</summary>
     public const string NoServerClockAssumption =
@@ -285,7 +293,7 @@ public static class MaintenanceWindowProjection
         }
         if (!facts.JobHistoryCollected)
         {
-            assumptions.Add(JobHistoryNotCollectedAssumption);
+            assumptions.Add(facts.JobHistoryEngineCapable ? JobHistoryNotCollectedYetAssumption : JobHistoryNotCollectedAssumption);
         }
         else if (!facts.HasAgentBackupJob && !tags.Any(t => t.Kind == MaintenanceJobKind.Backup))
         {

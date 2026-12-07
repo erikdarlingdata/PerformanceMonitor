@@ -107,10 +107,12 @@ AND   p.collection_time >= coalesce(
 ORDER BY p.collection_time";
 
     /// <summary>
-    /// The job outcome rows of the named jobs. $1 server_id, $2 the lowercased job names, $3 and $4 the lookback's local
+    /// The job outcome rows of the named jobs. $1 server_id, $2 the trimmed job names, $3 and $4 the lookback's local
     /// edges widened by <see cref="LocalBoundPadHours"/> (start exclusive, end inclusive), $5 the <c>collection_time</c>
-    /// floor. The caller keeps the rows whose UTC start is in the lookback. A row stored twice (the same instance id, job
-    /// and start) comes back once.
+    /// floor. A name matches through the store's own <c>lower()</c> on both sides (#10632), the rule the tag table's unique
+    /// index keys on, so a name matches in every store collation: a C collation store folds only ASCII and a Turkish one
+    /// folds I to a dotless i, where an invariant lowercase in .NET does neither. The caller keeps the rows whose UTC start
+    /// is in the lookback. A row stored twice (the same instance id, job and start) comes back once.
     /// </summary>
     public const string RunsSql = @"
 SELECT DISTINCT ON (jh.job_id, jh.instance_id, jh.run_datetime)
@@ -122,7 +124,7 @@ FROM job_history AS jh
 WHERE jh.server_id = $1
 AND   jh.collection_time >= $5
 AND   jh.step_id = 0
-AND   lower(jh.job_name) = ANY($2)
+AND   lower(jh.job_name) = ANY (SELECT lower(n.name) FROM unnest($2::text[]) AS n (name))
 AND   jh.run_datetime > $3
 AND   jh.run_datetime <= $4
 AND   jh.run_status BETWEEN 0 AND 3
@@ -188,21 +190,21 @@ SELECT EXISTS (
     /// <summary>
     /// The Agent backup jobs with a row in the widened window, one row per job. A job is a backup job when a step's
     /// collected text (the step message) holds <c>BACKUP DATABASE</c> or <c>BACKUP LOG</c>, whatever its names. Else its
-    /// job name must hold none of the words purge, cleanup, clean up, delete, history, remove, verify and restore, and
-    /// then it is one when a step's name holds "backup" or "back up" and none of the words, or when its job name or
-    /// category holds "backup" or "back up" and no step's name holds "backup" or "back up" beside one of the words. A word
-    /// counts only whole, with no letter touching it, so <c>DatabaseBackup - OrderHistory - FULL</c> is a backup job and
-    /// <c>sp_delete_backuphistory</c> is not. So a backup step keeps its job a backup job beside a sibling retention step,
-    /// and a job that restores or verifies backups (a job <c>Restore backup to QA</c> with a step
+    /// job name must hold none of the words that start with purg, cleanup, clean up, delet, histor, remov, verif and
+    /// restor (purge, deleted, history, removal, verify, verification, restore), and then it is one when a step's name
+    /// holds "backup" or "back up" and none of the words, or when its job name or category holds "backup" or "back up" and
+    /// no step's name holds "backup" or "back up" beside one of the words. A word counts only with no letter before it, so
+    /// <c>DatabaseBackup - OrderHistory - FULL</c> is a backup job and <c>sp_delete_backuphistory</c> and
+    /// <c>Backup verification</c> are not. A word joined to a backup by and, then, &amp; or + (<c>Backup and verify</c>) is
+    /// the backup job's own later work, so it does not count. So a backup step keeps its job a backup job beside a sibling
+    /// retention step, and a job that restores or verifies backups (a job <c>Restore backup to QA</c> with a step
     /// <c>Download latest backup</c>, or a job in category Backups with a step <c>Verify backup files</c>) is not one
     /// unless its step text shows a backup. Agent writes a wrapper message for every step (a sqlcmd step with an output
     /// file, a DTExec maintenance plan step), so most backup jobs never show the BACKUP text and are found by name.
     /// Case-insensitive.
     /// <para>The result only decides whether the server gets the sentence that no Agent backup job was found, so the
-    /// names are a heuristic with known misses. A combined job that names a backup beside one of the words and shows no
-    /// BACKUP text, such as a maintenance plan <c>Nightly Backup and Verify.Subplan_1</c> run through DTExec, or a job
-    /// found only by its job name or category beside a step <c>Delete expired backup files</c>, is not found. A word
-    /// inside a longer one (Verifying) does not count, and a job that cleans up or checks backups under a word not in the
+    /// names are a heuristic with known misses. A job found only by its job name or category beside a step
+    /// <c>Delete expired backup files</c> is not found, and a job that cleans up or checks backups under a word not in the
     /// list is found.</para>
     /// <para>$1 server_id, $2 and $3 the lookback's local edges widened by <see cref="LocalBoundPadHours"/>, $4 the
     /// <c>collection_time</c> floor, $5 and $6 the local edges narrowed by the same pad. <c>inside</c> is whether the job
@@ -220,19 +222,33 @@ AND   jh.run_datetime > $2
 AND   jh.run_datetime <= $3
 GROUP BY jh.job_id
 HAVING bool_or(jh.step_id > 0 AND (jh.message ILIKE '%BACKUP DATABASE%' OR jh.message ILIKE '%BACKUP LOG%'))
-OR     (NOT bool_or(coalesce(jh.job_name ~* " + NotBackupWordPattern + @", false))
+OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
         AND (bool_or(jh.step_id > 0
                      AND jh.step_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
-                     AND NOT coalesce(jh.step_name ~* " + NotBackupWordPattern + @", false))
+                     AND NOT coalesce(" + StepNameHoldsWord + @", false))
              OR (bool_or(jh.job_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
                          OR jh.category_name ILIKE ANY (ARRAY['%backup%', '%back up%']))
                  AND NOT bool_or(coalesce(jh.step_id > 0
                                           AND jh.step_name ILIKE ANY (ARRAY['%backup%', '%back up%'])
-                                          AND jh.step_name ~* " + NotBackupWordPattern + @", false)))))";
+                                          AND " + StepNameHoldsWord + @", false)))))";
 
-    /* The words that make a name not a backup's, each only whole: no letter on either side, so "OrderHistory" holds none
-       and "sp_delete_backuphistory" holds "delete" (an underscore is no letter). */
-    private const string NotBackupWordPattern = "'(^|[^[:alpha:]])(purge|cleanup|clean up|delete|history|remove|verify|restore)([^[:alpha:]]|$)'";
+    /* The stems of the words that make a name not a backup's (#10632): a word counts when it starts with one, with no
+       letter before it, so "OrderHistory" holds none, "sp_delete_backuphistory" holds "delete" (an underscore is no
+       letter) and "Backup verification" holds "verification". */
+    private const string NotBackupStems = "(purg|clean ?up|delet|histor|remov|verif|restor)";
+
+    private const string NotBackupWordPattern = "'(^|[^[:alpha:]])" + NotBackupStems + "'";
+
+    /* A backup joined to one of the words by and, then, & or + names a job that backs up and then does that word's work
+       (#10632), as "Backup and verify" does, so the joined phrase is read as a backup before the words are looked for. */
+    private const string JoinedToBackupPattern =
+        "'back ?ups?([^[:alpha:]]+(and|then)[^[:alpha:]]+|[^[:alpha:]]*[&+][^[:alpha:]]*)" + NotBackupStems + "[[:alpha:]]*'";
+
+    private const string JobNameHoldsWord =
+        "regexp_replace(jh.job_name, " + JoinedToBackupPattern + ", 'backup', 'gi') ~* " + NotBackupWordPattern;
+
+    private const string StepNameHoldsWord =
+        "regexp_replace(jh.step_name, " + JoinedToBackupPattern + ", 'backup', 'gi') ~* " + NotBackupWordPattern;
 
     /// <summary>Reads the tagged jobs' runs over the <paramref name="lookbackDays"/> days up to
     /// <paramref name="asOfUtc"/>, each with the server's total data size at its start, and what the server's job history
@@ -328,7 +344,7 @@ OR     (NOT bool_or(coalesce(jh.job_name ~* " + NotBackupWordPattern + @", false
         NpgsqlDataSource dataSource, int serverId, IReadOnlyCollection<string> jobNames, Lookback lookback, int timeout, CancellationToken ct)
     {
         var runsByJob = new Dictionary<string, (string Name, List<(DateTime StartLocal, DateTime StartUtc, long Seconds, MaintenanceRunOutcome Outcome)> Runs)>(StringComparer.OrdinalIgnoreCase);
-        var names = jobNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim().ToLowerInvariant()).Distinct().ToArray();
+        var names = jobNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).Distinct(StringComparer.Ordinal).ToArray();
         if (names.Length == 0) return runsByJob;
 
         await using var command = dataSource.CreateCommand(RunsSql);
@@ -363,24 +379,28 @@ OR     (NOT bool_or(coalesce(jh.job_name ~* " + NotBackupWordPattern + @", false
     private static Task BeforeCommandAsync(string sql, CancellationToken ct) =>
         CommandSeam.Value is { } seam ? seam(sql, ct) : Task.CompletedTask;
 
-    /// <summary>Reads and projects: the maintenance windows for one server's tagged jobs.</summary>
+    /// <summary>Reads and projects: the maintenance windows for one server's tagged jobs.
+    /// <paramref name="jobHistoryEngineCapable"/> is <see cref="MaintenanceServerFacts.JobHistoryEngineCapable"/>, the
+    /// caller's reading of the server's engine.</summary>
     public static async Task<MaintenanceWindowResult> ProjectAsync(
         NpgsqlDataSource dataSource, int serverId, IReadOnlyList<MaintenanceJobTag> tags, DateTime asOfUtc, int lookbackDays,
-        decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken, bool jobHistoryEngineCapable = false)
     {
         ArgumentNullException.ThrowIfNull(tags);
         var read = await ReadAsync(dataSource, serverId, tags.Select(t => t.JobName).ToList(), asOfUtc, lookbackDays, commandTimeoutSeconds, cancellationToken);
         var facts = new MaintenanceServerFacts(
-            read.JobHistoryCollected, read.HasAgentBackupJob, read.CurrentDataSizeMb, read.UnreadDatabases, read.ClockCollected, read.StaleDataSizeAtUtc);
+            read.JobHistoryCollected, read.HasAgentBackupJob, read.CurrentDataSizeMb, read.UnreadDatabases, read.ClockCollected, read.StaleDataSizeAtUtc,
+            jobHistoryEngineCapable);
         return MaintenanceWindowProjection.Project(tags, read.Jobs, facts, AsOfUtc(asOfUtc, TimeZoneInfo.Local), dataMultiplier);
     }
 
     /// <summary>Reads the server's tags from <c>config.perfcast_maintenance_jobs</c> (V339) and projects them: the
     /// maintenance windows for every job tagged on the server, each with the kind and finish time its tag holds. Returns the
-    /// tag rows beside the result. A server with no tag gets no job.</summary>
+    /// tag rows beside the result. A server with no tag gets no job. <paramref name="jobHistoryEngineCapable"/> is
+    /// <see cref="MaintenanceServerFacts.JobHistoryEngineCapable"/>, the caller's reading of the server's engine.</summary>
     public static async Task<(IReadOnlyList<PerfCastMaintenanceJob> Tags, MaintenanceWindowResult Result)> ProjectTaggedAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime asOfUtc, int lookbackDays, decimal dataMultiplier, int commandTimeoutSeconds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool jobHistoryEngineCapable = false)
     {
         var rows = await PerfCastMaintenanceJobStore.ReadAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
         if (rows.Count == 0)
@@ -390,7 +410,8 @@ OR     (NOT bool_or(coalesce(jh.job_name ~* " + NotBackupWordPattern + @", false
         }
 
         var result = await ProjectAsync(
-            dataSource, serverId, rows.Select(j => j.ToTag()).ToList(), asOfUtc, lookbackDays, dataMultiplier, commandTimeoutSeconds, cancellationToken);
+            dataSource, serverId, rows.Select(j => j.ToTag()).ToList(), asOfUtc, lookbackDays, dataMultiplier, commandTimeoutSeconds, cancellationToken,
+            jobHistoryEngineCapable);
         return (rows, result);
     }
 
@@ -455,13 +476,18 @@ OR     (NOT bool_or(coalesce(jh.job_name ~* " + NotBackupWordPattern + @", false
     }
 
     /// <summary>The clock in force at a server-local time: the newest snapshot taken at or before that time read through
-    /// the snapshot's own clock, else the oldest one, else UTC.</summary>
+    /// the snapshot's own clock, else the oldest one, else UTC. When that reading lands at or after the next snapshot,
+    /// the next snapshot's clock is taken (#10632): the next snapshot saw its own offset in force by then, so the older
+    /// clock no longer held. With only an offset collected, a run between a spring-forward and the next snapshot reads
+    /// through the older offset an hour late, and lands past that snapshot when the snapshot came within the hour.</summary>
     private static ServerClock ClockForLocal(List<ClockSnapshot> clocks, DateTime local)
     {
         if (clocks.Count == 0) return ServerClock.Utc;
         for (var i = clocks.Count - 1; i >= 0; i--)
         {
-            if (clocks[i].CollectionTime <= clocks[i].Clock.ToUtc(local)) return clocks[i].Clock;
+            var utc = clocks[i].Clock.ToUtc(local);
+            if (clocks[i].CollectionTime > utc) continue;
+            return i + 1 < clocks.Count && utc >= clocks[i + 1].CollectionTime ? clocks[i + 1].Clock : clocks[i].Clock;
         }
         return clocks[0].Clock;
     }
