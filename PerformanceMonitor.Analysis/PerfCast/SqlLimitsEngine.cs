@@ -81,10 +81,7 @@ public static class SqlLimitsEngine
             }
             else if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
             {
-                var objective = e.ServiceObjective!.Trim();
-                assumptions.Add(new("azure_tier_scale_up", row.ObjectiveSizeCap
-                    ? $"The vCore limit is the most {row.ProductName} allows on scale-up, not the vCores the service objective {objective} has today."
-                    : $"The vCore and data size limits are the most {row.ProductName} allows on scale-up, not the limits of the service objective {objective} today, which are lower on a smaller objective."));
+                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap)));
                 if (row.GenerallyAvailableCores is { } ga)
                 {
                     assumptions.Add(new("dc_series_preview",
@@ -108,8 +105,7 @@ public static class SqlLimitsEngine
             var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
             if (at >= 0)
             {
-                assumptions[at] = new("azure_tier_scale_up",
-                    $"The vCore limit is the most {row.ProductName} allows on scale-up, not the vCores the service objective {e.ServiceObjective!.Trim()} has today.");
+                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: true));
             }
         }
         EditionCores(request, row, findings, assumptions);
@@ -118,6 +114,39 @@ public static class SqlLimitsEngine
         IdentityColumns(request.IdentityColumns, findings);
 
         return new(row, findings, assumptions);
+    }
+
+    /// <summary>
+    /// The <c>azure_tier_scale_up</c> sentence for an Azure SQL Database row (#10799). <paramref name="vcoresOnly"/> names the vCore limit
+    /// alone (a row for the whole objective, or no database checked against the row's data size), else the vCore and data size limits.
+    /// An objective whose vCores are the row's <see cref="PlatformLimitRow.MaxCores"/> already has the most the product allows, and a
+    /// family row's limits are its largest objective's (<see cref="PlatformLimitReference"/>), so the limits are the objective's own today.
+    /// An objective below that, or one whose vCores its name does not give, keeps the hedge that today's limits are lower.
+    /// </summary>
+    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly)
+    {
+        var objective = serviceObjective.Trim();
+        var product = row.ProductName;
+        if (row.MaxCores is { } maxCores && ObjectiveVcores(objective) == maxCores)
+        {
+            return vcoresOnly
+                ? $"The service objective {objective} already has the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore limit is the vCores it has today."
+                : $"The service objective {objective} already has the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore and data size limits are the limits it has today.";
+        }
+
+        return vcoresOnly
+            ? $"The vCore limit is the most {product} allows on scale-up, not the vCores the service objective {objective} has today."
+            : $"The vCore and data size limits are the most {product} allows on scale-up, not the limits of the service objective {objective} today, which are lower on a smaller objective.";
+    }
+
+    /// <summary>
+    /// The vCores an Azure SQL Database service objective's name gives, the number after its last underscore (GP_Gen5_128 is 128,
+    /// GP_S_Gen5_80 is 80, BC_DC_40 is 40), or null when the name does not end in one.
+    /// </summary>
+    private static int? ObjectiveVcores(string objective)
+    {
+        var tail = objective[(objective.LastIndexOf('_') + 1)..];
+        return tail.Length > 0 && tail.All(char.IsAsciiDigit) && int.TryParse(tail, NumberStyles.None, Inv, out var vcores) ? vcores : null;
     }
 
     private static void WorkerThreads(SqlLimitsRequest r, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
@@ -521,9 +550,15 @@ public static class SqlLimitsEngine
                 .Where(d => !string.Equals(d, own, StringComparison.Ordinal)).ToList();
             if (others.Count > 0)
             {
+                // With no tier row (a DTU or elastic pool objective, or one the table has no row for) the connected database is not
+                // checked against a tier either, unless its own pair checked it (#10799).
+                var objectiveText = r.Edition.ServiceObjective?.Trim() ?? "unknown";
+                var ownUnchecked = own is not null && row is null && !ownLimits.Contains(own);
                 assumptions.Add(new("database_size_other_databases", own is null
-                    ? $"The store does not record which database the service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes, so no database size is checked against the tier for {Names(others)}."
-                    : $"The service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes {own} only, so no database size is checked against the tier for {Names(others)}."));
+                    ? $"The store does not record which database the service objective {objectiveText} describes, so no database size is checked against the tier for {Names(others)}."
+                    : ownUnchecked
+                        ? $"The service objective {objectiveText} describes {own} only, so no database size is checked against the tier for {Names(others)}, and with no tier limit stated for {objectiveText}, none is checked for {own} either."
+                        : $"The service objective {objectiveText} describes {own} only, so no database size is checked against the tier for {Names(others)}."));
             }
         }
 
