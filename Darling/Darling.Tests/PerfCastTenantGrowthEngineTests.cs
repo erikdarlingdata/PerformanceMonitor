@@ -57,6 +57,64 @@ public sealed class PerfCastTenantGrowthEngineTests
     private static TenantGrowthResult Run(List<TenantDatabaseInput> dbs, int tenants, string? template = null, List<CpuHourSample>? server = null) =>
         TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, server ?? Server(dbs), Counts(), AsOf, tenants, template));
 
+    /// <summary>#10893: the five tenants and tempdb over the 48 hours before <see cref="AsOf"/>, with the server's CPU on the same hours.
+    /// With <paramref name="edge"/> set, that hour has only <paramref name="coveredMinutes"/> minutes inside the window: each database's
+    /// CPU in it is that part of the hour's, and the server's mean percent is the same over its sampled minutes.</summary>
+    private static (List<TenantDatabaseInput> Dbs, List<CpuHourSample> Server) TwoDays(DateTime? edge = null, int coveredMinutes = 60)
+    {
+        var from = AsOf.AddDays(-2);
+        var whole = FiveWithTempdb()
+            .Select(d => d with { CpuHours = d.CpuHours.Where(h => h.HourUtc >= from).ToList() })
+            .ToList();
+        var server = Server(whole)
+            .Where(h => h.HourUtc >= from)
+            .Select(h => h.HourUtc == edge ? h with { SampledMinutes = coveredMinutes } : h)
+            .ToList();
+        var dbs = whole
+            .Select(d => d with { CpuHours = d.CpuHours.Select(h => h.HourUtc == edge ? h with { CpuMs = h.CpuMs * coveredMinutes / 60.0 } : h).ToList() })
+            .ToList();
+        return (dbs, server);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnEdgeHourCountedInAnOffTheHourWindow_KeepsTheTenantMeanAndTheShareOfWholeHours(bool lastHour)
+    {
+        var (wholeDbs, wholeServer) = TwoDays();
+        var control = TenantGrowthEngine.Project(new TenantGrowthRequest(wholeDbs, wholeServer, Counts(), AsOf, 2));
+        Assert.True(control.Check!.Passed, control.Check.Sentence);
+
+        // An as_of 20 minutes before the hour leaves the last hour 40 minutes inside the window, and 20 minutes after it the first hour.
+        var edge = lastHour ? AsOf.AddHours(-1) : AsOf.AddDays(-2);
+        var end = lastHour ? AsOf.AddMinutes(-20) : AsOf.AddMinutes(20);
+        var (dbs, server) = TwoDays(edge, 40);
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, server, Counts(), end, 2, WindowStartUtc: end.AddDays(-2), WindowEndUtc: end));
+
+        Assert.Equal(48, result.Share!.CountedHours);
+        Assert.Equal(control.Tenant!.DatabaseName, result.Tenant!.DatabaseName);
+        Assert.Equal(control.Tenant.MeanCpuPercent, result.Tenant.MeanCpuPercent, 9);
+        Assert.Equal(control.UpperTenant!.MeanCpuPercent, result.UpperTenant!.MeanCpuPercent, 9);
+        Assert.Equal(control.Share!.SharePercent!.Value, result.Share.SharePercent!.Value, 9);
+        Assert.Equal(control.Cpu!.AttributedMeanPercent, result.Cpu!.AttributedMeanPercent, 9);
+    }
+
+    [Fact]
+    public void AWholeHourWindowOrNoWindow_DividesEveryHourByAFullHour()
+    {
+        var (wholeDbs, wholeServer) = TwoDays();
+        var control = TenantGrowthEngine.Project(new TenantGrowthRequest(wholeDbs, wholeServer, Counts(), AsOf, 2));
+        var onTheHour = TenantGrowthEngine.Project(new TenantGrowthRequest(wholeDbs, wholeServer, Counts(), AsOf, 2, WindowStartUtc: AsOf.AddDays(-2), WindowEndUtc: AsOf));
+        Assert.Equal(control.Tenant!.MeanCpuPercent, onTheHour.Tenant!.MeanCpuPercent, 12);
+        Assert.Equal(control.Share!.SharePercent, onTheHour.Share!.SharePercent);
+
+        // With no window, the last hour's 40 minutes of alpha's CPU (3% of the CPUs at 23:00) are a third short of a full hour.
+        var (dbs, server) = TwoDays(AsOf.AddHours(-1), 40);
+        var noWindow = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, server, Counts(), AsOf.AddMinutes(-20), 2));
+        Assert.Equal("alpha", noWindow.Tenant!.DatabaseName);
+        Assert.Equal(control.Tenant.MeanCpuPercent - 3.0 / 3.0 / 48.0, noWindow.Tenant.MeanCpuPercent, 9);
+    }
+
     [Fact]
     public void MedianTenant_IsTheMiddleDatabaseByMeanCpu_AndSetsTheMultiplier()
     {

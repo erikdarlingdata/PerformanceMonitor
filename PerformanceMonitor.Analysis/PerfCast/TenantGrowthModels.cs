@@ -40,7 +40,10 @@ public sealed record TenantSizeInventory(int FilesRead, IReadOnlyList<string> Da
 /// <see cref="CpuProjectionRequest.CpuHours"/> and <see cref="CpuProjectionRequest.CpuCounts"/>), so a database's milliseconds and
 /// the server's percent are both put in percent of today's CPUs, the last count before <paramref name="AsOfUtc"/>.
 /// <paramref name="TenantsToAdd"/> is a whole number of 1 or more. <paramref name="TemplateDatabaseName"/>, when set, names the one
-/// database every added tenant is taken to look like.</summary>
+/// database every added tenant is taken to look like. <paramref name="WindowStartUtc"/> and <paramref name="WindowEndUtc"/> are the
+/// window the database CPU was read over (#10893): a database's CPU in a partial first or last hour covers only the part of the hour
+/// inside the window, so it is put in percent of that part, as the server's mean percent is of its sampled minutes. A null edge takes
+/// that side of every hour as whole.</summary>
 public sealed record TenantGrowthRequest(
     IReadOnlyList<TenantDatabaseInput> Databases,
     IReadOnlyList<CpuHourSample> ServerCpuHours,
@@ -48,7 +51,9 @@ public sealed record TenantGrowthRequest(
     DateTime AsOfUtc,
     int TenantsToAdd,
     string? TemplateDatabaseName = null,
-    TenantSizeInventory? SizeInventory = null);
+    TenantSizeInventory? SizeInventory = null,
+    DateTime? WindowStartUtc = null,
+    DateTime? WindowEndUtc = null);
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent
 /// of today's CPUs, and how many hours that is.</summary>
