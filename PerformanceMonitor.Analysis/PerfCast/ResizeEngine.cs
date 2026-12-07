@@ -113,8 +113,8 @@ public sealed record CoresGap(
 /// of the hour had at least <see cref="CpuHeadroomEngine.MinimumSampledMinutes"/> sampled minutes and a finite mean and 95th percentile.
 /// <paramref name="NoCpuCount"/>: no CPU count reading places the hour. <paramref name="CpuCountChange"/>: the readings around or inside
 /// the hour differ, so the hour holds a change and ran on no one count. <paramref name="QueryCrossesChange"/>: the hour ran on one count,
-/// but its query stats reach back (<see cref="ResizeLookbackHour.QueryFromUtc"/>) across a reading of another count, so they hold the
-/// other count's work.</summary>
+/// but its query figures, which a side reads (collected minutes above 0 and query CPU or executions collected), reach back
+/// (<see cref="ResizeLookbackHour.QueryFromUtc"/>) across a reading of another count, so they hold the other count's work.</summary>
 public sealed record ResizeHoursLeftOut(int CpuNotCounted, int NoCpuCount, int CpuCountChange, int QueryCrossesChange = 0)
 {
     /// <summary>Every hour left out.</summary>
@@ -149,10 +149,12 @@ public sealed record ResizeResult(
 /// CPU count from the readings: the newest at or before the hour's start, every one inside it and the first at or after its end. When
 /// they all agree the hour ran on that count. When they differ the hour holds a change and is left out, so a change and its way back
 /// inside one hour, or a switch part way through an hour, never put a mixed hour on either side. With no reading at all the hour is
-/// left out. An hour whose query stats reach back past its start is placed the same way over the whole time they cover, and left out
-/// when the readings there differ.</para>
-/// <para>A CPU count reading after the last counted hour that differs from its count means the newest change has no counted hour after
-/// it: the first such reading is named, the newest change is said to be not measured, and the gap is sized, so no older change is shown
+/// left out. An hour whose query figures a side reads (collected minutes above 0 and query CPU or executions collected) and that reach
+/// back past its start is placed the same way over the whole time they cover, and left out when the readings there differ. An hour
+/// whose query figures are not read adds only its CPU, so its own hour places it.</para>
+/// <para>A newest CPU count reading that differs from the last counted hour's count means the newest change has no counted hour after
+/// it: the change from that count to the newest reading's is named, timed at the first reading of the newest count's last run, the
+/// newest change is said to be not measured, and the gap is sized, so no older change and no count passed through on the way is shown
 /// as the newest.</para>
 /// </summary>
 public static class ResizeEngine
@@ -212,8 +214,10 @@ public static class ResizeEngine
                     noCount++;
                     break;
                 // A delta collected in the hour covers the time since the collection before it, so the hour's query stats can hold
-                // work from before its start: the hour counts only when that whole time ran on the same count.
-                case int c when c > 0 && row.QueryFromUtc is DateTime from && ToUtc(from) < g.Key && CountFor(readings, ToUtc(from), end) != c:
+                // work from before its start: an hour whose query figures a side reads (QueryRead) counts only when that whole time ran
+                // on the same count. An hour whose query figures are not read adds only its CPU to a side, so its own count places it
+                // (#10836).
+                case int c when c > 0 && QueryRead(row) && row.QueryFromUtc is DateTime from && ToUtc(from) < g.Key && CountFor(readings, ToUtc(from), end) != c:
                     queryCrosses++;
                     break;
                 case int c when c > 0:
@@ -239,12 +243,23 @@ public static class ResizeEngine
             runs[^1].Add(hour);
         }
 
-        // A reading after the last counted hour on another count means the newest change has no counted hour after it, so it is not
-        // measured and the older pair is not shown as the newest. The first such reading is the one named.
-        (DateTime TimeUtc, int CpuCount)? late = counted.Count == 0
-            ? null
-            : readings.Where(r => r.TimeUtc >= counted[^1].Hour.HourUtc.AddHours(1) && r.CpuCount != counted[^1].CpuCount)
-                .Select(r => ((DateTime, int)?)r).FirstOrDefault();
+        // A newest reading on another count than the last counted hour's means the newest change has no counted hour after it, so it is
+        // not measured and the older pair is not shown as the newest. The change named is from the last counted hour's count to the
+        // newest reading's, timed at the first reading of the newest count's last run, so a count passed through on the way is never
+        // named as the newest (#10836). A newest reading back on the last counted hour's count leaves the measured comparison standing.
+        (DateTime TimeUtc, int CpuCount)? late = null;
+        if (counted.Count > 0 && readings[^1].CpuCount != counted[^1].CpuCount)
+        {
+            DateTime lastEnd = counted[^1].Hour.HourUtc.AddHours(1);
+            int first = readings.Count - 1;
+            while (first > 0 && readings[first - 1].CpuCount == readings[^1].CpuCount && readings[first - 1].TimeUtc >= lastEnd)
+            {
+                first--;
+            }
+
+            late = readings[first];
+        }
+
         if (late is null && runs.Count >= 2)
         {
             return Measured(runs, counted.Count, leftOut);
@@ -309,6 +324,17 @@ public static class ResizeEngine
 
     private static DateTime ToUtc(DateTime time) => time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : time;
 
+    /// <summary>The minutes of the hour its query stats cover, capped at 60, or 0 when they are not collected.</summary>
+    private static double Covered(ResizeLookbackHour h) =>
+        h.QueryCollectedMinutes is double m && double.IsFinite(m) && m > 0 ? Math.Min(m, MinutesPerHour) : 0;
+
+    /// <summary>A query figure is collected when finite and not negative.</summary>
+    private static bool Valid(double? v) => v is double d && double.IsFinite(d) && d >= 0;
+
+    /// <summary>True when a side reads the hour's query figures: collected minutes above 0 and query CPU or executions collected. Only
+    /// then does their reach back before the hour matter (#10836).</summary>
+    private static bool QueryRead(ResizeLookbackHour h) => Covered(h) > 0 && (Valid(h.QueryCpuSeconds) || Valid(h.Executions));
+
     private static ResizeResult Measured(List<List<(ResizeLookbackHour Hour, int CpuCount)>> runs, int countedHours, ResizeHoursLeftOut leftOut)
     {
         // Only the newest change is compared: the run before it and the run after it, each from its own hours.
@@ -353,13 +379,11 @@ public static class ResizeEngine
         double minutes = hours.Sum(h => (double)h.SampledMinutes);
         double mean = hours.Sum(h => h.MeanPercent * h.SampledMinutes) / minutes;
 
-        static bool Valid(double? v) => v is double d && double.IsFinite(d) && d >= 0;
-        static double Covered(ResizeLookbackHour h) => h.QueryCollectedMinutes is double m && double.IsFinite(m) && m > 0 ? Math.Min(m, MinutesPerHour) : 0;
-
         // Rates are per 60 collected minutes, so a half hour of query stats is a half hour, not a whole one.
-        var both = hours.Where(h => Covered(h) > 0 && Valid(h.QueryCpuSeconds) && Valid(h.Executions)).ToList();
-        var cpuOnly = hours.Where(h => Covered(h) > 0 && Valid(h.QueryCpuSeconds) && !Valid(h.Executions)).ToList();
-        var execOnly = hours.Where(h => Covered(h) > 0 && Valid(h.Executions) && !Valid(h.QueryCpuSeconds)).ToList();
+        var read = hours.Where(QueryRead).ToList();
+        var both = read.Where(h => Valid(h.QueryCpuSeconds) && Valid(h.Executions)).ToList();
+        var cpuOnly = read.Where(h => Valid(h.QueryCpuSeconds) && !Valid(h.Executions)).ToList();
+        var execOnly = read.Where(h => Valid(h.Executions) && !Valid(h.QueryCpuSeconds)).ToList();
         static double? PerHour(List<ResizeLookbackHour> set, Func<ResizeLookbackHour, double> value)
         {
             double covered = set.Sum(Covered);

@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -137,21 +138,28 @@ AND   f.bucket <= $3 - interval '1 hour'";
     /// <c>collect.collection_log</c> counts once with the time since the previous successful run, read from two hours below $2 so the
     /// first run of the span has one. A run with no previous run in that reach adds nothing. Capped at 60 as the query hours are. The log
     /// is kept <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> days, past the 28-day lookback. The covered start is
-    /// the raw arm's (<see cref="CoveredFrom"/>), and a run with no previous run in reach gives 0001-01-01.
+    /// the raw arm's (<see cref="CoveredFrom"/>), and a run with no previous run in reach gives 0001-01-01. A run more than
+    /// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the run before it counts with interval 0, for its minutes and its
+    /// covered start: past that gap the collector discards its baselines and stores a zero delta with no interval, so the run covers
+    /// nothing before itself, as the raw arm reads it (#10836).
     /// </summary>
-    internal const string RunsSql = @"
+    internal static readonly string RunsSql = $@"
 SELECT date_trunc('hour', r.collection_time) AS hour_utc,
        CASE WHEN sum(r.interval_s) >= 3600 THEN 60.0::double precision ELSE sum(r.interval_s) / 60.0 END AS collected_minutes,
        min(CASE WHEN r.interval_s IS NULL THEN timestamp '0001-01-01' ELSE r.collection_time - r.interval_s * interval '1 second' END) AS covered_from
 FROM (
-    SELECT l.collection_time,
-           extract(epoch FROM l.collection_time - lag(l.collection_time) OVER (ORDER BY l.collection_time))::double precision AS interval_s
-    FROM collect.collection_log AS l
-    WHERE l.server_id = $1
-    AND   l.collector_name = 'query_stats'
-    AND   l.status = 'SUCCESS'
-    AND   l.collection_time >= $2 - interval '2 hours'
-    AND   l.collection_time < $3
+    SELECT g.collection_time,
+           CASE WHEN g.lag_s > {CollectorDeltaCalculator.DefaultMaxGapSeconds} THEN 0.0::double precision ELSE g.lag_s END AS interval_s
+    FROM (
+        SELECT l.collection_time,
+               extract(epoch FROM l.collection_time - lag(l.collection_time) OVER (ORDER BY l.collection_time))::double precision AS lag_s
+        FROM collect.collection_log AS l
+        WHERE l.server_id = $1
+        AND   l.collector_name = 'query_stats'
+        AND   l.status = 'SUCCESS'
+        AND   l.collection_time >= $2 - interval '2 hours'
+        AND   l.collection_time < $3
+    ) AS g
 ) AS r
 WHERE r.collection_time >= $2
 GROUP BY 1";
