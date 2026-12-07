@@ -297,6 +297,82 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.StartsWith("At least 2 databases are on the instance", Assert.Single(bareResult.Assumptions, a => a.Key == "databases_count_lower_bound").Sentence);
     });
 
+    private const string OnlineStateInsert = "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, $5, 'ONLINE')";
+
+    /* #10651: one Express server (a 10 GB database cap, so each database read gets a database size finding) with one data file per
+       database collected at the time given, and, when snapshot is set, a database_states snapshot at that time listing the databases given. */
+    private static async Task<SqlLimitsStoreFacts> ReadDropShapeAsync(
+        NpgsqlDataSource ds, string name, (string Db, TimeSpan Before)[] files, TimeSpan? snapshot, string[] listed, CancellationToken ct)
+    {
+        var id = IdOf(name);
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, PropertiesInsert,
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), id, name, "Express Edition (64-bit)", "16.0.4135.4", 4, 4, 1, 4);
+            foreach (var (db, before) in files)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct, FileInsert, CollectionIdGenerator.Next(), At(before), id, name, db, 1, "ROWS", db + "_data", 1000m, -1m);
+            }
+
+            if (snapshot is { } taken)
+            {
+                foreach (var db in listed)
+                {
+                    await DarlingMcpTestData.ExecAsync(c, ct, OnlineStateInsert, CollectionIdGenerator.Next(), At(taken), id, name, db);
+                }
+            }
+        }
+
+        return await DarlingSqlLimitsReader.ReadAsync(ds, id, name, AsOf, HoursBack, cancellationToken: ct);
+    }
+
+    [Fact]
+    public Task ADatabaseANewerStatesSnapshotNoLongerListsIsNotCountedAndGetsNoFileFinding() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10651: Kept was collected 10 minutes before as_of and Gone a day before, both within 3 days of the newest collection, and the
+           snapshot 5 minutes before as_of lists Kept only: Gone was dropped after its last collection. */
+        var facts = await ReadDropShapeAsync(ds, "perfcast-limits-dropped",
+            [("Kept", TimeSpan.FromMinutes(10)), ("Gone", TimeSpan.FromDays(1))], TimeSpan.FromMinutes(5), ["Kept"], ct);
+
+        Assert.Equal((int?)1, facts.DatabaseCount);
+        Assert.False(facts.DatabaseCountIsLowerBound);
+        Assert.Equal(new[] { "Kept_data" }, facts.Files.Select(f => f.FileName).ToArray());
+        Assert.Equal((DateTime?)AsOf.AddMinutes(-10), facts.FilesCollectedAtUtc);
+        var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: null)!);
+        Assert.DoesNotContain(result.Findings, f => f.Subject.StartsWith("Gone", StringComparison.Ordinal));
+        Assert.Contains(result.Findings, f => f.Kind == SqlLimitKind.FileSize && f.Subject == "Kept Kept_data");
+        Assert.Contains(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "Kept");
+        Assert.Equal(1d, Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance).Used);
+
+        /* With no database_states snapshot nothing says Gone was dropped: both databases still count, as a lower bound. */
+        var bare = await ReadDropShapeAsync(ds, "perfcast-limits-dropped-bare",
+            [("Kept", TimeSpan.FromMinutes(10)), ("Gone", TimeSpan.FromDays(1))], null, [], ct);
+        Assert.Equal((int?)2, bare.DatabaseCount);
+        Assert.True(bare.DatabaseCountIsLowerBound);
+        Assert.Equal(new[] { "Gone_data", "Kept_data" }, bare.Files.Select(f => f.FileName).Order(StringComparer.Ordinal).ToArray());
+    });
+
+    [Fact]
+    public Task ACollectionAtTheSnapshotsOwnTimeIsLeftOutAndOneAfterItIsKept() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10651: the snapshot 5 minutes before as_of lists Kept only. Edge was collected at the snapshot's own time, which is not newer,
+           so it is left out, as the identity read leaves out a scan marker stamped at the snapshot's time. Fresh was collected a minute
+           after the snapshot, so it may have been created since, and it stays. */
+        var facts = await ReadDropShapeAsync(ds, "perfcast-limits-dropped-edge",
+            [("Kept", TimeSpan.FromMinutes(10)), ("Edge", TimeSpan.FromMinutes(5)), ("Fresh", TimeSpan.FromMinutes(4))], TimeSpan.FromMinutes(5), ["Kept"], ct);
+
+        Assert.Equal(new[] { "Fresh_data", "Kept_data" }, facts.Files.Select(f => f.FileName).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal((int?)2, facts.DatabaseCount);
+        Assert.Equal((DateTime?)AsOf.AddMinutes(-4), facts.FilesCollectedAtUtc);
+
+        /* The files' time is the newest of the files kept: Late, last collected after Kept and then dropped, does not set it. */
+        var late = await ReadDropShapeAsync(ds, "perfcast-limits-dropped-late",
+            [("Kept", TimeSpan.FromMinutes(10)), ("Late", TimeSpan.FromMinutes(6))], TimeSpan.FromMinutes(5), ["Kept"], ct);
+        Assert.Equal(new[] { "Kept_data" }, late.Files.Select(f => f.FileName).ToArray());
+        Assert.Equal((DateTime?)AsOf.AddMinutes(-10), late.FilesCollectedAtUtc);
+    });
+
     [Fact]
     public Task ASqlServerIsReadFromTheNewestRowsAtOrBeforeAsOf_AndFeedsTheEngine() => WithStoreAsync(async (ds, ct) =>
     {
