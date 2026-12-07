@@ -77,6 +77,95 @@ VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x
 
     private static List<JsonElement> Consumers(JsonElement ceilings) => ceilings.GetProperty("consumers").EnumerateArray().ToList();
 
+    private static string Iso(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+
+    /// <summary>Whether any object under <paramref name="node"/> carries query_id <paramref name="queryId"/>.</summary>
+    private static bool HoldsQueryId(JsonElement node, long queryId) => node.ValueKind switch
+    {
+        JsonValueKind.Object => node.EnumerateObject().Any(p =>
+            (p.Name == "query_id" && p.Value.ValueKind == JsonValueKind.Number && p.Value.GetInt64() == queryId) || HoldsQueryId(p.Value, queryId)),
+        JsonValueKind.Array => node.EnumerateArray().Any(e => HoldsQueryId(e, queryId)),
+        _ => false,
+    };
+
+    /// <summary>The bot's r1 thread: a force and a recommendation 10 days back sit inside the 21-day lookback but past the 168 hours
+    /// get_forced_plans and get_plan_corrections accept. Each link must be a call its tool accepts, and the tool's answer to it must hold the
+    /// finding the link names.</summary>
+    [Fact]
+    public async Task AForceAndACorrectionTenDaysBack_LinkToACallTheirToolAccepts_WhoseAnswerHoldsTheFinding()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            /* Query 102 (0x01): a force with its capture's marker row, and a recommendation, both 10 days before as_of. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name, plan_id, query_id)
+VALUES (5, $3::timestamp - interval '10 days', $1, $2, 'db', 15, 102), (6, $3::timestamp - interval '10 days', $1, $2, 'db', NULL, NULL)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.plan_correction (collection_id, collection_time, server_id, server_name, database_name, query_id)
+VALUES (3, $3::timestamp - interval '10 days', $1, $2, 'db', 102)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            var small = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x01");
+            var links = small.GetProperty("links").EnumerateArray().ToList();
+            Assert.Equal(new[] { "forced_plan", "plan_correction" }, links.Select(l => l.GetProperty("source").GetString()).ToArray());
+
+            var forced = links[0].GetProperty("args");
+            var forcedJson = await DarlingMcpForcedPlanTools.GetForcedPlans(
+                postgres, BoxServer, hours_back: forced.GetProperty("hours_back").GetInt32(), as_of: forced.GetProperty("as_of").GetString(),
+                database_name: forced.GetProperty("database_name").GetString(), query_id: forced.GetProperty("query_id").GetInt64(), cancellationToken: ct);
+            using (var doc = JsonDocument.Parse(forcedJson))
+            {
+                Assert.False(doc.RootElement.TryGetProperty("error", out _), forcedJson);
+                Assert.True(HoldsQueryId(doc.RootElement, 102), forcedJson);
+            }
+
+            var correction = links[1].GetProperty("args");
+            var correctionJson = await DarlingMcpPlanCorrectionTools.GetPlanCorrections(
+                postgres, BoxServer, hours_back: correction.GetProperty("hours_back").GetInt32(), as_of: correction.GetProperty("as_of").GetString(),
+                database_name: correction.GetProperty("database_name").GetString(), cancellationToken: ct);
+            using (var doc = JsonDocument.Parse(correctionJson))
+            {
+                Assert.False(doc.RootElement.TryGetProperty("error", out _), correctionJson);
+                Assert.True(HoldsQueryId(doc.RootElement.GetProperty("recommendations"), 102), correctionJson);
+            }
+        });
+    }
+
+    /// <summary>The bot's r1 coverage gap: spills read raw query_stats only, so on a store whose raw tier holds 4 days of the 21-day lookback,
+    /// links_note names the spill reach once for the section. A plain store gives no note (the first test).</summary>
+    [Fact]
+    public async Task AStoreWhoseRawQueryTierIsShorterThanTheLookback_NamesTheSpillReachInLinksNote()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
+        {
+            var rawFloor = AsOf.AddDays(-4);
+            var coverage = new RollupCoverage(
+                new Dictionary<string, DateTime>(StringComparer.Ordinal),
+                new Dictionary<string, DateTime>(StringComparer.Ordinal) { ["query_stats"] = DarlingMcpTestData.Naive(rawFloor) },
+                RollupAvailability.All);
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = (_, _) => ValueTask.FromResult((RollupAvailability.All, coverage));
+            try
+            {
+                var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+                Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+                Assert.Equal(
+                    $"Spill links read raw query_stats, which this store holds from {Iso(rawFloor)}, so they cover the last 96 of the section's 504 hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.",
+                    ceilings.GetProperty("links_note").GetString());
+                /* The spill 105.5 hours back is past that reach, and the links stay listed. */
+                var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
+                Assert.Equal(3, big.GetProperty("links").GetArrayLength());
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+            }
+        });
+    }
+
     [Fact]
     public async Task AListedQueryGetsItsFindingsNewestFirst_AndOneWithNoneGetsAnEmptyArray()
     {
@@ -96,18 +185,21 @@ VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x
             var forced = links[0].GetProperty("args");
             Assert.Equal("db", forced.GetProperty("database_name").GetString());
             Assert.Equal(101, forced.GetProperty("query_id").GetInt64());
-            Assert.Equal(2, forced.GetProperty("hours_back").GetInt32());
+            /* The two capture reads end at the sighting itself, one hour back. */
+            Assert.Equal(1, forced.GetProperty("hours_back").GetInt32());
+            Assert.Equal(Iso(AsOf.AddHours(-1)), forced.GetProperty("as_of").GetString());
             var correction = links[1].GetProperty("args");
             Assert.Equal("db", correction.GetProperty("database_name").GetString());
-            Assert.Equal(3, correction.GetProperty("hours_back").GetInt32());
+            Assert.Equal(1, correction.GetProperty("hours_back").GetInt32());
+            Assert.Equal(Iso(AsOf.AddHours(-2)), correction.GetProperty("as_of").GetString());
             Assert.False(correction.TryGetProperty("query_id", out _));
             var spill = links[2].GetProperty("args");
             Assert.Equal("0x02", spill.GetProperty("query_hash").GetString());
             Assert.Equal("db", spill.GetProperty("database_name").GetString());
             /* 11-25 14:30 is 105.5 hours before as_of: 105 whole hours and one more, so a window that leaves its start out holds it. */
             Assert.Equal(106, spill.GetProperty("hours_back").GetInt32());
-            /* Every link passes the window end its hours_back counts back from, so an as_of replay reads the window the section read. */
-            Assert.All(links, l => Assert.Equal(HeadroomCeilingsReadLiveTests.AsOfText, l.GetProperty("args").GetProperty("as_of").GetString()));
+            /* The trend ends at the section's end, so an as_of replay reads the window the section read. */
+            Assert.Equal(HeadroomCeilingsReadLiveTests.AsOfText, spill.GetProperty("as_of").GetString());
 
             var small = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x01");
             Assert.Equal(0, small.GetProperty("links").GetArrayLength());

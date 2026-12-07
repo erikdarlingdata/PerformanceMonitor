@@ -120,4 +120,41 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
 
         return links.ToDictionary(p => p.Key, p => (IReadOnlyList<CeilingConsumerLink>)p.Value, StringComparer.Ordinal);
     }
+
+    /// <summary>
+    /// The oldest instant the spill source reaches on this store when that is after <paramref name="start"/>, else null (#10533). Spills read
+    /// raw <c>collect.query_stats</c> only, and no rollup keeps <c>delta_spills</c>. The reach is decided the way the Custom Views retention
+    /// notice decides a raw route's (<see cref="ComposeStoreAvailability.BuildRetentionNotice"/>): a store with no rollups (plain PostgreSQL)
+    /// never drops raw by age, so it reaches the whole lookback. On a store with rollups the oldest raw row the coverage probe measured decides,
+    /// and where it measured none, the raw tier's retention (<see cref="TimescaleSupport.RawRetentionSpan"/>) back from <paramref name="nowUtc"/>,
+    /// since retention drops rows by age.
+    /// </summary>
+    public static async Task<DateTime?> ReadSpillReachFloorAsync(
+        NpgsqlDataSource postgres, DateTime start, DateTime nowUtc,
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var (rollups, coverage) = rollupsOf is null
+            ? await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken)
+            : await rollupsOf(postgres, cancellationToken);
+        return SpillReachFloor(rollups, coverage, start, nowUtc);
+    }
+
+    /// <summary>The decision <see cref="ReadSpillReachFloorAsync"/> reads its inputs for.</summary>
+    internal static DateTime? SpillReachFloor(RollupAvailability rollups, RollupCoverage coverage, DateTime start, DateTime nowUtc)
+    {
+        ArgumentNullException.ThrowIfNull(coverage);
+
+        /* #8549: wait_stats_daily is a plain view on a store without TimescaleDB, so those two flags alone do not make a tiered store. */
+        if ((rollups with { WaitStatsDaily = false, WaitStatsHourly = false }) == RollupAvailability.None)
+        {
+            return null;
+        }
+
+        var floor = coverage.RawOldestOf("query_stats") is { } oldest
+            ? DateTime.SpecifyKind(oldest, DateTimeKind.Utc)
+            : DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc) - TimescaleSupport.RawRetentionSpan;
+        return floor > DateTime.SpecifyKind(start, DateTimeKind.Utc) ? floor : null;
+    }
 }

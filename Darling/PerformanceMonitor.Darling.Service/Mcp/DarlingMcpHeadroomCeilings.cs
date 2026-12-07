@@ -61,9 +61,9 @@ internal static class DarlingMcpHeadroomCeilings
     internal sealed record CeilingsSection(object Node, CeilingsFit? Result);
 
     /// <summary>The engine's answer and the findings read for its listed query consumers (#10533), keyed by query hash. A null
-    /// <paramref name="Links"/> is a links read that failed or timed out, and <paramref name="LinksNote"/> says so. <paramref name="AsOfUtc"/>
-    /// is the window end each link's hours_back counts back from, which every link passes as its tool's as_of, so an as_of replay links
-    /// the window it read.</summary>
+    /// <paramref name="Links"/> is a links read that failed or timed out, and <paramref name="LinksNote"/> says so. On a read that
+    /// succeeded, <paramref name="LinksNote"/> names the spill source's shorter reach when it has one (<see cref="SpillReachNote"/>).
+    /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).</summary>
     internal sealed record CeilingsFit(
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
         DateTime? AsOfUtc = null);
@@ -144,6 +144,26 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary>Test seam (#10533): runs just before the links read with the token it reads under, so a test can fail or stall it.</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeLinksRead = new();
 
+    /// <summary>Test seam (#10533): the rollup probe the spill reach is decided on, so a test can give a scratch store a tiered raw
+    /// query_stats. Null reads the store's own probe.</summary>
+    internal static readonly AsyncLocal<Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>?> TestOnlyRollupsOf = new();
+
+    /// <summary>The links_note when the spill source reaches less of the lookback than the section read (#10533): spills read raw query_stats
+    /// only, so a spill older than <paramref name="spillFloor"/> cannot be linked, and an empty links list then means no finding in reach.
+    /// Null when the spill source reaches the whole lookback.</summary>
+    internal static string? SpillReachNote(DateTime? spillFloor, DateTime start, DateTime end)
+    {
+        if (spillFloor is not { } floor)
+        {
+            return null;
+        }
+
+        int lookbackHours = (int)Math.Round((end - start).TotalHours);
+        int coveredHours = floor >= end ? 0 : (int)Math.Floor((end - floor).TotalHours);
+        return string.Create(Inv,
+            $"Spill links read raw query_stats, which this store holds from {Format(floor)}, so they cover the last {coveredHours} of the section's {lookbackHours} hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.");
+    }
+
     /// <summary>
     /// The findings the store holds for <paramref name="result"/>'s listed query consumers (#10533), read only when it lists one, under
     /// the section's own deadline (<paramref name="token"/>). No source keys a procedure, so a procedure's links are always empty. A read
@@ -170,7 +190,9 @@ internal static class DarlingMcpHeadroomCeilings
                 await seam(token);
             }
 
-            return new(result, await DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, token), AsOfUtc: end);
+            var links = await DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, token);
+            var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, TestOnlyRollupsOf.Value, token);
+            return new(result, links, SpillReachNote(spillFloor, start, end), AsOfUtc: end);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -228,7 +250,7 @@ internal static class DarlingMcpHeadroomCeilings
     internal static object Node(CeilingsResult result) => Node(new CeilingsFit(result, NoLinks), result.Consumers.Count);
 
     /// <summary>One consumer's links, newest sighting first and at most <see cref="LinksPerConsumer"/>, each the tool that reads the
-    /// finding and its arguments. Null when the links read failed, empty when the store holds no finding for the consumer.</summary>
+    /// finding and its arguments. Null when the links read failed, empty when no source holds a finding for the consumer in its reach.</summary>
     private static List<object>? LinksOf(CeilingsFit fit, ConsumerCeiling consumer)
     {
         if (fit.Links is null)
@@ -241,8 +263,28 @@ internal static class DarlingMcpHeadroomCeilings
             return [];
         }
 
-        return links.Take(LinksPerConsumer).Select(l => LinkNode(l, consumer.Key, Format(fit.AsOfUtc))).ToList();
+        return links.Take(LinksPerConsumer).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc)).ToList();
     }
+
+    /// <summary>
+    /// The as_of and hours_back a link's tool reads its finding with (#10533), always a window the tool's validator accepts
+    /// (<see cref="WebReadReach.MaxHoursFor"/>). get_forced_plans and get_plan_corrections answer from the newest capture in their window,
+    /// so their window ends at the sighting itself (as_of is inclusive) and one hour back holds it: a window ending later could answer from
+    /// a capture after the finding ended. get_query_trend is a series, so its window ends at the section's end and reaches back to the
+    /// sighting, and ends at the sighting instead when that span passes the tool's reach.
+    /// </summary>
+    internal static (string? AsOf, int HoursBack) LinkWindow(string tool, CeilingConsumerLink link, DateTime? sectionEndUtc)
+    {
+        int reach = WebReadReach.MaxHoursFor(tool);
+        bool endsAtSighting = !string.Equals(tool, QueryTrendTool, StringComparison.Ordinal);
+        return endsAtSighting || sectionEndUtc is null || link.HoursBack > reach
+            ? (Format(link.SeenUtc), Math.Min(1, reach))
+            : (Format(sectionEndUtc), link.HoursBack);
+    }
+
+    internal const string ForcedPlansTool = "get_forced_plans";
+    internal const string PlanCorrectionsTool = "get_plan_corrections";
+    internal const string QueryTrendTool = "get_query_trend";
 
     private static int? LinksLeftOff(CeilingsFit fit, ConsumerCeiling consumer) =>
         fit.Links is null ? null
@@ -250,27 +292,27 @@ internal static class DarlingMcpHeadroomCeilings
         : 0;
 
     /// <summary>One link as the reply carries it: the source, the tool that reads it, and only argument names that tool takes.</summary>
-    private static readonly Func<CeilingConsumerLink, string, string?, object> LinkNode = static (link, queryHash, asOf) => link.Source switch
+    private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc)
     {
-        DarlingHeadroomReader.ForcedPlanLinkSource => new
+        var tool = link.Source switch
+        {
+            DarlingHeadroomReader.ForcedPlanLinkSource => ForcedPlansTool,
+            DarlingHeadroomReader.PlanCorrectionLinkSource => PlanCorrectionsTool,
+            _ => QueryTrendTool,
+        };
+        var (asOf, hoursBack) = LinkWindow(tool, link, sectionEndUtc);
+        return new
         {
             source = link.Source,
-            tool = "get_forced_plans",
-            args = (object)new { database_name = link.DatabaseName, query_id = link.QueryId, hours_back = link.HoursBack, as_of = asOf },
-        },
-        DarlingHeadroomReader.PlanCorrectionLinkSource => new
-        {
-            source = link.Source,
-            tool = "get_plan_corrections",
-            args = (object)new { database_name = link.DatabaseName, hours_back = link.HoursBack, as_of = asOf },
-        },
-        _ => new
-        {
-            source = link.Source,
-            tool = "get_query_trend",
-            args = (object)new { query_hash = queryHash, database_name = link.DatabaseName, hours_back = link.HoursBack, as_of = asOf },
-        },
-    };
+            tool,
+            args = tool switch
+            {
+                ForcedPlansTool => (object)new { database_name = link.DatabaseName, query_id = link.QueryId, hours_back = hoursBack, as_of = asOf },
+                PlanCorrectionsTool => new { database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf },
+                _ => new { query_hash = queryHash, database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf },
+            },
+        };
+    }
 
     /// <summary>The engine's answer with its first <paramref name="shown"/> consumers listed, each with its links.</summary>
     private static object Node(CeilingsFit fit, int shown) => Node(fit.Result, shown, fit);
