@@ -170,6 +170,20 @@ public sealed class AzureSqlDatabaseHostMathTests : IClassFixture<SharedDuckDbFi
         Assert.Equal(engineEdition, row.EngineEdition);
     }
 
+    /// <summary>#10566: a Managed Instance with its vCores recorded keeps the cpu_count its ring buffer CPU percent is a share of, 64, never
+    /// the 16 recorded vCores a COALESCE would take.</summary>
+    [Fact]
+    public async Task UtilizationRead_OnAManagedInstanceWithItsVcoresRecorded_KeepsItsCpuCount()
+    {
+        await SeedAsync(8, storedCpuCount: 64, vcoreCount: 16);
+
+        var row = await new LocalDataService(_fixture.DuckDb).GetUtilizationEfficiencyAsync(ServerId);
+
+        Assert.NotNull(row);
+        Assert.Equal(64, row!.CpuCount);
+        Assert.Equal(8, row.EngineEdition);
+    }
+
     // ── FinOps utilization card: the health score ──
 
     /// <summary>CPU p95 of 7% scores 95 and 50% free storage scores 100. Buffer pool 40 GB of 933,888 MB is 4%, which scores 60:

@@ -105,13 +105,25 @@ public static class TenantGrowthEngine
                 return g.First().MeanPercent * then / todayCount;
             });
 
-        /* Each database's collected hours, in percent of today's CPUs. A null, non-finite or negative value is not collected. Statement
-           CPU with no database name (read as '') counts toward the CPU tied to databases and is never a tenant. */
+        /* Each database's collected hours, in percent of today's CPUs over the part of the hour inside the window (#10893): a partial
+           first or last hour's CPU covers only that part, so it is divided by that part, as the server's mean percent is of its sampled
+           minutes. An hour with no time inside the window (a row stamped at the window's end, on the hour) keeps a whole hour: the
+           server's read ends before it, so it is never counted. A null, non-finite or negative value is not collected. Statement CPU
+           with no database name (read as '') counts toward the CPU tied to databases and is never a tenant. */
+        double CoveredMs(DateTime hour)
+        {
+            var next = hour.AddHours(1);
+            var from = request.WindowStartUtc is DateTime s && Utc(s) > hour ? Utc(s) : hour;
+            var to = request.WindowEndUtc is DateTime e && Utc(e) < next ? Utc(e) : next;
+            double covered = (to - from).TotalMilliseconds;
+            return covered > 0 ? covered : MsPerHour;
+        }
+
         var byDatabase = request.Databases
             .Select(d => (Database: d, Hours: d.CpuHours
                 .Where(h => h.CpuMs is double ms && double.IsFinite(ms) && ms >= 0)
                 .GroupBy(h => CpuHeadroomEngine.HourOf(h.HourUtc))
-                .ToDictionary(g => g.Key, g => g.First().CpuMs!.Value / (MsPerHour * todayCount) * 100.0)))
+                .ToDictionary(g => g.Key, g => g.First().CpuMs!.Value / (CoveredMs(g.Key) * todayCount) * 100.0)))
             .ToList();
         var attributedByHour = byDatabase
             .SelectMany(d => d.Hours)

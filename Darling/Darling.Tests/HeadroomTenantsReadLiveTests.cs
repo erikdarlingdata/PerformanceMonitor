@@ -189,6 +189,67 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
         });
     }
 
+    /// <summary>#10893: an as_of 40 minutes past the hour. Server CPU is sampled each minute from the window's start to as_of, so the
+    /// first hour holds 20 sampled minutes (not counted) and the last 40 (counted). Each database's statement CPU is a whole hour's at
+    /// half past every hour from the second hour on, and the last hour's is its 40 minutes', at 00:35.</summary>
+    private static async Task OffTheHourSeedAsync(NpgsqlConnection c, CancellationToken ct, DateTime asOf)
+    {
+        var start = asOf.AddDays(-LookbackDays);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, " + ServerPercentSql + @", 5
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(start), DarlingMcpTestData.Naive(asOf), DarlingMcpTestData.Naive(BurstDay));
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, t, $1, $2, 960, 8, 8, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp, interval '1 hour') AS t",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf));
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 10 + d.n, t + CASE WHEN t = $4::timestamp THEN interval '35 minutes' ELSE interval '30 minutes' END,
+       $1, $2, d.db, '0x0' || d.n::text, '0x1' || d.n::text,
+       round(d.share * " + ServerPercentSql + @" / 100.0 * 8 * CASE WHEN t = $4::timestamp THEN 2400 ELSE 3600 END * 1000000)::bigint,
+       1000, 10, CASE WHEN t = $4::timestamp THEN 2400 ELSE 3600 END
+FROM generate_series($3::timestamp + interval '1 hour', $4::timestamp, interval '1 hour') AS t
+CROSS JOIN (VALUES (1, 'alpha', 0.10), (2, 'bravo', 0.15), (3, 'charlie', 0.25)) AS d(n, db, share)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay));
+        await SizesAsync(c, ct);
+    }
+
+    [Fact]
+    public async Task An_as_of_off_the_hour_puts_the_last_hours_database_cpu_in_percent_of_its_part_inside_the_window()
+    {
+        var asOf = AsOf.AddMinutes(40);
+        await WithStoreAsync((c, ct) => OffTheHourSeedAsync(c, ct, asOf), async (postgres, ct) =>
+        {
+            var json = await DarlingMcpHeadroomTools.ProjectAsync(postgres, BoxServer, null, LookbackDays, LookaheadDays, 1.0, null, false,
+                asOf.ToString("o", CultureInfo.InvariantCulture), 0, 2, null, TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), null, null, ct);
+            var root = Parse(json);
+            Assert.False(root.TryGetProperty("status", out _), json);
+            var tenants = root.GetProperty("tenants");
+            var share = tenants.GetProperty("attributed_share");
+
+            // The counted hours are 01:00 on the first day to as_of's own hour: 504, every one with database CPU.
+            Assert.Equal(LookbackDays * 24, share.GetProperty("counted_hours").GetInt32());
+            Assert.Equal(0, share.GetProperty("server_cpu_not_counted_hours").GetInt32());
+            Assert.Equal(0, share.GetProperty("database_cpu_not_collected_hours").GetInt32());
+
+            // The CPU tied to databases is half of server CPU in every minute, the last hour's 40 minutes too.
+            double sharePercent = share.GetProperty("share_percent").GetDouble();
+            Assert.True(Math.Abs(sharePercent - 50.0) < 0.005, tenants.ToString());
+
+            // bravo holds 15% of server CPU in every counted hour, so its mean is 15% of the server's mean over them.
+            static double Percent(DateTime t) => (10 + t.Hour) * (t.Date == BurstDay.Date && t.Hour >= 20 ? 2 : 1);
+            double expected = Enumerable.Range(1, LookbackDays * 24).Average(i => 0.15 * Percent(From.AddHours(i)));
+            var tenant = tenants.GetProperty("tenant");
+            Assert.Equal("bravo", tenant.GetProperty("database").GetString());
+            Assert.True(Math.Abs(tenant.GetProperty("mean_cpu_percent").GetDouble() - expected) < 0.0002, tenants.ToString());
+        });
+    }
+
     [Fact]
     public async Task A_template_sets_the_tenant_and_the_upper_edge()
     {

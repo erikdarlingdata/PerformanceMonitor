@@ -89,9 +89,15 @@ internal static class DarlingMcpHeadroomTenants
             }
 
             var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
-            var read = await DarlingPerfCastTenantReader.ReadAsync(postgres, serverId, TimeSpan.FromDays(lookbackDays), asOf, deadline, linked.Token);
+            var lookback = TimeSpan.FromDays(lookbackDays);
+            var read = await DarlingPerfCastTenantReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
             var templateName = string.IsNullOrWhiteSpace(template) ? null : template.Trim();
-            var result = TenantGrowthEngine.Project(new TenantGrowthRequest(Inputs(read), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, read.SizeInventory));
+
+            // #10893: the window the database CPU read takes, (as_of minus the lookback, as_of], so a partial edge hour's CPU is put in
+            // percent of its part inside the window.
+            var result = TenantGrowthEngine.Project(new TenantGrowthRequest(
+                Inputs(read), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, read.SizeInventory,
+                WindowStartUtc: asOf - lookback, WindowEndUtc: asOf));
             if (result.RefusalReason is { } reason)
             {
                 // Only a template that matches no tenant database is the request's fault. A server with no tenant database is empty, template or not.
