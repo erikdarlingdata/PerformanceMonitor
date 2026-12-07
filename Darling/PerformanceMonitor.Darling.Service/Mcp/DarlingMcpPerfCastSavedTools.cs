@@ -49,9 +49,10 @@ public sealed class DarlingMcpPerfCastSavedTools
         "Each projection also carries what_if (true for a projection with no decision, never checked or scored), checks_total and checks_missed (its periods checked against what happened by the hourly check pass, and those that missed: a cpu_p95 hour outside the 80% band, inner_low to inner_high, by more than perfCast.guardrailToleranceCpuPoints, default 2 points, judged from its actual at the tolerance in force now, or a storage day outside it at all. A cpu_p95 band measured at zero width can miss. cpu_mean and the cpu_p95 hours of a projection saved with band_measured false never miss), inner_coverage (the share of its checked cpu_p95 hours, on a projection whose band was measured, that landed inside the 80% band with no tolerance, null with none) and outcome {called_right, at, sentence}: whether its decision (CPU reaching the limit by a date, or not) came true, written once after the date (a crossing decision's window runs through the hour it names). Only whole hours that start at or after saved_at are checked and scored, so a mid-hour save's first hour is neither. A measured hour at or over the limit is a crossing and scores the window once 90% of its hours are measured. With no measured crossing the window is scored only when every hour of it was measured, else it is not scored (called_right null). An unmeasured period has no check. The list carries success {scored, called_right, not_scored, what_ifs, not_decided_yet, sentence} over every saved projection of the server, the same on every page. With projection_id the checks (metric, period_start, actual, missed, checked_at) follow the consumers in the paged sequence, counted by checks_total. " +
         "Its hours, then its consumers, are one sequence cut to the response budget: hours_total and consumers_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. The marks are in the list, without projection_id. " +
         "Without projection_id the listed projections, then the marks, are one sequence cut to the response budget the same way: count is how many saved projections the list holds (the newest 50 at most), projections_total is the server's count of saved projections and projections_truncated is true when it has more than the list holds, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
+        "Continuation is best effort: offset is a position in the sequence as it stands at each call, so a projection saved, a mark made, removed or seen, or a check recorded between pages shifts what follows, and the next page can repeat or skip an entry. " +
         "Each mark: mark_id, problem_key, marked_at, marked_by, reason, last_seen_at, last_checked_at, and state, which is hidden while the problem has not been in the data 7 days after the mark, came_back once it has (with the sentence marked resolved on MM-DD, still in the data since MM-DD), or dismissed_again after a second dismissal with a reason. " +
         "marks lists at most 500 marks, newest activity (mark, sighting or second dismissal) first. marks_total is the server's count of marks and marks_truncated is true when there are more than the list holds. " +
-        "confirmed_by_data is null on every mark, and confirmation says why: no rule checks marks yet, so the data has not confirmed any resolution, however old the mark is. marks_summary counts every mark the list holds, on every page, as not confirmed yet. " +
+        "confirmed_by_data is true when the data confirms the resolution: the rule that raised the problem checked the data at or after 7 days from the mark and has not seen the problem since. It is false when that rule saw the problem at or after day 7, and null while no check at or after day 7 has run, however old the mark is. The service's hourly rule pass checks each CPU and storage mark not dismissed again about once every 20 hours, and confirmation states the rule. A check means the rule evaluated the mark's key and did not raise it: a mark whose key it did not evaluate (no counted CPU hour in the last 3 days, a file left out of the projection, such as one with no size sample in the last 3 days, a file with no date, or a key no rule makes) is not checked, so a gap in collection never confirms a resolution. marks_summary counts the marks the list holds, on every page: confirmed_by_data, and not_confirmed_yet for every other mark. " +
         "A mark changes only what is highlighted. A saved projection keeps every problem's effect. Reads only the store's configuration.")]
     public static Task<string> GetSavedPerfCastProjections(
         NpgsqlDataSource postgres,
@@ -115,9 +116,9 @@ public sealed class DarlingMcpPerfCastSavedTools
         }
     }
 
-    /// <summary>The sentence every marks answer carries while no rule checks marks.</summary>
-    internal const string NotCheckedSentence =
-        "No rule checks marks yet, so confirmed_by_data is null on every mark: the data has not confirmed any resolution, however old the mark is.";
+    /// <summary>The sentence every marks answer carries: the stored rule behind confirmed_by_data (#10531).</summary>
+    internal const string ConfirmationSentence =
+        "A mark is confirmed by the data when the rule that raised its problem checked the data at or after 7 days from the mark and has not seen the problem since. The service's rule pass checks each CPU and storage mark about once every 20 hours, so until a check at or after day 7 confirmed_by_data is null. A mark whose key the rule did not evaluate (no recent counted CPU hour, its file left out of the projection or given no date, or a key no rule makes) is not checked and stays null.";
 
     /// <summary>The list: the server's newest <see cref="MaxListed"/> saved projections, then its marks newest activity first, as one sequence
     /// from <paramref name="offset"/>, as many as fit <paramref name="budgetBytes"/> (at least one when any is left), with the call that reads the
@@ -141,12 +142,12 @@ public sealed class DarlingMcpPerfCastSavedTools
         var start = Math.Min(offset, all);
         var left = all - start;
 
-        /* No rule records sightings or checks yet (the PerfCast rules that will are #10524's), so the data has confirmed no mark and
-           confirmed_by_data answers null on every one. */
+        /* #10531: the stored rule (PerfCastProblemMark.ConfirmedByDataAt) over every mark the read holds, confirmed apart from the rest. */
+        var confirmed = read.Marks.Count(m => m.ConfirmedByDataAt(now));
         var marksSummary = new
         {
-            confirmed_by_data = (int?)null,
-            not_confirmed_yet = marks.Count,
+            confirmed_by_data = confirmed,
+            not_confirmed_yet = read.Marks.Count - confirmed,
         };
 
         string Reply(int n)
@@ -170,7 +171,7 @@ public sealed class DarlingMcpPerfCastSavedTools
                 marks = marks.Skip(markFrom).Take(markTo - markFrom),
                 success = successNode,
                 marks_summary = marksSummary,
-                confirmation = NotCheckedSentence,
+                confirmation = ConfirmationSentence,
                 truncated = cut,
                 next_offset = cut ? end : (int?)null,
                 budget_note = cut
@@ -270,8 +271,8 @@ public sealed class DarlingMcpPerfCastSavedTools
     [McpServerTool(Name = "mark_perfcast_problem_resolved"), Description(
         "Marks one PerfCast problem on one server resolved, with an optional reason (fixed, accepted risk, known batch job): its highlight is hidden, and who marked it comes from the token the call was made with. Changes shared configuration. Returns the mark." +
         "<<GUIDE>>" +
-        "The projection still uses the data and keeps the problem's effect. When the rule that raised the problem records it still in the data 7 days after the mark, it comes back once, as marked resolved on MM-DD, still in the data since MM-DD. No rule records sightings yet, so until one does a mark stays hidden. " +
-        "dismiss_perfcast_problem with a reason then dismisses it for good. One mark per problem: marking a problem already marked changes nothing and answers the mark as it stands. " +
+        "The projection still uses the data and keeps the problem's effect. When the rule that raised the problem records it still in the data 7 days after the mark, it comes back once, as marked resolved on MM-DD, still in the data since MM-DD. The service's hourly rule pass records sightings for CPU and storage problems, so a mark of another kind stays hidden until its rule is wired. " +
+        "dismiss_perfcast_problem with a reason then dismisses it for good. One mark per problem: marking a problem already marked changes nothing and answers the mark as it stands. A new mark answers the row the call wrote. " +
         "A reason is one line with no control characters. A dismissed mark stays dismissed while its problem is still seen, and goes once the problem has not been seen for a year. " +
         "A key is kind:detail: a bare kind, an empty detail and a kind that is not one of " + PerfCastProblemKinds.Listed + " are refused. " +
         "remove_perfcast_problem_mark removes a mark made by mistake. " +
@@ -285,8 +286,10 @@ public sealed class DarlingMcpPerfCastSavedTools
         CancellationToken cancellationToken = default) =>
         MarkPerfCastProblemResolvedAsync(postgres, server_name, problem_key, reason, DateTime.UtcNow, logger, cancellationToken);
 
+    /// <param name="afterWrite">Runs between the write of the mark and the answer, so a test can change the mark there. Null in the tool.</param>
     internal static async Task<string> MarkPerfCastProblemResolvedAsync(
-        NpgsqlDataSource postgres, string server_name, string problem_key, string? reason, DateTime now, ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string server_name, string problem_key, string? reason, DateTime now, ILogger? logger, CancellationToken cancellationToken,
+        Func<CancellationToken, Task>? afterWrite = null)
     {
         try
         {
@@ -320,22 +323,31 @@ public sealed class DarlingMcpPerfCastSavedTools
             }
 
             var by = DarlingMcpServerActionTools.ActorOf();
-            var marked = await PerfCastSavedProjectionStore.MarkAsync(
+            /* #10631: a new mark is answered from the INSERT's own row, so a remove and re-mark by another call after the write never puts
+               that call's mark in this answer. Only a problem already marked reads the mark as it stands. */
+            var written = await PerfCastSavedProjectionStore.MarkAsync(
                 postgres, resolved.ServerId, key, now, by, why, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            if (marked)
+            if (written is not null)
             {
                 logger?.LogInformation("MCP write mark_perfcast_problem_resolved by {Identity}: {Server} {Problem}", ReadCaller.WriteIdentity(), resolved.DisplayName, key);
             }
 
-            var mark = await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, resolved.ServerId, key, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (afterWrite is not null)
+            {
+                await afterWrite(cancellationToken);
+            }
+
+            var mark = written ?? await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, resolved.ServerId, key, McpCommandDeadlines.ReadSeconds, cancellationToken);
             return JsonSerializer.Serialize(new
             {
-                status = marked ? "marked" : "unchanged",
+                status = written is not null ? "marked" : "unchanged",
                 server = resolved.DisplayName,
                 mark = mark is null ? null : MarkNode(mark, now),
-                message = marked
-                    ? "The problem's highlight is hidden. The projection keeps its effect. It comes back once if the rule that raised it records it still in the data 7 days from now, and no rule records sightings yet."
-                    : "The problem was already marked. Nothing changed.",
+                message = written is not null
+                    ? "The problem's highlight is hidden. The projection keeps its effect. It comes back once if the rule that raised it records it still in the data 7 days from now."
+                    : mark is not null
+                        ? "The problem was already marked. Nothing changed."
+                        : "The problem was already marked when the call ran, and that mark was removed by another call before it was read. Nothing changed. Mark it again to start a new mark.",
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -348,7 +360,7 @@ public sealed class DarlingMcpPerfCastSavedTools
     [McpServerTool(Name = "dismiss_perfcast_problem"), Description(
         "Dismisses a marked PerfCast problem that came back (still in the data 7 days after its mark), with a reason: it stays dismissed and does not come back again. Who dismissed it comes from the token the call was made with. Changes shared configuration. Returns the mark." +
         "<<GUIDE>>" +
-        "Only a mark in the came_back state is dismissed, and no rule records sightings yet, so no mark comes back until one does. A mark still hidden, one already dismissed again, or a problem with no mark changes nothing and the answer says why. " +
+        "Only a mark in the came_back state is dismissed. A mark still hidden, one already dismissed again, or a problem with no mark changes nothing and the answer says why. " +
         "The dismissal is of the mark the call read, by its mark_id: when that mark is removed, marked again or dismissed by another call before the dismissal is written, nothing is done and the answer says the mark changed. The projection still keeps the problem's effect. " +
         "Writes only config.perfcast_problem_marks, one row. Answer: {status:\"dismissed\"|\"unchanged\", mark}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
     public static Task<string> DismissPerfCastProblem(
@@ -559,6 +571,13 @@ public sealed class DarlingMcpPerfCastSavedTools
         dismissed_again_at = m.DismissedAgainAt,
         dismissed_again_by = m.DismissedAgainBy,
         dismissed_again_reason = m.DismissedAgainReason,
-        confirmed_by_data = (bool?)null,
+        confirmed_by_data = ConfirmedByData(m, now),
     };
+
+    /// <summary>#10531: true when the stored rule confirms the resolution (<see cref="PerfCastProblemMark.ConfirmedByDataAt"/>), false when the
+    /// rule saw the problem at or after 7 days from the mark, and null while no check at or after day 7 has run.</summary>
+    internal static bool? ConfirmedByData(PerfCastProblemMark m, DateTime now) =>
+        m.ConfirmedByDataAt(now) ? true
+        : m.LastSeenAt is { } seen && seen >= m.MarkedAt + PerfCastProblemMark.ComeBackAfter && now >= seen ? false
+        : null;
 }

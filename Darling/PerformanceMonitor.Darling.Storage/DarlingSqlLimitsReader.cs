@@ -132,7 +132,7 @@ public static class SqlLimitsJudge
             if (files.Count == 0 && request.Files.Count > 0)
             {
                 extra.Add(new("database_not_in_files",
-                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the server's newest one, so no file or database size is checked for it.")));
+                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the server's newest one, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
             }
 
             request = request with { Files = files, IdentityColumns = identity };
@@ -185,8 +185,9 @@ public static class SqlLimitsJudge
 /// engine edition, product version, service objective, sockets and cores per socket, host type, the database the row was read in, and the CPU count as
 /// <see cref="ServerHardwareScope.OwnCpuCount"/> gives it, which is the vcore_count on an Azure SQL Database and none for a DTU-model
 /// objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, the newest buffer pool size from
-/// <c>memory_stats</c>, each file of each database's latest <c>database_size_stats</c> collection, the database count from those files
-/// and the newest <c>database_states</c> snapshot, and the identity
+/// <c>memory_stats</c>, each file of each database's latest <c>database_size_stats</c> collection (less a database the newest
+/// <c>database_states</c> snapshot does not list whose collection is not newer than it, #10651), the database count from those files
+/// and that snapshot, and the identity
 /// columns of the newest scans as <see cref="DarlingIdentityCapacityReader"/> reads them for <c>get_identity_capacity</c>.
 /// Every window ends at the <c>asOf</c> the caller passes.
 /// </summary>
@@ -476,8 +477,7 @@ ORDER BY d.database_name, d.file_name";
             }
         }
 
-        var files = new List<DatabaseFileSize>();
-        DateTime? filesAt = null;
+        var read = new List<(DatabaseFileSize File, DateTime CollectedAt)>();
         await using (var command = postgres.CreateCommand(FilesSql))
         {
             command.CommandTimeout = commandTimeoutSeconds;
@@ -492,7 +492,7 @@ ORDER BY d.database_name, d.file_name";
                 double? growthMb = reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7), CultureInfo.InvariantCulture);
                 bool? isPercent = reader.IsDBNull(8) ? null : reader.GetBoolean(8);
                 int? growthPct = reader.IsDBNull(9) ? null : Convert.ToInt32(reader.GetValue(9), CultureInfo.InvariantCulture);
-                files.Add(new DatabaseFileSize(
+                read.Add((new DatabaseFileSize(
                     reader.GetString(0),
                     reader.GetString(1),
                     string.Equals(type, "LOG", StringComparison.OrdinalIgnoreCase),
@@ -500,15 +500,30 @@ ORDER BY d.database_name, d.file_name";
                     reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture),
                     reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6), CultureInfo.InvariantCulture),
                     GrowthDisabled(growthMb, isPercent, growthPct),
-                    string.Equals(type, "FILESTREAM", StringComparison.OrdinalIgnoreCase)));
-                // Databases can hold different stamps, so the files' time is the newest of them.
-                var at = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc);
-                if (filesAt is null || at > filesAt)
-                {
-                    filesAt = at;
-                }
+                    string.Equals(type, "FILESTREAM", StringComparison.OrdinalIgnoreCase)),
+                    reader.GetDateTime(5)));
             }
         }
+
+        // The file rows hold only the databases the size collector read: ONLINE ones outside the exclusion list. The newest
+        // database_states snapshot (unfiltered sys.databases, every state) is the instance's whole inventory, so with one the count is
+        // complete. Without one the count from the file rows is a lower bound, and the engine gives no databases per instance verdict.
+        var inventory = platform == PerfCastPlatform.AzureSqlDatabase
+            ? null
+            : await CurrentDatabaseScope.ReadSnapshotAsync(postgres, serverId, asOfUtc: end, logger: logger, cancellationToken: cancellationToken);
+
+        // #10651: a database the snapshot does not list is dropped unless its latest file collection is newer than the snapshot (it may
+        // have been created since), the rule the identity read gives a scan marker. A collection at the snapshot's own time is not newer,
+        // so it is left out, as the identity read leaves out a marker stamped at the snapshot's time. A dropped database is not counted
+        // and gets no file or database size finding. Without a snapshot every database with file rows stays.
+        var files = read
+            .Where(r => inventory is null
+                || !CurrentDatabaseScope.IsDropped(inventory.Databases, r.File.DatabaseName)
+                || r.CollectedAt > inventory.TakenAt)
+            .ToList();
+
+        // Databases can hold different stamps, so the files' time is the newest of the files kept.
+        DateTime? filesAt = files.Count == 0 ? null : DateTime.SpecifyKind(files.Max(r => r.CollectedAt), DateTimeKind.Utc);
 
         // The objective and the files are each the newest at or before as_of, read on their own schedules. Files collected after the
         // objective row may have been sized under a newer objective, so the engine does not claim a size crossing from that pair.
@@ -517,13 +532,7 @@ ORDER BY d.database_name, d.file_name";
             info = info with { ObjectiveOlderThanFiles = true };
         }
 
-        // The file rows hold only the databases the size collector read: ONLINE ones outside the exclusion list. The newest
-        // database_states snapshot (unfiltered sys.databases, every state) is the instance's whole inventory, so with one the count is
-        // complete. Without one the count from the file rows is a lower bound, and the engine gives no databases per instance verdict.
-        var names = new HashSet<string>(files.Select(f => f.DatabaseName), StringComparer.Ordinal);
-        var inventory = platform == PerfCastPlatform.AzureSqlDatabase
-            ? null
-            : await CurrentDatabaseScope.ReadSnapshotAsync(postgres, serverId, asOfUtc: end, logger: logger, cancellationToken: cancellationToken);
+        var names = new HashSet<string>(files.Select(r => r.File.DatabaseName), StringComparer.Ordinal);
         if (inventory is not null)
         {
             names.UnionWith(inventory.Databases);
@@ -544,7 +553,7 @@ ORDER BY d.database_name, d.file_name";
             bufferPoolMb,
             databaseCount,
             workers,
-            files,
+            files.Select(r => r.File).ToList(),
             LinkIdentity(identity),
             platform == PerfCastPlatform.SqlServer ? socketCount : null,
             platform == PerfCastPlatform.SqlServer ? coresPerSocket : null,

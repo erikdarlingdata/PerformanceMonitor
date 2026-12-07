@@ -157,8 +157,8 @@ jobs:
       # 32,767 characters, which stopped a selection at about 980 Darling classes). Written by the plan step; three days of retention.
       # The folder also holds script-tests.txt, which a plan of every area has (no class list), so it goes up on script_tests too.
       # script_tests is true for a changed file under .github/scripts/ or .github/workflows/ and for a dev push or the hourly run
-      # that plans every area, not for a pull request that plans every area for a product file: the tests take about 150 s on
-      # leg 1, which the leg packer does not count (#10424).
+      # that plans every area, not for a pull request that plans every area for a product file (#10424). The script-tests job
+      # downloads this folder for script-tests.txt, the test legs for the class lists (#10698).
       - name: Upload the class lists
         if: steps.plan.outputs.class_lists == 'true' || steps.plan.outputs.script_tests == 'true'
         uses: actions/upload-artifact@v6
@@ -871,7 +871,7 @@ jobs:
       # out. The legs already run every Darling class (and for a Lite-only change the Guard and Lite-reads classes), with
       # the store. The step has its own timeout, so a hang still reaches the upload steps below.
       - name: Fetch the class lists
-        if: needs.plan.outputs.class_lists == 'true' || needs.plan.outputs.script_tests == 'true'
+        if: needs.plan.outputs.class_lists == 'true'
         uses: actions/download-artifact@v8
         with:
           name: ci-class-lists
@@ -885,7 +885,6 @@ jobs:
           LEG_COUNT: ${{ needs.plan.outputs.legs }}
           AREAS: ${{ needs.plan.outputs.areas }}
           CLASS_LISTS: ${{ needs.plan.outputs.class_lists }}
-          SCRIPT_TESTS: ${{ needs.plan.outputs.script_tests }}
           QUARANTINE: ${{ needs.plan.outputs.quarantine }}
           START_PG: ${{ (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite') && 'true' || '' }}
           # #10674: Darling.Tests starts its collections longest first by this table, so a long class does not start late and run alone.
@@ -900,7 +899,6 @@ jobs:
             if (Test-Path -LiteralPath ci-class-lists/darling-classes.txt) { $listArgs.OnlyDarlingClassesFile = 'ci-class-lists/darling-classes.txt' }
             if (Test-Path -LiteralPath ci-class-lists/lite-classes.txt) { $listArgs.OnlyLiteClassesFile = 'ci-class-lists/lite-classes.txt' }
           }
-          if ($env:SCRIPT_TESTS -eq 'true') { $listArgs.ScriptTestsFile = 'ci-class-lists/script-tests.txt' }
           ./.github/scripts/run-ci-leg.ps1 -Leg $env:LEG -LegCount $env:LEG_COUNT -Areas $env:AREAS @listArgs -CollectionScanDir . -NoTreeGuards
 
       - name: Stop PostgreSQL
@@ -936,6 +934,31 @@ jobs:
           path: TestResults/crash-dumps/
           retention-days: 7
           overwrite: true
+
+  # #10698: the Python script tests of a CI scripts change (script_tests, #7743, #10424). They ran on test leg 1 before its own test
+  # processes (197 s on one run), so leg 1 set the run's wall time by their length. This job needs only the plan, so they run
+  # beside the build and the legs, and the verdict job folds the result into `CI result` like the exporter's. They read the
+  # checkout and the plan's script-tests.txt only: none reads a build artifact, and the ones that drive run-ci-leg.ps1 use pwsh,
+  # which the Windows image has, as the legs do.
+  script-tests:
+    name: Script tests
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.script_tests == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch the script tests list
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-class-lists
+          path: ci-class-lists
+
+      # Every test runs in its own log group and a failure does not stop the rest. The job fails naming the failed tests.
+      - name: Run the script tests
+        shell: pwsh
+        run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/script-tests.txt
 
   # The Darling export tool (Exporter/): restore in locked mode, build, and run its tests. It is a plain net10.0 console app,
   # so it runs on Linux, where Docker is available for the tests that start a real PostgreSQL (they skip themselves without
@@ -1292,7 +1315,7 @@ jobs:
   # Named "CI verdict", never "CI result": `CI result` is the commit status this job sets.
   verdict:
     name: CI verdict
-    needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, pg-old-targets, pinned-hours, exporter, compaction-repro]
+    needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, script-tests, pg-old-targets, pinned-hours, exporter, compaction-repro]
     # A run that does not go and is not train-blocked has nothing to say, so skip the runner; a failed plan job still reports.
     # The scheduled re-dispatch and an hourly run that found its commit already covered plan nothing and say nothing (#7819).
     if: ${{ always() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
@@ -1328,6 +1351,8 @@ jobs:
           BUILD_LITE_BUILT: ${{ needs.build-lite.outputs.built }}
           ANALYZERS_RESULT: ${{ needs.analyzers.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          PLAN_SCRIPT_TESTS: ${{ needs.plan.outputs.script_tests }}
+          SCRIPT_TESTS_RESULT: ${{ needs.script-tests.result }}
           PLAN_PG_OLD: ${{ needs.plan.outputs.pg_old_targets }}
           PG_OLD_RESULT: ${{ needs.pg-old-targets.result }}
           PLAN_PINNED: ${{ needs.plan.outputs.pinned }}
@@ -1377,6 +1402,10 @@ jobs:
               echo "::warning title=A build job built on a run the plan does not build::The plan says build=${PLAN_BUILD}, but a build job planned its own run as one that builds. No test leg runs, so the result stands."
             fi
             [ "${TEST_RESULT}" = "${want_test}" ]   || { state=failure; failed="${failed} test (${TEST_RESULT})"; }
+            # #10698: the script tests run in a job of their own after the plan, so a run whose plan says script_tests needs it to be
+            # a success, and any other run skips it.
+            want_script_tests=skipped; [ "${PLAN_RUN}" = "true" ] && [ "${PLAN_SCRIPT_TESTS}" = "true" ] && want_script_tests=success
+            [ "${SCRIPT_TESTS_RESULT}" = "${want_script_tests}" ] || { state=failure; failed="${failed} script-tests (${SCRIPT_TESTS_RESULT})"; }
             want_pg=skipped;    [ "${PLAN_PG_OLD}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pg=success
             [ "${PG_OLD_RESULT}" = "${want_pg}" ]   || { state=failure; failed="${failed} pg-old-targets (${PG_OLD_RESULT})"; }
             want_pinned=skipped; [ "${EVENT_NAME}" = "pull_request" ] && [ "${PLAN_PINNED}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pinned=success
