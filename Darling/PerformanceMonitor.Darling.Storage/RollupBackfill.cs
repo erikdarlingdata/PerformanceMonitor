@@ -849,101 +849,60 @@ AND   ca.user_view_name = '{view}'";
         }
 
         Func<DateTime, CancellationToken, Task<DateTime>> floorFrom = (from, token) => ReadIntervalFloorFromAsync(connection, view, from, toUtc, utcNow, token);
-        Func<CancellationToken, Task<DateTime?>> readPartialDay = token => TimescaleSupport.ReadDayGrainDailyPartialDayAsync(connection, view, token);
-
-        /* #10720: one part of the range. A lock retry that finds the partial day moved out from under it hands the part back, and the
-           part is planned again from the start (the floor and the partial day are both read again there). */
-        async Task<(bool Ran, DateTime From)> RunPartAsync(DateTime from, DateTime to, DateTime? knownPartialDay)
-        {
-            var part = await RefreshUnclampedAsync(
-                connection, view, from, to, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom,
-                readPartialDay, knownPartialDay);
-            if (!part.PartialDayMoved)
-            {
-                return (part.Ran, part.From);
-            }
-
-            var again = await RefreshAboveSourceFloorAsync(
-                connection, view, part.From, to, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait, cancellationToken, utcNow);
-            return again.SkippedBelowFloor is DateTime floor ? (false, floor) : (true, again.RefreshedFrom);
-        }
-
-        var firstPartialDay = await readPartialDay(cancellationToken);
-        if (firstPartialDay is DateTime partialDay && fromUtc < partialDay.AddDays(1) && toUtc > partialDay)
+        if (await TimescaleSupport.ReadDayGrainDailyPartialDayAsync(connection, view, cancellationToken) is DateTime partialDay
+            && fromUtc < partialDay.AddDays(1) && toUtc > partialDay)
         {
             /* #10720: D is left as it is. Told every time, so a caller that counts or chains a refresh of D (the partial-daily heal, the
                hole repairs, the backfill verb) has the notice beside its own line and does not report a refresh that never ran. */
             disclosure.Notice(
-                $"{view} was not refreshed for {partialDay.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}: the interval hourly holds only part of that day and {view} already holds it, so a refresh would replace its totals with the partial day's (#10720)");
+                $"{view} was not refreshed for {partialDay.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}:the interval hourly holds only part of that day and {view} already holds it, so a refresh would replace its totals with the partial day's (#10720)");
             DateTime? ranFrom = null;
             var after = partialDay.AddDays(1);
             var skippedAt = after;
-
-            /* #10720: the newer part first. A stop between the two parts (the slice timeout, the batch cap, a kill) then leaves the older
-               part unrefreshed, which the coverage floor reads as short. The other order left the newer part unrefreshed with the floor
-               already at the older part's start, so the floor read as covered. */
-            if (after < toUtc)
+            if (fromUtc < partialDay)
             {
-                var newer = await RunPartAsync(after, toUtc, partialDay);
-                if (newer.Ran)
+                var first = await RefreshUnclampedAsync(
+                    connection, view, fromUtc, partialDay, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
+                if (first.Ran)
                 {
-                    ranFrom = newer.From;
+                    ranFrom = first.From;
                 }
-                else if (newer.From > skippedAt)
+                else if (first.From > skippedAt)
                 {
-                    skippedAt = newer.From;
+                    skippedAt = first.From;
                 }
             }
 
-            if (fromUtc < partialDay)
+            if (after < toUtc)
             {
-                /* The newer part can run for minutes, and the retention can move the interval hourly's oldest bucket under it, so the
-                   partial day and the floor are read again before the older part. A partial day that moved (or is gone) is no longer D:
-                   the older part is planned again, through D, and the floor and the day it finds are the ones it uses. */
-                var current = await readPartialDay(cancellationToken);
-                (bool Ran, DateTime From) older;
-                if (current == partialDay)
+                var second = await RefreshUnclampedAsync(
+                    connection, view, after, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
+                if (second.Ran)
                 {
-                    var olderFrom = await floorFrom(fromUtc, cancellationToken);
-                    older = olderFrom >= partialDay ? (false, olderFrom) : await RunPartAsync(olderFrom, partialDay, partialDay);
+                    ranFrom ??= second.From;
                 }
-                else
+                else if (second.From > skippedAt)
                 {
-                    var replanned = await RefreshAboveSourceFloorAsync(
-                        connection, view, fromUtc, after < toUtc ? after : toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft,
-                        concurrentWait, cancellationToken, utcNow);
-                    older = replanned.SkippedBelowFloor is DateTime replannedFloor ? (false, replannedFloor) : (true, replanned.RefreshedFrom);
-                }
-
-                if (older.Ran)
-                {
-                    ranFrom = older.From;
-                }
-                else if (older.From > skippedAt)
-                {
-                    skippedAt = older.From;
+                    skippedAt = second.From;
                 }
             }
 
             return ranFrom is DateTime started ? (null, started) : (skippedAt, fromUtc);
         }
 
-        var run = await RunPartAsync(fromUtc, toUtc, firstPartialDay);
+        var run = await RefreshUnclampedAsync(
+            connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
         return run.Ran ? (null, run.From) : (run.From, run.From);
     }
 
     /// <summary>Runs the refresh of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>), reading the floor again through
     /// <paramref name="floorFrom"/> before each lock retry. <c>Ran</c> is false when a retry's floor left nothing to refresh, and
-    /// <c>From</c> is then that floor. Otherwise <c>From</c> is the start the refresh ran from (#10692). A retry also reads the partial
-    /// day again through <paramref name="readPartialDay"/> (#10720): when it is not <paramref name="knownPartialDay"/> and the range
-    /// reaches it, nothing runs and <c>PartialDayMoved</c> is true, with <c>From</c> the floor read on that retry, so the caller plans the
-    /// range again around the day it found.</summary>
-    private static async Task<(bool Ran, DateTime From, bool PartialDayMoved)> RefreshUnclampedAsync(
+    /// <c>From</c> is then that floor. Otherwise <c>From</c> is the start the refresh ran from (#10692).</summary>
+    private static async Task<(bool Ran, DateTime From)> RefreshUnclampedAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
-        Action<TimeSpan>? concurrentWait = null, Func<DateTime, CancellationToken, Task<DateTime>>? floorFrom = null,
-        Func<CancellationToken, Task<DateTime?>>? readPartialDay = null, DateTime? knownPartialDay = null)
+        Action<TimeSpan>? concurrentWait = null, Func<DateTime, CancellationToken, Task<DateTime>>? floorFrom = null)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -954,15 +913,8 @@ AND   ca.user_view_name = '{view}'";
                 fromUtc = await floorFrom(fromUtc, cancellationToken);
                 if (fromUtc >= toUtc)
                 {
-                    return (false, fromUtc, false);
+                    return (false, fromUtc);
                 }
-            }
-
-            if (attempt > 1 && readPartialDay is not null
-                && await readPartialDay(cancellationToken) is DateTime partialNow && partialNow != knownPartialDay
-                && fromUtc < partialNow.AddDays(1) && toUtc > partialNow)
-            {
-                return (false, fromUtc, true);
             }
 
             var attemptClock = Stopwatch.StartNew();
@@ -978,7 +930,7 @@ AND   ca.user_view_name = '{view}'";
                 }
 
                 await refresh.ExecuteNonQueryAsync(cancellationToken);
-                return (true, fromUtc, false);
+                return (true, fromUtc);
             }
             catch (PostgresException ex) when (disclosure.OptionsSupported && ex.SqlState == UndefinedFunctionSqlState)
             {
