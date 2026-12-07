@@ -476,11 +476,22 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// values. That is intended: as in the heal, a whole day gets corrected values and only a partial day keeps the legacy copy.</para>
     /// </summary>
     public static async Task<DateTime?> ReadQueryStoreDailyRefreshFloorAsync(
-        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken, DateTime? utcNow = null, DateTime? toUtc = null)
+        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken, DateTime? utcNow = null, DateTime? toUtc = null,
+        Func<Task>? betweenChunkAndBucketReads = null)
     {
         if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
         {
             return null;
+        }
+
+        /* #10830: the droppable-chunk bound is read before the oldest bucket. The retention job takes no lock here, so a chunk dropped
+           between the two reads shows in the oldest-bucket read that follows (its rows are gone). With the reads the other way round,
+           the oldest bucket read inside the chunk and a chunk read after the drop left the floor on days whose source rows were gone. A
+           drop before or after both reads is seen by both. */
+        var droppable = await ReadDroppableSourceChunkEndAsync(connection, QueryStoreStatsIntervalHourlyView, IntervalRetentionSpan, utcNow, cancellationToken);
+        if (betweenChunkAndBucketReads is not null)
+        {
+            await betweenChunkAndBucketReads();
         }
 
         /* The interval hourly's oldest bucket, read the way ReadCorrectedHourlyOldestBucketAsync reads the corrected hourly's: the
@@ -545,8 +556,7 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
            corrected daily keeps what it holds over the days of a chunk the retention can drop, and the floor moves past them. The rule,
            its one-day margin and its condition are in RaiseFloorPastDroppableSourceChunksAsync. */
         return await RaiseFloorPastDroppableSourceChunksAsync(
-            connection, QueryStoreStatsIntervalHourlyView, IntervalRetentionSpan, QueryStoreStatsCorrectedDailyView,
-            floor, fromUtc, toUtc, utcNow, cancellationToken);
+            connection, droppable, QueryStoreStatsCorrectedDailyView, floor, fromUtc, toUtc, cancellationToken);
     }
 
     /// <summary>
@@ -568,13 +578,11 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// the source until the retention takes them. One catalog read for the chunks, no chunk is opened.</para>
     /// </summary>
     internal static async Task<DateTime> RaiseFloorPastDroppableSourceChunksAsync(
-        NpgsqlConnection connection, string sourceView, TimeSpan sourceRetention, string aggregateView,
-        DateTime floor, DateTime fromUtc, DateTime? toUtc, DateTime? utcNow, CancellationToken cancellationToken)
+        NpgsqlConnection connection, DateTime? droppable, string aggregateView,
+        DateTime floor, DateTime fromUtc, DateTime? toUtc, CancellationToken cancellationToken)
     {
-        var cutoff = (utcNow ?? DateTime.UtcNow) - sourceRetention + RetentionEligibleMargin;
-        if (await ReadMaterializationFromCatalogAsync(connection, sourceView, cancellationToken) is { } retained
-            && await ScalarAsync(connection, MaterializationNewestEligibleChunkEndSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) is DateTime droppable
-            && CeilDay(droppable) is var droppableTo
+        if (droppable is DateTime droppableEnd
+            && CeilDay(droppableEnd) is var droppableTo
             && (fromUtc > floor ? fromUtc : floor) is var coveredFrom
             && (toUtc is DateTime refreshTo && refreshTo < droppableTo ? refreshTo : droppableTo) is var coveredTo
             && droppableTo > coveredFrom
@@ -585,6 +593,18 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         }
 
         return floor;
+    }
+
+    /// <summary>The range end of the newest chunk of <paramref name="sourceView"/>'s materialization that its retention job can drop within
+    /// <see cref="RetentionEligibleMargin"/>, or null when none is eligible (#10692, #10830). The caller reads it BEFORE the source's oldest
+    /// bucket: a chunk dropped after this read is then seen in the oldest-bucket read, and one dropped before both is seen by both.</summary>
+    internal static async Task<DateTime?> ReadDroppableSourceChunkEndAsync(
+        NpgsqlConnection connection, string sourceView, TimeSpan sourceRetention, DateTime? utcNow, CancellationToken cancellationToken)
+    {
+        var cutoff = (utcNow ?? DateTime.UtcNow) - sourceRetention + RetentionEligibleMargin;
+        return await ReadMaterializationFromCatalogAsync(connection, sourceView, cancellationToken) is { } retained
+            ? await ScalarAsync(connection, MaterializationNewestEligibleChunkEndSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) as DateTime?
+            : null;
     }
 
     /// <summary>How far ahead of its policy a source chunk counts as eligible for the retention job's drop (#10720 item 6): a forced repair
