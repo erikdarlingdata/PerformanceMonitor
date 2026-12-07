@@ -249,11 +249,36 @@ def exercise(areas):
               f"exit {missing.returncode}: {(missing.stdout + missing.stderr)[-300:]}")
 
 
+# A pull request that adds only Darling test classes, none of which the weights table knows (#10859): no suite has a class to cut, so
+# pack-legs has nothing to pack. The plan must still be written, with empty legs, and a leg that reads it must place the class by the
+# packer's hash. The class is one whose four-byte hash and first-byte hash name different legs, so a first-byte placement fails here.
+def all_new_only():
+    name = next(n for n in (f"BrandNewClass{i}NoTableKnowsTests" for i in range(1000)) if hash_shard(n, LEGS) != first_byte_shard(n))
+    with tempfile.TemporaryDirectory() as folder:
+        plan_file = os.path.join(folder, "all-new-plan.json")
+        common = ["-LegCount", str(LEGS), "-Areas", "classes", "-DryRun", "-CollectionScanDir", scan_dir, "-OnlyDarlingClasses", name]
+        made = subprocess.run([pwsh, "-NoProfile", "-File", leg_script, *common, "-AllLegs", "-WriteLegPlan", plan_file], cwd=repo, capture_output=True, text=True, timeout=900)
+        check("a plan whose every pick is new is still written", made.returncode == 0 and os.path.isfile(plan_file), f"exit {made.returncode}: {(made.stdout + made.stderr)[-400:]}")
+        if not os.path.isfile(plan_file):
+            return
+        with ThreadPoolExecutor(max_workers=LEGS) as legs:
+            reads = list(legs.map(lambda k: subprocess.run([pwsh, "-NoProfile", "-File", leg_script, *common, "-Leg", str(k), "-LegPlanFile", plan_file],
+                                                           cwd=repo, capture_output=True, text=True, timeout=900), range(1, LEGS + 1)))
+        ran_on = []
+        for k, read in enumerate(reads, 1):
+            check(f"leg {k} reads a plan whose every pick is new", read.returncode == 0, f"exit {read.returncode}: {(read.stdout + read.stderr)[-400:]}")
+            if name in slice_and_parts(read.stdout)[0].get("darling", ()):
+                ran_on.append(k)
+        want = hash_shard(name, LEGS) + 1
+        check("a class new to a plan with no known class runs on the leg the packer's hash names", ran_on == [want], f"{name} ran on legs {ran_on}, the packer's hash names leg {want}")
+
+
 scan_holder = tempfile.TemporaryDirectory()
 scan_dir = scan_holder.name
 # The leg's own scan of the test sources is the slowest single run, so it starts first and overlaps the scan below.
 direct_run = pool.submit(run, "lite", "-Leg", "1", scan=False)
 make_scan(scan_dir)
+all_new_run = ThreadPoolExecutor(max_workers=1).submit(all_new_only)  # overlaps the passes below
 with ThreadPoolExecutor(max_workers=3) as passes:
     for future in [passes.submit(exercise, areas) for areas in ("all", "lite", "darling")]:
         future.result()
@@ -275,6 +300,7 @@ with tempfile.TemporaryDirectory() as folder:
         check("the all-new Darling side has no known class", all(not leg for leg in thin["darling"]["legs"]), str(thin["darling"]["legs"])[:200])
         check("the Lite side of that plan holds the picked class", any(lite_known in c for leg in thin["lite"]["legs"] for c in leg), str(thin["lite"]["legs"])[:200])
 
+all_new_run.result()
 scan_holder.cleanup()
 print(f"run-ci-leg-plan: {len(timings)} pwsh runs took {sum(t for t, _ in timings):.0f} s of process time in {time.monotonic() - started:.0f} s")
 if os.environ.get("PLAN_TEST_TIMING"):
