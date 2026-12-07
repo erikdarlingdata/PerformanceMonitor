@@ -112,13 +112,15 @@ internal static class DarlingMcpHeadroomCeilings
             }
 
             double limit = projection.Summary.Limit.Value;
-            // Edition 5 is an Azure SQL Database: its CPU percent is of the database's quota, and its other-process CPU is a placeholder.
-            var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek,
-                CpuCount: projection.TodayCpuCount, DatabaseQuota: engineEdition == 5,
-                CpuCountOfHour: cpuCounts is null ? null : CpuHeadroomEngine.CpuCountOfHour(cpuCounts));
-            var weekHours = hours.Where(h => h.CpuPercent >= limit).Select(h => projection.HourOfWeek(h.HourUtc)).ToHashSet();
             var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
             var start = end.AddDays(-lookbackDays);
+            // Edition 5 is an Azure SQL Database: its CPU percent is of the database's quota, and its other-process CPU is a placeholder.
+            // The window is the one the split and consumer reads below take, so a partial first or last hour is bounded at its part (#10885).
+            var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek,
+                CpuCount: projection.TodayCpuCount, DatabaseQuota: engineEdition == 5,
+                CpuCountOfHour: cpuCounts is null ? null : CpuHeadroomEngine.CpuCountOfHour(cpuCounts),
+                WindowStartUtc: start, WindowEndUtc: end);
+            var weekHours = hours.Where(h => h.CpuPercent >= limit).Select(h => projection.HourOfWeek(h.HourUtc)).ToHashSet();
             if (weekHours.Count > 0)
             {
                 // The lookback's UTC hours at the crossing hours of the week, keyed on the projection's clock, and only the hours the fit
