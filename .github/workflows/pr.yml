@@ -849,7 +849,7 @@ jobs:
           path: ${{ matrix.cache_paths }}
           key: ${{ matrix.cache_prefix }}-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
           restore-keys: |
-            ${{ matrix.cache_prefix }}-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
+            ${{ matrix.cache_prefix }}-Windows-44f7322e92ce0762469f9d801861263645f1cad931d9fcd4b050a027df266bf9-
 
       - name: Set the files unchanged since the cached build to an old time
         id: build-stamp

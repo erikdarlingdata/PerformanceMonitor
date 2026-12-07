@@ -68,6 +68,7 @@ public sealed class AboutVersionTextTests
     [Fact]
     public void The_web_build_line_is_the_service_assembly_version_in_the_about_wording()
     {
+        System.Threading.Thread.Sleep(1);
         var service = typeof(PerformanceMonitor.Darling.Service.DarlingCliCommands).Assembly;
         var web = PerformanceMonitor.Darling.Service.DarlingCliCommands.BuildText();
         Assert.Equal(AboutVersionText.ForAssembly(service), web);
