@@ -177,12 +177,16 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
         Assert.Contains("Darling.Tests.AbandonedRunEraInvariantReadTests", byName["live-postgres"]);
     }
 
-    // #10693: a named collection weighs only the classes this process runs. "shared" holds three classes of 20 each (60), and
-    // the order of the others is big 50, nested 45, single 40, small 1.
+    // #10693: a run filter limits every collection to the classes it runs. "shared" holds three classes of 20 each (60), and the
+    // others weigh big 50, nested 45, single 40, small 1. A filter that runs one shared class has to name the other classes
+    // too, as the real command line does, or they weigh nothing.
+    static readonly string[] OthersRun = ["-class", "N.SmallTests", "-class", "N.BigTests", "-class", "N.SingleTests", "-class", "N.Outer+InnerTests"];
+
+    static string[] CommandLine(params string[] filter) => ["Darling.Tests.exe", .. OthersRun, .. filter];
+
     string[] OrderWith(string[] commandLine)
     {
         var input = Collections("small", "single", "big", "shared", "nested");
-
         var lines = new List<string>();
 
         var ordered = WeightedCollectionOrderer.Order(
@@ -193,44 +197,47 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
         return Names(ordered);
     }
 
+    static void Same(string[] expected, string[] actual) => Assert.Equal(string.Join(" > ", expected), string.Join(" > ", actual));
+
+    static readonly string[] SharedLast = ["big", "nested", "single", "shared", "small"];
+    static readonly string[] SharedFirst = ["shared", "big", "nested", "single", "small"];
+
     [Fact]
     public void A_filter_that_runs_one_class_of_a_collection_ranks_it_by_that_class_alone()
     {
         // The filter keeps 1 of the 3 classes of "shared": 20, so it ranks below single (40). Summed over all 3 it is 60 and first.
-        Assert.Equal(["big", "nested", "single", "shared", "small"], OrderWith(["Darling.Tests.exe", "-class", "N.SharedATests"]));
-        Assert.Equal(["big", "nested", "single", "shared", "small"], OrderWith(["Darling.Tests.exe", "--filter-class", "N.SharedATests"]));
+        Same(SharedLast, OrderWith(CommandLine("-class", "N.SharedATests")));
+        Same(SharedLast, OrderWith(CommandLine("--filter-class", "N.SharedATests")));
     }
 
     [Fact]
     public void A_wildcard_filter_weighs_the_classes_it_matches_the_way_xunit_matches_a_class()
     {
-        // A leading and trailing * match anywhere in the full name, and the match ignores case.
-        Assert.Equal(["big", "nested", "single", "shared", "small"], OrderWith(["x.exe", "-class", "*sharedB*"]));
+        // A leading and trailing * match anywhere in the full name, and the match ignores case: 1 shared class, 20.
+        Same(SharedLast, OrderWith(CommandLine("-class", "*sharedB*")));
 
         // A trailing * matches a prefix: all 3 shared classes run, 60, first.
-        Assert.Equal(["shared", "big", "nested", "single", "small"], OrderWith(["x.exe", "-class", "N.Shared*"]));
+        Same(SharedFirst, OrderWith(CommandLine("-class", "N.Shared*")));
 
-        // A leading * matches a suffix, and a name with no * matches the whole name.
-        Assert.Equal(["big", "nested", "single", "shared", "small"], OrderWith(["x.exe", "-class", "*SharedCTests"]));
-        Assert.Equal(["big", "nested", "single", "shared", "small"], OrderWith(["x.exe", "-class", "N.SharedCTests"]));
+        // A leading * matches a suffix, and a name with no * matches the whole name: 1 class each.
+        Same(SharedLast, OrderWith(CommandLine("-class", "*SharedCTests")));
+        Same(SharedLast, OrderWith(CommandLine("-class", "N.SharedCTests")));
 
-        // Only a first or last * is a wildcard: a ? is itself, so this matches no shared class and the collection weighs nothing.
-        Assert.Equal(["big", "nested", "single", "small", "shared"], OrderWith(["x.exe", "-class", "N.Shared?Tests"]));
+        // Each -class value adds its classes: A and B run, 40, which ties single (40) and keeps the default order, single first.
+        Same(["big", "nested", "single", "shared", "small"], OrderWith(CommandLine("-class", "N.SharedATests", "-class", "N.SharedBTests")));
 
-        // Each -class value adds its classes: small 1 + SharedA 20 = 21, below single 40.
-        Assert.Equal(["big", "nested", "single", "shared", "small"], OrderWith(["x.exe", "-class", "N.SmallTests", "-class", "N.SharedATests"]));
-        Assert.Equal(["big", "nested", "single", "small", "shared"], OrderWith(["x.exe", "-class", "N.SmallTests", "-class", "N.NoSuchTests"]));
+        // Only a first or last * is a wildcard: a ? is itself, so no shared class matches and the collection weighs nothing.
+        Same(["big", "nested", "single", "small", "shared"], OrderWith(CommandLine("-class", "N.Shared?Tests")));
+        Same(["big", "nested", "single", "small", "shared"], OrderWith(CommandLine("-class", "N.NoSuchTests")));
     }
 
     [Fact]
     public void With_no_class_filter_every_class_of_a_collection_counts()
     {
-        var all = new[] { "shared", "big", "nested", "single", "small" };
-
-        Assert.Equal(all, OrderWith([]));
-        Assert.Equal(all, OrderWith(["x.exe", "--parallel", "none", "-method", "*Shared*"]));
+        Same(SharedFirst, OrderWith([]));
+        Same(SharedFirst, OrderWith(["x.exe", "--parallel", "none", "-method", "*Shared*"]));
         // A -class with no value after it is not a filter.
-        Assert.Equal(all, OrderWith(["x.exe", "-class"]));
+        Same(SharedFirst, OrderWith(["x.exe", "-class"]));
     }
 
     [Fact]
