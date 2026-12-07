@@ -403,12 +403,12 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
                          new DateTime(2026, 11, 1, 2, 30, 0),  /* 07:30 UTC, after the as-of instant */
                      })
             {
-                await SeedRun(connection, ct, FoldServerId, FoldServerName, IndexJob, 0, local, 1, 600L);
+                await SeedRun(connection, ct, FoldServerId, FoldServerName, IndexJob, 0, local, 1, 600L, collectedAt: FoldAsOf);
             }
             /* An Agent backup job whose only run is in the first pass, and on the other server one whose only run is after
-               the as-of instant. */
-            await SeedRun(connection, ct, FoldServerId, FoldServerName, "Nightly full backup", 0, new DateTime(2026, 11, 1, 1, 50, 0), 1, 60L);
-            await SeedRun(connection, ct, FoldLateBackupServerId, FoldLateBackupServerName, "Nightly full backup", 0, new DateTime(2026, 11, 1, 2, 30, 0), 1, 60L);
+               the as-of instant. Every row is collected at the as-of instant, which the read reads up to. */
+            await SeedRun(connection, ct, FoldServerId, FoldServerName, "Nightly full backup", 0, new DateTime(2026, 11, 1, 1, 50, 0), 1, 60L, collectedAt: FoldAsOf);
+            await SeedRun(connection, ct, FoldLateBackupServerId, FoldLateBackupServerName, "Nightly full backup", 0, new DateTime(2026, 11, 1, 2, 30, 0), 1, 60L, collectedAt: FoldAsOf);
         }
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -456,8 +456,9 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
 
             await SeedFile(connection, ct, SpringServerId, SpringServerName, new DateTime(2026, 3, 8, 6, 0, 0), "SalesDb", 1, "ROWS", 1000m);
             await SeedFile(connection, ct, SpringServerId, SpringServerName, new DateTime(2026, 3, 8, 8, 0, 0), "SalesDb", 1, "ROWS", 2000m);
-            await SeedRun(connection, ct, SpringServerId, SpringServerName, IndexJob, 0, new DateTime(2026, 3, 8, 1, 30, 0), 1, 600L);
-            await SeedRun(connection, ct, SpringServerId, SpringServerName, IndexJob, 0, new DateTime(2026, 3, 8, 3, 5, 0), 1, 600L);
+            /* Collected by the read's as-of instant, 2026-03-10 12:00 UTC. */
+            await SeedRun(connection, ct, SpringServerId, SpringServerName, IndexJob, 0, new DateTime(2026, 3, 8, 1, 30, 0), 1, 600L, collectedAt: new DateTime(2026, 3, 9, 0, 0, 0));
+            await SeedRun(connection, ct, SpringServerId, SpringServerName, IndexJob, 0, new DateTime(2026, 3, 8, 3, 5, 0), 1, 600L, collectedAt: new DateTime(2026, 3, 9, 0, 0, 0));
         }
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -608,13 +609,13 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
 
     private static Task SeedRun(NpgsqlConnection c, CancellationToken ct, int serverId, string serverName, string job, int stepId,
         DateTime startLocal, int status, long seconds, long? instanceId = null, string? message = null, string? stepName = null,
-        string category = "Database Maintenance") =>
+        string category = "Database Maintenance", DateTime? collectedAt = null) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
                                        job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
                                        run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
               VALUES ($1, $2, $3, $4, $5, $6, $7, true, $15, $8, $9, $10, $11, $12, $13, 0, $14)",
-            IdBase + Interlocked.Increment(ref _nextId), DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified), serverId, serverName,
+            IdBase + Interlocked.Increment(ref _nextId), DateTime.SpecifyKind(collectedAt ?? AsOf, DateTimeKind.Unspecified), serverId, serverName,
             (instanceId ?? InstanceOf(startLocal)) * 10 + stepId, "job-" + job, job, stepId,
             stepName ?? (stepId == 0 ? "(Job outcome)" : "step one"), status, status == 0 ? "Failed" : "Succeeded", startLocal, seconds,
             (object?)message ?? DBNull.Value, category);
