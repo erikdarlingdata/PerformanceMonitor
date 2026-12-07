@@ -233,7 +233,11 @@ def pack_legs_timed(suites, shards):
                 run_now = coll_secs[i].get((name, run[0]), 0.0) + run[1]
                 grown_fl = dict(fl, **{name: max(fl.get(name, 0.0), run_now)})
             now = leg_time(grown, grown_fl)
-            own = max(grown[key], grown_fl.get(name, 0.0)) if lane == "main" else grown[key]
+            # #10858: the summed weights of the process's classes, not that sum floored at the leg's longest collection. A floored
+            # sum is the same number for every class a leg can still take under its floor, so the leg with the lowest floor won
+            # every one of them until its sum reached the floor: 30 of 36 classes of near-equal weight went to one leg (CI run
+            # 47823617041), and a table error in those classes landed on one leg. The floor still sets the leg's time through `now`.
+            own = grown[key]
             cand = (now, leg_time(st, fl), own, grown[key], i) if lane == "m" else (max(cur_max, now), own, now, grown[key], i)
             if best is None or cand < best[0]:
                 best = (cand, i, run_now)
