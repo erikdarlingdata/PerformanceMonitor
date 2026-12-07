@@ -152,6 +152,11 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
            migration plus the runtime setup above is what creates everything in it. */
         _baselineRelations = await RelationsAsync(connection, cancellationToken);
 
+        /* #10593: the plain views the store holds right now, with their definitions, for the cleanups that drop aggregates. The sweep a
+           test runs replaces such a view with an aggregate of the same name, and dropping that aggregate would otherwise remove a
+           relation the store had when the run began. */
+        LiveStoreBaselineViews.Record(connection, await PlainViewDefinitionsAsync(connection, cancellationToken));
+
         ConnectionString = connectionString;
         Established = true;
     }
@@ -301,6 +306,45 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
         await create.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Every plain view in <c>collect</c> (continuous aggregates are views too, and are left out) with the SELECT that defines it. Read with
+    /// the search path reduced to <c>pg_catalog</c>, so each table name in a definition carries its schema and the CREATE VIEW that
+    /// replays it works on any connection.
+    /// </summary>
+    private static async Task<Dictionary<string, string>> PlainViewDefinitionsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        bool hasAggregateCatalog;
+        using (var probe = new NpgsqlCommand("SELECT to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL", connection))
+        {
+            hasAggregateCatalog = await probe.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        var notAggregate = hasAggregateCatalog
+            ? " AND NOT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates AS ca WHERE ca.view_schema = n.nspname AND ca.view_name = c.relname)"
+            : string.Empty;
+
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        using (var narrow = new NpgsqlCommand("SELECT set_config('search_path', 'pg_catalog', true)", connection, transaction))
+        {
+            await narrow.ExecuteScalarAsync(cancellationToken);
+        }
+
+        var views = new Dictionary<string, string>(StringComparer.Ordinal);
+        using (var command = new NpgsqlCommand(
+            "SELECT c.relname, pg_get_viewdef(c.oid) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+            + "WHERE n.nspname = 'collect' AND c.relkind = 'v'" + notAggregate, connection, transaction))
+        {
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                views[reader.GetString(0)] = reader.GetString(1);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return views;
+    }
+
     private static async Task<string[]> RelationsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         /* Ordinary relations, views and materialized views in the schemas a test can leave something in.
@@ -324,6 +368,23 @@ AND   c.relkind IN ('r', 'p', 'v', 'm', 'f')", connection);
 
         return [.. names];
     }
+}
+
+/// <summary>
+/// The plain views each live store held when its fixture established it, with their definitions (#10593), keyed by server, port and
+/// database so a scratch database never reads the shared store's views. <see cref="LiveCleanupBatch.DropContinuousAggregatesAsync"/>
+/// puts one back when it drops an aggregate that took the view's name.
+/// </summary>
+internal static class LiveStoreBaselineViews
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<string, string>> Stores = new(StringComparer.Ordinal);
+
+    private static string KeyOf(NpgsqlConnection connection) => $"{connection.Host}:{connection.Port}/{connection.Database}";
+
+    internal static void Record(NpgsqlConnection connection, Dictionary<string, string> views) => Stores[KeyOf(connection)] = views;
+
+    internal static IReadOnlyDictionary<string, string> For(NpgsqlConnection connection)
+        => Stores.TryGetValue(KeyOf(connection), out var views) ? views : new Dictionary<string, string>();
 }
 
 /// <summary>

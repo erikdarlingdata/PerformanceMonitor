@@ -1394,7 +1394,6 @@ AND   (proc_name LIKE '%compression%' OR proc_name LIKE '%columnstore%')", conne
         /* This test MUTATES the shared fixture's shape (creating the hourly/daily CAGGs changes compose's tier
            routing), so it restores it: snapshot what already exists and drop only what it creates. */
         var preexistingCaggs = await ExistingCaggsAsync(connection, ct);
-        var preexistingViews = await PlainViewDefinitionsAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -1522,11 +1521,8 @@ AND   ca.view_name = '{Daily}'", ct);
         finally
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
-            {
                 await new LiveCleanupBatch(cleanup).DropContinuousAggregatesAsync(
-                    (await ExistingCaggsAsync(cleanup, cleanupCt)).Except(preexistingCaggs, StringComparer.Ordinal), cleanupCt);
-                await RestorePlainViewsAsync(cleanup, preexistingViews, cleanupCt);
-            });
+                    (await ExistingCaggsAsync(cleanup, cleanupCt)).Except(preexistingCaggs, StringComparer.Ordinal), cleanupCt));
         }
     }
 
@@ -1759,7 +1755,6 @@ AND   is_compressed = {(compressed ? "true" : "false")}", connection);
            retention policy behind could drop chunks another live test planted. Snapshot what already exists,
            and drop only what this test creates. */
         var preexistingCaggs = await ExistingCaggsAsync(connection, ct);
-        var preexistingViews = await PlainViewDefinitionsAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -1845,7 +1840,6 @@ AND   ((SELECT min(bucket) FROM collect.query_stats_hourly) IS NULL
 
                 await batch.DropContinuousAggregatesAsync(
                     (await ExistingCaggsAsync(cleanup, cleanupCt)).Except(preexistingCaggs, StringComparer.Ordinal), cleanupCt);
-                await RestorePlainViewsAsync(cleanup, preexistingViews, cleanupCt);
             });
         }
     }
@@ -1892,7 +1886,6 @@ AND   ((SELECT min(bucket) FROM collect.query_stats_hourly) IS NULL
             "EnsureCollectionLogHypertableAsync is expected to convert (or no-op on) collection_log once the extension is enabled");
 
         var preexistingCaggs = await ExistingCaggsAsync(connection, ct);
-        var preexistingViews = await PlainViewDefinitionsAsync(connection, ct);
 
         const string HeldRelation = "query_stats";
         const string ArmedRelation = "procedure_stats_hourly";
@@ -2033,7 +2026,6 @@ AND   j.hypertable_name = '" + ArmedRelation + "'", connection))
 
                 await batch.DropContinuousAggregatesAsync(
                     (await ExistingCaggsAsync(cleanup, cleanupCt)).Except(preexistingCaggs, StringComparer.Ordinal), cleanupCt);
-                await RestorePlainViewsAsync(cleanup, preexistingViews, cleanupCt);
 
                 using var unseed = new NpgsqlCommand(
                     "DELETE FROM collect.query_stats WHERE server_name = 'converge-1937'", cleanup);
@@ -2225,40 +2217,6 @@ AND   j.hypertable_name = '" + relation + "'", connection) { CommandTimeout = Po
         }
 
         return names.ToArray();
-    }
-
-    /// <summary>The plain views in <c>collect</c> with their definitions, read before a test builds aggregates on the shared store (#10593).
-    /// A store without hypertables holds some rollups as plain views, and the sweep a test runs replaces each with an aggregate of the
-    /// same name. The test then drops the aggregates it created, so the relation the store had is gone unless the cleanup puts it back.</summary>
-    private static async Task<Dictionary<string, string>> PlainViewDefinitionsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
-    {
-        using var command = new NpgsqlCommand(
-            "SELECT c.relname, pg_get_viewdef(c.oid) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace "
-            + "WHERE n.nspname = 'collect' AND c.relkind = 'v'", connection);
-        using var reader = await command.ExecuteReaderAsync(ct);
-        var views = new Dictionary<string, string>(StringComparer.Ordinal);
-        while (await reader.ReadAsync(ct))
-        {
-            views[reader.GetString(0)] = reader.GetString(1);
-        }
-
-        return views;
-    }
-
-    /// <summary>Creates again each plain view <see cref="PlainViewDefinitionsAsync"/> found that no relation of that name stands in for now.</summary>
-    private static async Task RestorePlainViewsAsync(NpgsqlConnection connection, Dictionary<string, string> views, System.Threading.CancellationToken ct)
-    {
-        foreach (var (name, definition) in views)
-        {
-            using var exists = new NpgsqlCommand($"SELECT to_regclass('collect.{name}') IS NOT NULL", connection);
-            if (await exists.ExecuteScalarAsync(ct) is true)
-            {
-                continue;
-            }
-
-            using var create = new NpgsqlCommand($"CREATE VIEW collect.{name} AS {definition}", connection);
-            await create.ExecuteNonQueryAsync(ct);
-        }
     }
 
 
@@ -3468,7 +3426,6 @@ LIMIT 1", connection))
 
         /* Creating the aggregates changes compose's tier routing, so snapshot and restore. */
         var preexistingCaggs = await ExistingCaggsAsync(connection, ct);
-        var preexistingViews = await PlainViewDefinitionsAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -3549,11 +3506,8 @@ LIMIT 1", connection))
         finally
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
-            {
                 await new LiveCleanupBatch(cleanup).DropContinuousAggregatesAsync(
-                    (await ExistingCaggsAsync(cleanup, cleanupCt)).Except(preexistingCaggs, StringComparer.Ordinal), cleanupCt);
-                await RestorePlainViewsAsync(cleanup, preexistingViews, cleanupCt);
-            });
+                    (await ExistingCaggsAsync(cleanup, cleanupCt)).Except(preexistingCaggs, StringComparer.Ordinal), cleanupCt));
         }
     }
 
