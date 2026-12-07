@@ -644,6 +644,240 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerV
         }
     }
 
+    /// <summary>
+    /// #10634: a store upgraded to V337 gets the CPU hourly aggregates at TimescaleDB's default chunk width, and only the service's start
+    /// sweep sets the width. The store is built the upgrade's way (V336, hypertables, then V337), raw rows are seeded, and
+    /// <c>--backfill-rollups</c> runs with no sweep before it. The chunks it makes are as wide as the service sets, not 10 days.
+    /// </summary>
+    [Fact]
+    public async Task ABackfillOnAStoreUpgradedToV337WithNoSweep_MakesBothRollupsChunksAtThirtyDays()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
+
+        var bodySucceeded = false;
+        var configPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"darling-10634-{Guid.NewGuid():N}.json");
+        try
+        {
+            var thirtyDays = (long)TimeSpan.FromDays(30).TotalSeconds;
+            string[] views = [CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView];
+
+            /* The state the issue describes: the rung made both aggregates, and no sweep has set their width. */
+            foreach (var width in (await WidthsAsync(connection, views, ct)).Values)
+            {
+                Assert.NotEqual(thirtyDays, width);
+            }
+
+            await System.IO.File.WriteAllTextAsync(
+                configPath,
+                $$"""{"postgres":{"managed":false,"connectionString":{{System.Text.Json.JsonSerializer.Serialize(scratch.ConnectionString)}}},"servers":[]}""", ct);
+            var output = new System.IO.StringWriter();
+            var error = new System.IO.StringWriter();
+            var exit = await PerformanceMonitor.Darling.Service.DarlingCliCommands.BackfillRollupsAsync(
+                configPath, dryRun: false, output, error, ct, freeSpaceBytes: 200L * 1024 * 1024 * 1024);
+            Assert.True(exit == 0, $"the verb must finish.\nSTDOUT:\n{output}\nSTDERR:\n{error}");
+
+            foreach (var view in views)
+            {
+                var (chunks, narrowest) = await ChunkCountAndNarrowestSpanAsync(connection, view, ct);
+                Assert.True(chunks > 0, $"{view} must hold materialization chunks after the backfill.\nSTDOUT:\n{output}");
+                Assert.True(narrowest == thirtyDays, $"{view}'s chunks must be as wide as the service sets, 30 days; the narrowest is {narrowest / 86400.0} days across {chunks} chunk(s).");
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            if (System.IO.File.Exists(configPath))
+            {
+                System.IO.File.Delete(configPath);
+            }
+
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #10634 review: a width that cannot be set for one rollup skips that rollup and the verb goes on, because the rollups are independent.
+    /// Another connection holds a row lock on the blocked rollup's materialization time dimension, which excludes set_chunk_time_interval
+    /// but not a read, and the verb's connection gives up on a lock after half a second. Before the catch the failure left the verb unhandled, so the
+    /// other rollup was never backfilled and no summary printed. The blocked rollup makes no chunk at the default width, the other is
+    /// backfilled at the service's width, and the output names the shortfall. Both orders are covered, so each rollup is first once.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABackfillWhoseWidthCannotBeSetForOneRollup_SkipsIt_AndStillBackfillsTheOther(bool blockTheSqlServerRollup)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
+
+        var bodySucceeded = false;
+        var configPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"darling-10634-{Guid.NewGuid():N}.json");
+        NpgsqlConnection? holder = null;
+        try
+        {
+            var thirtyDays = (long)TimeSpan.FromDays(30).TotalSeconds;
+            var blocked = blockTheSqlServerRollup ? CpuHourlyRollup.SqlServerView : CpuHourlyRollup.PostgresView;
+            var other = blockTheSqlServerRollup ? CpuHourlyRollup.PostgresView : CpuHourlyRollup.SqlServerView;
+
+            var materializationId = await ScalarAsync<int>(connection, $@"
+SELECT mat_hypertable_id FROM _timescaledb_catalog.continuous_agg
+WHERE user_view_schema = 'collect' AND user_view_name = '{blocked}'", ct);
+
+            /* set_chunk_time_interval updates the hypertable's time dimension row under a tuple lock, so a row lock held here makes it wait
+               while reads of the rollup (the verb's probes) answer as before. */
+            holder = new NpgsqlConnection(scratch.ConnectionString);
+            await holder.OpenAsync(ct);
+            await holder.BeginTransactionAsync(ct);
+            await ExecuteAsync(holder, $"SELECT 1 FROM _timescaledb_catalog.dimension WHERE hypertable_id = {materializationId} FOR UPDATE", ct);
+
+            var verbConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c lock_timeout=500" }.ConnectionString;
+            await System.IO.File.WriteAllTextAsync(
+                configPath,
+                $$"""{"postgres":{"managed":false,"connectionString":{{System.Text.Json.JsonSerializer.Serialize(verbConnectionString)}}},"servers":[]}""", ct);
+            var output = new System.IO.StringWriter();
+            var error = new System.IO.StringWriter();
+            var exit = await PerformanceMonitor.Darling.Service.DarlingCliCommands.BackfillRollupsAsync(
+                configPath, dryRun: false, output, error, ct, freeSpaceBytes: 200L * 1024 * 1024 * 1024);
+            var text = $"STDOUT:\n{output}\nSTDERR:\n{error}";
+
+            Assert.True(exit == 1, $"the blocked rollup is a shortfall, so the verb ends INCOMPLETE.\n{text}");
+            Assert.True(error.ToString().Contains($"[FAILED] {blocked}", StringComparison.Ordinal), $"the failed width step is named.\n{text}");
+            Assert.True(error.ToString().Contains($"- {blocked} was not backfilled: its chunk width could not be set", StringComparison.Ordinal), $"the shortfall is listed.\n{text}");
+            Assert.True(error.ToString().Contains("INCOMPLETE.", StringComparison.Ordinal), $"the summary prints.\n{text}");
+
+            var (blockedChunks, _) = await ChunkCountAndNarrowestSpanAsync(connection, blocked, ct);
+            Assert.True(blockedChunks == 0, $"{blocked} must make no chunk without its width.\n{text}");
+
+            var (otherChunks, otherNarrowest) = await ChunkCountAndNarrowestSpanAsync(connection, other, ct);
+            Assert.True(otherChunks > 0, $"{other} is independent of the blocked rollup and must still be backfilled.\n{text}");
+            Assert.True(otherNarrowest == thirtyDays, $"{other}'s chunks must be as wide as the service sets, 30 days; the narrowest is {otherNarrowest / 86400.0} days.");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            /* Closing the holder rolls its transaction back and frees the lock before the scratch store is dropped. */
+            if (holder is not null)
+            {
+                await holder.DisposeAsync();
+            }
+
+            if (System.IO.File.Exists(configPath))
+            {
+                System.IO.File.Delete(configPath);
+            }
+
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #10634: the refill V337's marker starts runs on the same store, with no sweep before it. Its first slice makes chunks as wide as the
+    /// service sets.
+    /// </summary>
+    [Fact]
+    public async Task TheRefillV337Starts_OnAStoreWithNoSweep_MakesBothRollupsChunksAtThirtyDays()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            var thirtyDays = (long)TimeSpan.FromDays(30).TotalSeconds;
+            string[] views = [CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView];
+
+            var markers = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, ct);
+            Assert.True(markers.SetEquals(views), $"the rung must mark both rollups for the refill; the markers are {string.Join(", ", markers)}");
+            foreach (var width in (await WidthsAsync(connection, views, ct)).Values)
+            {
+                Assert.NotEqual(thirtyDays, width);
+            }
+
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
+                _ => Task.FromResult((200L * 1024 * 1024 * 1024, (string?)null)), TimeSpan.FromMinutes(5), ct);
+            Assert.True(summary.SlicesRun > 0, "the refill must have run slices");
+
+            foreach (var view in views)
+            {
+                var (chunks, narrowest) = await ChunkCountAndNarrowestSpanAsync(connection, view, ct);
+                Assert.True(chunks > 0, $"{view} must hold materialization chunks after the refill");
+                Assert.True(narrowest == thirtyDays, $"{view}'s chunks must be as wide as the service sets, 30 days; the narrowest is {narrowest / 86400.0} days across {chunks} chunk(s).");
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A store as an upgrade leaves it: the ladder to V336 on plain tables, the raw tables converted to hypertables, raw rows seeded (several
+    /// 30-day ranges apart, so a 10-day chunk shows), then V337 creates the aggregates WITH NO DATA and marks them for the refill. No
+    /// ensure sweep runs, so nothing has set the aggregates' chunk width.
+    /// </summary>
+    private static async Task<NpgsqlConnection> BuildStoreAtV337WithNoSweepAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live #10634 tests need TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+
+        /* A plain store's V337 made plain views. An upgraded store has none: V337 meets a hypertable and no relation by the aggregate's name. */
+        await ExecuteAsync(connection, $"DROP VIEW collect.{CpuHourlyRollup.SqlServerView}; DROP VIEW collect.{CpuHourlyRollup.PostgresView};", ct);
+
+        var newest = LiveClock.AnchoredEndNotAfterNow().AddDays(-2);
+        var sqlRows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
+        var pgRows = new List<(DateTime Collected, DateTime Sample, double Cpu)>();
+        foreach (var daysBack in new[] { 0, 12, 24, 36 })
+        {
+            var sample = newest.AddDays(-daysBack);
+            sqlRows.Add((sample.AddSeconds(5), sample, 20 + daysBack, 3));
+            pgRows.Add((sample.AddSeconds(5), sample, 10.5 + daysBack));
+        }
+
+        await SeedSqlServerAsync(connection, sqlRows, ct);
+        await SeedPostgresAsync(connection, pgRows, ct);
+
+        await ExecuteAsync(connection, $"DELETE FROM darling_schema_version WHERE version >= {CpuHourlyRollup.Version}", ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        return connection;
+    }
+
+    private static async Task<(long Chunks, long NarrowestSeconds)> ChunkCountAndNarrowestSpanAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand($@"
+SELECT count(*), min(EXTRACT(EPOCH FROM c.range_end - c.range_start))::bigint
+FROM timescaledb_information.continuous_aggregates AS ca
+JOIN timescaledb_information.chunks AS c
+  ON  c.hypertable_schema = ca.materialization_hypertable_schema
+  AND c.hypertable_name = ca.materialization_hypertable_name
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'", connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        return (reader.GetInt64(0), reader.IsDBNull(1) ? 0 : reader.GetInt64(1));
+    }
+
     private static string ChunkSpanSql(string view) => $@"
 SELECT max(EXTRACT(EPOCH FROM c.range_end - c.range_start))::bigint
 FROM timescaledb_information.continuous_aggregates AS ca
