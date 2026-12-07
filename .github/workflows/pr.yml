@@ -1657,7 +1657,7 @@ jobs:
           t1=$(date +%s)
           echo "CASE cold: build $((t1 - t0)) s"
           python -I .github/scripts/ci-build-cache.py manifest "${RUNNER_TEMP}/manifest.txt"
-          tar -cf "${RUNNER_TEMP}/obj.tar" Darling/*/obj PerformanceMonitor.*/obj
+          tar --force-local -cf "${RUNNER_TEMP}/obj.tar" Darling/*/obj PerformanceMonitor.*/obj
           ls -l "${RUNNER_TEMP}/obj.tar" | cut -c1-80
 
           edit_a() { :; }
@@ -1674,7 +1674,7 @@ jobs:
           run_case() {
             name=$1
             rm -rf Darling/*/obj Darling/*/bin PerformanceMonitor.*/obj PerformanceMonitor.*/bin
-            tar -xf "${RUNNER_TEMP}/obj.tar"
+            tar --force-local -xf "${RUNNER_TEMP}/obj.tar"
             git checkout -q -- .
             python -I .github/scripts/ci-build-cache.py stamp "${RUNNER_TEMP}/manifest.txt" | tail -1
             "edit_${name}"
