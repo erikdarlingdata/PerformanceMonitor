@@ -104,6 +104,43 @@ public sealed class FinOpsCpuRightSizingWindowLiveTests
         Assert.DoesNotContain(recs, r => r.Finding.StartsWith("CPU over-provisioned", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// #10566: a Managed Instance whose row records its 16 vCores beside a cpu_count of 64. Its CPU percent is the ring buffer's, a share
+    /// of the 64 logical CPUs, so the utilization card's CPU count, the count right-sizing divides that percent by, stays 64.
+    /// </summary>
+    [Fact]
+    public async Task ManagedInstanceUtilization_CountsTheCpusItsPercentIsOf_NotItsRecordedVcores()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the Managed Instance CPU count live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        const string name = "darling-cpu-window-managed-instance";
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var serverId = ServerIdHelper.GetDeterministicHashCode(name);
+        var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, serverId, name, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, vcore_count, physical_memory_mb, is_hadr_enabled, ag_replica_role) VALUES ($1,$2,$3,$4,'Azure SQL Managed Instance (General Purpose)','12.0.2000.8',8,64,16,65536,FALSE,'Standalone')",
+                CollectionIdGenerator.Next(), now.AddHours(-2), serverId, name);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb, max_workers_count, current_workers_count) VALUES ($1, $2, $3, $4, 65536, 50000, 60000, 40000, 512, 100)",
+                CollectionIdGenerator.Next(), now.AddHours(-1), serverId, name);
+            for (var i = 0; i < 48; i++)
+                await CpuAsync(connection, ct, serverId, name, now.AddMinutes(-(10 + 30 * i)), 8);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var util = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, 30, ct);
+        Assert.NotNull(util);
+        Assert.Equal(8, util.EngineEdition);
+        Assert.Equal(64, util.CpuCount);
+    }
+
     /// <summary>A 32-core SQL Server with 64 GB of RAM and a sparse memory series: the CPU rows are the only ones the seed is built to move.
     /// The buffer pool (40000 of 50000 MB) leaves 20% stolen, under the 60% that reads as memory pressure (#6139): a buffer pool of
     /// 9000 would make every server here UNDER_PROVISIONED whatever its CPU.</summary>
