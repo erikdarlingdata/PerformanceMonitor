@@ -78,7 +78,7 @@ def attempt(root, code, throw=False):
     return done, os.path.exists(ran_file), (done.stdout + done.stderr), recorded
 
 
-with tempfile.TemporaryDirectory() as root:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:  # a stub still running holds its folder
     ok, ran, text, recorded = attempt(root, 0)
     if not (ok.returncode == 0 and ran and "WAITED-OK" in text):
         failures.append(f"FAIL a start that exits 0 from a path with a space: exit {ok.returncode}, stub ran {ran}: {text[-400:]}")
