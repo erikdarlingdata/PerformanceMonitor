@@ -369,7 +369,7 @@ public sealed class RetentionReevaluationTests
         Assert.Contains("TimescaleSupport.RetentionSweepPass.Periodic,", body, StringComparison.Ordinal);
         /* #6081: the same call hands the pass the worker's own "a repair is running" flag, so the bounded floor fill
            never refreshes an aggregate the hole repair holds. The budget token still closes the argument list. */
-        Assert.Contains("otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token);", body, StringComparison.Ordinal);
+        Assert.Contains("otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token, dataSource: _postgres);", body, StringComparison.Ordinal);
         Assert.DoesNotContain("RetentionSweepPass.Startup", body, StringComparison.Ordinal);
 
         /* One linked budget for the whole pass. */

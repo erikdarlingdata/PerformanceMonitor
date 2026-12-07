@@ -3202,7 +3202,7 @@ public sealed partial class DarlingWorker
                 postmasterEpoch = (long)(await epochRead.ExecuteScalarAsync(stoppingToken))!;
             }
 
-            var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
+            var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);
 
             /* #3756: not gated on any count — the zero-hole start is the one this line exists for. Every figure
                is the pass's own (TimescaleSupport.MaterializationHoleRepairSummary states the arithmetic:
@@ -3259,13 +3259,13 @@ public sealed partial class DarlingWorker
                _materializationHoleRepairRunning is still true, so no other repair refreshes the same aggregate
                at the same time and collection never waits on it. Isolated in its own method: a heal failure
                never changes the stamp above, the summary line above, or the start. */
-            await RunPartialDailyHealAsync(connection, stoppingToken);
+            await RunPartialDailyHealAsync(connection, postgres, stoppingToken);
 
             /* #6070: then the days a daily-parented daily is missing although its parent daily has them, which
                neither the hole scan (it skips a daily that has materialized nothing) nor the heal (it leaves a
                source-with-rows, daily-without-row day to the scan) reaches. Same connection and flag, same
                isolation: a failure here changes nothing above. */
-            await RunDailyChildHoleRepairAsync(connection, stoppingToken);
+            await RunDailyChildHoleRepairAsync(connection, postgres, stoppingToken);
         }
         catch (OperationCanceledException)
         {
@@ -3295,11 +3295,11 @@ public sealed partial class DarlingWorker
     /// nowhere else: the stamp, the repair's summary line and the start are all behind it. A cancelled run says
     /// so and writes no marker for a daily it had not finished, so the next start walks that daily again.
     /// </summary>
-    private async Task RunPartialDailyHealAsync(NpgsqlConnection connection, CancellationToken stoppingToken)
+    private async Task RunPartialDailyHealAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
         try
         {
-            var summary = await PartialDailyHeal.RunAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
+            var summary = await PartialDailyHeal.RunAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);
             _logger.LogInformation(
                 "Partial-daily heal (#4716): {Checked} daily rollup(s) checked, {AlreadyDone} already done, {Compared} day(s) compared, {Partial} partial, {Refreshed} refreshed ({Chained} more chained to dependent dailies), {Failures} failure(s), in {Seconds:F1} s.",
                 summary.DailiesChecked, summary.DailiesAlreadyDone, summary.DaysCompared, summary.DaysPartial,
@@ -3324,11 +3324,11 @@ public sealed partial class DarlingWorker
     /// writes ONE INFORMATION line whatever it found, so "nothing to do" differs from "never ran" (#3756). A
     /// failure is one WARNING and stops nowhere else.
     /// </summary>
-    private async Task RunDailyChildHoleRepairAsync(NpgsqlConnection connection, CancellationToken stoppingToken)
+    private async Task RunDailyChildHoleRepairAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
         try
         {
-            var summary = await TimescaleSupport.RepairDailyChildHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
+            var summary = await TimescaleSupport.RepairDailyChildHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);
             _logger.LogInformation(
                 "Daily-child hole repair (#6070): {Scanned} daily-parented rollup(s) scanned, {Found} day(s) missing that the parent holds, {Refreshed} refreshed, {Failures} failure(s){More}, in {Seconds:F1} s",
                 summary.DailiesScanned, summary.DaysFound, summary.DaysRefreshed, summary.Failures,
