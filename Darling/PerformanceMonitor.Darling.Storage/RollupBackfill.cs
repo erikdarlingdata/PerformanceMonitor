@@ -917,7 +917,6 @@ AND   ca.user_view_name = '{view}'";
             {
                 var partialDay = skipDays[i];
                 var after = partialDay.AddDays(1);
-                var upperBefore = upper;
                 (bool Ran, DateTime From) part;
                 if (after < upper)
                 {
@@ -944,7 +943,9 @@ AND   ca.user_view_name = '{view}'";
 
                 /* A part can run for minutes, and the retention can move the interval hourly's oldest bucket under it, so the partial days
                    and the floor are read again before the older part. A set of days that changed is no longer the one the plan was made
-                   for: the older part is planned again, through this day, and the floor and the days it finds are the ones it uses. */
+                   for: the older part is planned again up to this day (#10813), and the floor and the days it finds are the ones it uses. Up
+                   to the day and not through it: the day is left as it is, and a plan that reached it would rebuild it from a source that
+                   holds part of it or none. */
                 var current = await readPartialDays(cancellationToken);
                 var currentBelow = current.Where(day => day <= partialDay && Reaches(day)).ToList();
                 if (currentBelow.SequenceEqual(skipDays.Take(i + 1)))
@@ -959,11 +960,10 @@ AND   ca.user_view_name = '{view}'";
                 }
                 else
                 {
-                    var replanEnd = after < upperBefore ? after : upperBefore;
                     var replanned = await RefreshAboveSourceFloorAsync(
-                        connection, view, fromUtc, replanEnd, force, disclosure, concurrentRefreshAttempts, budgetLeft,
+                        connection, view, fromUtc, partialDay, force, disclosure, concurrentRefreshAttempts, budgetLeft,
                         concurrentWait, cancellationToken, utcNow);
-                    NoteReplan(replanned, replanEnd);
+                    NoteReplan(replanned, partialDay);
                     part = replanned.SkippedBelowFloor is DateTime replannedFloor ? (false, replannedFloor) : (true, replanned.RefreshedFrom);
                 }
 
