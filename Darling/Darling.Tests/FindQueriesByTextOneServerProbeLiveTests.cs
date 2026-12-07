@@ -496,6 +496,40 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.All(bound, type => Assert.Equal(NpgsqlDbType.Text, type));
     }
 
+    /// <summary>The handover the two tests below drive: the newest span tests its texts, every span after it is read by the digests, and the page is
+    /// the index-off read's, a statement the newest span found and older spans hold too listed once.</summary>
+    private static void AssertHandedOverAfterTheNewestSpan(JsonElement planCache, JsonElement plain, List<NpgsqlDbType> bound)
+    {
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(["0xA001@Sales", "0xA00F@Sales", "0xA00E@Ops"], Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(1, planCache.GetProperty("matched_texts").GetInt32());
+        Assert.True(bound.Count > 1, "the rows sit in more than one span, so the search ran more than one sample statement");
+        Assert.Equal(NpgsqlDbType.Text, bound[0]);
+        Assert.All(bound.Skip(1), type => Assert.Equal(Digests, type));
+    }
+
+    /// <summary>#10916: a match read that comes back in the middle of the spans hands the spans not yet read to the probe. The spans start at once
+    /// (head start 0) and the match read is held until the newest span has started, so that span tests its texts and the next one finds the
+    /// matched digests in.</summary>
+    [Fact]
+    public async Task IndexReady_AMatchReadBackBetweenSpans_HandsTheSpansLeftToTheProbe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAcrossSpansAsync(data, ct);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, HeldUntilTheFirstSpan(Roomy with { MatchHeadStartMilliseconds = 0 }));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        AssertHandedOverAfterTheNewestSpan(planCache, plain, bound);
+    }
+
     [Fact]
     public async Task IndexReady_NothingMatches_IsEmptyAndRunsNoSampleStatement()
     {
