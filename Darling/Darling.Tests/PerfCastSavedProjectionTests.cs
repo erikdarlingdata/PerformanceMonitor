@@ -345,6 +345,30 @@ public sealed class PerfCastSavedProjectionLiveTests
         });
     }
 
+    /// <summary>#10690 item 8, the write answers: a mark the call reads with a check recorded after the call took its time is judged no earlier
+    /// than that check, so the mark and remove answers read it confirmed, never null.</summary>
+    [Fact]
+    public async Task TheMarkAndRemoveAnswers_JudgeAMarkCheckedAfterTheCallTookItsTime_AsConfirmed()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "storage:CheckedDb:CheckedDb_1";
+            Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, null, T0.AddDays(-8), NullLogger.Instance, ct)).GetProperty("status").GetString());
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, Key, T0, 30, ct);
+
+            var again = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, null, T0.AddMinutes(-1), NullLogger.Instance, ct));
+            Assert.Equal("unchanged", again.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.True, again.GetProperty("mark").GetProperty("confirmed_by_data").ValueKind);
+
+            var removed = Parse(await DarlingMcpPerfCastSavedTools.RemovePerfCastProblemMarkAsync(
+                postgres, Server, Key, T0.AddMinutes(-1), NullLogger.Instance, ct));
+            Assert.Equal("removed", removed.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.True, removed.GetProperty("mark").GetProperty("confirmed_by_data").ValueKind);
+        });
+    }
+
     /// <summary>#10690 item 12: a database label is bounded on save, and a 40 KiB label saved before the bound shows a preview, so every page
     /// of the list and the projection's own page fits the response budget.</summary>
     [Fact]

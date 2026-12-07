@@ -588,7 +588,26 @@ public sealed class DarlingMcpPerfCastSavedTools
         _ => "hidden",
     };
 
-    private static object MarkNode(PerfCastProblemMark m, DateTime now) => new
+    /// <summary>#10690: the time a mark a call read is judged at: the call's <paramref name="now"/>, or the mark's latest sighting or check when
+    /// the rule pass recorded one after the call took its time and before its read, so a fact the read holds is never later than the time it is
+    /// judged at and a confirmed mark never reads as null.</summary>
+    internal static DateTime JudgedAt(PerfCastProblemMark m, DateTime now)
+    {
+        var at = now;
+        if (m.LastCheckedAt is { } checkedAt && checkedAt > at)
+            at = checkedAt;
+        if (m.LastSeenAt is { } seenAt && seenAt > at)
+            at = seenAt;
+        return at;
+    }
+
+    private static object MarkNode(PerfCastProblemMark m, DateTime callNow)
+    {
+        var now = JudgedAt(m, callNow);
+        return MarkNodeAt(m, now);
+    }
+
+    private static object MarkNodeAt(PerfCastProblemMark m, DateTime now) => new
     {
         mark_id = m.MarkId,
         problem_key = m.ProblemKey,
