@@ -4111,9 +4111,10 @@ internal static partial class DarlingDataReader
     /// monitored-TARGET command uses, so the census deliberately does not auto-accept it here.</summary>
     internal const string SetTransactionReadOnlySql = "SET TRANSACTION READ ONLY";
 
-    /// <summary>Test-only fault injection: when set, <see cref="TryGetQueryStoreTopFromTableAsync"/>, the window probe's table tier and
-    /// the aborts reader's table read (<c>DarlingQueryStoreAbortsReader</c>) throw the returned exception right after the gate chose the
-    /// interval table. Never set by product code.</summary>
+    /// <summary>Test-only fault injection: when set, <see cref="TryGetQueryStoreTopFromTableAsync"/>, the gated probe's table tier
+    /// (<see cref="TryQueryStoreWindowHasRowsFromTableAsync"/>) and the aborts reader's table read (<c>DarlingQueryStoreAbortsReader</c>) throw
+    /// the returned exception right after the gate chose the interval table. <see cref="QueryStoreWindowHasRowsOnTierAsync"/> runs no gate and
+    /// does not read it. Never set by product code.</summary>
     internal static readonly System.Threading.AsyncLocal<Func<Exception>?> TestOnlyTableReadFault = new();
 
     /// <summary>

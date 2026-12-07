@@ -252,6 +252,31 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
         Assert.Equal("not_collected", answer.GetProperty("status").GetString());
     });
 
+    /// <summary>#10565: a SQL Server target the store now records as a readable secondary with query_store_replica off (#6554), whose store
+    /// still holds aborted runs in the window (collected while it was a primary), lists those rows. The check before the read decides by the
+    /// engine kind only, so the readable-secondary answer is given for an empty window alone.</summary>
+    [Fact]
+    public Task AReadableSecondary_WithAbortedRunsStored_ListsThem() => RunLiveAsync(withFailures: true, async (scratch, source, ct) =>
+    {
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await ExecAsync(connection,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, ag_replica_role) " +
+                $"VALUES (1, TIMESTAMP '2026-01-14 05:00:00', {ServerId}, '{ServerName}', 'Enterprise', '16.0.1000.6', 'RTM', 3, 'Secondary')", ct);
+        }
+
+        /* Non-vacuous: the #6554 gate calls this server a readable secondary. */
+        Assert.NotNull(await DarlingRuntimePrecondition.QueryStoreReadableSecondaryStatusAsync(source, ServerId, ServerName, ct));
+
+        var answer = await AbortsAsync(source, ct);
+        var text = answer.GetRawText();
+        Assert.False(answer.TryGetProperty("status", out _), text);
+        Assert.Equal("interval_table", answer.GetProperty("history_source").GetString());
+        var query = Assert.Single(answer.GetProperty("queries").EnumerateArray());
+        Assert.True(query.GetProperty("aborted_runs").GetInt64() > 0, text);
+    });
+
     [Fact]
     public Task AHealthyTableRead_WithNoFailedRun_IsStillAMeasuredZero() => RunLiveAsync(withFailures: false, async (_, source, ct) =>
     {

@@ -79,10 +79,11 @@ public sealed class DarlingMcpQueryStoreAbortsTools
         {
             var scopeName = databases.Describe();
 
-            /* #10565: the engine first. A PostgreSQL target collects no Query Store rows, so it answers not_collected before any read
-               whose fault (a gate's coverage read that times out) would answer unavailable in its place. */
+            /* #10565: the engine kind first. A PostgreSQL target collects no Query Store rows, so it answers not_collected before any read
+               whose fault (a gate's coverage read that times out) would answer unavailable in its place. Only the kind: the full capability
+               answer, the readable-secondary gate (#6554) among it, runs on the empty path below, so it never answers over stored rows. */
             if (McpHelpers.WithDatabase(
-                    await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
+                    await DarlingEngineCapability.PostgresTargetNotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
                     scopeName) is { } notCollected)
             {
                 return notCollected;
@@ -174,9 +175,10 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                         scopeName, hints);
                 }
 
-                /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. The engine was checked first. */
+                /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.WithDatabase(
-                           await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
+                           await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
+                           ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
                            scopeName)
                        ?? McpHelpers.StatusForDatabase(

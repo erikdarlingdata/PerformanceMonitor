@@ -34,10 +34,11 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// empty, never before it. That costs nothing in the common case, and — more importantly — a server whose
 /// registry row says one engine while its collected rows say another (a re-registration, a restored
 /// database) still gets its DATA rather than a confident explanation of why it cannot have any.
-/// The one exception is <see cref="PostgresTargetSqlServerReadStatusAsync"/> (#7159), which runs BEFORE the read: a PostgreSQL target
+/// The first exception is <see cref="PostgresTargetSqlServerReadStatusAsync"/> (#7159), which runs BEFORE the read: a PostgreSQL target
 /// has collection rows, so <c>get_server_summary</c>, <c>get_daily_summary</c> and <c>get_daily_summary_range</c> never miss there and
 /// would answer zeros and Healthy bands nothing measured. The price is that a <c>server_id</c> re-pointed from SQL Server to PostgreSQL
-/// no longer reads its SQL Server history through those three tools.</para>
+/// no longer reads its SQL Server history through those three tools. <see cref="PostgresTargetNotCollectedStatusAsync"/> (#10565) runs before
+/// <c>get_query_store_aborts</c>' read for the same kind of reason, and also decides by the engine kind alone.</para>
 /// </summary>
 internal static class DarlingEngineCapability
 {
@@ -228,6 +229,43 @@ WHERE server_id = ANY($1)";
         }
 
         return PostgresTargetSqlServerReadStatus(serverName, engineKind, toolName);
+    }
+
+    /// <summary>
+    /// #10565: the <c>not_collected</c> envelope <see cref="NotCollectedStatusAsync"/> gives a PostgreSQL target for
+    /// <paramref name="collectorName"/>, in the same words, or <c>null</c> on any other engine. It runs BEFORE the read, for a read whose
+    /// own fault (a gate's coverage read that times out) would answer <c>unavailable</c> on a PostgreSQL target. Like
+    /// <see cref="PostgresTargetSqlServerReadStatusAsync"/> it decides by the engine kind alone, so on a SQL Server target the read always runs:
+    /// the edition and version gates and the readable-secondary gate (#6554) stay on the empty path, where they never answer over stored rows.
+    /// A registry read that fails answers null, for the reason <see cref="NotCollectedStatusAsync"/> gives.
+    /// </summary>
+    public static async Task<string?> PostgresTargetNotCollectedStatusAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        CancellationToken cancellationToken = default)
+    {
+        int engineEdition;
+        string? engineKind;
+        AwsRdsKind awsRdsKind;
+        int sqlMajorVersion;
+        try
+        {
+            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion) = await ReadServerEngineAsync(postgres, serverId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        if (!MonitoredEngineKind.IsPostgres(engineKind))
+        {
+            return null;
+        }
+
+        var notOffered = await NotOfferedExtensionsAsync(postgres, serverId, engineKind, collectorName, cancellationToken);
+        return Envelope(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion);
     }
 
     /// <summary>The pure half of <see cref="PostgresTargetSqlServerReadStatusAsync"/>: the envelope for this engine kind, or <c>null</c> for a SQL Server target or a kind the store does not record.</summary>
