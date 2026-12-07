@@ -61,6 +61,22 @@ public sealed record SqlLimitsStoreFacts(
     public bool FilesLeftOutAsDropped { get; init; }
 
     /// <summary>
+    /// On an Azure SQL Managed Instance, the newest properties row's <c>vcore_count</c> (the instance's vCores), or null on every other
+    /// platform or when none above zero is recorded (#10905). <see cref="CpuCount"/> stays the instance's cpu_count.
+    /// </summary>
+    public int? InstanceVcores { get; init; }
+
+    /// <summary>
+    /// On an Azure SQL Managed Instance, the user databases the newest <c>database_states</c> snapshot lists, or null on every other
+    /// platform or with no snapshot (#10905). <see cref="DatabaseCount"/> stays that snapshot's databases with the ones whose file rows
+    /// are newer than it.
+    /// </summary>
+    public int? SnapshotUserDatabaseCount { get; init; }
+
+    /// <summary>True when every row of <see cref="Files"/> carries the newest file collection's time, one collection run (#10905).</summary>
+    public bool FilesFromOneRun { get; init; }
+
+    /// <summary>
     /// The engine's request from these facts and the CPU slice's figures (#10524): its projected peak cores at the multiplier and its
     /// per-server queries check. Null unless <see cref="Status"/> is <c>ok</c>.
     /// </summary>
@@ -70,6 +86,9 @@ public sealed record SqlLimitsStoreFacts(
                 WorkerSamples, Files, IdentityColumns, SocketCount, CoresPerSocket, VirtualMachineType)
             {
                 DatabaseCountIsLowerBound = DatabaseCountIsLowerBound,
+                InstanceVcores = InstanceVcores,
+                SnapshotUserDatabaseCount = SnapshotUserDatabaseCount,
+                FilesFromOneRun = FilesFromOneRun,
             }
             : null;
 }
@@ -346,8 +365,8 @@ LIMIT 1";
         var objective = propertiesObjective?.Trim();
         if (string.IsNullOrEmpty(objective))
             return true;
-        var stamped = fileObjectives.Select(o => o?.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        return stamped is not [{ Length: > 0 } filesObjective] || !string.Equals(filesObjective, objective, StringComparison.OrdinalIgnoreCase);
+        return SqlServerEditionInfo.SingleFileObjective(fileObjectives) is not { } filesObjective
+            || !string.Equals(filesObjective, objective, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -612,7 +631,8 @@ LIMIT 1";
         // so it is not stale. Files that all name another objective say the database was scaled after the properties read, so it is stale.
         // Files with no objective on some row (a build before V343, or a stamp that failed), or whose rows name different objectives, settle
         // nothing, and then an objective row older than them is taken as stale (#10895). Another database's newer files say nothing about
-        // this objective.
+        // this objective. A stale row carries the one objective the files name, if any, and the engine judges the size against that
+        // objective's cap (#10906).
         var objectiveDbFiles = info.DatabaseName is { } objectiveDb
             ? files.Where(r => string.Equals(r.File.DatabaseName, objectiveDb, StringComparison.Ordinal)).ToList()
             : new List<(DatabaseFileSize File, DateTime CollectedAt)>();
@@ -620,7 +640,11 @@ LIMIT 1";
         if (platform == PerfCastPlatform.AzureSqlDatabase && objectiveDbAt is { } sizedAt && propertiesAt is { } objectiveAt
             && ObjectiveStale(serviceObjective, objectiveDbFiles.Select(r => r.File.ServiceObjective), objectiveAt, DateTime.SpecifyKind(sizedAt, DateTimeKind.Utc)))
         {
-            info = info with { ObjectiveOlderThanFiles = true };
+            info = info with
+            {
+                ObjectiveOlderThanFiles = true,
+                FilesObjective = SqlServerEditionInfo.SingleFileObjective(objectiveDbFiles.Select(r => r.File.ServiceObjective)),
+            };
         }
 
         // #10651: the objective row names its database only by name (no database_id or create date), so a database dropped and created
@@ -686,6 +710,12 @@ LIMIT 1";
         {
             DatabaseCountIsLowerBound = inventory is null,
             FilesLeftOutAsDropped = surviving.Count < read.Count,
+            InstanceVcores = platform == PerfCastPlatform.AzureSqlManagedInstance && vcoreCount is > 0 ? vcoreCount : null,
+            SnapshotUserDatabaseCount = platform == PerfCastPlatform.AzureSqlManagedInstance && inventory is not null
+                ? UserDatabaseCount(inventory.Databases)
+                : null,
+            // A size run stamps every database it reads with one collection time, so rows that all carry the newest time are one run.
+            FilesFromOneRun = files.Count > 0 && files.All(r => r.CollectedAt == files[0].CollectedAt),
         };
     }
 

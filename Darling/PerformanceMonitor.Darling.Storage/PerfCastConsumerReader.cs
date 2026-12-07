@@ -135,10 +135,13 @@ FROM {RollupFromPlaceholder}
 WHERE f.server_id = $1 AND {RollupBucketsPlaceholder}
 GROUP BY 1, 2";
 
-    /// <summary>A rollup arm over one named relation, buckets in [$2, $3).</summary>
+    /// <summary>A rollup arm over one named relation, buckets in [$2, the hour floor of $3) (#10912), as the tenant reader's rollup-alone
+    /// read bounds them: a bucket holds its whole hour, so an as_of of 14:30 never reads the 14:00 bucket, which holds CPU stamped up to
+    /// 14:59. A start inside an hour leaves that hour unread, and as_of's own hour is unread too. An on-the-hour as_of reads every bucket
+    /// below it.</summary>
     private static string RollupAlone(string rollupArm, string relation) =>
         rollupArm.Replace(RollupFromPlaceholder, $"collect.{relation} AS f", StringComparison.Ordinal)
-                 .Replace(RollupBucketsPlaceholder, "f.bucket >= $2 AND f.bucket < $3", StringComparison.Ordinal);
+                 .Replace(RollupBucketsPlaceholder, "f.bucket >= $2 AND f.bucket < date_trunc('hour', $3::timestamp)", StringComparison.Ordinal);
 
     /// <summary>The three arms of a stitched read summed per hour of the week and name: the raw rows in ($2, $5), the rollup's whole hours in
     /// [$5, $6) over <see cref="RollupFromPlaceholder"/>, and the raw rows in [$6, $3]. Each row is read from one arm.</summary>
@@ -151,7 +154,7 @@ UNION ALL{rawArm(RawAboveRollup)}
 GROUP BY 1, 2";
 
     /// <summary>query: CPU ms by query hash (worker time in microseconds) from the rollup the top-queries reader names
-    /// (<c>query_stats_io_hourly</c>, which stands for the frozen interval hourly since #10226), buckets in [$2, $3). Read only where the
+    /// (<c>query_stats_io_hourly</c>, which stands for the frozen interval hourly since #10226), buckets in [$2, the hour floor of $3) (<see cref="RollupAlone"/>). Read only where the
     /// store holds that rollup and its coverage is not measured (<see cref="PlanHourly"/>). Never query text.</summary>
     public static readonly string QuerySql = Ranked(RollupAlone(QueryRollup, TimescaleSupport.QueryStatsIoHourlyView));
 
@@ -163,7 +166,7 @@ GROUP BY 1, 2";
     public static readonly string QueryStitchedSql = Ranked(Stitched(QueryRaw, QueryRollup));
 
     /// <summary>procedure: CPU ms by database.schema.name (the same procedure in two databases is two consumers, #10531) from the rollup the top-procedures reader names (<c>procedure_stats_io_hourly</c>), buckets
-    /// in [$2, $3), where the store holds it and its coverage is not measured.</summary>
+    /// in [$2, the hour floor of $3), where the store holds it and its coverage is not measured.</summary>
     public static readonly string ProcedureSql = Ranked(RollupAlone(ProcedureRollup, TimescaleSupport.ProcedureStatsIoHourlyView));
 
     /// <summary>procedure on a store without that rollup: the raw procedure_stats rows, with its filter, collection_time in ($2, $3].</summary>
@@ -173,7 +176,7 @@ GROUP BY 1, 2";
     public static readonly string ProcedureStitchedSql = Ranked(Stitched(ProcedureRaw, ProcedureRollup));
 
     /// <summary>database_cpu: statement CPU ms by database from the per-database hourly rollup (<c>query_stats_db_interval_hourly</c>, one
-    /// row per database per hour), buckets in [$2, $3), where the store holds it and its coverage is not measured. A row with no database is
+    /// row per database per hour), buckets in [$2, the hour floor of $3), where the store holds it and its coverage is not measured. A row with no database is
     /// named '' as the CPU-by-database reader names it.</summary>
     public static readonly string DatabaseCpuSql = Ranked(RollupAlone(DatabaseCpuRollup, TimescaleSupport.QueryStatsDbIntervalHourlyView));
 
@@ -184,13 +187,15 @@ GROUP BY 1, 2";
     public static readonly string DatabaseCpuStitchedSql = Ranked(Stitched(DatabaseCpuRaw, DatabaseCpuRollup));
 
     /// <summary>database_io: MB read and written by database, from file_io_stats with the file IO trend reader's filter (collections with
-    /// reads or writes and a sample interval), collection_time in ($2, $3]. No hourly rollup of file IO exists.</summary>
+    /// reads or writes and a sample interval), collection_time in ($2, $3]. No hourly rollup of file IO exists. Each row counts by the CPU
+    /// kinds' rule (<see cref="PerfCastRawCpu"/>, #10910): in an edge hour only the part of its interval inside the window and inside that
+    /// hour, and in a whole hour the whole row.</summary>
     public static readonly string DatabaseIoSql = Ranked($@"
 SELECT {HowOf("collection_time")} AS how, coalesce(database_name, '') AS name,
-       sum(coalesce(delta_read_bytes, 0) + coalesce(delta_write_bytes, 0))::double precision / 1048576.0 AS v
+       {PerfCastRawCpu.Sum("", "(coalesce(delta_read_bytes, 0) + coalesce(delta_write_bytes, 0))")}::double precision / 1048576.0 AS v
 FROM collect.file_io_stats
 WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
-AND (delta_reads > 0 OR delta_writes > 0) AND sample_interval_seconds IS DISTINCT FROM 0
+AND (delta_reads > 0 OR delta_writes > 0) AND sample_interval_seconds IS DISTINCT FROM 0 AND {PerfCastRawCpu.Counts("")}
 GROUP BY 1, 2");
 
     /// <summary>database_size: each database's size in MB (the sum of its files' total_size_mb) in the newest database_size_stats snapshot
@@ -208,11 +213,15 @@ JOIN collect.database_size_stats AS d ON d.server_id = $1 AND d.collection_time 
 GROUP BY 1, 2");
 
     /// <summary>wait: wait ms by wait type (trailing spaces trimmed, as the wait stats reader groups them), from wait_stats, collection_time in
-    /// ($2, $3]. The wait reader reads the raw rows: the hourly wait rollup keeps 5 days, shorter than a lookback.</summary>
+    /// ($2, $3]. The wait reader reads the raw rows: the hourly wait rollup keeps 5 days, shorter than a lookback. Each row counts by the CPU
+    /// kinds' rule (<see cref="PerfCastRawCpu"/>, #10910) over its sample_interval_seconds: in an edge hour only the part of its interval
+    /// inside the window and inside that hour, and in a whole hour the whole row. A row with a zero sample interval is left out, as
+    /// <see cref="DatabaseIoSql"/> and the CPU kinds leave it, and a row with no interval (collected before V127) counts whole.</summary>
     public static readonly string WaitSql = Ranked($@"
-SELECT {HowOf("collection_time")} AS how, rtrim(wait_type) AS name, sum(delta_wait_time_ms)::double precision AS v
+SELECT {HowOf("collection_time")} AS how, rtrim(wait_type) AS name, {PerfCastRawCpu.Sum("", "delta_wait_time_ms")}::double precision AS v
 FROM collect.wait_stats
 WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND delta_wait_time_ms > 0
+AND sample_interval_seconds IS DISTINCT FROM 0 AND {PerfCastRawCpu.Counts("")}
 GROUP BY 1, 2");
 
     /// <summary>sqlserver_cpu and other_cpu: the mean SQL Server and other-process CPU percent per hour of the week from the V337 CPU hourly

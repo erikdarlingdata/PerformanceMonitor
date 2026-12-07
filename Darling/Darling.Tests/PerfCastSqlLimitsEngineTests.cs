@@ -1077,18 +1077,98 @@ public sealed class PerfCastSqlLimitsEngineTests
         var stale = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app") with { ObjectiveOlderThanFiles = true }, files: files));
         Assert.False(Assert.Single(stale.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
         Assert.Equal(
-            "The data files of app were sized after the service objective BC_DC_16 was read, so the database may have been scaled since, and no crossing of its size cap is claimed.",
+            "The data files of app were sized after the service objective BC_DC_16 was read, so the database may have been scaled since, and the size is not checked against its size cap.",
             Assert.Single(stale.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
 
         var agreed = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app"), files: files));
         Assert.True(Assert.Single(agreed.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
         Assert.DoesNotContain(agreed.Assumptions, a => a.Key == "database_size_objective_unverified");
 
-        // Within the cap, an older objective adds nothing.
+        // #10906: within the cap, an older objective the files name no objective of their own for gives no verdict either, since a
+        // scale-down in between may have lowered the cap. The size is kept.
         var small = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
         var smallStale = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app") with { ObjectiveOlderThanFiles = true }, files: small));
-        Assert.False(Assert.Single(smallStale.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
-        Assert.DoesNotContain(smallStale.Assumptions, a => a.Key == "database_size_objective_unverified");
+        var smallSize = Assert.Single(smallStale.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.False(smallSize.Crossed);
+        Assert.True(smallSize.Unverified);
+        Assert.False(smallSize.UseUnknown);
+        Assert.Equal(1 * Tb, smallSize.Used);
+        Assert.Single(smallStale.Assumptions, a => a.Key == "database_size_objective_unverified");
+    }
+
+    /// <summary>
+    /// #10906: an Azure SQL Database objective read before files that all name another objective is judged by the cap of the files'
+    /// objective, a verdict at every size. GP_Gen5_40 allows 4 TB and GP_Gen5_4 allows 1 TB: a scale-down to GP_Gen5_4 makes 900 GB the
+    /// share of 1 TB and 1 TB and 1.5 TB crossings, and a scale-up from GP_Gen5_4 to GP_Gen5_40 makes 900 GB the share of 4 TB. A files
+    /// objective in another tier takes that tier's row. One with no row (a hardware the table does not cover, or an elastic pool) gives no
+    /// verdict, the size kept, as does a dropped database's objective. A confirmed objective keeps the properties row's cap.
+    /// </summary>
+    [Fact]
+    public void AnAzureSizeAgainstAnObjectiveItsFilesReplaceIsJudgedAgainstTheFilesObjectivesCap()
+    {
+        static (SqlLimitFinding Size, SqlLimitsResult Result) Judge(SqlServerEditionInfo info, double mb)
+        {
+            var judged = SqlLimitsEngine.Evaluate(Request(info, files: new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: mb, MaxSizeMb: null) }));
+            return (Assert.Single(judged.Findings, f => f.Kind == SqlLimitKind.DatabaseSize), judged);
+        }
+
+        var down = AzureDb("General Purpose", "GP_Gen5_40", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "GP_Gen5_4" };
+        foreach (var (sizeMb, crossed) in new[] { (900 * Gb, false), (1 * Tb, true), (1.5 * Tb, true) })
+        {
+            var (size, result) = Judge(down, sizeMb);
+            var label = $"GP_Gen5_40 to GP_Gen5_4 at {sizeMb}";
+            Assert.True(crossed == size.Crossed, label);
+            Assert.False(size.Unverified, label);
+            Assert.False(size.UseUnknown, label);
+            Assert.Equal(sizeMb, size.Used);
+            Assert.Equal(1 * Tb, size.Limit.Value);
+            Assert.Equal("the largest database the service objective GP_Gen5_4 its files name allows", size.Limit.Basis);
+            Assert.Contains(" the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database was scaled since.", size.Sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_objective_unverified");
+            // The size is held to GP_Gen5_4's cap, not the family row's data size, so the scale-up assumption names the vCore limit only,
+            // and it says the database was scaled since, as the finding does.
+            Assert.Equal(
+                "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read. The database's files were sized after that read, so it was scaled since.",
+                Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+        }
+
+        var (upSize, upResult) = Judge(AzureDb("General Purpose", "GP_Gen5_4", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "gp_gen5_40" }, 900 * Gb);
+        Assert.False(upSize.Crossed);
+        Assert.False(upSize.Unverified);
+        Assert.Equal(4 * Tb, upSize.Limit.Value);
+        Assert.Contains("is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, for the service objective gp_gen5_40 the files name: the service objective GP_Gen5_4 was read before they were sized", upSize.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain(upResult.Assumptions, a => a.Key == "database_size_objective_unverified");
+        Assert.EndsWith(" The database's files were sized after that read, so it was scaled since.", Assert.Single(upResult.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
+
+        var (tierSize, _) = Judge(AzureDb("General Purpose", "GP_Gen5_8", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "HS_Gen5_8" }, 3 * Tb);
+        Assert.False(tierSize.Crossed);
+        Assert.False(tierSize.Unverified);
+        Assert.Equal(128 * Tb, tierSize.Limit.Value);
+
+        foreach (var filesObjective in new[] { "GP_Fsv2_8", "ElasticPool" })
+        {
+            var (size, result) = Judge(down with { FilesObjective = filesObjective }, 900 * Gb);
+            Assert.False(size.Crossed, filesObjective);
+            Assert.True(size.Unverified, filesObjective);
+            Assert.False(size.UseUnknown, filesObjective);
+            Assert.Equal(900 * Gb, size.Used);
+            Assert.Equal(
+                $"The data files of app name the service objective {filesObjective}, which the reference table has no size cap for, and were sized after the service objective GP_Gen5_40 was read, so the size is not checked against the size cap that is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up.",
+                Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+            // No size was judged against the files' objective, so the scaling is not known.
+            Assert.EndsWith(" The database's files were sized after that read, so it may have been scaled since.", Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
+        }
+
+        var (droppedSize, droppedResult) = Judge(down with { ObjectivePredatesDatabase = true }, 900 * Gb);
+        Assert.True(droppedSize.Unverified);
+        Assert.False(droppedSize.Crossed);
+        Assert.Equal(4 * Tb, droppedSize.Limit.Value);
+        Assert.Single(droppedResult.Assumptions, a => a.Key == "database_size_objective_unverified");
+
+        var (confirmedSize, _) = Judge(down with { ObjectiveOlderThanFiles = false }, 1.5 * Tb);
+        Assert.False(confirmedSize.Crossed);
+        Assert.False(confirmedSize.Unverified);
+        Assert.Equal(4 * Tb, confirmedSize.Limit.Value);
     }
 
     [Fact]
@@ -2305,8 +2385,9 @@ public sealed class PerfCastSqlLimitsEngineTests
 
     /// <summary>
     /// #10888: an objective read before the files were sized, with the size over its cap, gives no verdict in the summary (not
-    /// NotReached), with the size kept. Under the cap it stays NotReached, and an objective read after the create date and after the
-    /// files maps to NotReached under the cap and a crossing over it.
+    /// NotReached), with the size kept. #10906: under the cap too, when the files name no objective of their own, and when they name
+    /// BC_DC_8 (768 GB) the summary is that objective's verdict, 1 TB reached today and 512 GB not reached. An objective read after the
+    /// create date and after the files maps to NotReached under the cap and a crossing over it.
     /// </summary>
     [Fact]
     public void ASizeOverAnOlderObjectivesCapGivesNoVerdictAndAFreshObjectiveMapsAsBefore()
@@ -2316,7 +2397,18 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.False(olderOver.Finding.Crossed);
         Assert.Equal(PerfCastHeadroomState.NoDate, olderOver.Summary.Headroom.State);
         Assert.Equal(3.5 * Tb, olderOver.Summary.TodayUse);
-        Assert.Equal(PerfCastHeadroomState.NotReached, SizeSummary(older, 1 * Tb).Summary.Headroom.State);
+        var olderUnder = SizeSummary(older, 1 * Tb);
+        Assert.Equal(PerfCastHeadroomState.NoDate, olderUnder.Summary.Headroom.State);
+        Assert.Equal(1 * Tb, olderUnder.Summary.TodayUse);
+
+        var scaled = older with { FilesObjective = "BC_DC_8" };
+        var scaledOver = SizeSummary(scaled, 1 * Tb);
+        Assert.True(scaledOver.Finding.Crossed);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, scaledOver.Summary.Headroom.State);
+        Assert.Equal(1 * Tb, scaledOver.Summary.TodayUse);
+        var scaledUnder = SizeSummary(scaled, 512 * Gb);
+        Assert.Equal(PerfCastHeadroomState.NotReached, scaledUnder.Summary.Headroom.State);
+        Assert.Equal(512 * Gb, scaledUnder.Summary.TodayUse);
 
         var fresh = AzureDb("Business Critical", "BC_DC_16", "app");
         var freshUnder = SizeSummary(fresh, 1 * Tb);
@@ -2446,7 +2538,7 @@ public sealed class PerfCastSqlLimitsEngineTests
 
         var older = AzureDb("General Purpose", "GP_Gen5_40", "app") with { ObjectiveOlderThanFiles = true };
         Assert.Equal(
-            $"The data files of app were sized after the service objective GP_Gen5_40 was read, so the database may have been scaled since, and no crossing of {cap} is claimed.",
+            $"The data files of app were sized after the service objective GP_Gen5_40 was read, so the database may have been scaled since, and the size is not checked against {cap}.",
             Note(older));
         Assert.Equal(
             $"The data files of app were sized after the service objective GP_Gen5_40 was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against {cap}.",

@@ -6506,7 +6506,8 @@ internal sealed class DarlingSelfAlertEvaluator
     /// or held: the first that judges it neither ends it, though another line keeps the alert standing. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
     /// alert had fired, writes ONE "Store Growth Resolved" row. A null reading is a read that failed, a reading whose store line cannot be
     /// judged (the last 24 hours or the 24 hours before have too few hourly samples) is a missing day, a store line with no typical day is an
-    /// unknown rate, and a line held for a day before with no growth value or for an unknown rise is an unknown rate: nothing changes. Internal so it pins directly
+    /// unknown rate, and a line held for a day before with no growth value or for an unknown rise is an unknown rate: nothing changes, except
+    /// that a line judged neither crossed nor held is no longer open, on a missing store-line day too (#10911). Internal so it pins directly
     /// with a recording deliverer and a controllable clock.
     /// </summary>
     internal async Task ApplyStoreGrowthAsync(StoreGrowthReading? reading, long? freeBytes, CancellationToken cancellationToken)
@@ -6522,24 +6523,26 @@ internal sealed class DarlingSelfAlertEvaluator
            growth ends, not when the last day's climb check fails. */
         var open = new HashSet<string>(_storeGrowthMarks.Where(m => m.Value.Crossed).Select(m => m.Key));
         var verdict = StoreGrowthJudge.Judge(reading, growthSettings, open);
-        if (verdict.Store is null)
-        {
-            /* The store line has no growth value for the last day: the last 24 hours or the 24 hours before have fewer than
-               StoreGrowthJudge.MinDaySamples hourly samples (a restart, skipped sweeps). That is a missing reading, not a recovery.
-               No resolution, no alert, and every mark stays. */
-            return;
-        }
 
         /* #10897: open means crossed on the alert still standing, at this reading. A marked line judged neither crossed nor held has ended
            its growth two days running, so it is no longer open, while its growth and its time stay for the settle window and the 25 percent
-           rule. A held line and a line with no verdict keep their state. This runs before the send, so a failed send's rollback restores
-           the marks as this left them. */
+           rule. A held line and a line with no verdict keep their state. Each line is judged on its own samples, so this runs before the
+           store-line check below: an object that ends on a day the store line cannot be judged is no longer open either (#10911). It runs
+           before the send, so a failed send's rollback restores the marks as this left them. */
         foreach (var key in verdict.Ended ?? Array.Empty<string>())
         {
             if (_storeGrowthMarks.TryGetValue(key, out var endedMark) && endedMark.Crossed)
             {
                 _storeGrowthMarks[key] = endedMark with { Crossed = false };
             }
+        }
+
+        if (verdict.Store is null)
+        {
+            /* The store line has no growth value for the last day: the last 24 hours or the 24 hours before have fewer than
+               StoreGrowthJudge.MinDaySamples hourly samples (a restart, skipped sweeps). That is a missing reading, not a recovery.
+               No resolution and no alert. Every mark keeps its growth and its time, and a line judged ended is no longer open (above). */
+            return;
         }
 
         if (!verdict.Crossed)
@@ -6714,13 +6717,18 @@ internal sealed class DarlingSelfAlertEvaluator
             }
             if (freeBytes is long free && store.GrowthBytes > 0)
             {
-                if (verdict.TakingIn || store.NotClimbing || store.Held)
+                if (verdict.TakingIn || store.NotSteady)
                 {
-                    /* #10868: the store's growth holds the part of a change taken in so far, so free space over it is not a count of days. That
-                       holds too when the store's own last day is known not to climb below an older high, although an object pages: a change
-                       that has ended (#10881), over its line or under the floor (#10900). And when it is held at an unknown rate (#10897). */
+                    /* #10868: a crossed line on the page is taking in a change, so the store's growth holds the part taken in so far and free
+                       space over it is not a count of days. #10915: free space over the store's growth is a count of days only when the
+                       store's own last day is a known steady climb, although an object pages. A finished step (#10881, #10900), a step
+                       still being taken in, an unknown rise or a held line (#10897) and a store held level are not, and none of them is
+                       named as a change being taken in. */
+                    var why = verdict.TakingIn
+                        ? "while a day mean is still taking in a change"
+                        : "because the store's growth over its last day is not shown to be a steady daily rate";
                     text.Append(CultureInfo.InvariantCulture,
-                        $"The store volume has {StoreGrowthReader.FormatGb(free)} free. The days until it is full are left out while a day mean is still taking in a change. ");
+                        $"The store volume has {StoreGrowthReader.FormatGb(free)} free. The days until it is full are left out {why}. ");
                 }
                 else
                 {

@@ -2,8 +2,8 @@
 """Duration-balanced shard assignment for the Darling PostgreSQL test matrix (#5669).
 
   darling-shard-pack.py pack    --classes FILE --shards N --shard K [--weights FILE]
-  darling-shard-pack.py pack-legs --shards N (--shard K | --all-shards) --darling-classes FILE [--darling-weights FILE --darling-parts FILE]
-                                  [--lite-classes FILE [--lite-weights FILE --lite-parts FILE]]
+  darling-shard-pack.py pack-legs --shards N (--shard K | --all-shards) [--darling-classes FILE [--darling-weights FILE --darling-parts FILE]]
+                                  [--lite-classes FILE [--lite-weights FILE --lite-parts FILE]]   (at least one suite)
   darling-shard-pack.py refresh --timings DIR [DIR ...] --out FILE [--tests-dir DIR]
   darling-shard-pack.py collections --tests-dir DIR
   darling-shard-pack.py --self-test
@@ -11,8 +11,10 @@
 `collections` (#10541) prints the xunit collection of every test class under DIR that sits in a named one, and the names of
 the collections declared DisableParallelization = true. run-ci-leg.ps1 reads it to split a leg's slice into its processes.
 
-`pack-legs` (#10623) is what run-ci-leg.ps1 runs: it cuts the Darling and the Lite classes of a leg together, by the time the
-leg's processes take (max(main, P, Lite) + M) and not by one sum of weights per suite; see pack_legs. `pack` is still the cut of
+`pack-legs` (#10623) is what run-ci-leg.ps1 runs: it cuts the classes of a leg by the time the leg's processes take (max(main, P,
+Lite) + M) and not by one sum of weights per suite; see pack_legs. #10889: run-ci-leg.ps1 gives it one suite a call, so each suite's cut
+depends on that suite's own classes and nothing else (a leg starts its Lite processes before it has the Darling build). Two suites in
+one call are still cut together, with Lite modelled beside Darling main. `pack` is still the cut of
 the shard scripts (run-darling-pg-shard.ps1, run-darling-linux-shard.sh).
 
 `pack` reads the discovered class list (one class per line), assigns every class to one of N shards, and prints the

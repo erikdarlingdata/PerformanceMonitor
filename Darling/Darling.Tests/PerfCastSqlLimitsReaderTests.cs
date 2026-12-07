@@ -687,15 +687,16 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     {
         /* #10895: AppDb's files total 3.5 TB against BC_DC_16's 3 TB, collected 1 h before as_of, after the objective row (3 h before).
            Their rows carry BC_DC_16 but no MaxSizeInBytes, so AppDb is checked against the objective's row. The files confirm the
-           objective, so the size is a crossing. With files that name BC_DC_32 the database was scaled since, and no crossing is claimed. */
-        var shapes = new (string Server, string FileObjective, bool Crossed)[]
+           objective, so the size is a crossing. With files that name BC_DC_32 the database was scaled up since, and the size is judged
+           against BC_DC_32's 4 TB (#10906): under it, a verdict. */
+        var shapes = new (string Server, string FileObjective, bool Crossed, double Cap)[]
         {
-            ("sqllimits-size-confirmed", "BC_DC_16", true),
-            ("sqllimits-size-rescaled", "BC_DC_32", false),
+            ("sqllimits-size-confirmed", "BC_DC_16", true, 3 * 1024d * 1024d),
+            ("sqllimits-size-rescaled", "BC_DC_32", false, 4 * 1024d * 1024d),
         };
         await using (var c = await ds.OpenConnectionAsync(ct))
         {
-            foreach (var (server, objective, _) in shapes)
+            foreach (var (server, objective, _, _) in shapes)
             {
                 await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
                 await DarlingMcpTestData.ExecAsync(c, ct,
@@ -706,7 +707,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             }
         }
 
-        foreach (var (server, _, crossed) in shapes)
+        foreach (var (server, _, crossed, cap) in shapes)
         {
             var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
             Assert.Equal((bool?)!crossed, facts.Edition?.ObjectiveOlderThanFiles);
@@ -714,7 +715,71 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
             Assert.Equal("AppDb", size.Subject);
             Assert.Equal(crossed, size.Crossed);
-            Assert.Equal(!crossed, result.Assumptions.Any(a => a.Key == "database_size_objective_unverified"));
+            Assert.False(size.Unverified, server);
+            Assert.Equal(cap, size.Limit.Value);
+            Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_objective_unverified");
+        }
+    });
+
+    [Fact]
+    public Task ASizeOfADatabaseScaledAfterItsObjectiveWasReadIsJudgedAgainstTheObjectiveItsFilesName() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10906: the objective row is read in app 3 h before as_of and app's files 1 h before, stamped with app's own objective and no
+           MaxSizeInBytes, so app is checked against a tier row. GP_Gen5_40 allows 4 TB and GP_Gen5_4 1 TB. Scaled down: the files name
+           GP_Gen5_4, so 900 GB is the share of 1 TB and 1.5 TB (under the old 4 TB) is a crossing of it. Scaled up: the objective row says
+           GP_Gen5_4 and the files GP_Gen5_40, so 900 GB is the share of 4 TB. Unstamped (no objective on the row), mixed (one row stamped,
+           one not), split (two objectives) and unknown (an objective the reference table has no row for) files name no objective to judge
+           by, so 900 GB under the old cap gives no verdict, the size kept. */
+        const double Gb = 1024d;
+        const double Tb = 1024d * 1024d;
+        var shapes = new (string Server, string Objective, (string? Objective, double SizeMb)[] Files, bool Crossed, bool Unverified, double Cap)[]
+        {
+            ("sqllimits-scaled-down-under", "GP_Gen5_40", new (string?, double)[] { ("GP_Gen5_4", 900 * Gb) }, false, false, 1 * Tb),
+            ("sqllimits-scaled-down-over", "GP_Gen5_40", new (string?, double)[] { ("GP_Gen5_4", 1.5 * Tb) }, true, false, 1 * Tb),
+            ("sqllimits-scaled-up", "GP_Gen5_4", new (string?, double)[] { ("GP_Gen5_40", 900 * Gb) }, false, false, 4 * Tb),
+            ("sqllimits-scaled-unstamped", "GP_Gen5_40", new (string?, double)[] { (null, 900 * Gb) }, false, true, 4 * Tb),
+            ("sqllimits-scaled-mixed", "GP_Gen5_40", new (string?, double)[] { ("GP_Gen5_4", 450 * Gb), (null, 450 * Gb) }, false, true, 4 * Tb),
+            ("sqllimits-scaled-split", "GP_Gen5_40", new (string?, double)[] { ("GP_Gen5_4", 450 * Gb), ("GP_Gen5_8", 450 * Gb) }, false, true, 4 * Tb),
+            ("sqllimits-scaled-unknown", "GP_Gen5_40", new (string?, double)[] { ("GP_Fsv2_8", 900 * Gb) }, false, true, 4 * Tb),
+        };
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            foreach (var (server, objective, files, _, _, _) in shapes)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', $5, 5, 8, 8, 'app')",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server, objective);
+                for (var i = 0; i < files.Length; i++)
+                {
+                    var file = $"app_data{i}";
+                    if (files[i].Objective is { } stamped)
+                    {
+                        await DarlingMcpTestData.ExecAsync(c, ct, StampedFileInsert,
+                            CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "app", i + 1, "ROWS", file, files[i].SizeMb, -1d, stamped);
+                    }
+                    else
+                    {
+                        await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
+                            CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "app", i + 1, "ROWS", file, files[i].SizeMb, -1d);
+                    }
+                }
+            }
+        }
+
+        foreach (var (server, _, files, crossed, unverified, cap) in shapes)
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+            Assert.True(facts.Edition?.ObjectiveOlderThanFiles, server);
+            var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!);
+            var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+            Assert.Equal("app", size.Subject);
+            Assert.True(crossed == size.Crossed, server);
+            Assert.True(unverified == size.Unverified, server);
+            Assert.False(size.UseUnknown, server);
+            Assert.Equal(files.Sum(f => f.SizeMb), size.Used);
+            Assert.True(cap == size.Limit.Value, $"{server}: {size.Limit.Value}");
+            Assert.Equal(unverified ? 1 : 0, result.Assumptions.Count(a => a.Key == "database_size_objective_unverified"));
         }
     });
 

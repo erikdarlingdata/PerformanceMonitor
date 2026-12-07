@@ -9,9 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one rule every PerfCast raw CPU read counts a <c>query_stats</c> or <c>procedure_stats</c> row by (#10892, #10899): the ceilings, the
-/// tenants and the consumers. A row holds the CPU of its sample interval, (collection_time minus sample_interval_seconds, collection_time],
-/// and lands in the UTC hour of its collection_time. Its statement binds $2 to the window start and $3 to as_of.
+/// The one rule every PerfCast raw delta read counts a row by (#10892, #10899, #10910): the ceilings, the tenants and the consumers, over
+/// <c>query_stats</c> and <c>procedure_stats</c> CPU and the consumers' <c>file_io_stats</c> bytes and <c>wait_stats</c> wait time. A row
+/// holds the delta of its sample interval, (collection_time minus sample_interval_seconds, collection_time], and lands in the UTC hour of
+/// its collection_time. Its statement binds $2 to the window start and $3 to as_of.
 /// </summary>
 internal static class PerfCastRawCpu
 {
@@ -40,12 +41,17 @@ internal static class PerfCastRawCpu
 
     /// <summary>The rows a raw arm reads, over prefix <paramref name="p"/>: in an edge hour, a row with a positive interval only when it is
     /// collected after <see cref="CountedFrom"/>. A row collected exactly at a window start inside an hour, or exactly at the start of a last
-    /// hour that as_of cuts short, holds no CPU inside that hour, so it is left out rather than read as a measured zero. A row in a whole
+    /// hour that as_of cuts short, holds none of its delta inside that hour, so it is left out rather than read as a measured zero. A row in a whole
     /// hour, and a row with a NULL or negative interval, stays.</summary>
     internal static string Counts(string p) =>
         $"({CountedFrom(p)} IS NULL OR {p}collection_time > {CountedFrom(p)} OR {p}sample_interval_seconds IS NULL OR {p}sample_interval_seconds <= 0)";
 
+    /// <summary>The summed counted delta <paramref name="value"/> (an expression over the rows with prefix <paramref name="p"/>), each row's
+    /// value times its <see cref="Part"/>. A consumer read that is not CPU (database_io's bytes, wait's wait time, #10910) sums its own
+    /// delta through this.</summary>
+    internal static string Sum(string p, string value) => $"sum({value} * {Part(p)})";
+
     /// <summary>The summed counted CPU in milliseconds (worker time in microseconds) of the rows with prefix <paramref name="p"/>, each
     /// row's delta times its <see cref="Part"/>.</summary>
-    internal static string SumMs(string p) => $"sum({p}delta_worker_time * {Part(p)})::double precision / 1000.0";
+    internal static string SumMs(string p) => $"{Sum(p, p + "delta_worker_time")}::double precision / 1000.0";
 }
