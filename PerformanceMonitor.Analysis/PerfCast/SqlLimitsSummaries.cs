@@ -48,6 +48,7 @@ public static class SqlLimitsSummaries
     /// <item>Every other limit is judged at today's use, which no multiplier moves: a crossing is ReachedAtToday, and HighestMultiplierOffered
     /// is 1, because no growth is offered for it. Its growth unit is "queries" for a server limit and "data" for a file, database or
     /// identity column limit.</item>
+    /// <item>A finding whose use was not measured (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData with no TodayUse.</item>
     /// <item>A limit not crossed is NotReached. ReachedAtUtc is the finding's on every state: an identity column carries the date its own
     /// projection runs out, crossed or not, and every other finding none.</item>
     /// </list>
@@ -80,7 +81,12 @@ public static class SqlLimitsSummaries
             var unit = SubjectKind(f.Kind) == "server" ? QueriesUnit : DataUnit;
             PerfCastHeadroomState state;
             double? reachedAt = null;
-            if (!f.Crossed)
+            if (f.UseUnknown)
+            {
+                // No use was measured, so there is no verdict either.
+                state = PerfCastHeadroomState.NoData;
+            }
+            else if (!f.Crossed)
             {
                 state = PerfCastHeadroomState.NotReached;
             }
@@ -111,7 +117,7 @@ public static class SqlLimitsSummaries
                 f.Sentence);
             var summary = new PerfCastSummary(
                 new PerfCastSubject(SubjectKind(f.Kind), f.Subject),
-                f.Used,
+                f.UseUnknown ? null : f.Used,
                 new PerfCastLimit(f.Limit.Resource, f.Limit.Value, f.Limit.Unit, f.Limit.Basis),
                 headroom,
                 assumptions,

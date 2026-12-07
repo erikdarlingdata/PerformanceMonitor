@@ -121,6 +121,12 @@ public sealed record SqlLimitsRequest(
     /// that lists and counts the files itself (the get_headroom_projection limits section) sets it, so one count of left-out files is given.
     /// </summary>
     public bool ListEveryFile { get; init; }
+
+    /// <summary>
+    /// True when <see cref="DatabaseCount"/> is a lower bound: it counts only the databases with file rows, and an offline or excluded
+    /// database is missing from it. The databases per instance limit then gives no verdict, only an assumption with the count.
+    /// </summary>
+    public bool DatabaseCountIsLowerBound { get; init; }
 }
 
 /// <summary>
@@ -147,7 +153,15 @@ public sealed record SqlLimitFinding(
     string Sentence,
     string? SourceUrl,
     DateOnly? CheckedOn,
-    DateTime? ReachedAtUtc);
+    DateTime? ReachedAtUtc)
+{
+    /// <summary>
+    /// True when the use was not measured (a file that cannot grow whose used space was not collected): <see cref="Used"/> is 0 and
+    /// is not a reading, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
+    /// <see cref="PerfCastHeadroomState.NoData"/> with no today's use.
+    /// </summary>
+    public bool UseUnknown { get; init; }
+}
 
 /// <summary>The SQL Server and edition limits for one server, with their assumptions (#10526).</summary>
 public sealed record SqlLimitsResult(

@@ -160,6 +160,7 @@ internal static class DarlingMcpHeadroomLimits
             .Select(group => (Kind: group.Key, Ordered: group
                 .Select((s, i) => (s, i))
                 .OrderByDescending(x => x.s.Finding.Crossed)
+                .ThenBy(x => x.s.Finding.UseUnknown)
                 .ThenByDescending(x => x.s.Finding.Limit.Value > 0 ? x.s.Finding.Used / x.s.Finding.Limit.Value : 0d)
                 .ThenBy(x => x.i)
                 .Select(x => x.s)
@@ -221,7 +222,7 @@ internal static class DarlingMcpHeadroomLimits
                 kind = Snake(s.Finding.Kind.ToString()),
                 subject = s.Finding.Subject,
                 subject_kind = s.Summary.Subject.Kind,
-                used = s.Finding.Used,
+                used = s.Summary.TodayUse,
                 limit = new { resource = s.Finding.Limit.Resource, value = s.Finding.Limit.Value, unit = s.Finding.Limit.Unit, basis = s.Finding.Limit.Basis },
                 crossed = s.Finding.Crossed,
                 untested = s.Untested,
