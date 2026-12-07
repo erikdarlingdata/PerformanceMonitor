@@ -84,20 +84,40 @@ public sealed class IntervalDailyRepairFloorLiveTests
         });
     }
 
-    /// <summary>(c) The hole repair, run at service start, leaves the days the hourly no longer holds in the interval daily.</summary>
+    /// <summary>The floor skips a partial day only when the interval daily holds a row for it: a day it holds none for is still built from
+    /// the hours the source has, so the aggregate does not stay short of its source.</summary>
     [Fact]
-    public async Task HoleRepair_AfterTheHourlysRetention_LeavesTheIntervalDailyAsItWas()
+    public async Task ForcedRepair_OverAPartialHourlyDay_BuildsADayTheIntervalDailyHoldsNoRowFor()
     {
         await RunAsync(PartialEdge, async (connection, ct) =>
         {
             var before = await SnapshotAsync(connection, Parent, ct);
+            Assert.False(before.ContainsKey(D0.AddDays(5)));
+
+            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+
+            var after = await SnapshotAsync(connection, Parent, ct);
+            Assert.Equal(28L, after[D0.AddDays(5)].Rows);   // hours 10 to 23, two queries an hour
+            foreach (var day in before.Keys)
+            {
+                Assert.Equal(before[day], after[day]);
+            }
+        }, parentWithoutDay: D0.AddDays(5));
+    }
+
+    /// <summary>A source that holds no row at all runs no refresh over the days the interval daily holds.</summary>
+    [Fact]
+    public async Task ForcedRepair_WhenTheHourlyHoldsNoRow_LeavesTheIntervalDailyAndTheDayGrainDaily()
+    {
+        await RunAsync(D0.AddDays(Days), async (connection, ct) =>
+        {
+            var before = await SnapshotAsync(connection, Parent, ct);
             var childBefore = await SnapshotAsync(connection, Child, ct);
+            Assert.Equal(Days, before.Count);
 
-            var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, D0.AddDays(Days + 1), ct);
-
-            Assert.Fail($"PROBE {summary}");
-            AssertSame(before, await SnapshotAsync(connection, Parent, ct), $"the hole repair ({summary})");
-            AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the hole repair, day-grain");
+            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            AssertSame(before, await SnapshotAsync(connection, Parent, ct), "a repair with an empty source");
+            AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the day-grain daily");
         });
     }
 
@@ -125,7 +145,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
         {
             await DropChunksAsync(connection, Parent, D0.AddDays(2), ct);
             var oldest = await OldestAsync(connection, Parent, ct);
-            Assert.True(oldest > D0 && oldest <= D0.AddDays(3), $"the interval daily's retention left its oldest row at {oldest:o}");
+            Assert.True(oldest is DateTime held && held > D0 && held <= D0.AddDays(3), $"the interval daily's retention left its oldest row at {oldest:o}");
 
             var childBefore = await SnapshotAsync(connection, Child, ct);
             Assert.Equal(Days, childBefore.Count);
@@ -149,7 +169,8 @@ public sealed class IntervalDailyRepairFloorLiveTests
     /// <summary>Seeds eleven whole days, refreshes the chain, drops the interval hourly's days below <paramref name="sourceEdge"/> the way
     /// retention does (its chunks, and the rows a chunk's width leaves), and hands the body a store whose interval daily holds days its
     /// source does not.</summary>
-    private static async Task RunAsync(DateTime sourceEdge, Func<NpgsqlConnection, CancellationToken, Task> body, bool oneDayParentChunks = false)
+    private static async Task RunAsync(DateTime sourceEdge, Func<NpgsqlConnection, CancellationToken, Task> body,
+        bool oneDayParentChunks = false, DateTime? parentWithoutDay = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -178,10 +199,18 @@ public sealed class IntervalDailyRepairFloorLiveTests
                 await InsertDayAsync(connection, D0.AddDays(i), ct);
             }
 
-            foreach (var view in new[] { Hourly, Parent, Child })
+            await RefreshAsync(connection, Hourly, D0, D0.AddDays(Days), ct);
+            if (parentWithoutDay is DateTime without)
             {
-                await RefreshAsync(connection, view, D0, D0.AddDays(Days), ct);
+                await RefreshAsync(connection, Parent, D0, without, ct);
+                await RefreshAsync(connection, Parent, without.AddDays(1), D0.AddDays(Days), ct);
             }
+            else
+            {
+                await RefreshAsync(connection, Parent, D0, D0.AddDays(Days), ct);
+            }
+
+            await RefreshAsync(connection, Child, D0, D0.AddDays(Days), ct);
 
             /* Retention: the chunks below the edge go from raw and from the hourly (drop_chunks on a continuous aggregate takes its
                materialization), and the daily keeps what it built. A chunk that straddles the edge keeps its rows, so what is left of
@@ -198,7 +227,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
 
             await RefreshAsync(connection, Hourly, D0, sourceEdge.Date.AddDays(1), ct);
 
-            Assert.Equal(sourceEdge, await OldestAsync(connection, Hourly, ct));
+            Assert.Equal(sourceEdge >= D0.AddDays(Days) ? null : sourceEdge, await OldestAsync(connection, Hourly, ct));
 
             await body(connection, ct);
             bodySucceeded = true;
@@ -273,11 +302,11 @@ FROM generate_series(0, 23) AS h CROSS JOIN generate_series(0, 1) AS q", connect
         await drop.ExecuteScalarAsync(ct);
     }
 
-    private static async Task<DateTime> OldestAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    private static async Task<DateTime?> OldestAsync(NpgsqlConnection connection, string view, CancellationToken ct)
     {
         await using var read = new NpgsqlCommand($"SELECT min(bucket) FROM {await ResolveAsync(connection, view, ct)} WHERE server_id = $1", connection);
         read.Parameters.AddWithValue(ServerId);
-        return (DateTime)(await read.ExecuteScalarAsync(ct))!;
+        return await read.ExecuteScalarAsync(ct) as DateTime?;
     }
 
     /// <summary>Per day: the row count and a hash of the rows' text, read from the aggregate's materialization.</summary>
