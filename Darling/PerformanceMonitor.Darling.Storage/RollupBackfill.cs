@@ -438,14 +438,24 @@ SELECT
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, bool force = false, Func<TimeSpan>? budgetLeft = null,
         Action<TimeSpan>? concurrentWait = null)
+        => (await RunSliceResultAsync(
+            connection, view, fromUtc, toUtc, disclosure, cancellationToken, concurrentRefreshAttempts, force, budgetLeft, concurrentWait)).CoverageFloor;
+
+    /// <summary><see cref="RunSliceAsync"/> with the outcome (#10692): the coverage floor, and the corrected daily's refresh floor when the
+    /// range was clamped out entirely and nothing ran.</summary>
+    public static async Task<RefreshResult> RunSliceResultAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
+        RefreshDisclosure disclosure, CancellationToken cancellationToken,
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, bool force = false, Func<TimeSpan>? budgetLeft = null,
+        Action<TimeSpan>? concurrentWait = null)
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
-        await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
-        return await ReadCoverageFloorAsync(connection, view, cancellationToken);
+        var skipped = await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+        return new RefreshResult(await ReadCoverageFloorAsync(connection, view, cancellationToken), skipped);
     }
 
     /* ─────────────────────────── what the engine counts as built ─────────────────────────── */
@@ -538,10 +548,25 @@ AND   ca.user_view_name = '{view}'";
     /// so on an older bring-your-own store this raises 42883 — which the caller reports rather than crashing
     /// the run, and which never happens at all unless a shortfall was already measured.</para>
     /// </summary>
-    public static Task<DateTime?> RepairAsync(
+    public static async Task<DateTime?> RepairAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
         RefreshDisclosure disclosure, CancellationToken cancellationToken)
-        => RepairWithCopyLockHookAsync(connection, view, fromUtc, toUtc, disclosure, beforeCopyLock: null, cancellationToken);
+        => (await RepairResultAsync(connection, view, fromUtc, toUtc, disclosure, cancellationToken)).CoverageFloor;
+
+    /// <summary><see cref="RepairAsync"/> with the outcome (#10692): the coverage floor, and the corrected daily's refresh floor when the
+    /// range was clamped out entirely and nothing ran.</summary>
+    public static async Task<RefreshResult> RepairResultAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
+        RefreshDisclosure disclosure, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var skipped = await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken);
+        return new RefreshResult(await ReadCoverageFloorAsync(connection, view, cancellationToken), skipped);
+    }
 
     /// <summary>The forced repair with a hook that runs just before the Query Store corrected daily refresh takes the copy's lock
     /// (tests only).</summary>
@@ -554,7 +579,7 @@ AND   ca.user_view_name = '{view}'";
             throw new ArgumentNullException(nameof(connection));
         }
 
-        await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken, beforeCopyLock: beforeCopyLock);
+        _ = await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken, beforeCopyLock: beforeCopyLock);
         return await ReadCoverageFloorAsync(connection, view, cancellationToken);
     }
 
@@ -590,7 +615,7 @@ AND   ca.user_view_name = '{view}'";
     /// when the copy holds it. The floor is read once the lock is held, so a refresh that starts while a copy pass runs clamps to the
     /// floor that pass wrote. <paramref name="beforeCopyLock"/> runs just before the try-lock (tests only).
     /// </summary>
-    private static async Task RefreshAsync(
+    private static async Task<DateTime?> RefreshAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
@@ -602,7 +627,7 @@ AND   ca.user_view_name = '{view}'";
         {
             await RefreshUnclampedAsync(
                 connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
-            return;
+            return null;
         }
 
         if (beforeCopyLock is not null)
@@ -622,16 +647,23 @@ AND   ca.user_view_name = '{view}'";
 
         try
         {
+            DateTime? clampedTo = null;
             if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken) is DateTime floor && fromUtc < floor)
             {
                 fromUtc = floor;
+                clampedTo = floor;
             }
 
             if (fromUtc < toUtc)
             {
                 await RefreshUnclampedAsync(
                     connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+                return null;
             }
+
+            /* #10692: the floor moved the start to or past the end, so nothing ran. The caller hears the floor, so it does not report the
+               range as re-materialized or count it as repaired. A range that was empty before the clamp is not a floor skip. */
+            return clampedTo;
         }
         finally
         {
@@ -923,6 +955,14 @@ public sealed class RefreshDisclosure
 /// hierarchical rollup that is not a daily. See <see cref="RollupBackfill.Targets"/>.</summary>
 public sealed record RollupBackfillTarget(
     string View, string RawTable, string Source, string SourceTimeColumn, bool IsHierarchical, TimeSpan BucketWidth);
+
+/// <summary>What a slice or repair refresh did (#10692). <see cref="SkippedBelowFloor"/> is the Query Store corrected daily's refresh floor
+/// when the floor moved the range's start to or past its end, so nothing was refreshed. It is null when the refresh ran.</summary>
+public sealed record RefreshResult(DateTime? CoverageFloor, DateTime? SkippedBelowFloor)
+{
+    /// <summary>True when the floor left nothing to refresh.</summary>
+    public bool Skipped => SkippedBelowFloor is not null;
+}
 
 /// <summary>A refresh of the Query Store corrected daily found the corrected daily copy's lock held (#10227), so nothing was refreshed.
 /// A lock wait, not a failure: the rebuilt-rollup refill counts it as a lock deferral (#10335).</summary>

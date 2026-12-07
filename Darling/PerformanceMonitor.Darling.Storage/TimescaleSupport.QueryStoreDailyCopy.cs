@@ -448,7 +448,7 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// values. That is intended: as in the heal, a whole day gets corrected values and only a partial day keeps the legacy copy.</para>
     /// </summary>
     public static async Task<DateTime?> ReadQueryStoreDailyRefreshFloorAsync(
-        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken)
+        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken, DateTime? utcNow = null)
     {
         if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
         {
@@ -468,7 +468,12 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         oldestSource ??= await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
         if (oldestSource is not DateTime source)
         {
-            return marker.Floor;
+            /* #10692: with no source row at all, a refresh recomputes every day it covers from nothing and deletes the rows the corrected
+               daily holds there. Days at or above F are held whole by the corrected daily (the source's retention aged them out, or the
+               interval hourly was rebuilt and is empty), so the floor moves past the newest day it holds and a forced repair leaves them. */
+            return await ReadQueryStoreCorrectedDailyNewestBucketAsync(connection, cancellationToken) is DateTime newest && newest.Date.AddDays(1) > marker.Floor
+                ? newest.Date.AddDays(1)
+                : marker.Floor;
         }
 
         /* The heal's rule (see "The heal's upper edge" in CopyUnderLockAsync): a day the source or raw holds only in part, the day the
@@ -502,7 +507,46 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
             sourceWhole = source.Date;
         }
 
-        return sourceWhole > floor ? sourceWhole : floor;
+        floor = sourceWhole > floor ? sourceWhole : floor;
+
+        /* #10692: the interval hourly's retention job does not take the copy's lock, and drops a chunk once its range end is older than
+           DropAfter. A forced refresh of [floor, to) runs as one call, so a chunk that holds the floor day and becomes eligible while it
+           runs is dropped under it, and the corrected daily's floor day is recomputed from nothing and deleted. The oldest chunk, when it
+           is already eligible or becomes eligible within the next hour, is about to leave the source anyway, and the corrected daily
+           keeps what it holds. The floor moves past its days. One catalog read, no chunk is opened. */
+        var cutoff = (utcNow ?? DateTime.UtcNow) - IntervalRetentionSpan + TimeSpan.FromHours(1);
+        if (await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is { } retained
+            && await ScalarAsync(connection, MaterializationOldestChunkEndAtOrBelowSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) is DateTime droppable
+            && CeilDay(droppable) > floor)
+        {
+            floor = CeilDay(droppable);
+        }
+
+        return floor;
+    }
+
+    /// <summary>The upper edge of the materialization's oldest chunk when the interval hourly's retention could drop it by the cutoff
+    /// <c>$3</c> (its range end is at or below it), read from the chunk catalog (#10692). Null when the oldest chunk is not eligible, or
+    /// there is no chunk.</summary>
+    internal const string MaterializationOldestChunkEndAtOrBelowSql = @"
+SELECT e
+FROM (
+    SELECT c.range_end::timestamp AS e
+    FROM timescaledb_information.chunks AS c
+    WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2
+    ORDER BY c.range_start
+    LIMIT 1
+) AS oldest
+WHERE e <= $3";
+
+    /// <summary>The newest bucket the corrected daily holds, null when it holds none (#10692). Read from the catalog's materialization the
+    /// way <see cref="QueryStoreCorrectedDailyHoldsDayAsync"/> reads it, and the view itself when it is not a continuous aggregate.</summary>
+    private static async Task<DateTime?> ReadQueryStoreCorrectedDailyNewestBucketAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        var relation = await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } mat
+            ? $"\"{mat.Schema}\".\"{mat.Name}\""
+            : $"collect.{QueryStoreStatsCorrectedDailyView}";
+        return await ScalarAsync(connection, $"SELECT max(bucket) FROM {relation}", cancellationToken) as DateTime?;
     }
 
     /// <summary>Does the corrected daily hold a row for the day <paramref name="day"/> (#10626)? The day is written into the statement
