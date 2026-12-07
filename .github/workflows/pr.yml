@@ -16,9 +16,11 @@ name: PR CI
 # Only a pull request carrying the `merge-train` label does not run; the verdict job fails its `CI result`.
 # No `labeled` trigger: an unrelated label would cancel and restart the run.
 #
-# #7819: a push to dev runs the classes the nightly test map picks for the pushed commit's files, as a ready pull request does
-# (ci-plan.py rule 10), and sets `CI result` on the dev commit. The full suite runs on dev once an hour instead of on
-# every merge: the schedule below re-dispatches this workflow onto the dev ref (the nightly's pattern, see the redispatch job),
+# #7819, #10785: a push to dev builds (the jobs that save the build caches), runs the jobs that need no test leg and plans no test
+# legs, and sets `CI result` on the dev commit when those jobs pass. The pull request's own run already ran its classes on its
+# merge commit, and a push that ran legs filled runner slots in the busiest hours. The full suite runs on dev once an hour instead
+# of on every merge, and it is the only run that sets `CI full suite`, so a pushed workflow or plan script meets the whole suite
+# in the next hourly run (#10543): the schedule below re-dispatches this workflow onto the dev ref (the nightly's pattern, see the redispatch job),
 # and the dispatched run plans every area, sets `CI result` and a second status, `CI full suite`, on dev's tip, and skips when
 # that tip already carries a finished `CI full suite`. Branch protection on dev has `strict: false`, so two pull requests that
 # each pass alone can fail together; the hourly run is what catches that, within the hour and with a short commit range.
@@ -1633,7 +1635,7 @@ jobs:
             if [ -n "${issue}" ] && [ "${FULL_SUITE}" = "true" ]; then
               gh issue close "${issue}" --repo "${GITHUB_REPOSITORY}" --comment "dev is green again at ${GITHUB_SHA} (the full suite passed): ${RUN_URL}"
             elif [ -n "${issue}" ]; then
-              echo "A green push run ran only the classes the map selected, so the dev is red issue waits for a green full run."
+              echo "A green push run ran no test legs, so the dev is red issue waits for a green full run."
             fi
             exit 0
           fi

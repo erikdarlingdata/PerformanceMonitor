@@ -6,7 +6,7 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
 
   run              true when the run does any work; false for a merge-train PR
   full_suite       true when every class of both suites runs (areas all). pr.yml sets the `CI full suite` commit status on a dev
-                   run that says so (#7819): the hourly workflow_dispatch run, and a push the map rule answers FULL for
+                   run that says so (#7819): the hourly workflow_dispatch run. A push is never one (#10785): it plans no legs
   outcome          run | train-blocked  (train-blocked: the verdict job must fail, see below)
   why              one plain sentence for the job log
   areas            docs-only | darling | lite | all | none | classes
@@ -21,9 +21,9 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
                    list as an output and an environment variable stopped at about 980 Darling classes; a file has no limit.
   build            true when the shared test build is needed (any run that is not docs-only)
   test_minutes     estimated test time of the selected classes, in minutes
-  legs             a pull request: N = ceil(test_minutes / MINUTES_PER_LEG), at most MAX_LEGS; a dev push or dispatch that runs every
-                   area: the same, at least DEV_PUSH_MIN_LEGS and at most DEV_PUSH_MAX_LEGS; a dev push the map narrowed (areas classes):
-                   the pull request count, at most DEV_PUSH_MAX_LEGS; 0 when nothing runs
+  legs             a pull request: N = ceil(test_minutes / MINUTES_PER_LEG), at most MAX_LEGS; a dispatch that runs every
+                   area: the same, at least DEV_PUSH_MIN_LEGS and at most DEV_PUSH_MAX_LEGS; 0 for a dev push (#10785: areas and the
+                   scopes still say what the push would pick, but no leg runs it, and the class lists are empty); 0 when nothing runs
   legs_json        [1, 2, ..., N], for the test job's matrix
   actionlint       true when a workflow file changed
   check_web_js     true when a dashboard JavaScript file changed
@@ -76,8 +76,9 @@ Rules, in order:
      request and a dev push alike: nothing in the map or the changed symbols links a description edit to them.
  10. A dev push with the nightly map (#7819) picks its classes as rule 8 does, from the files of the pushed commit (pr.yml lists
      HEAD^1..HEAD when the push is one commit on top of `before` and not forced; any other push gets an unknown/ path, so rule 5).
-     The full suite runs on dev once an hour instead: a workflow_dispatch run, which has no file list, runs every area, as does a
-     push without the map or one the map answers FULL for. `full_suite` says when a run is one of those.
+     #10785: a push plans no test legs, whatever it picks: the pull request's own run ran those classes on its merge commit. The
+     full suite runs on dev once an hour instead: a workflow_dispatch run, which has no file list, runs every area, and
+     `full_suite` says so. A push still plans `build` and `script_tests` as before.
   9. CI scripts only (#7743): every changed file is documentation, or under .github/scripts/ or one of SCRIPT_TOOL_FILES (#10405,
      a standalone tool whose only test is a Python test of the tests directory), and no area knows it (a script
      that Darling.Tests parses, like run-darling-pg-shard.ps1, is a Darling file and keeps its area). The areas are
@@ -165,7 +166,7 @@ PG_OLD_TARGET_PATHS = (
     ".github/scripts/start-test-pg.ps1",
 )
 # #7728: a ready pull request picks its classes from the newest nightly test map, and only while the map is at most this old.
-# The nightly builds one at 06:00 and one at 14:00 UTC, so a healthy map is at most about 16 hours old.
+# The nightly builds one at 10:00 and one at 14:00 UTC, so a healthy map is at most about 20 hours old.
 MAP_MAX_AGE_HOURS = 48
 # #7743: the CI scripts area. A change to files under this tree that no other area knows runs the script tests, the build and the
 # Guard classes (rule 9). SCRIPT_TESTS_DIR holds the Python tests leg 1 runs.
@@ -704,7 +705,8 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     out["build"] = "false" if c["areas"] == "docs-only" else "true"
     if decide_only:
         return out
-    out["full_suite"] = _bool(c["areas"] == "all")
+    # #10785: a dev push plans no test legs and so is never the full suite: the hourly workflow_dispatch run is (see the push return below).
+    out["full_suite"] = _bool(c["areas"] == "all" and event != "push")
     # #10717, #10735: an unknown/ path means the changed-file list could not be trusted (ci-plan-run.sh writes one when the files call fails
     # or is cut off), so a workflow, a web JS file, an old PostgreSQL target or a script may be among the files nobody can see. It turns on
     # actionlint, check_web_js, pg_old_targets (pull requests only, as for a listed file) and the script tests.
@@ -713,16 +715,6 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     out["check_web_js"] = _bool(unknown_list or any(WEB_JS_MARKER in "/" + f for f in files))
     out["pg_old_targets"] = _bool(event == "pull_request" and (unknown_list or any(f.startswith(PG_OLD_TARGET_PATHS) for f in files)))
     if out["build"] == "true":
-        catalog = catalog if catalog is not None else load_catalog()
-        picks = {"darling": c.get("darling_classes", []), "lite": c.get("lite_classes", [])}
-        d_min, l_min = estimate(catalog, c["darling_scope"], c["lite_scope"], picks)
-        total = d_min + l_min
-        n = leg_count(total, event, narrowed=c["areas"] == "classes")
-        if c["areas"] == "classes":
-            # Never more legs than classes, so no leg is empty on the duration cut. The hash cut (a class the weight table does not
-            # know) can still leave one empty: the runners let such a leg pass under -Areas classes, and the other legs run every class.
-            sizes = [len(_selected(catalog["classes"][s], c[f"{s}_scope"], "", picks[s])) for s in ("darling", "lite") if picks[s]]
-            n = max(1, min([n] + sizes))
         # #10424: a script or workflow change that comes with a test class or a product file plans every area or the classes, not
         # "scripts only", and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a
         # failure. A run that is not a pull request and plans every area (a dev push the map cannot narrow, the hourly run) runs them
@@ -733,6 +725,25 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
                                     or any(_is_ci_script(f) or f.startswith(".github/workflows/") for f in files)
                                     or unknown_list
                                     or (event != "pull_request" and c["areas"] == "all"))
+        # #10785: a push to dev keeps its build (the jobs that save the build caches) and every job that does not need a leg, and plans
+        # no test legs, whether the map narrowed it or not. The pull request's own run already ran these classes on its merge commit,
+        # the hourly full suite (#7819) catches two pull requests that fail together, and a push that ran legs filled runner slots in the
+        # busiest hours. The class lists go too, so the run writes no list file and `class_lists` is false, and `full_suite` is false
+        # (set above) so the push writes no `CI full suite`: a pushed workflow or plan script meets the whole suite in the next hourly run.
+        if event == "push":
+            out.update(darling_classes="", lite_classes="", test_minutes="0", legs="0", legs_json="[]")
+            out["why"] += " A dev push plans no test legs: the pull request ran them, and the hourly full suite catches the rest (#10785)."
+            return out
+        catalog = catalog if catalog is not None else load_catalog()
+        picks = {"darling": c.get("darling_classes", []), "lite": c.get("lite_classes", [])}
+        d_min, l_min = estimate(catalog, c["darling_scope"], c["lite_scope"], picks)
+        total = d_min + l_min
+        n = leg_count(total, event, narrowed=c["areas"] == "classes")
+        if c["areas"] == "classes":
+            # Never more legs than classes, so no leg is empty on the duration cut. The hash cut (a class the weight table does not
+            # know) can still leave one empty: the runners let such a leg pass under -Areas classes, and the other legs run every class.
+            sizes = [len(_selected(catalog["classes"][s], c[f"{s}_scope"], "", picks[s])) for s in ("darling", "lite") if picks[s]]
+            n = max(1, min([n] + sizes))
         # #10543: a CI scripts change, alone or beside other files the plan narrows (classify sets self_test only then).
         if c.get("self_test"):
             if self_test_map is not None:
