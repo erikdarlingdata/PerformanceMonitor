@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Protocol;
@@ -29,12 +30,25 @@ public sealed class McpProseSurvivesStatementFilterTests
 {
     /// <summary>Every served tool's guide tail, discovered from the served list and not a hand-kept roster, comes
     /// back from the judge as the same text. A tail that comes back as the marker names the tool, so the wording
-    /// can be fixed where it is written.</summary>
+    /// can be fixed where it is written. #10806: this runs its own judge, built from the production pattern with a
+    /// 30 second timeout, and not <see cref="SensitiveStatements.Text"/>. The production judge gives up at 250 ms
+    /// and fails closed, so a busy CI runner turned a slow but clean tail into a withheld one. The question here is
+    /// whether the pattern names the wording, not how fast a loaded machine judges it, the same approach #6200
+    /// took. A tail is withheld when the judge returns anything but Clean for it, or for its HTML-decoded form when
+    /// it holds an ampersand, the two judgements <c>Text</c> makes. A verdict that is still TimedOut at 30 seconds
+    /// counts as withheld, because a judgement that slow is a real defect.</summary>
     [Fact]
     public void EveryServedGuideTail_ComesBackReadableFromTheStatementFilter()
     {
+        var judge = SensitiveStatements.CreateJudge(
+            SensitiveStatements.Pattern,
+            TimeSpan.FromSeconds(30),
+            headAlternatives: SensitiveStatements.JudgeHeadAlternatives);
         var withheld = McpToolsListBudgetTests.Measure().Tools
-            .Where(t => t.Tail is not null && !ReferenceEquals(SensitiveStatements.Text(t.Tail), t.Tail))
+            .Where(t => t.Tail is not null
+                && (judge(t.Tail) != SensitiveStatements.Verdict.Clean
+                    || (t.Tail.Contains('&', StringComparison.Ordinal)
+                        && judge(WebUtility.HtmlDecode(t.Tail)) != SensitiveStatements.Verdict.Clean)))
             .Select(t => t.Name)
             .ToList();
         Assert.True(withheld.Count == 0, "guide tail(s) the statement filter withholds: " + string.Join(", ", withheld));
