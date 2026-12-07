@@ -1310,7 +1310,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Equal("At today's queries, CPU needs 4 vCores, within the 80 that is the most this tier allows on scale-up.", cores.Sentence);
         var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
         Assert.Equal("The data files of app total 204,800 MB, and 4,194,304 MB is the most this tier, Azure SQL Database General Purpose serverless, standard-series (Gen5), allows on scale-up.", db.Sentence);
-        Assert.Equal("The vCore and data size limits are the most Azure SQL Database General Purpose serverless, standard-series (Gen5) allows on scale-up, not the limits of the service objective GP_S_Gen5_40 today, which are lower on a smaller objective.",
+        Assert.Equal("The vCore limit is the most Azure SQL Database General Purpose serverless, standard-series (Gen5) allows on scale-up, not the vCores the service objective GP_S_Gen5_40 has today, and the data size limit is the most it allows, which the service objective GP_S_Gen5_40 allows too.",
             Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "dc_series_preview");
     }
@@ -2083,8 +2083,125 @@ public sealed class PerfCastSqlLimitsEngineTests
             "The service objective GP_Gen5_128 already has the 128 vCores that are the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, so the vCore and data size limits are the limits it has today.",
             Assert.Single(top.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         Assert.Equal(
-            "The vCore and data size limits are the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the limits of the service objective GP_Gen5_40 today, which are lower on a smaller objective.",
+            "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores the service objective GP_Gen5_40 has today, and the data size limit is the most it allows, which the service objective GP_Gen5_40 allows too.",
             Assert.Single(below.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+    }
+
+    /// <summary>
+    /// #10799 round two: every objective a family row matches allows that row's data size (a smaller one has a row of its own), so the
+    /// scale-up sentence below the family's most vCores hedges the vCores only and never says the data size is lower on that objective.
+    /// </summary>
+    [Theory]
+    [InlineData("General Purpose", "GP_Gen5_40", "Azure SQL Database General Purpose standard-series (Gen5)")]
+    [InlineData("Business Critical", "BC_Gen5_40", "Azure SQL Database Business Critical standard-series (Gen5)")]
+    [InlineData("General Purpose", "GP_S_Gen5_24", "Azure SQL Database General Purpose serverless, standard-series (Gen5)")]
+    [InlineData("General Purpose", "GP_DC_8", "Azure SQL Database General Purpose DC-series")]
+    [InlineData("Business Critical", "BC_DC_32", "Azure SQL Database Business Critical DC-series")]
+    [InlineData("Hyperscale", "HS_Gen5_8", "Azure SQL Database Hyperscale standard-series (Gen5)")]
+    public void TheScaleUpSentenceBelowTheTopObjectiveNeverSaysItsDataSizeIsLower(string tier, string objective, string product)
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb(tier, objective, "app"), files: files));
+
+        Assert.False(result.EditionRow!.ObjectiveSizeCap);
+        Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        var sentence = Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+        Assert.DoesNotContain("lower", sentence, StringComparison.Ordinal);
+        Assert.Equal(
+            $"The vCore limit is the most {product} allows on scale-up, not the vCores the service objective {objective} has today, and the data size limit is the most it allows, which the service objective {objective} allows too.",
+            sentence);
+    }
+
+    /// <summary>#10799 round two: at the family's top objective, checked against the family row, no "lower" claim is made either.</summary>
+    [Theory]
+    [InlineData("General Purpose", "GP_Gen5_128")]
+    [InlineData("Business Critical", "BC_Gen5_128")]
+    public void TheScaleUpSentenceAtTheGen5TopObjectiveMakesNoLowerClaim(string tier, string objective)
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb(tier, objective, "app"), files: files));
+
+        var sentence = Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+        Assert.DoesNotContain("lower", sentence, StringComparison.Ordinal);
+        Assert.StartsWith($"The service objective {objective} already has the 128 vCores", sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10799 round two: a top objective read before its database's newest files were sized (a downscale may have come in between) is
+    /// described as it was read, never as the vCores the database already has today.
+    /// </summary>
+    [Fact]
+    public void TheScaleUpSentenceAtTheTopObjectiveReadBeforeTheFilesSaysItHadThemWhenRead()
+    {
+        const long fourTb = 4L * 1024 * 1024 * 1024 * 1024;
+        var paired = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_40", MaxSizeBytes: fourTb),
+        };
+        var unpaired = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+        var stale = AzureDb("General Purpose", "GP_Gen5_128", "app") with { ObjectiveOlderThanFiles = true };
+
+        var ownPair = Assert.Single(SqlLimitsEngine.Evaluate(Request(stale, files: paired)).Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+        var familyRow = Assert.Single(SqlLimitsEngine.Evaluate(Request(stale, files: unpaired)).Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+
+        Assert.Equal(
+            "The service objective GP_Gen5_128 had the 128 vCores that are the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up when it was read, so the vCore limit was the vCores it had then. Its database's files were sized after that read, so the database may have been scaled since.",
+            ownPair);
+        Assert.Equal(
+            "The service objective GP_Gen5_128 had the 128 vCores that are the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up when it was read, so the vCore and data size limits were the limits it had then. Its database's files were sized after that read, so the database may have been scaled since.",
+            familyRow);
+    }
+
+    /// <summary>
+    /// #10799 round two: a database dropped and created again under the same name keeps the old database's files, and their size pair, until
+    /// the next size collection. That pair checks nothing: no size or crossing is claimed from it, and the sibling sentence names the
+    /// connected database as unchecked.
+    /// </summary>
+    [Fact]
+    public void FilesThatPredateTheDatabaseGiveNoSizeVerdictFromTheirOwnPair()
+    {
+        const long twoFiftyGb = 250L * 1024 * 1024 * 1024;
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 300 * Gb, MaxSizeMb: null, ServiceObjective: "S0", MaxSizeBytes: twoFiftyGb),
+            new DatabaseFileSize("sibling_a", "sibling_a_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+        };
+        var vcoreFiles = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 300 * Gb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_40", MaxSizeBytes: twoFiftyGb),
+        };
+
+        var dtu = SqlLimitsEngine.Evaluate(Request(AzureDb("Standard", "S0", "app") with { FilesPredateDatabase = true }, files: files));
+        var vcore = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_40", "app") with { FilesPredateDatabase = true }, files: vcoreFiles));
+
+        Assert.DoesNotContain(dtu.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(
+            "The service objective S0 describes app only, so no database size is checked against the tier for sibling_a, and with no tier limit stated for S0, none is checked for app either.",
+            Assert.Single(dtu.Assumptions, a => a.Key == "database_size_other_databases").Sentence);
+        var db = Assert.Single(vcore.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.False(db.Crossed);
+        Assert.True(db.UseUnknown);
+        Assert.Equal(0d, db.Used);
+    }
+
+    /// <summary>#10799 round two: with no service objective recorded, the sibling sentence names no objective in its connected-database clause.</summary>
+    [Fact]
+    public void ASiblingSentenceWithNoServiceObjectiveSaysNoneIsRecorded()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+            new DatabaseFileSize("sibling_a", "sibling_a_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", null, "app"), files: files));
+
+        Assert.Null(result.EditionRow);
+        Assert.Equal(
+            "The service objective unknown describes app only, so no database size is checked against the tier for sibling_a, and with no service objective recorded, none is checked for app either.",
+            Assert.Single(result.Assumptions, a => a.Key == "database_size_other_databases").Sentence);
     }
 
     /// <summary>#10799: with no tier row, the sibling sentence says the connected database is not checked either.</summary>

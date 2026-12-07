@@ -81,7 +81,7 @@ public static class SqlLimitsEngine
             }
             else if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
             {
-                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap)));
+                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles)));
                 if (row.GenerallyAvailableCores is { } ga)
                 {
                     assumptions.Add(new("dc_series_preview",
@@ -93,7 +93,7 @@ public static class SqlLimitsEngine
         WorkerThreads(request, findings, assumptions);
         FileSizes(request.Files, e, e.Platform == PerfCastPlatform.SqlServer, request.ListEveryFile ? int.MaxValue : NearestFilesListed, findings, assumptions);
         var ownLimits = e.Platform == PerfCastPlatform.AzureSqlDatabase
-            ? AzureDatabaseOwnLimits(request.Files, findings)
+            ? AzureDatabaseOwnLimits(request.Files, e, findings)
             : new HashSet<string>(StringComparer.Ordinal);
         var databaseSizeFindings = findings.Count(f => f.Kind == SqlLimitKind.DatabaseSize);
         DatabaseSizes(request, row, findings, assumptions, ownLimits);
@@ -105,7 +105,7 @@ public static class SqlLimitsEngine
             var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
             if (at >= 0)
             {
-                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: true));
+                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: true, objectiveOlder: e.ObjectiveOlderThanFiles));
             }
         }
         EditionCores(request, row, findings, assumptions);
@@ -120,15 +120,26 @@ public static class SqlLimitsEngine
     /// The <c>azure_tier_scale_up</c> sentence for an Azure SQL Database row (#10799). <paramref name="vcoresOnly"/> names the vCore limit
     /// alone (a row for the whole objective, or no database checked against the row's data size), else the vCore and data size limits.
     /// An objective whose vCores are the row's <see cref="PlatformLimitRow.MaxCores"/> already has the most the product allows, and a
-    /// family row's limits are its largest objective's (<see cref="PlatformLimitReference"/>), so the limits are the objective's own today.
-    /// An objective below that, or one whose vCores its name does not give, keeps the hedge that today's limits are lower.
+    /// family row's limits are its largest objective's (<see cref="PlatformLimitReference"/>), so the limits are the objective's own.
+    /// <paramref name="objectiveOlder"/> (<see cref="SqlServerEditionInfo.ObjectiveOlderThanFiles"/>) says the objective was read before
+    /// its database's newest files were sized, so the database may have been scaled since, and the sentence speaks of the objective as it
+    /// was read, never of the vCores the database has today. An objective below the row's most vCores, or one whose vCores its name does
+    /// not give, keeps the hedge on its vCores. Its data size is the row's: every objective with less data than its hardware's largest has
+    /// a row of its own, so an objective a family row matches allows that row's data size too.
     /// </summary>
-    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly)
+    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder)
     {
         var objective = serviceObjective.Trim();
         var product = row.ProductName;
         if (row.MaxCores is { } maxCores && ObjectiveVcores(objective) == maxCores)
         {
+            if (objectiveOlder)
+            {
+                return vcoresOnly
+                    ? $"The service objective {objective} had the {N(maxCores)} vCores that are the most {product} allows on scale-up when it was read, so the vCore limit was the vCores it had then. Its database's files were sized after that read, so the database may have been scaled since."
+                    : $"The service objective {objective} had the {N(maxCores)} vCores that are the most {product} allows on scale-up when it was read, so the vCore and data size limits were the limits it had then. Its database's files were sized after that read, so the database may have been scaled since.";
+            }
+
             return vcoresOnly
                 ? $"The service objective {objective} already has the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore limit is the vCores it has today."
                 : $"The service objective {objective} already has the {N(maxCores)} vCores that are the most {product} allows on scale-up, so the vCore and data size limits are the limits it has today.";
@@ -136,7 +147,7 @@ public static class SqlLimitsEngine
 
         return vcoresOnly
             ? $"The vCore limit is the most {product} allows on scale-up, not the vCores the service objective {objective} has today."
-            : $"The vCore and data size limits are the most {product} allows on scale-up, not the limits of the service objective {objective} today, which are lower on a smaller objective.";
+            : $"The vCore limit is the most {product} allows on scale-up, not the vCores the service objective {objective} has today, and the data size limit is the most it allows, which the service objective {objective} allows too.";
     }
 
     /// <summary>
@@ -480,12 +491,20 @@ public static class SqlLimitsEngine
     /// checked. A database any of whose file rows lacks either value, or whose rows disagree, has an unknown limit: it is not returned,
     /// so it keeps the single-database check and the other-databases assumption, never a pass. A max size at or under zero is not a limit.
     /// The reader hands the engine only the newest run's rows per database, so an objective from another run is never paired with these files.
+    /// Files collected before the database now under their name was created (<see cref="PredatesDatabase"/>, #10651) may be a dropped
+    /// database's, and so may the pair on them, so that database is not checked here: the single-database check claims no size from them.
     /// </summary>
-    private static HashSet<string> AzureDatabaseOwnLimits(IReadOnlyList<DatabaseFileSize> files, List<SqlLimitFinding> findings)
+    private static HashSet<string> AzureDatabaseOwnLimits(
+        IReadOnlyList<DatabaseFileSize> files, SqlServerEditionInfo edition, List<SqlLimitFinding> findings)
     {
         var handled = new HashSet<string>(StringComparer.Ordinal);
         foreach (var db in files.GroupBy(f => f.DatabaseName, StringComparer.Ordinal))
         {
+            if (PredatesDatabase(edition, db.Key))
+            {
+                continue;
+            }
+
             var rows = db.ToList();
             var objectives = rows.Select(f => f.ServiceObjective?.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var maxes = rows.Select(f => f.MaxSizeBytes).Distinct().ToList();
@@ -551,13 +570,17 @@ public static class SqlLimitsEngine
             if (others.Count > 0)
             {
                 // With no tier row (a DTU or elastic pool objective, or one the table has no row for) the connected database is not
-                // checked against a tier either, unless its own pair checked it (#10799).
+                // checked against a tier either, unless its own pair checked it (#10799). With no service objective recorded there is no
+                // objective to name in that clause.
                 var objectiveText = r.Edition.ServiceObjective?.Trim() ?? "unknown";
                 var ownUnchecked = own is not null && row is null && !ownLimits.Contains(own);
+                var ownClause = string.IsNullOrWhiteSpace(r.Edition.ServiceObjective)
+                    ? $"with no service objective recorded, none is checked for {own} either"
+                    : $"with no tier limit stated for {objectiveText}, none is checked for {own} either";
                 assumptions.Add(new("database_size_other_databases", own is null
                     ? $"The store does not record which database the service objective {objectiveText} describes, so no database size is checked against the tier for {Names(others)}."
                     : ownUnchecked
-                        ? $"The service objective {objectiveText} describes {own} only, so no database size is checked against the tier for {Names(others)}, and with no tier limit stated for {objectiveText}, none is checked for {own} either."
+                        ? $"The service objective {objectiveText} describes {own} only, so no database size is checked against the tier for {Names(others)}, and {ownClause}."
                         : $"The service objective {objectiveText} describes {own} only, so no database size is checked against the tier for {Names(others)}."));
             }
         }
