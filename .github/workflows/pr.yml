@@ -891,7 +891,15 @@ jobs:
           DARLING_TEST_COLLECTION_WEIGHTS: ${{ github.workspace }}/.github/scripts/darling-shard-weights.json
         run: |
           # #10674: which runner CPU the leg got, to read a slow leg against.
-          Write-Host "runner CPU: $((Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name).Trim()), ProcessorCount $([Environment]::ProcessorCount)"
+          # #10693: best effort. A failed CIM read prints "unknown" and the leg goes on to the tests.
+          $cpuName = 'unknown'
+          try {
+            $read = (Get-CimInstance Win32_Processor -ErrorAction Stop |Select-Object -First 1 -ExpandProperty Name).Trim()
+            if ($read) { $cpuName = $read } else { $cpuName = 'unknown (empty name)' }
+          } catch {
+            $cpuName = "unknown ($($_.Exception.GetType().Name))"
+          }
+          Write-Host "runner CPU: $cpuName, ProcessorCount $([Environment]::ProcessorCount)"
           $listArgs = @{}
           if ($env:START_PG -eq 'true') { $listArgs.StartPostgres = $true }
           if ($env:QUARANTINE) { $listArgs.QuarantineJson = $env:QUARANTINE }

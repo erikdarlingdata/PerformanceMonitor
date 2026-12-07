@@ -92,6 +92,9 @@ public sealed class AlertThresholdKeyBehaviourTests
             }, 5),
         AlertThresholdKey.RunnableQueueWarningPerScheduler => new Fix(RunnableQueueArranged, 30),
         AlertThresholdKey.RunnableQueueCriticalPerScheduler => new Fix(RunnableQueueArranged, 40),
+        AlertThresholdKey.WaitPileupWarningRequests => new Fix(WaitPileupArranged, 30),
+        AlertThresholdKey.WaitPileupCriticalRequests => new Fix(WaitPileupArranged, 25),
+        AlertThresholdKey.WaitPileupWindowMinutes => new Fix(WaitPileupArranged, 10),
         AlertThresholdKey.ClientTimeoutsWarningPerMinute => new Fix(ClientTimeoutsArranged, 50),
         AlertThresholdKey.ClientTimeoutsCriticalPerMinute => new Fix(ClientTimeoutsArranged, 20),
         AlertThresholdKey.LongRunningQueryThresholdMinutes => new Fix(
@@ -186,6 +189,18 @@ public sealed class AlertThresholdKeyBehaviourTests
         h.Adapter.RunnableQueue = Enumerable.Range(0, 5)
             .Select(i => new RunnableQueueSample(h.Now.AddSeconds(-10).AddMinutes(-i), 20, 80, 4))
             .ToList();
+    }
+
+    private static void WaitPileupArranged(Harness h)
+    {
+        h.Settings.WaitPileupEnabled = true;
+        /* 22 requests on one wait in each of the last 5 runs, 5 in the runs before: Critical at the global 10 / 20 over 5 minutes. A Warning
+           override of 30 lifts the Critical bar with it (the evaluator clamps the pair) and nothing fires; a Critical override of 25 leaves it a
+           Warning; a 10-minute window takes in the quieter runs and nothing fires. */
+        var runs = Enumerable.Range(0, 12).Select(i => h.Now.AddSeconds(-10).AddMinutes(-i)).ToList();
+        h.Adapter.WaitPileup = new WaitPileupWindow(runs, runs
+            .Select((t, i) => new WaitPileupCount(t.AddSeconds(-2), "CLR_MANUAL_EVENT", "Billing", i < 5 ? 22 : 5))
+            .ToList());
     }
 
     private static void ClientTimeoutsArranged(Harness h)

@@ -109,6 +109,7 @@ internal static class DarlingTriageEndpoint
         ("Deadlocks Cleared", "Deadlocks Detected"),
         ("Poison Waits Cleared", "Poison Wait"),
         ("Long-Running Queries Cleared", "Long-Running Query"),
+        (PerformanceMonitor.Alerting.WaitPileupEvaluator.ClearedTitle, PerformanceMonitor.Alerting.WaitPileupEvaluator.MetricName),
         ("tempdb Space Resolved", "tempdb Space"),
         ("tempdb Log Space Resolved", "tempdb Log Space"),
         ("tempdb Growth Fit Resolved", "tempdb Growth Fit"),
@@ -251,6 +252,14 @@ internal static class DarlingTriageEndpoint
             {
                 S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
                 S("Completed long queries", "get_long_query_completions", ("hours", "4"), ("limit", "20")),
+            },
+            /* #10153: the requests piled up on one wait are in the active query snapshots; the waits read shows whether
+               the wait is also heavy server-wide, and the waiting tasks show what each task waits on. */
+            ["Wait Pile-up"] = new[]
+            {
+                S("Active queries", "get_active_queries", ("hours", "1"), ("limit", "25")),
+                S("Waiting tasks", "get_waiting_tasks", ("hours", "1"), ("limit", "25")),
+                S("Top waits", "get_wait_stats", ("hours", "4"), ("limit", "20")),
             },
             ["tempdb Space"] = new[]
             {
