@@ -98,7 +98,20 @@ public static class SqlLimitsEngine
         var ownLimits = e.Platform == PerfCastPlatform.AzureSqlDatabase
             ? AzureDatabaseOwnLimits(request.Files, findings)
             : new HashSet<string>(StringComparer.Ordinal);
+        var databaseSizeFindings = findings.Count(f => f.Kind == SqlLimitKind.DatabaseSize);
         DatabaseSizes(request, row, findings, assumptions, ownLimits);
+        if (row is { Platform: PerfCastPlatform.AzureSqlDatabase, ObjectiveSizeCap: false }
+            && findings.Count(f => f.Kind == SqlLimitKind.DatabaseSize) == databaseSizeFindings)
+        {
+            // No database was checked against the tier row (each carried its own pair, or none is listed), so the row's data size is
+            // not a limit anything here is held to, and the scale-up assumption names the vCore limit only (#10597).
+            var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
+            if (at >= 0)
+            {
+                assumptions[at] = new("azure_tier_scale_up",
+                    $"The vCore limit is the most {row.ProductName} allows on scale-up, not the vCores the service objective {e.ServiceObjective!.Trim()} has today.");
+            }
+        }
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
         DatabasesPerInstance(request, findings, assumptions);
@@ -441,7 +454,11 @@ public static class SqlLimitsEngine
                 objectiveBinds
                     ? $"The data files of {db.Key} total {sizeShown} of the {capShown} the service objective {objective} allows, which is lower than its MaxSizeInBytes."
                     : $"The data files of {db.Key} total {sizeShown} of its MaxSizeInBytes of {capShown}"
-                        + (objectiveRow?.MaxDatabaseSizeMb is null ? "." : $", which is lower than the service objective {objective} allows."),
+                        + (objectiveRow?.MaxDatabaseSizeMb is not { } objectiveAllows
+                            ? "."
+                            : objectiveAllows == maxMb
+                                ? $", the same as the service objective {objective} allows."
+                                : $", which is lower than the service objective {objective} allows."),
                 objectiveBinds ? objectiveRow!.SourceUrl : null,
                 objectiveBinds ? objectiveRow!.CheckedOn : null,
                 null));
@@ -453,7 +470,27 @@ public static class SqlLimitsEngine
     private static void DatabaseSizes(
         SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions, HashSet<string> ownLimits)
     {
-        if (row is null || row.MaxDatabaseSizeMb is not { } cap || r.Files.Count == 0)
+        if (r.Files.Count == 0)
+        {
+            return;
+        }
+
+        // A DTU or elastic pool database has no tier row, and its siblings still go unchecked, so they are named before the row guard.
+        if (r.Edition.Platform == PerfCastPlatform.AzureSqlDatabase)
+        {
+            var own = r.Edition.DatabaseName;
+            var others = r.Files.Where(f => !f.IsLog && !f.IsFilestream && !ownLimits.Contains(f.DatabaseName))
+                .Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal)
+                .Where(d => !string.Equals(d, own, StringComparison.Ordinal)).ToList();
+            if (others.Count > 0)
+            {
+                assumptions.Add(new("database_size_other_databases", own is null
+                    ? $"The store does not record which database the service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes, so no database size is checked against the tier for {Names(others)}."
+                    : $"The service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes {own} only, so no database size is checked against the tier for {Names(others)}."));
+            }
+        }
+
+        if (row is null || row.MaxDatabaseSizeMb is not { } cap)
         {
             return;
         }
@@ -465,16 +502,8 @@ public static class SqlLimitsEngine
         {
             // An Azure SQL Database files snapshot holds every database on the logical server (the files collector runs in each one),
             // and each has its own service objective. The tier row describes only the database server_properties is read in, so only
-            // that database is checked against it.
+            // that database is checked against it. The others are named in database_size_other_databases above.
             var own = r.Edition.DatabaseName;
-            var others = databases.Where(d => !string.Equals(d.Key, own, StringComparison.Ordinal)).Select(d => d.Key).ToList();
-            if (others.Count > 0)
-            {
-                assumptions.Add(new("database_size_other_databases", own is null
-                    ? $"The store does not record which database the service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes, so no database size is checked against the tier for {Names(others)}."
-                    : $"The service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes {own} only, so no database size is checked against the tier for {Names(others)}."));
-            }
-
             databases = databases.Where(d => string.Equals(d.Key, own, StringComparison.Ordinal)).ToList();
         }
 
