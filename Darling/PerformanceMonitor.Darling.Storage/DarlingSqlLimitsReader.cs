@@ -265,6 +265,9 @@ LIMIT 1";
     /// database, or one no longer collected) is left out, the recent-sample rule the storage projection applies. Volume-only rows carry
     /// no file and are left out. The growth columns say whether a file can autogrow: auto_growth_mb is the increment in MB when
     /// is_percent_growth is false, and growth_pct the percent when it is true. A NULL growth column is not read as growth disabled.
+    /// service_objective and max_size_bytes (V343, #10597) are the database's own, stamped on the file rows of the same collection run, so
+    /// they come off the very rows of that latest run and are never taken from an older run: a run whose rows carry NULL (a build before V343,
+    /// or a stamp that failed) reads as unknown, not as the older run's objective.
     /// </summary>
     public const string FilesSql = @"
 WITH latest AS (
@@ -283,7 +286,7 @@ fresh AS (
     WHERE l.collection_time >= (SELECT MAX(n.collection_time) FROM latest AS n) - make_interval(days => $4)
 )
 SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb, d.collection_time,
-       d.used_size_mb, d.auto_growth_mb, d.is_percent_growth, d.growth_pct
+       d.used_size_mb, d.auto_growth_mb, d.is_percent_growth, d.growth_pct, d.service_objective, d.max_size_bytes
 FROM database_size_stats AS d
 JOIN fresh AS s ON s.database_name = d.database_name AND s.collection_time = d.collection_time
 WHERE d.server_id = $1
@@ -500,7 +503,9 @@ ORDER BY d.database_name, d.file_name";
                     reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture),
                     reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6), CultureInfo.InvariantCulture),
                     GrowthDisabled(growthMb, isPercent, growthPct),
-                    string.Equals(type, "FILESTREAM", StringComparison.OrdinalIgnoreCase)),
+                    string.Equals(type, "FILESTREAM", StringComparison.OrdinalIgnoreCase),
+                    reader.IsDBNull(10) ? null : reader.GetString(10),
+                    reader.IsDBNull(11) ? null : reader.GetInt64(11)),
                     reader.GetDateTime(5)));
             }
         }
