@@ -320,6 +320,73 @@ public sealed class PerfCastSavedProjectionLiveTests
             ],
             30, ct);
 
+    /// <summary>#10690 item 8: a check the rule pass commits after the call starts and before its marks read is judged at a time taken after
+    /// that read, so a confirmed mark reads true, never null.</summary>
+    [Fact]
+    public async Task ACheckCommittedBeforeTheMarksRead_ConfirmsTheMark_AtATimeTakenAfterTheRead()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "storage:CheckedDb:CheckedDb_1";
+            Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, null, T0.AddDays(-8), NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            var clock = T0.AddMinutes(-1);
+            var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, () => clock, ct,
+                beforeMarksRead: async token =>
+                {
+                    clock = T0;
+                    await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, Key, T0, 30, token);
+                }));
+            var mark = root.GetProperty("marks").EnumerateArray().Single();
+            Assert.Equal(T0, mark.GetProperty("last_checked_at").GetDateTime().ToUniversalTime());
+            Assert.Equal(JsonValueKind.True, mark.GetProperty("confirmed_by_data").ValueKind);
+            Assert.Equal(1, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
+        });
+    }
+
+    /// <summary>#10690 item 12: a database label is bounded on save, and a 40 KiB label saved before the bound shows a preview, so every page
+    /// of the list and the projection's own page fits the response budget.</summary>
+    [Fact]
+    public async Task A40KiBDatabaseLabel_IsRefusedOnSave_AndOneAlreadySavedShowsAPreview_OnEveryPageWithinTheBudget()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var label = new string('d', 40 * 1024);
+            var refused = Parse(await DarlingMcpPerfCastSaveTools.SavePerfCastProjectionAsync(
+                postgres, Server, label, 28, 28, 1.0, null, T0, NullLogger.Instance, ct));
+            Assert.Equal("invalid", refused.GetProperty("status").GetString());
+            Assert.Contains("at most 128 characters", refused.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal(0, (await PerfCastSavedProjectionStore.ListAsync(postgres, ServerId, 50, 30, ct)).Total);
+
+            /* A label saved before the save bounded it. */
+            var id = await PerfCastSavedProjectionStore.SaveAsync(
+                postgres, ServerId, T0, "mcp:named token ops, client says: test",
+                new PerfCastProjectionInputs("hour_of_week_median", 28, 28, null, 1.0, 8, null, DatabaseName: label),
+                [new PerfCastProjectionHour("cpu_p95", T0.AddHours(1), 62.5, 55, 70, 50, 78)], [], [], 30, ct);
+            Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, "cpu:crossed", "fixed", T0, NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            var preview = label[..DarlingMcpPerfCastSavedTools.MaxDatabaseLabelLength] + "...";
+            var shown = 0;
+            foreach (var page in await ReadListPagesAsync(postgres, Server, T0, ct))
+            {
+                foreach (var projection in page.GetProperty("projections").EnumerateArray())
+                {
+                    Assert.Equal(preview, projection.GetProperty("database").GetString());
+                    shown++;
+                }
+            }
+
+            Assert.Equal(1, shown);
+            var detail = await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, id, T0, ct);
+            Assert.True(System.Text.Encoding.UTF8.GetByteCount(detail) <= McpResponseBudget.DefaultBytes, "the projection's page is over the response budget");
+            Assert.Equal(preview, Parse(detail).GetProperty("projection").GetProperty("database").GetString());
+            /* The store keeps the label whole. */
+            Assert.Equal(label, (await PerfCastSavedProjectionStore.GetAsync(postgres, ServerId, id, 30, ct))!.Header.Inputs.DatabaseName);
+        });
+    }
+
     [Fact]
     public async Task ASavedProjection_RoundTripsWithItsHoursConsumersAndHeadroom_AndAMarkLeavesItAsSaved()
     {

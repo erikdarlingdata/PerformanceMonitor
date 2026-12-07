@@ -231,10 +231,11 @@ CREATE TABLE IF NOT EXISTS config.perfcast_problem_marks
     /// <summary>One server's marks of the problems keyed in $2, the ones <c>get_headroom_projection</c> raises (#10531).</summary>
     public const string MarksByKeysSql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = ANY($2)";
 
-    /// <summary>The marks the rule pass checks (#10531): every mark of a kind in $3 not dismissed again and not checked since $1, a mark never
-    /// checked first, then the oldest check, at most $2.</summary>
+    /// <summary>The marks the rule pass checks (#10531): every mark of a kind in $3 not checked since $1, a mark never checked first, then the
+    /// oldest check, at most $2. A mark dismissed again is checked too (#10690): its sightings keep it past the year's purge while its problem
+    /// is still in the data, and a second dismissal wins over every sighting, so it stays dismissed.</summary>
     public const string MarksToCheckSql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks " +
-        "WHERE dismissed_again_at IS NULL AND (last_checked_at IS NULL OR last_checked_at < $1) AND split_part(problem_key, ':', 1) = ANY($3) " +
+        "WHERE (last_checked_at IS NULL OR last_checked_at < $1) AND split_part(problem_key, ':', 1) = ANY($3) " +
         "ORDER BY last_checked_at ASC NULLS FIRST, server_id, mark_id LIMIT $2";
 
     /// <summary>Marks one problem resolved and answers the row it wrote (#10631), so the answer is this call's mark even when another call
@@ -528,8 +529,9 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         return marks;
     }
 
-    /// <summary>The marks the rule pass checks (#10531): every server's marks of <paramref name="kinds"/> not dismissed again and not checked
-    /// since <paramref name="checkedBefore"/>, a mark never checked first, then the oldest check, at most <paramref name="limit"/>.</summary>
+    /// <summary>The marks the rule pass checks (#10531): every server's marks of <paramref name="kinds"/> not checked since
+    /// <paramref name="checkedBefore"/>, dismissed again or not, a mark never checked first, then the oldest check, at most
+    /// <paramref name="limit"/>.</summary>
     public static async Task<IReadOnlyList<PerfCastProblemMark>> ReadMarksToCheckAsync(
         NpgsqlDataSource postgres, DateTime checkedBefore, IReadOnlyCollection<string> kinds, int limit, int commandTimeoutSeconds,
         CancellationToken cancellationToken = default)
@@ -751,6 +753,28 @@ public sealed record PerfCastProblemMark(
         return LastSeenAt is { } last && last >= comeBackAt && asOf >= comeBackAt
             ? PerfCastMarkState.CameBack
             : PerfCastMarkState.Hidden;
+    }
+
+    /// <summary>The mark as it stood at <paramref name="asOf"/>, for a read anchored there (#10690): null when it was made after it, and a
+    /// sighting, check or second dismissal after it left out, the anchor itself counting. When the latest sighting is after the anchor, the
+    /// first sighting at or after day 7 (<see cref="SeenSince"/>) stands as the latest when it was by the anchor, else there is none, which
+    /// leaves the state as it was at the anchor: only a sighting at or after day 7 brings a mark back. A check after the anchor leaves no
+    /// check, since an earlier one is not kept.</summary>
+    public PerfCastProblemMark? AsOf(DateTime asOf)
+    {
+        if (MarkedAt > asOf)
+            return null;
+        var seenSince = SeenSince is { } first && first <= asOf ? first : (DateTime?)null;
+        var dismissed = DismissedAgainAt is { } dismissedAt && dismissedAt <= asOf;
+        return this with
+        {
+            SeenSince = seenSince,
+            LastSeenAt = LastSeenAt is { } last && last <= asOf ? last : seenSince,
+            LastCheckedAt = LastCheckedAt is { } checkedAt && checkedAt <= asOf ? checkedAt : null,
+            DismissedAgainAt = dismissed ? DismissedAgainAt : null,
+            DismissedAgainBy = dismissed ? DismissedAgainBy : null,
+            DismissedAgainReason = dismissed ? DismissedAgainReason : null,
+        };
     }
 
     /// <summary>True when the data confirms the resolution at <paramref name="asOf"/>: the rule that raised the problem checked the data for it at

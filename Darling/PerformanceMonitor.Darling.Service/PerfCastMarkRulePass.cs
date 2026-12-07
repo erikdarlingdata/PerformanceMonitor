@@ -32,7 +32,8 @@ internal sealed record PerfCastMarkRulePassResult(int Seen, int Checked, int Ski
 
 /// <summary>
 /// #10531: the rule pass over PerfCast marks of resolved, on the hourly store-maintenance tick after the projection check pass. For each server
-/// with a mark that is not dismissed again and was not checked in the last <see cref="RecheckAfter"/>, it runs the rules that raise the marked
+/// with a mark that was not checked in the last <see cref="RecheckAfter"/>, dismissed again or not (#10690: a dismissed mark's sightings keep it
+/// past the year's purge while its problem is still in the data), it runs the rules that raise the marked
 /// kinds through <c>get_headroom_projection</c>'s own path with its default inputs, as of now
 /// (<see cref="DarlingMcpHeadroomTools.RaisedProblemsAsync"/>), and records a sighting
 /// (<see cref="PerfCastSavedProjectionStore.RecordSeenAsync"/>) for a problem still raised or a check

@@ -153,11 +153,13 @@ public sealed class DarlingMcpHeadroomTools
 
             /* #10531: the server's marks of the problems this answer raises, joined by key. A mark changes only the highlight: every number
                stays. A marks read that fails or times out leaves every problem highlighted and marks_note says so. Each mark's state is as of
-               the answer's anchor (as_of, now by default), the only clock an anchored read uses. */
+               the answer's anchor (as_of, now by default). #10690: an anchored read takes each mark as it stood at as_of
+               (PerfCastProblemMark.AsOf), so a mark made after it is no mark and a sighting or second dismissal after it does not count. */
             var cpuKey = CpuProblemKey(projection);
             var raisedKeys = orderedFiles.Take(ListedFiles(orderedFiles)).Select(StorageProblemKey).Prepend(cpuKey).OfType<string>().ToList();
-            var (marks, marksNote) = await ReadMarksAsync(postgres, resolved.ServerId, raisedKeys, logger, cancellationToken);
+            var (storedMarks, marksNote) = await ReadMarksAsync(postgres, resolved.ServerId, raisedKeys, logger, cancellationToken);
             var marksNow = windowEnd;
+            var marks = string.IsNullOrWhiteSpace(as_of) ? storedMarks : AnchoredMarks(storedMarks, marksNow);
             PerfCastProblemMark? MarkOf(string? key) => key is not null && marks.TryGetValue(key, out var m) ? m : null;
             var cpuMark = MarkOf(cpuKey);
             bool withReasons = true;
@@ -424,6 +426,11 @@ public sealed class DarlingMcpHeadroomTools
         var cut = char.IsHighSurrogate(reason[MarkReasonShown - 1]) ? MarkReasonShown - 1 : MarkReasonShown;
         return reason[..cut] + "...";
     }
+
+    /// <summary>#10690: the marks as they stood at <paramref name="asOf"/>, by key, a mark made after it left out.</summary>
+    internal static IReadOnlyDictionary<string, PerfCastProblemMark> AnchoredMarks(IReadOnlyDictionary<string, PerfCastProblemMark> marks, DateTime asOf) =>
+        marks.Select(m => (m.Key, Mark: m.Value.AsOf(asOf))).Where(m => m.Mark is not null)
+            .ToDictionary(m => m.Key, m => m.Mark!, StringComparer.Ordinal);
 
     /// <summary>#10531: one server's marks of <paramref name="keys"/>, or none with a note when the read fails or times out, so a failed marks
     /// read leaves every problem highlighted and never fails the projection.</summary>
