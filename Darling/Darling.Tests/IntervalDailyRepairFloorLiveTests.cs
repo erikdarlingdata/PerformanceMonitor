@@ -73,10 +73,10 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var before = await SnapshotAsync(connection, Parent, ct);
             Assert.Equal(Days, before.Count);
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0.AddDays(2), D0.AddDays(3), Silent(), ct);
+            await RollupBackfill.RepairResultAtAsync(connection, Parent, D0.AddDays(2), D0.AddDays(3), Silent(), RetentionClock, ct);
             AssertSame(before, await SnapshotAsync(connection, Parent, ct), "a repair over one day the hourly no longer holds");
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped, "a repair over the whole range runs");
             AssertSame(before, await SnapshotAsync(connection, Parent, ct), "a repair over the whole range");
         });
     }
@@ -89,10 +89,10 @@ public sealed class IntervalDailyRepairFloorLiveTests
         {
             var before = await SnapshotAsync(connection, Parent, ct);
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0.AddDays(5), D0.AddDays(6), Silent(), ct);
+            await RollupBackfill.RepairResultAtAsync(connection, Parent, D0.AddDays(5), D0.AddDays(6), Silent(), RetentionClock, ct);
             AssertSame(before, await SnapshotAsync(connection, Parent, ct), "a repair over the partial day");
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped, "a repair over the whole range runs");
             AssertSame(before, await SnapshotAsync(connection, Parent, ct), "a repair over the whole range");
         });
     }
@@ -128,7 +128,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var childBefore = await SnapshotAsync(connection, Child, ct);
             Assert.Equal(Days, before.Count);
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped, "a repair over the whole range runs");
             AssertSame(before, await SnapshotAsync(connection, Parent, ct), "a repair with an empty source");
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the day-grain daily");
         });
@@ -143,8 +143,8 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var childBefore = await SnapshotAsync(connection, Child, ct);
             Assert.Equal(Days, childBefore.Count);
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
-            await RollupBackfill.RepairAsync(connection, Child, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped, "a repair over the whole range runs");
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped, "a repair over the whole range runs");
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the day-grain daily after both repairs");
         });
     }
@@ -163,7 +163,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var childBefore = await SnapshotAsync(connection, Child, ct);
             Assert.Equal(Days, childBefore.Count);
 
-            await RollupBackfill.RepairAsync(connection, Child, D0, D0.AddDays(Days), Silent(), ct);
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped, "a repair over the whole range runs");
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the day-grain daily over days its source no longer holds");
         }, oneDayParentChunks: true);
     }
@@ -348,6 +348,7 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         var day = D0.AddDays(5);
         await RunAsync(PartialEdge, async (connection, ct) =>
         {
+            await PinMergeRefreshOffAsync(connection, ct);
             var partialBefore = (await XminByDayAsync(connection, Child, ct))[day];
             var result = await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), PartialDayNotice(day), RetentionClock, ct);
             Assert.False(result.Skipped);
@@ -374,6 +375,7 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         var moved = D0.AddDays(8);
         await RunAsync(WholeEdge, async (connection, ct) =>
         {
+            await PinMergeRefreshOffAsync(connection, ct);
             var before = await XminByDayAsync(connection, Child, ct);
             var relation = await ResolveAsync(connection, Child, ct);
 
@@ -905,7 +907,14 @@ FROM generate_series(0, 23) AS h CROSS JOIN generate_series(0, 1) AS q", connect
         return await read.ExecuteScalarAsync(ct) as DateTime?;
     }
 
-    /// <summary>Per day: the row count and a hash of the rows' text, read from the aggregate's materialization.</summary>
+    /// <summary>Pins the session's merge refresh off (#10809): a merge refresh can keep a row's transaction id when the rewrite leaves
+    /// the row unchanged, so the id checks would read a correct refresh as one that skipped the day.</summary>
+    private static async Task PinMergeRefreshOffAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var pin = new NpgsqlCommand("SET timescaledb.enable_merge_on_cagg_refresh = off", connection);
+        await pin.ExecuteNonQueryAsync(ct);
+    }
+
     /// <summary>The highest transaction id that wrote a row of each day of <paramref name="view"/>: a refresh that rewrites a day gives it a
     /// newer id, and a day it leaves alone keeps its old one. Ids count up for the session's own writes, so they order the parts of one
     /// refresh.</summary>
@@ -925,6 +934,7 @@ FROM generate_series(0, 23) AS h CROSS JOIN generate_series(0, 1) AS q", connect
         return result;
     }
 
+    /// <summary>Per day: the row count and a hash of the rows' text, read from the aggregate's materialization.</summary>
     private static async Task<IReadOnlyDictionary<DateTime, (long Rows, string Hash)>> SnapshotAsync(
         NpgsqlConnection connection, string view, CancellationToken ct)
     {

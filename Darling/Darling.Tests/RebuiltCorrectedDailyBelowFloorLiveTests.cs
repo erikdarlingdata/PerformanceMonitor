@@ -482,14 +482,24 @@ WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = '{interval}' ORD
             var sourceOldest = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"))!;
             Assert.True(sourceOldest.Date == skippedDay && sourceOldest > skippedDay, $"the source must start in the middle of {skippedDay:yyyy-MM-dd}; it starts {sourceOldest:O}");
 
+            var logger = new CapturingTestLogger();
             var refreshed = await TimescaleSupport.RefreshDependentDailiesAsync(
-                connection, null, new RefreshDisclosure(_ => { }), TimescaleSupport.QueryStoreStatsIntervalHourlyView,
+                connection, logger, new RefreshDisclosure(_ => { }), TimescaleSupport.QueryStoreStatsIntervalHourlyView,
                 new[] { skippedDay, refreshedDay }, default);
 
             Assert.Contains((TimescaleSupport.QueryStoreStatsIntervalDailyView, refreshedDay), refreshed);
             Assert.Contains((TimescaleSupport.QueryStoreStatsDayGrainDailyView, refreshedDay), refreshed);
             Assert.DoesNotContain((TimescaleSupport.QueryStoreStatsIntervalDailyView, skippedDay), refreshed);
             Assert.DoesNotContain((TimescaleSupport.QueryStoreStatsDayGrainDailyView, skippedDay), refreshed);
+
+            /* The day-grain daily's own guard rejects the skipped day too, so the result alone passes with the old recursion (#10809). What
+               only the chase over the days that ran does: no refresh is even attempted on the skipped day for the day-grain daily, so the
+               log holds no line about it, while the interval daily's skip is named. */
+            var skippedText = skippedDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            Assert.Contains(logger.Lines, line => line.Contains(TimescaleSupport.QueryStoreStatsIntervalDailyView, StringComparison.Ordinal)
+                && line.Contains(skippedText, StringComparison.Ordinal) && line.Contains("was not refreshed", StringComparison.Ordinal));
+            Assert.DoesNotContain(logger.Lines, line => line.Contains(TimescaleSupport.QueryStoreStatsDayGrainDailyView, StringComparison.Ordinal)
+                && line.Contains(skippedText, StringComparison.Ordinal));
         });
     }
 
