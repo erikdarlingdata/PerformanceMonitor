@@ -158,14 +158,11 @@ try:
     tie_names = ["tie-c", "tie-a", "tie-d", "tie-b"]
     tie_paths = [os.path.join(tmp, f"{n}-test.py") for n in tie_names]
     for n, path in zip(tie_names, tie_paths):
-        write(path, f"print('ran {n} here')
-")
+        write(path, f"print('ran {n} here')\n")
     tie_weights = os.path.join(tmp, "tie-weights.json")
     write(tie_weights, json.dumps({"tests": {path: 5 for path in tie_paths}}))
     listed = os.path.join(tmp, "tie.txt")
-    write(listed, "
-".join(tie_paths) + "
-")
+    write(listed, "\n".join(tie_paths) + "\n")
     cut = {shard: sorted(ran_here) for shard, (_, _, ran_here) in run_all_shards(listed, tie_weights, tie_names).items()}
     check("tests of equal weight go to the shards by name, whatever the list order",
           cut == {1: ["tie-a", "tie-d"], 2: ["tie-b"], 3: ["tie-c"]}, str(cut))
@@ -216,9 +213,7 @@ try:
     # listed test still runs once across the shards. Four tests, so the shards are 1, 2, 3 and 1 again by name.
     fallback_names = ["t09", "t10", "unknown1", "unknown2"]
     fallback_list = os.path.join(tmp, "fallback.txt")
-    write(fallback_list, "
-".join(os.path.join(tmp, f"{n}-test.py") for n in fallback_names) + "
-")
+    write(fallback_list, "\n".join(os.path.join(tmp, f"{n}-test.py") for n in fallback_names) + "\n")
     no_tests_key = os.path.join(tmp, "no-tests-key.json")
     write(no_tests_key, json.dumps({"other": {}}))
     empty_tests = os.path.join(tmp, "empty-tests.json")
