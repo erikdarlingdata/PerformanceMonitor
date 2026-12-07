@@ -758,13 +758,25 @@ AND   ca.user_view_name = '{view}'";
     /// returned, not thrown, so it cannot replace the cut's own exception on its way out of the <c>finally</c>, and the session is
     /// closed (<see cref="CloseSessionAsync"/>) because a session lock that was not released stays held until the session ends, and
     /// every copy pass would answer Busy until then. The caller decides whether the returned failure is thrown: the retention pass's
-    /// reopen right after opens a new session on the Closed connection. Null when the lock was released. On the service path,
+    /// reopen right after opens a new session on the Closed connection. A connection that is not Open on entry (#10824) is returned as a failure too, but is only a <see cref="RefreshDisclosure.Notice"/>, never <see cref="RefreshDisclosure.CopyLockReleaseFailed"/>, because the release did not close it. Null when the lock was released. On the service path,
     /// <c>dataSource.Clear()</c> turns over the service's whole shared pool (idle sessions close now, leased ones close when
     /// returned), which is acceptable because a failed unlock is rare and the pool refills on demand (#10645).
     /// </summary>
     internal static async Task<Exception?> ReleaseCopyLockAsync(
         NpgsqlConnection connection, RefreshDisclosure disclosure, NpgsqlDataSource? dataSource = null)
     {
+        /* #10824: a session that is no longer open (a failover, a 57P01, a network cut) released its advisory locks when it went, so there
+           is no unlock to fail and no lock to free. Running the unlock anyway raised "Connection is not open", which set
+           CopyLockReleaseFailed and made the worker name #10645 for a closure the release did not cause. A notice says what happened,
+           and the returned exception keeps a completed refresh from carrying on with a closed session as before. */
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            var closed = new InvalidOperationException(
+                "the store session was no longer open when the Query Store corrected daily copy's lock was due for release");
+            disclosure.Notice($"{closed.Message}, and a closed session holds no advisory lock (#10824)");
+            return closed;
+        }
+
         try
         {
             using var release = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection)
