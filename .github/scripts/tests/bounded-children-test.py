@@ -76,13 +76,15 @@ HOLD_SECONDS = 120
 def held_command(leg_call, count, seconds=HOLD_SECONDS):
     """A pwsh -Command text: arrive at the rendezvous and wait for all `count` children, run `leg_call`, then mark leave-<me> and wait
     for the test's release. Each wait throws after `seconds`, which fails the child. HOLD_DIR and HOLD_ME come from the environment."""
+    # One line with no double quote: a Windows command line carries it to pwsh as one argument with nothing to escape.
     hold = f"& (Join-Path $env:HOLD_DIR 'hold.ps1') -Dir $env:HOLD_DIR -Seconds {int(seconds)}"
-    return (f"$ErrorActionPreference = 'Stop'\n"
-            f"{hold} -Mark \"arrive-$env:HOLD_ME\" -WaitFor 'arrive-*' -Count {int(count)}\n"
-            f"$code = 1\n"
-            f"try {{ {leg_call}\n$code = $LASTEXITCODE }} catch {{ \"leg threw: $($_.Exception.Message)\" }}\n"
-            f"{hold} -Mark \"leave-$env:HOLD_ME\" -WaitFor 'release' -Count 1\n"
-            f"exit $code\n")
+    return "; ".join([
+        "$ErrorActionPreference = 'Stop'",
+        f"{hold} -Mark ('arrive-' + $env:HOLD_ME) -WaitFor 'arrive-*' -Count {int(count)}",
+        "$code = 1",
+        f"try {{ {leg_call}; $code = $LASTEXITCODE }} catch {{ 'leg threw: ' + $_.Exception.Message }}",
+        f"{hold} -Mark ('leave-' + $env:HOLD_ME) -WaitFor 'release' -Count 1",
+        "exit $code"])
 
 
 def new_rendezvous(folder):
