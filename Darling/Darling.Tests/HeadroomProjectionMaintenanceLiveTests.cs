@@ -145,7 +145,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             Assert.Equal(7, Assert.Single(week.GetProperty("maintenance").GetProperty("jobs").EnumerateArray()).GetProperty("fitted_runs").GetInt32());
 
             /* The CPU section beside it is whole. */
-            Assert.Equal("not_reached", root.GetProperty("cpu").GetProperty("state").GetString());
+            Assert.Equal("quiet", root.GetProperty("cpu").GetProperty("state").GetString());
         });
     }
 
@@ -159,7 +159,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             Assert.Equal("empty", root.GetProperty("maintenance_status").GetString());
             Assert.Equal(JsonValueKind.Null, root.GetProperty("maintenance").ValueKind);
             Assert.Contains("set_maintenance_job", root.GetProperty("maintenance_note").GetString(), StringComparison.Ordinal);
-            Assert.Equal("not_reached", root.GetProperty("cpu").GetProperty("state").GetString());
+            Assert.Equal("quiet", root.GetProperty("cpu").GetProperty("state").GetString());
         });
     }
 
@@ -174,7 +174,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             Assert.Equal("failed", root.GetProperty("maintenance_status").GetString());
             Assert.Equal(JsonValueKind.Null, root.GetProperty("maintenance").ValueKind);
             Assert.StartsWith("The maintenance windows are not shown: the store read failed (", root.GetProperty("maintenance_note").GetString(), StringComparison.Ordinal);
-            Assert.Equal("not_reached", root.GetProperty("cpu").GetProperty("state").GetString());
+            Assert.Equal("quiet", root.GetProperty("cpu").GetProperty("state").GetString());
             Assert.Equal(JsonValueKind.Object, root.GetProperty("storage").ValueKind);
             Assert.NotEqual("failed", root.GetProperty("limits_status").GetString());
         });
