@@ -72,7 +72,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// days those rebuilds were chained on to the dailies built on the healed daily.</summary>
     public sealed record Summary(
         int DailiesChecked, int DailiesAlreadyDone, int DaysCompared, int DaysPartial, int DaysRefreshed, int DaysChained,
-        int Failures, TimeSpan Elapsed);
+        int Failures, TimeSpan Elapsed, string? FailureCode = null);
 
     /// <summary>
     /// Runs the heal once on <paramref name="connection"/> (the hole repair's own connection, while its
@@ -94,6 +94,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         var refreshed = 0;
         var chained = 0;
         var failures = 0;
+        string? failureCode = null;
 
         foreach (var (daily, source) in TimescaleSupport.PartialDailyHealOrder())
         {
@@ -120,6 +121,15 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             if (!outcome.Completed)
             {
                 failures++;
+                failureCode = outcome.FailureCode;
+
+                /* #10645: a copy-lock release that failed closed the session, so the next daily's marker read would throw "Connection is
+                   not open" outside any catch and lose this outcome's code. The walk stops here and the next start walks the rest. */
+                if (connection.State != System.Data.ConnectionState.Open)
+                {
+                    break;
+                }
+
                 continue;
             }
 
@@ -136,7 +146,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             }
         }
 
-        return new Summary(dailiesChecked, alreadyDone, compared, partial, refreshed, chained, failures, clock.Elapsed);
+        return new Summary(dailiesChecked, alreadyDone, compared, partial, refreshed, chained, failures, clock.Elapsed, failureCode);
     }
 
     private static async Task<string?> ReadMarkerAsync(NpgsqlConnection connection, string daily, CancellationToken cancellationToken)
