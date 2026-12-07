@@ -957,6 +957,48 @@ public sealed class PerfCastCpuHeadroomEngineTests
     }
 
     [Fact]
+    public void WeakNinetyFifthPercentileFitBelowOneTimesLabelsTheCoresNeededAtTodaysQueries()
+    {
+        // #10796: at 0.5x on a weak fit the CPU slice's peak is today's 73.15% of 4 CPUs, so the limits section's cores needed (3) are
+        // today's need and are labeled at today's queries, not at 0.5x.
+        var request = new CpuProjectionRequest(WeakNinetyFifthPercentileFitHours(), FourCpus, LoadHours(), AsOf, QueriesMultiplier: 0.5);
+        var half = CpuHeadroomEngine.Project(request);
+        var facts = new PerformanceMonitor.Darling.Storage.SqlLimitsStoreFacts(
+            PerformanceMonitor.Darling.Storage.DarlingSqlLimitsReader.StatusOk, null,
+            new SqlServerEditionInfo(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)"), null, 4, null, null, [], [], [], null, null, null, null, null);
+
+        var judged = PerformanceMonitor.Darling.Storage.SqlLimitsJudge.Judge(facts, request, half, null);
+
+        Assert.False(half.Multiplier!.P95FitHolds);
+        Assert.Equal(0.5, half.QueriesMultiplierApplied);
+        var cores = Assert.Single(judged.Result!.Findings, f => f.Kind == SqlLimitKind.EditionCores && f.Subject == SqlLimitsEngine.CoresNeededSubject);
+        Assert.Equal("At today's queries, CPU needs 3 cores, within the 24 this edition can use.", cores.Sentence);
+    }
+
+    [Fact]
+    public void QuietWeakNinetyFifthPercentileFitBelowOneTimesKeepsTheDropNotKnownCaveat()
+    {
+        // #10796: a small server with a weak 95th percentile fit is quiet at today's queries. At 0.5x its quiet is judged at today's
+        // queries, and the quiet sentence keeps the caveat that the drop at 0.5x is not known.
+        var small = LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                1.0 + 0.02 * LoadWithSpike(h.Hour) + Noise(h.Index) * 0.1,
+                2.0 + 0.06 * Math.Min(LoadWithSpike(h.Hour), 105.0) + Noise(h.Index) * 0.1))
+            .ToList();
+
+        var half = Project(small, load: LoadHours(), multiplier: 0.5);
+
+        Assert.True(half.Multiplier!.Passed, half.Multiplier.Sentence);
+        Assert.False(half.Multiplier.P95FitHolds);
+        Assert.Equal(0.5, half.QueriesMultiplierApplied);
+        Assert.Equal(PerfCastHeadroomState.Quiet, half.Summary.Headroom.State);
+        Assert.Equal("No CPU limit within 4 weeks at today's queries. The CPU drop at 0.5x queries is not known.", half.Summary.QuietSentence);
+        Assert.Equal(half.Summary.QuietSentence, half.Summary.Headroom.Sentence);
+    }
+
+    [Fact]
     public void WeakNinetyFifthPercentileFitAtAndAboveOneTimesIsUnchanged()
     {
         // #10796 changes only a weak fit below 1x. These figures are from a run of the code before it: at 1x and at 1.5x (clamped to the

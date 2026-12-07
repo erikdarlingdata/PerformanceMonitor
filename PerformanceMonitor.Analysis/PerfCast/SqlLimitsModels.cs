@@ -134,6 +134,13 @@ public sealed record SqlLimitsRequest(
     /// database is missing from it. The databases per instance limit then gives no verdict, only an assumption with the count.
     /// </summary>
     public bool DatabaseCountIsLowerBound { get; init; }
+
+    /// <summary>
+    /// True when <see cref="CoresNeeded"/> is today's need although <see cref="QueriesMultiplier"/> is under 1: the CPU slice's hourly 95th
+    /// percentile fit is weak, so its drop below today's queries is not known and its peak stays at today's (#10796). The cores needed
+    /// finding is then labeled at today's queries.
+    /// </summary>
+    public bool CoresNeededAtTodaysQueries { get; init; }
 }
 
 /// <summary>

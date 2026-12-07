@@ -585,9 +585,12 @@ public static class CpuHeadroomEngine
         var atHighest = projected.Select(h => ProjectHour(h.HourUtc, quietAt)).ToList();
         if (quietAllowed && !lowConfidence && reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
         {
+            // Below 1x on a weak fit the quiet is judged at today's queries, and the sentence keeps the caveat that the drop is not known.
             quietSentence = growthHolds
                 ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {highestOffered:0.0#}x queries.")
-                : string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries.");
+                : dropNotKnown
+                    ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries. The CPU drop {dropAt} is not known.")
+                    : string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries.");
             headroomSentence = quietSentence;
         }
 
