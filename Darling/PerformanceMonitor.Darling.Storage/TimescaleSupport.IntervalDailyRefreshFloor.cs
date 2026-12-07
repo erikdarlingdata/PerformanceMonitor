@@ -122,13 +122,25 @@ public static partial class TimescaleSupport
     /// </summary>
     public static async Task<IReadOnlyList<DateTime>> ReadDayGrainDailyPartialDaysAsync(
         NpgsqlConnection connection, string view, CancellationToken cancellationToken, DateTime? utcNow = null)
+        => (await ReadDayGrainDailyPartialDaySourcesAsync(connection, view, cancellationToken, utcNow)).Days;
+
+    /// <summary>
+    /// <see cref="ReadDayGrainDailyPartialDaysAsync"/> with each day's source (#10775 review): <c>Recorded</c> holds the days the record
+    /// names, which the interval daily built from part of the day, and a day not in it is the interval hourly's own non-midnight oldest
+    /// day, which the interval hourly holds in part whether or not the interval daily built it partial. A caller's notice words the two
+    /// apart.
+    /// </summary>
+    internal static async Task<(IReadOnlyList<DateTime> Days, IReadOnlySet<DateTime> Recorded)> ReadDayGrainDailyPartialDaySourcesAsync(
+        NpgsqlConnection connection, string view, CancellationToken cancellationToken, DateTime? utcNow = null)
     {
+        var none = (Array.Empty<DateTime>() as IReadOnlyList<DateTime>, new HashSet<DateTime>() as IReadOnlySet<DateTime>);
         if (!string.Equals(view, QueryStoreStatsDayGrainDailyView, StringComparison.Ordinal))
         {
-            return Array.Empty<DateTime>();
+            return none;
         }
 
-        var candidates = new SortedSet<DateTime>(await ReadIntervalDailyPartialDaysAsync(connection, cancellationToken, utcNow));
+        var recorded = await ReadIntervalDailyPartialDaysAsync(connection, cancellationToken, utcNow);
+        var candidates = new SortedSet<DateTime>(recorded);
         if (await ReadOldestBucketOfAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is DateTime oldest && oldest > oldest.Date)
         {
             candidates.Add(oldest.Date);
@@ -136,7 +148,7 @@ public static partial class TimescaleSupport
 
         if (candidates.Count == 0)
         {
-            return Array.Empty<DateTime>();
+            return none;
         }
 
         var materialization = await ReadMaterializationFromCatalogAsync(connection, view, cancellationToken);
@@ -152,7 +164,7 @@ public static partial class TimescaleSupport
             }
         }
 
-        return candidates.Where(held.Contains).ToList();
+        return (candidates.Where(held.Contains).ToList(), recorded.Where(held.Contains).ToHashSet());
     }
 
     private static async Task<bool> AggregateHoldsDayAsync(
