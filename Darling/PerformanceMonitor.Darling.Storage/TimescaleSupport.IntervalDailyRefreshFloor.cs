@@ -46,7 +46,7 @@ public static partial class TimescaleSupport
     /// </summary>
     public static async Task<DateTime?> ReadIntervalDailyRefreshFloorAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken,
-        DateTime? utcNow = null, DateTime? toUtc = null)
+        DateTime? utcNow = null, DateTime? toUtc = null, Func<Task>? betweenChunkAndBucketReads = null)
     {
         string source;
         TimeSpan sourceRetention;
@@ -73,6 +73,14 @@ public static partial class TimescaleSupport
             return null;
         }
 
+        /* #10830: the droppable-chunk bound is read before the oldest bucket, so a chunk the retention job drops between the two reads
+           shows in the oldest-bucket read (see ReadQueryStoreDailyRefreshFloorAsync). */
+        var droppable = await ReadDroppableSourceChunkEndAsync(connection, source, sourceRetention, utcNow, cancellationToken);
+        if (betweenChunkAndBucketReads is not null)
+        {
+            await betweenChunkAndBucketReads();
+        }
+
         /* The oldest bucket is read from the materialization's oldest chunk, not a min(bucket) over the view planned over every chunk;
            a view that is not a continuous aggregate, or whose materialization holds no row, reads the view itself. */
         var oldestSource = await ReadOldestBucketOfAsync(connection, source, cancellationToken);
@@ -89,7 +97,7 @@ public static partial class TimescaleSupport
         {
             /* The corrected hourly's source is the interval hourly, so its retention job can drop a chunk under a long repair here as it
                does under the dailies' (#10720 item 6): the floor is the higher of the oldest bucket and the droppable chunk's end. */
-            var hourlyFloor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, oldest, fromUtc, toUtc, utcNow, cancellationToken);
+            var hourlyFloor = await RaiseFloorPastDroppableSourceChunksAsync(connection, droppable, view, oldest, fromUtc, toUtc, cancellationToken);
             return fromUtc < hourlyFloor ? hourlyFloor : null;
         }
 
@@ -104,7 +112,7 @@ public static partial class TimescaleSupport
             }
         }
 
-        floor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, floor, fromUtc, toUtc, utcNow, cancellationToken);
+        floor = await RaiseFloorPastDroppableSourceChunksAsync(connection, droppable, view, floor, fromUtc, toUtc, cancellationToken);
         return fromUtc < floor ? floor : null;
     }
 
