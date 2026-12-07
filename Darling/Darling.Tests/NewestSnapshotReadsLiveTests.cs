@@ -583,10 +583,9 @@ FROM generate_series($2::timestamp, $3::timestamp, interval '1 minute') AS t CRO
         }
 
         /* #10736: bring every relation to the state autovacuum would leave it in, before the first measurement. ANALYZE of the hypertable parent
-           gives the parent its statistics, and a chunk gets its own from autovacuum a minute or so after the insert. The plan the reads get depends
-           on whether that has happened: a failed run measured the new database-size read at 415 blocks against 372 for the full read, and the plan
-           printed for the same read moments later touched 79. VACUUM (ANALYZE) of the parent and of each chunk makes the statistics and the
-           visibility map final here, and leaves autovacuum nothing to do mid-test (no modified or inserted rows since). */
+           gives the parent its statistics, and a chunk gets its own from autovacuum a minute or so after the insert, so the plan the reads get
+           depends on whether that has happened. VACUUM (ANALYZE) of the parent and of each chunk makes the statistics and the visibility map final
+           here, and leaves autovacuum nothing to do mid-test (no modified or inserted rows since). */
         foreach (var table in new[] { "file_io_stats", "perfmon_stats" })
         {
             var relations = new List<string> { table };
@@ -639,7 +638,17 @@ FROM generate_series($2::timestamp, $3::timestamp, interval '1 minute') AS t CRO
         Assert.True(newPerfmon * 3 <= oldPerfmon, "the perfmon read should touch a third of the blocks or less: " + report);
     }
 
+    /* #10814: the first run of a query on a session also counts one-time catalog and chunk reads (relation and catalog cache loads,
+       TimescaleDB opening chunks for runtime exclusion), and those can outnumber the gap the bar checks: a first run of the newest-snapshot
+       database-size read counted 415 blocks against 372 for the full read, and the same read run again moments later counted 79. So each
+       read runs once unmeasured and the count is the second run's, the same way for the old shapes and the new ones. */
     private static async Task<long> BlocksAsync(NpgsqlConnection c, string sql, object[] parameters, CancellationToken ct)
+    {
+        await ExplainBlocksAsync(c, sql, parameters, ct);
+        return await ExplainBlocksAsync(c, sql, parameters, ct);
+    }
+
+    private static async Task<long> ExplainBlocksAsync(NpgsqlConnection c, string sql, object[] parameters, CancellationToken ct)
     {
         using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, c);
         foreach (var p in parameters)
