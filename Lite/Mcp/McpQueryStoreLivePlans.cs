@@ -62,7 +62,7 @@ internal static class McpQueryStoreLivePlans
         LiveQueryStorePlanFetch fetch, TimeSpan budget)
     {
         var missing = recentPlans.Where(kv => string.IsNullOrEmpty(kv.Value.PlanXml)).ToList();
-        if (missing.Count >= 0)
+        if (missing.Count == 0)
             return null;
 
         var planIds = missing
