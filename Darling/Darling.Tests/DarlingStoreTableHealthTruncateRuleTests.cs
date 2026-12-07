@@ -573,8 +573,10 @@ public sealed class DarlingStoreJobCrashLiveTests
         }
         finally
         {
+            /* This clone's database only (#10745): the first user job in every clone is id 1000, so by name alone the
+               terminate also kills another test's worker in its own clone. */
             await using (var stop = new NpgsqlCommand(
-                "SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE application_name = $1", connection))
+                "SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE application_name = $1 AND datname = current_database()", connection))
             {
                 stop.Parameters.AddWithValue("User-Defined Action [" + jobId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "]");
                 await stop.ExecuteNonQueryAsync(System.Threading.CancellationToken.None);
