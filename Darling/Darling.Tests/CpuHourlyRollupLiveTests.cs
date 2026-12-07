@@ -703,8 +703,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerV
 
     /// <summary>
     /// #10634 review: a width that cannot be set for one rollup skips that rollup and the verb goes on, because the rollups are independent.
-    /// Another connection holds the blocked rollup's materialization hypertable in a mode that excludes set_chunk_time_interval but not a
-    /// read, and the verb's connection gives up on a lock after half a second. Before the catch the failure left the verb unhandled, so the
+    /// Another connection holds a row lock on the blocked rollup's materialization time dimension, which excludes set_chunk_time_interval
+    /// but not a read, and the verb's connection gives up on a lock after half a second. Before the catch the failure left the verb unhandled, so the
     /// other rollup was never backfilled and no summary printed. The blocked rollup makes no chunk at the default width, the other is
     /// backfilled at the service's width, and the output names the shortfall. Both orders are covered, so each rollup is first once.
     /// </summary>
@@ -729,16 +729,16 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerV
             var blocked = blockTheSqlServerRollup ? CpuHourlyRollup.SqlServerView : CpuHourlyRollup.PostgresView;
             var other = blockTheSqlServerRollup ? CpuHourlyRollup.PostgresView : CpuHourlyRollup.SqlServerView;
 
-            var materialization = await ScalarAsync<string>(connection, $@"
-SELECT format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)
-FROM timescaledb_information.continuous_aggregates AS ca
-WHERE ca.view_schema = 'collect' AND ca.view_name = '{blocked}'", ct);
+            var materializationId = await ScalarAsync<int>(connection, $@"
+SELECT mat_hypertable_id FROM _timescaledb_catalog.continuous_agg
+WHERE user_view_schema = 'collect' AND user_view_name = '{blocked}'", ct);
 
-            /* The holder's lock excludes the width statement and not a read, so the verb's probes of the blocked rollup still answer. */
+            /* set_chunk_time_interval updates the hypertable's time dimension row under a tuple lock, so a row lock held here makes it wait
+               while reads of the rollup (the verb's probes) answer as before. */
             holder = new NpgsqlConnection(scratch.ConnectionString);
             await holder.OpenAsync(ct);
             await holder.BeginTransactionAsync(ct);
-            await ExecuteAsync(holder, $"LOCK TABLE {materialization} IN SHARE UPDATE EXCLUSIVE MODE", ct);
+            await ExecuteAsync(holder, $"SELECT 1 FROM _timescaledb_catalog.dimension WHERE hypertable_id = {materializationId} FOR UPDATE", ct);
 
             var verbConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c lock_timeout=500" }.ConnectionString;
             await System.IO.File.WriteAllTextAsync(
