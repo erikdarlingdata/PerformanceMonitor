@@ -56,6 +56,11 @@
                 packer; the Stage=Guard part of the lite scope needs the built assembly and is left out of that listing).
   -AllLegs      with -DryRun: print every leg 1..LegCount, for checking the partition.
   -NoTreeGuards leave out the whole-tree guards step on leg 1.
+  -CollectionScanDir  (#10625) read ci-collections-darling.txt and ci-collections-lite.txt from this folder instead of scanning the
+                test sources: each build job runs `darling-shard-pack.py collections` once beside its compile and puts the output in
+                its artifact. A missing file fails the leg.
+  -StartPostgres  (#10625) start the PostgreSQL clusters in a process beside the class listing and packing, and wait for it before
+                the first test process. A start that fails, or any setup step that fails, fails the leg.
 
   Exit code: 0 when every piece passed, 1 when any piece failed or could not run. All pieces run even after one fails.
 #>
@@ -78,6 +83,13 @@ param(
     [string] $QuarantineJson = '',
     [string] $RunAttempt = '1',
     [string] $ResultPrefix = 'darling-ci',
+    # #10625: the folder holding ci-collections-darling.txt and ci-collections-lite.txt, the output of `darling-shard-pack.py collections`
+    # that each build job made once beside its compile. Every leg reads them instead of scanning the test sources itself (about 9 s a
+    # suite). Given, a missing file fails the leg. Empty (a local run, a dry run): the leg scans the sources.
+    [string] $CollectionScanDir = '',
+    # #10625: start the leg's PostgreSQL clusters (start-test-pg.ps1 -Mode Start) in a process of their own while this script lists
+    # and cuts the classes, and wait for it before the first test process. The workflow no longer starts them in a step before this one.
+    [switch] $StartPostgres,
     [switch] $DryRun,
     [switch] $AllLegs,
     [switch] $NoTreeGuards
@@ -85,6 +97,35 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+# #10625: PostgreSQL starts in its own process now and is waited for before the first test process, so the 20 s the clusters take
+# overlap the class listings and the packing below. Every failure still fails the leg: a start that exits non-zero throws in
+# Wait-PostgresStart, and a throw in the setup below waits for the start first, so the always() Stop step does not race initdb.
+$script:pgStart = $null
+function Start-PostgresBeside {
+    $outFile = Join-Path $tmp 'start-pg.out'
+    $errFile = Join-Path $tmp 'start-pg.err'
+    $pwshPath = (Get-Process -Id $PID).Path
+    $process = Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-File', (Join-Path $scripts 'start-test-pg.ps1'), '-Mode', 'Start') `
+        -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru -NoNewWindow
+    $null = $process.Handle   # keeps the exit code readable after the process ends
+    $script:pgStart = @{ Process = $process; Out = $outFile; Err = $errFile; Watch = [System.Diagnostics.Stopwatch]::StartNew() }
+}
+function Wait-PostgresStart([bool] $quiet = $false) {
+    if (-not $script:pgStart) { return }
+    $start = $script:pgStart
+    $script:pgStart = $null
+    $waited = [System.Diagnostics.Stopwatch]::StartNew()
+    $start.Process.WaitForExit()
+    if ($quiet) { return }
+    Write-Host "::group::Start PostgreSQL (beside the class listing and packing, #10625)"
+    foreach ($f in @($start.Out, $start.Err)) { if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f } }
+    Write-Host '::endgroup::'
+    Write-Host "PostgreSQL start: took $([int]$start.Watch.Elapsed.TotalSeconds) s in all, the leg waited $([int]$waited.Elapsed.TotalSeconds) s for it"
+    if ($start.Process.ExitCode -ne 0) { throw "start-test-pg.ps1 -Mode Start failed with exit code $($start.Process.ExitCode)" }
+}
+# A trap covers its whole scope, the parameter checks and the dry run included, so the functions it calls come first in the script.
+trap { Wait-PostgresStart $true; break }
+
 if ($LegCount -lt 1) { throw "-LegCount must be at least 1, got $LegCount" }
 if ($AllLegs -and -not $DryRun) { throw '-AllLegs is only for -DryRun' }
 if (-not $AllLegs -and ($Leg -lt 1 -or $Leg -gt $LegCount)) { throw "-Leg must be 1..$LegCount, got $Leg" }
@@ -206,12 +247,14 @@ function Get-DarlingClasses {
     if ($Areas -eq 'classes') {
         if (Test-Path -LiteralPath $darlingDll) { return @(Select-ByKey @(Get-ListedClasses $darlingExe @()) $OnlyDarlingClasses) }
         if (-not $DryRun) { throw "no built Darling.Tests at $darlingDll - the build artifact was not unpacked" }
-        return @(Select-ByKey @(Get-WeightedNames $darlingWeights 'Darling.Tests.') $OnlyDarlingClasses)
+        return @(Select-ByKey @(Get-WeightedNames $darlingWeights '') $OnlyDarlingClasses)
     }
     if (-not (Test-Path -LiteralPath $darlingDll)) {
         if (-not $DryRun) { throw "no built Darling.Tests at $darlingDll - the build artifact was not unpacked" }
         Write-Host "(dry run, no built Darling.Tests: Darling classes read from darling-shard-weights.json)"
-        $names = Get-WeightedNames $darlingWeights 'Darling.Tests.'
+        # #10625: every key of the table, as the Lite table is read. The Darling table has classes in the PerformanceMonitor.Darling.Tests
+        # namespace too, and a 'Darling.Tests.' prefix left them out of a dry run's partition.
+        $names = Get-WeightedNames $darlingWeights ''
         if ($Areas -eq 'lite') {
             $reads = @(python -I (Join-Path $scripts 'ci-select.py') reads-classes --suite darling | Where-Object { $_ })
             if ($LASTEXITCODE -ne 0) { throw 'ci-select.py reads-classes failed' }
@@ -350,10 +393,18 @@ $collectionScan = @{}
 # Returns Main (no sorted collection), P and M. A class whose collection could not be resolved runs as M.
 function Split-Slice([string[]] $classes, [string] $suite) {
     $dir = if ($suite -eq 'darling') { 'Darling/Darling.Tests' } else { 'Lite.Tests' }
-    # One scan a suite (a -DryRun -AllLegs splits every leg).
+    # One scan a suite (a -DryRun -AllLegs splits every leg). #10625: with -CollectionScanDir it is the build job's scan, made once
+    # per run beside the compile, so a leg does not read the test sources again.
     if (-not $script:collectionScan.ContainsKey($suite)) {
-        $script:collectionScan[$suite] = @(python -I (Join-Path $scripts 'darling-shard-pack.py') collections --tests-dir $dir)
-        if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py collections failed for $dir with exit code $LASTEXITCODE" }
+        if ($CollectionScanDir) {
+            $scanFile = Join-Path $CollectionScanDir "ci-collections-$suite.txt"
+            if (-not (Test-Path -LiteralPath $scanFile)) { throw "the collection scan $scanFile does not exist - the build artifact does not carry it" }
+            $script:collectionScan[$suite] = @(Get-Content -LiteralPath $scanFile)
+        }
+        else {
+            $script:collectionScan[$suite] = @(python -I (Join-Path $scripts 'darling-shard-pack.py') collections --tests-dir $dir)
+            if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py collections failed for $dir with exit code $LASTEXITCODE" }
+        }
     }
     $lines = $script:collectionScan[$suite]
     $uses = @{}
@@ -453,6 +504,9 @@ Enable-CrashDumps
 
 # The slices and their parts first, so a log that dies early still names what the leg was to run. Each part's class list is
 # handed to its process as it is (the shard script lists nothing and cuts nothing with -ShardCount 1, #7098).
+$setupWatch = [System.Diagnostics.Stopwatch]::StartNew()
+if ($StartPostgres) { Start-PostgresBeside }
+
 $darlingClasses = @()
 $liteClasses = @()
 $darlingSlice = $null
@@ -478,6 +532,8 @@ if ($runLite) {
         Write-Parts "Lite.Tests parts, leg $Leg (main and P share one process)" $liteSplit
     }
 }
+
+Write-Host "leg setup (#10625): listing, cutting and splitting the classes took $([int]$setupWatch.Elapsed.TotalSeconds) s"
 
 # #10400 the CI quarantine: the plan decided once which live entries of .github/ci-quarantine.txt this run honors. A pull request
 # leaves them out (-method- arguments below). A dev run runs them, and a shard that failed only on them does not fail the leg
@@ -519,6 +575,9 @@ if ($Leg -eq 1 -and -not $isSelfTestLeg -and $scriptTestsFile) {
         }
     }
 }
+
+# #10625: the first test process is next, so the clusters must be up. A failed start fails the leg here.
+Wait-PostgresStart
 
 # The environment the Darling live classes read, from start-test-pg.ps1 (one place for the ports).
 $testEnv = @(& (Join-Path $scripts 'start-test-pg.ps1') -Mode Env -Root (Get-Location).Path)

@@ -571,13 +571,15 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
 # The leg count.
 # ---------------------------------------------------------------------------------------------------------
 def load_weights(path: str) -> "dict[str, float]":
-    """{simple class name: seconds} from a weights file, or {} when it is missing or unreadable."""
+    """{simple class name: seconds} from a weights file, or {} when it is missing or unreadable. A nested class is keyed
+    `Outer+Inner` in the table and named `Inner` by scan_classes, so the key is the text after the last `.` or `+` and
+    suite_minutes finds its weight instead of counting it at the fill weight (#10625)."""
     try:
         with open(path, encoding="utf-8") as fh:
             table = json.load(fh).get("classes", {})
     except (OSError, ValueError, AttributeError):
         return {}
-    return {name.rsplit(".", 1)[-1]: float(v) for name, v in table.items() if isinstance(v, (int, float))}
+    return {re.split(r"[.+]", name)[-1]: float(v) for name, v in table.items() if isinstance(v, (int, float))}
 
 
 def load_catalog(root: str = ROOT) -> dict:
