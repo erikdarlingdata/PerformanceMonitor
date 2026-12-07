@@ -742,6 +742,21 @@ public static class SqlLimitsEngine
                     text = $"{at}, CPU needs {N(neededCpus)} logical CPUs on this physical host, within the {Count(physicalCap, "core")} {who} can use.";
                 }
             }
+            else if (isVirtual is null && cores is not null)
+            {
+                // The same with no host type: the physical reading's limit is the physical cap in cores, which the need does not convert
+                // to, and the virtual machine reading's is the core cap in logical CPUs, so no crossing is claimed.
+                if (neededCpus > physicalCap)
+                {
+                    text = $"{at}, CPU needs {N(neededCpus)} logical CPUs. {Capital(both)}. The store has no logical CPU count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed.";
+                    assumptions.Add(new("edition_cores_needed_host_type_unknown",
+                        "The cores needed are in logical CPUs, and the store has no logical CPU count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed."));
+                }
+                else
+                {
+                    text = $"{at}, CPU needs {N(neededCpus)} logical CPUs, within the {Count(physicalCap, "core")} on a physical host and the {N(virtualCap)} logical CPUs in a virtual machine {who} can use.";
+                }
+            }
             else if (neededCpus > coreCap && isVirtual == false)
             {
                 text = $"{at}, CPU needs {N(neededCpus)} logical CPUs on this physical host, more than the {Count(coreCap, "core")} {who} can use. The store has no socket and core count for this server, so no crossing is claimed.";

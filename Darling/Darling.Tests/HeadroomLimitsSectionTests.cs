@@ -173,6 +173,26 @@ public sealed class HeadroomLimitsSectionTests
     }
 
     [Fact]
+    public void EveryFileRowLeftOutAsDroppedSaysSoWithNoDatabaseName()
+    {
+        /* #10651: with no database_name and every file row a dropped database's, file sizes were collected, so files_not_collected's
+           sentence (none collected in the last 7 days) is not so. */
+        var all = Section(DarlingMcpHeadroomLimits.Build(Facts([]) with { FilesLeftOutAsDropped = true }, CpuRequest, Projection(), null));
+        Assert.DoesNotContain("files_not_collected", Keys(all));
+        Assert.Equal(
+            $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.",
+            all.GetProperty("assumptions").EnumerateArray()
+                .Single(a => a.GetProperty("key").GetString() == "files_only_dropped_databases").GetProperty("sentence").GetString());
+        Assert.Empty(Findings(all, "file_size"));
+
+        // With some files kept, the rows left out change nothing here.
+        var some = Section(DarlingMcpHeadroomLimits.Build(
+            Facts([new DatabaseFileSize("Kept", "Kept_data", false, 50, 100)]) with { FilesLeftOutAsDropped = true }, CpuRequest, Projection(), null));
+        Assert.DoesNotContain("files_only_dropped_databases", Keys(some));
+        Assert.Single(Findings(some, "file_size"));
+    }
+
+    [Fact]
     public void TheStorageFilesNoteReadsRightForOneFile()
     {
         Assert.StartsWith("The 1 file nearest its limit is listed: ", DarlingMcpHeadroomTools.StorageFilesNote(1, 2, budgetCut: true), StringComparison.Ordinal);

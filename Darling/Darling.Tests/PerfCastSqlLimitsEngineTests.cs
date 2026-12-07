@@ -856,6 +856,30 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
+    public void SocketsAndCoresWithNoLogicalCpuCountOrHostType_NameBothReadingsAndClaimNoCrossing()
+    {
+        /* #10651: the same 8 sockets of 4 cores with no cpu_count and no host type. The physical reading's cap is 16 cores, which the need
+           does not convert to, and the virtual machine reading's is 24 logical CPUs, so no crossing is claimed, and the store does have a
+           socket and core count. */
+        foreach (var need in new[] { 30d, 20d })
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, coresNeeded: need, sockets: 8, coresPerSocket: 4));
+            var needed = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+            Assert.False(needed.Crossed);
+            Assert.Equal(16, needed.Limit.Value);
+            Assert.Equal(
+                $"At today's queries, CPU needs {need:0} logical CPUs. This edition can use 16 cores on a physical host or 24 logical CPUs in a virtual machine. The store has no logical CPU count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed.",
+                needed.Sentence);
+            Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+        }
+
+        var within = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, coresNeeded: 12, sockets: 8, coresPerSocket: 4)).Findings,
+            f => f.Subject == "cores needed");
+        Assert.False(within.Crossed);
+        Assert.Equal("At today's queries, CPU needs 12 logical CPUs, within the 16 cores on a physical host and the 24 logical CPUs in a virtual machine this edition can use.", within.Sentence);
+    }
+
+    [Fact]
     public void APhysicalHostShowingFewerLogicalCpusThanCores_NamesBothCounts_AndClaimsNoUnconvertedCrossing()
     {
         // 4 sockets of 4 cores (16, Standard's socket cap) with 8 logical CPUs visible (an affinity mask or disabled cores).
