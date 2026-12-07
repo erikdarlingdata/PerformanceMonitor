@@ -437,7 +437,8 @@ public partial class MuteRuleEditDialog : Window
            so it offers the same database/query-text pattern fields. */
         /* Database State carries the database whose state changed, so a rule from it is scoped to that database. */
         bool showDatabase = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" or "Long-Running Query" or "Database State" or AlertFamily.ClientTimeoutsMetric;
-        bool showWaitType = metric is null or "(any)" or "Poison Wait" or "Long-Running Query";
+        /* #10153: Wait Pile-up carries the wait type it fired on (the worst one), the same key the engine mutes on. */
+        bool showWaitType = metric is null or "(any)" or "Poison Wait" or "Long-Running Query" or "Wait Pile-up";
         bool showQueryText = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Long-Running Query";
         bool showJobName = metric is null or "(any)" or "Long-Running Job" or "Failed Agent Job";
         /* #5640: Client Timeouts offers Database AND Client Application, the two dimensions its alert carries, so the
