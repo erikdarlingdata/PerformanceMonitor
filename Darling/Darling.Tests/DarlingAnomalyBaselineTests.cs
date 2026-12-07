@@ -1944,10 +1944,6 @@ public sealed class DarlingAnomalyBaselineTests
     /// </summary>
     private static async Task DropBaselineFallbackViewsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {
-        foreach (var (_, view) in TimescaleSupport.BaselineAggregates.Concat(TimescaleSupport.PlainBaselineViews))
-        {
-            using var drop = new NpgsqlCommand(TimescaleSupport.DropBaselineFallbackViewSql(view), connection);
-            await drop.ExecuteNonQueryAsync(ct);
-        }
+        await LiveStoreBaselineViews.DropBaselineFallbackViewsAsync(connection, ct);
     }
 }

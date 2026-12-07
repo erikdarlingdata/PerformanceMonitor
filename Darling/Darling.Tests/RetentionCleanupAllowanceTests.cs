@@ -255,10 +255,21 @@ public sealed class RetentionCleanupAllowanceTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        /* The repair reads the interval hourly's coverage floor inside the copy lock (#10754) when no copy marker exists, so the
+           store needs the hypertables and continuous aggregates a real one has. */
+        var timescaleEnabled = await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live #10645 release test needs TimescaleDB for the continuous aggregates the repair reads.");
         var bodySucceeded = false;
         try
         {
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using (var setup = await dataSource.OpenConnectionAsync(ct))
+            {
+                await TimescaleSupport.ConvertToHypertablesAsync(setup, null, ct);
+                await TimescaleSupport.EnsureContinuousAggregatesAsync(setup, null, ct);
+                await ExecAsync(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            }
+
             await using var connection = await dataSource.OpenConnectionAsync(ct);
             var told = new System.Collections.Generic.List<string>();
             var day = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);

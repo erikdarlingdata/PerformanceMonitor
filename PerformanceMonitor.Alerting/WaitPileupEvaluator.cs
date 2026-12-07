@@ -124,7 +124,7 @@ public static class WaitPileupEvaluator
     /// <summary>A standing alert with no evaluation for this many minutes is resolved, with the reason stated (Runnable Queue's rule).</summary>
     public const int StaleIncidentMinutes = RunnableQueueEvaluator.StaleIncidentMinutes;
 
-    /// <summary>How many requests the detail read returns at most. The counts on the card come from the window read, so a cap only shortens the lists.</summary>
+    /// <summary>How many requests the detail read returns at most. The counts on the card come from the window read, so a cap only shortens the lists, as long as the read leaves out the alert's excluded databases inside the query and caps each wait type on its own (#10752): the cap then counts only rows the card can show.</summary>
     public const int DetailMaxRows = 500;
 
     /// <summary>How many entries each detail list (statements, databases, logins, programs) shows.</summary>
@@ -226,11 +226,32 @@ public static class WaitPileupEvaluator
         }
 
         /* Each judged run takes its nearest collection inside the tolerance; a run with none stored no waiting request. A collection
-           newer than the newest run by more than the tolerance belongs to a run not logged yet, and is matched by no run. */
+           newer than the newest run by more than the tolerance belongs to a run not logged yet, and is matched by no run. A collection
+           matches one run only, the run nearest to it (#10751): Lite starts an extra run each time a server tab opens, and a run that
+           finds nothing waiting stores no collection, so a close run must not reuse its neighbour's busy collection. */
         var tolerance = MatchTolerance(runs);
         var collections = perCollection.Keys.OrderBy(t => t).ToList();
+        var runsAscending = runs.OrderBy(t => t).ToList();
         var empty = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var matched = used.Select(r => NearestCollection(collections, r, tolerance)).ToList();
+        /* Each collection goes to its nearest run first, then each judged run takes the nearest collection it owns. A run whose nearest
+           collection belongs to a neighbour still finds its own next-nearest one (#10751): runs at T and T+200 ms with collections at
+           T+20 ms and T+450 ms give T+20 to the first run and T+450 to the second, rather than leaving the second with nothing. */
+        var owned = new Dictionary<DateTime, List<DateTime>>();
+        foreach (var collection in collections)
+        {
+            var owner = NearestRun(runsAscending, collection);
+            if (!owned.TryGetValue(owner, out var list))
+            {
+                list = [];
+                owned[owner] = list;
+            }
+
+            list.Add(collection);
+        }
+
+        var matched = used
+            .Select(r => owned.TryGetValue(r, out var own) ? NearestCollection(own, r, tolerance) : null)
+            .ToList();
         var usedCounts = matched.Select(c => c is { } t ? perCollection[t] : empty).ToList();
 
         /* A wait type has to be in every judged run, so the candidates are the newest run's wait types. */
@@ -304,6 +325,32 @@ public static class WaitPileupEvaluator
     {
         var gap = RunnableQueueEvaluator.MedianGapOfTimes(runTimes);
         return gap is > 0 ? TimeSpan.FromMinutes(gap.Value / 2) : TimeSpan.FromSeconds(30);
+    }
+
+    /* The run nearest to the collection. Runs are ascending and distinct; a tie goes to the run stamped at or after the collection, so a
+       collection stamped a moment before its own run stays that run's. */
+    private static DateTime NearestRun(List<DateTime> runsAscending, DateTime collection)
+    {
+        var index = runsAscending.BinarySearch(collection);
+        if (index >= 0)
+        {
+            return runsAscending[index];
+        }
+
+        index = ~index;
+        if (index >= runsAscending.Count)
+        {
+            return runsAscending[^1];
+        }
+
+        if (index == 0)
+        {
+            return runsAscending[0];
+        }
+
+        var before = runsAscending[index - 1];
+        var after = runsAscending[index];
+        return collection - before < after - collection ? before : after;
     }
 
     /* The collection nearest to the run within the tolerance, or null. Collections are ascending. */
