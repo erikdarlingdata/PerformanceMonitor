@@ -607,6 +607,16 @@ public static partial class CustomViewValidation
 
     private const string PerfmonValueKey = "perfmon_value";
 
+    /// <summary>#10165: a counter_name not_like filter whose literal names /sec (such as '%/sec') removes the
+    /// cumulative counters, so the panel does not include them and the no-counter warning stays quiet.</summary>
+    private static bool ExcludesRateCounters(IReadOnlyList<ComposeFilter> filters)
+    {
+        return filters.Any(f => string.Equals(f.Dimension.Name, "counter_name", StringComparison.Ordinal)
+            && f.Op == ComposeFilterOp.NotLike
+            && !f.Value.IsVariable
+            && (f.Value.Literals ?? Array.Empty<string>()).Any(l => l.Contains("/sec", StringComparison.OrdinalIgnoreCase)));
+    }
+
     private static void AddCumulativePerfmonWarning(List<string> warnings, IReadOnlyList<ComposeFilter> filters, string where, string role)
     {
         var counterFilters = filters
@@ -645,7 +655,7 @@ public static partial class CustomViewValidation
             warnings.Add($"{where}: the {role} 'perfmon_value' on counter '{counter}' charts SQL Server's running total since startup, " +
                 "which only climbs, not a per-second rate. Use the ratio 'perfmon_value_per_second' for a counter whose name ends in /sec, with one counter, one instance and one server per series.");
         }
-        else if (counterFilters.Count == 0)
+        else if (counterFilters.Count == 0 && !ExcludesRateCounters(filters))
         {
             warnings.Add($"{where}: the {role} 'perfmon_value' pins no counter (no counter_name eq or like filter), so it includes counters whose name ends in /sec, " +
                 "where it is SQL Server's running total since startup (a line that only climbs), not a per-second rate. " +

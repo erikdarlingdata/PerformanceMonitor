@@ -123,7 +123,10 @@ public sealed class DarlingMcpCustomAlertTools
         "create_custom_alert_rule / update_custom_alert_rule run before saving AND the evaluator applies when " +
         "it loads a rule, so use it to iterate on a generated definition until it is valid. The definition is a " +
         "JSON object: a 'metric' (a compose SCALAR panel - a 'source' + 'measure'|'ratio' + 'aggregate', plus " +
-        "an optional 'hours' window between one minute and 24 hours; no 'timeBucket'/'topN', since the metric " +
+        "an optional 'hours' window between one minute and 24 hours, and an optional 'labelBy' naming one dimension of the " +
+        "measure (for example job_name on a running-jobs measure): with the 'max' or 'min' aggregate only, a fire then names that " +
+        "dimension's value on the row behind the extreme, so a rule that pages on the longest job says which job; any other " +
+        "aggregate, or a dimension the measure does not have, is refused; no 'timeBucket'/'topN', since the metric " +
         "must reduce to a single value), a 'predicate' (either a SCALAR comparison - 'op' one of gt/ge/lt/le, a " +
         "numeric 'warnThreshold', and an optional 'criticalThreshold' that must be more extreme than warn in the " +
         "operator's direction; or a RANGE band - 'op' 'between' or 'outside', with numeric 'lowerBound' and " +
@@ -574,7 +577,10 @@ public sealed class DarlingMcpCustomAlertTools
         "(and at which severity tier) right now - WITHOUT delivering a notification, writing history, or touching " +
         "any per-server streak state. Pass EXACTLY ONE of rule_id or definition (definition is validated but not " +
         "saved, same shape as validate_custom_alert_rule). Returns per-server {server, current_value, breaching, " +
-        "severity}. This is the INSTANTANEOUS predicate only - a real alert also requires the " +
+        "severity}. A rule with metric.labelBy that would fire also carries {label_status, label_by, label}: the dimension and its value on the row " +
+        "behind the max or min. label_status is 'found' (label_by and label are set), 'none' (the read found no row, so both are null) or " +
+        "'unavailable' (the read failed, so both are null and the label may exist). label_status, label_by and label are null on a row " +
+        "that would not fire or a rule without labelBy. This is the INSTANTANEOUS predicate only - a real alert also requires the " +
         "condition to persist across the rule's hysteresis (breachSamples/clearSamples) and per-server streak, " +
         "which a one-shot cannot reproduce, so breaching:true means 'true right now', not 'has fired'. A null " +
         "current_value is no-data (an empty window, or a measure that is NULL for that server) and never breaches. " +
@@ -674,6 +680,17 @@ public sealed class DarlingMcpCustomAlertTools
                 var value = await CustomAlertEvaluator.EvaluateScalarNowAsync(
                     postgres, def, server.ServerName, now, rollups, coverage, composedSeconds, logger: null, CancellationToken.None);
                 var (breaching, severity) = CustomAlertEvaluator.ClassifyTestValue(def, value);
+
+                // #10165: a labelBy rule that would fire names the dimension value behind its max or min, the one extra read a live fire makes.
+                // A failed or empty read leaves the answer without a label, as it leaves a live fire, and label_status says which.
+                string? label = null;
+                string? labelStatus = null;
+                if (breaching && def.LabelBy is not null)
+                {
+                    (label, labelStatus) = await ReadLabelWithStatusAsync(() => CustomAlertEvaluator.ReadExtremeLabelAsync(
+                        postgres, def, server.ServerName, now, rollups, coverage, composedSeconds, logger: null, CancellationToken.None));
+                }
+
                 results.Add(new
                 {
                     server = server.DisplayName ?? server.ServerName,
@@ -681,6 +698,9 @@ public sealed class DarlingMcpCustomAlertTools
                     breaching,
                     severity = severity?.ToString(),
                     no_data = value is null,
+                    label_status = labelStatus,
+                    label_by = label is null ? null : def.LabelBy!.Name,
+                    label = label is null ? null : CustomAlertEvaluator.SanitizeDisplayText(label, CustomAlertEvaluator.MaxLabelValueLength),
                 });
             }
 
@@ -918,6 +938,21 @@ public sealed class DarlingMcpCustomAlertTools
     /// when nothing was replayed, the table is not one the probe reads by index, or every probe failed: a failed probe costs the
     /// notice, never the replay.
     /// </summary>
+    /// <summary>#10165: the label read behind a labelBy answer. A read that throws is "unavailable" and a read that finds no
+    /// row is "none", so a caller can tell a label that is not there from one that could not be read.</summary>
+    internal static async Task<(string? Label, string Status)> ReadLabelWithStatusAsync(Func<Task<string?>> read)
+    {
+        try
+        {
+            var label = await read();
+            return label is null ? (null, "none") : (label, "found");
+        }
+        catch (Exception)
+        {
+            return (null, "unavailable");
+        }
+    }
+
     internal static async Task<McpWindowNotice?> ReadBacktestNoticeAsync(
         NpgsqlDataSource postgres, string sourceTable, CustomAlertBacktest.Run run, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
