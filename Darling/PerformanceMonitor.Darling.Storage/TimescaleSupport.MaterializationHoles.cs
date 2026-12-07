@@ -642,7 +642,8 @@ ORDER BY c.bucket";
     /// hole as the scan saw it, two lines as the repair reported it). Buckets are the unambiguous currency;
     /// the range counts are how the per-hole lines are numbered. <see cref="HolesRemaining"/> is buckets still
     /// reading as holes after both refresh paths; <see cref="Failures"/> the aggregates whose scan or repair
-    /// threw and was isolated; <see cref="HolesForced"/> the holes the plain refresh left standing and the
+    /// threw and was isolated, and (#10663) the off-grid aggregates with holes whose chunk width could not be set
+    /// before the repair; <see cref="HolesForced"/> the holes the plain refresh left standing and the
     /// forced one had to close. <see cref="Elapsed"/> is the pass's own wall clock from entry to return —
     /// the detect, every probe, every refresh — and not the caller's connection open. <see
     /// cref="DailyBucketsChained"/> (#4300, #4716) is the DAYS of a dependent daily that a closed repair
@@ -862,15 +863,6 @@ ORDER BY c.bucket";
                     continue;
                 }
 
-                /* #10634: a repair's refresh can create chunks of an off-grid aggregate (the CPU hourly rollups) at TimescaleDB's default
-                   width when the ensure sweep's width step failed for it. A width that cannot be set skips this target this pass and the
-                   next pass retries. Nothing happens when the width is set or the view is not off the grid. */
-                if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, target.View, "the hole repair", cancellationToken))
-                {
-                    skipped++;
-                    continue;
-                }
-
                 scanned++;
 
                 /* #4186 round-3 H1: the seam window's holes are scanned, capped and walked SEPARATELY from
@@ -904,6 +896,18 @@ ORDER BY c.bucket";
 
                 if (seamHoles.Count == 0 && ordinaryHoles.Count == 0)
                 {
+                    continue;
+                }
+
+                /* #10634, #10663: a repair's refresh can create chunks of an off-grid aggregate (the CPU hourly rollups) at TimescaleDB's
+                   default width when the ensure sweep's width step failed for it, so the width is set first. It runs only for a target with
+                   holes to repair, and nothing happens when the width is set or the view is not off the grid. A width that cannot be set
+                   repairs nothing for this target and counts as a failure: the pass then leaves the repair epoch unstamped, so the Periodic
+                   pass relaunches the repair while the hole stands (a stamped epoch would leave it to the next start). Its holes are not
+                   counted as found, like a target whose scan threw, so found stays repaired plus deferred. */
+                if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, target.View, "the hole repair", "the next repair retries", cancellationToken))
+                {
+                    failures++;
                     continue;
                 }
 
