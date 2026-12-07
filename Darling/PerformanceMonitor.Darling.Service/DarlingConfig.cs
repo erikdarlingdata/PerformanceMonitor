@@ -554,6 +554,20 @@ public sealed class DarlingConfig
     private ReadsConfig _reads = new();
 
     /// <summary>
+    /// PerfCast (#10531): the saved projection checks' CPU tolerance. File-only, read at start; see <see cref="PerfCastConfig"/>. Omit it for the default.
+    /// </summary>
+    [JsonPropertyName("perfCast")]
+    public PerfCastConfig PerfCast
+    {
+        get => _perfCast;
+
+        /* "perfCast": null means the defaults, the same as an absent block (the #5460 heartbeat rule). */
+        set => _perfCast = value ?? new();
+    }
+
+    private PerfCastConfig _perfCast = new();
+
+    /// <summary>
     /// The front door (#6840): one web address and one MCP endpoint that routes to several Darling stores, each of which keeps
     /// its own monitoring database. File-only, like <see cref="Peers"/>, and absent or <c>"enabled": false</c> is today's
     /// behavior. In front-door mode this process holds no store of its own and runs no collector. See <see cref="FrontDoorConfig"/>.
@@ -760,6 +774,8 @@ public sealed class DarlingConfig
         problems.AddRange(FrontDoorConfig.Validate(FrontDoor));
         /* #5450: the heartbeat block, for the same reason (a broken one is reported even with no servers yet). */
         problems.AddRange(HeartbeatConfig.Validate(Heartbeat));
+        /* #10531: the perfCast block, checked with no servers too. */
+        problems.AddRange(PerfCastConfig.Validate(PerfCast));
 
         /* #8184: the health block is not checked here (D-validate). The health port is an optional, default-off endpoint, so a bad
            value there must not stop collection: the health host refuses its own bad config with one Critical line and does not

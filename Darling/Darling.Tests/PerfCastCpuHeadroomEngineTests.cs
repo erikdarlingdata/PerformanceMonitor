@@ -494,6 +494,20 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Empty(result.Hours);
     }
 
+    /* #10531: the save and a tripped guardrail ask for a projection that is never quiet. The same quiet server then keeps every hour of the
+       lookahead and is not reached, with no quiet sentence. */
+    [Fact]
+    public void AQuietServer_AskedWithAllowQuietFalse_IsNotQuiet_AndKeepsEveryHour()
+    {
+        var cpu = Cpu((h, i) => 1.0 + 0.02 * LoadWithSpike(h) + Noise(i) * 0.1);
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, LoadHours(), AsOf, AllowQuiet: false));
+
+        Assert.Null(result.Summary!.QuietSentence);
+        Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
+        Assert.True(result.Hours.Count >= CpuHeadroomEngine.MaxLookaheadDays * 24 - 1, $"{result.Hours.Count} hours");
+    }
+
     [Fact]
     public void BusyServerIsNotQuiet()
     {

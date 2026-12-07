@@ -71,7 +71,9 @@ public enum LevelShiftChoice
 /// lookback weeks are its whole weeks, so a partial hour at either edge of the window falls in the adjacent week.
 /// <paramref name="ClockCaptures"/> are the server's clock captures over the window (the newest before it and every one
 /// inside it, #10588). With an offset among them the hours are keyed on the server's local clock, and with none (or null)
-/// they are keyed on UTC.</summary>
+/// they are keyed on UTC.
+/// <paramref name="AllowQuiet"/> false turns the quiet answer off (#10531): the projection is never quiet and keeps every hour, as a saved
+/// projection needs its hours to be checked and a tripped guardrail needs its hours to show the 95% band.</summary>
 public sealed record CpuProjectionRequest(
     IReadOnlyList<CpuHourSample> CpuHours,
     IReadOnlyList<CpuCountSample> CpuCounts,
@@ -83,7 +85,8 @@ public sealed record CpuProjectionRequest(
     double LimitPercent = CpuHeadroomEngine.DefaultLimitPercent,
     string SubjectName = "",
     int LookbackDays = CpuHeadroomEngine.MaxLookbackDays,
-    IReadOnlyList<ServerClockCapture>? ClockCaptures = null);
+    IReadOnlyList<ServerClockCapture>? ClockCaptures = null,
+    bool AllowQuiet = true);
 
 /// <summary>
 /// One projected hour (#10524), in percent of today's CPUs at the queries multiplier applied. The band is around the
