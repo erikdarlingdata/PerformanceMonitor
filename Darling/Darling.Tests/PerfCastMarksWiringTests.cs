@@ -454,9 +454,9 @@ FROM generate_series(-59, 0) AS d",
         {
             await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
             await MarkAsync(postgres, Box, StaticKey, null, Now.AddDays(-8), ct);
-            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.database_size_stats RENAME TO database_size_stats_gone");
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER VIEW v_database_size_stats RENAME TO v_database_size_stats_gone");
             var pass = await PassAsync(postgres, Now, ct);
-            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.database_size_stats_gone RENAME TO database_size_stats");
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER VIEW v_database_size_stats_gone RENAME TO v_database_size_stats");
             Assert.Equal((1, 0, 1, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Failed));
             Assert.Equal<DateTime?>(Now, (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, CpuKey, 30, ct))!.LastSeenAt);
             Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, StaticKey, 30, ct))!.LastCheckedAt);
