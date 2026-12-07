@@ -236,7 +236,7 @@ public sealed class DarlingMcpHeadroomTools
                             string.Create(CultureInfo.InvariantCulture,
                                 $"Call get_headroom_projection with the same arguments, as_of {Format(windowEnd)} and offset {end} to read the rest."))
                         : null,
-                    note = "A projection, not a forecast of plan changes. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour, and include_hours true adds every hour. Band fields are null when band_measured is false.",
+                    note = "A projection, not a forecast of plan changes. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour in date order, and days[].day is the server's local date, cut at its local midnight (the UTC date when no offset was captured). include_hours true adds every hour. Band fields are null when band_measured is false.",
                 }, McpHelpers.JsonOptions);
             }
 

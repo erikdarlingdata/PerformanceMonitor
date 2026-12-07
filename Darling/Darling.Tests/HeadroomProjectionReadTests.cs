@@ -736,6 +736,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
             Assert.Equal(new[] { "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02" }, days.Select(d => d.GetProperty("day").GetString()).ToArray());
             var peaks = days.Select(d => DateTime.Parse(d.GetProperty("peak").GetProperty("hour_utc").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)).ToArray();
             Assert.Equal(new[] { AsOf.AddHours(4), AsOf.AddHours(5), AsOf.AddDays(1).AddHours(5), AsOf.AddDays(2).AddHours(5) }, peaks);
+            Assert.Contains("days[].day is the server's local date, cut at its local midnight", root.GetProperty("note").GetString(), StringComparison.Ordinal);
         });
     }
 
