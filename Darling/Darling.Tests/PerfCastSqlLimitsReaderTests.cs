@@ -632,23 +632,25 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
            before as_of, so the files are a dropped AppDb's. Same: created 3 h, files 2 h, objective 1 h, so the crossing stands. At the
            files: created at the files' own time, which is not after them. Scaled: created 3 h, objective 2 h, files 1 h, the objective read
            before its files (#10624's rule). */
-        var shapes = new (string Server, int CreatedAgo, int FilesAgo, int ObjectiveAgo)[]
+        var shapes = new (string Server, int CreatedAgo, int FilesAgo, int ObjectiveAgo, double SizeMb)[]
         {
-            ("sqllimits-azure-replaced", 2, 3, 1),
-            ("sqllimits-azure-same", 3, 2, 1),
-            ("sqllimits-azure-created-at-files", 2, 2, 1),
-            ("sqllimits-azure-scaled", 3, 1, 2),
+            ("sqllimits-azure-replaced", 2, 3, 1, 3.5 * 1024d * 1024d),
+            ("sqllimits-azure-same", 3, 2, 1, 3.5 * 1024d * 1024d),
+            ("sqllimits-azure-created-at-files", 2, 2, 1, 3.5 * 1024d * 1024d),
+            ("sqllimits-azure-scaled", 3, 1, 2, 3.5 * 1024d * 1024d),
+            // Replaced, with the predecessor's files at 1 TB, under the cap.
+            ("sqllimits-azure-replaced-under", 2, 3, 1, 1024d * 1024d),
         };
         await using (var c = await ds.OpenConnectionAsync(ct))
         {
-            foreach (var (server, createdAgo, filesAgo, objectiveAgo) in shapes)
+            foreach (var (server, createdAgo, filesAgo, objectiveAgo, sizeMb) in shapes)
             {
                 await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
                 await DarlingMcpTestData.ExecAsync(c, ct,
                     "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (Business Critical)', 'BC_DC_16', 5, 16, 16, 'AppDb')",
                     CollectionIdGenerator.Next(), At(TimeSpan.FromHours(objectiveAgo)), IdOf(server), server);
                 await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
-                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(filesAgo)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 3.5 * 1024d * 1024d, -1d);
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(filesAgo)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", sizeMb, -1d);
                 await DarlingMcpTestData.ExecAsync(c, ct,
                     "INSERT INTO database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1, $2, $3, $4, 'AppDb', $5)",
                     CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), IdOf(server), server, At(TimeSpan.FromHours(createdAgo)));
@@ -661,13 +663,19 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             return (facts, SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!));
         }
 
-        var replaced = await ReadAsync(shapes[0].Server);
-        Assert.True(replaced.Facts.Edition?.FilesPredateDatabase);
-        var replacedSize = Assert.Single(replaced.Result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
-        Assert.False(replacedSize.Crossed);
-        Assert.Equal(
-            "The data files of AppDb were collected before the database now under that name was created, so they may be a dropped database's, and no crossing of the size cap of its service objective BC_DC_16 is claimed.",
-            Assert.Single(replaced.Result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+        // Over the cap and under it, the predecessor's files claim no size and no verdict.
+        foreach (var server in new[] { shapes[0].Server, shapes[4].Server })
+        {
+            var replaced = await ReadAsync(server);
+            Assert.True(replaced.Facts.Edition?.FilesPredateDatabase, server);
+            var replacedSize = Assert.Single(replaced.Result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+            Assert.False(replacedSize.Crossed, server);
+            Assert.True(replacedSize.UseUnknown, server);
+            Assert.Equal(0d, replacedSize.Used);
+            Assert.Equal(
+                "The data files of AppDb were collected before the database now under that name was created, so they may be a dropped database's, and no size of the database and no crossing of the size cap of its service objective BC_DC_16 is claimed.",
+                Assert.Single(replaced.Result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+        }
 
         foreach (var server in new[] { shapes[1].Server, shapes[2].Server })
         {

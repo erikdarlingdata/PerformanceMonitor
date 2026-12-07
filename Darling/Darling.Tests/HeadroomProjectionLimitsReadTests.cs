@@ -806,6 +806,49 @@ VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', $5 || '_data', 100, -1, 100, 0, false, 0
         });
     }
 
+    /* #10651: a database the snapshot rule leaves out is never read as one whose rows were not collected. droppeddb's and goneb's data
+       files were collected an hour before as_of, and the database states snapshot 5 minutes before as_of lists only keptdb, which has no
+       file rows, so every database with file rows was dropped. */
+    [Fact]
+    public async Task EveryDatabaseWithFileRowsDropped_SaysTheSnapshotNoLongerListsIt_NotThatNoRowsWereCollected()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await StandardPropertiesAsync(c, ct, 8, 1, 8);
+            foreach (var (database, fileId) in new[] { ("droppeddb", 1), ("goneb", 2) })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb,
+     used_size_mb, auto_growth_mb, is_percent_growth, growth_pct)
+VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', $5 || '_data', 100, -1, 50, 64, false, 0)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer, database, fileId);
+            }
+
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, 'keptdb', 'ONLINE')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddMinutes(-5)), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var one = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, database_name: "droppeddb", lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.True(!one.TryGetProperty("storage", out var oneStorage) || oneStorage.ValueKind == JsonValueKind.Null, one.ToString());
+            var oneNote = one.GetProperty("storage_note").GetString();
+            Assert.Contains("database states snapshot", oneNote, StringComparison.Ordinal);
+            Assert.Contains("no longer lists database droppeddb, so its file size rows are left out as a dropped database's", oneNote, StringComparison.Ordinal);
+            Assert.DoesNotContain("No file size rows", oneNote, StringComparison.Ordinal);
+
+            var whole = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.True(!whole.TryGetProperty("storage", out var wholeStorage) || wholeStorage.ValueKind == JsonValueKind.Null, whole.ToString());
+            var wholeNote = whole.GetProperty("storage_note").GetString();
+            Assert.Contains("lists none of the 2 databases with file size rows in the 60 days before it, so their rows are left out as dropped databases'", wholeNote, StringComparison.Ordinal);
+            Assert.DoesNotContain("collector has not run", wholeNote, StringComparison.Ordinal);
+            Assert.DoesNotContain("No database file size rows", wholeNote, StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>A 128-character name of 2-byte characters (<paramref name="fill"/>), which the reply escapes to 6 bytes each, distinct by
     /// <paramref name="n"/>.</summary>
     private static string Escaped(char fill, int n) => n.ToString("00", CultureInfo.InvariantCulture) + new string(fill, 126);

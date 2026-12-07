@@ -56,8 +56,8 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="FilesPredateDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after its newest file rows were
-/// collected (#10651), so those files may be a dropped database's of the same name. A size over the cap is then reported as an
-/// assumption, not a crossing.
+/// collected (#10651), so those files may be a dropped database's of the same name. The database size and those files then claim no
+/// size and no crossing, whatever their size.
 /// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
@@ -168,8 +168,10 @@ public sealed record SqlLimitFinding(
     DateTime? ReachedAtUtc)
 {
     /// <summary>
-    /// True when the use was not measured in the limit's unit (a file that cannot grow whose used space was not collected, or cores
-    /// needed in logical CPUs above a limit in cores they do not convert to): <see cref="Used"/> is 0 and is not a reading,
+    /// True when the use was not measured in the limit's unit or the limit it is read against is not known (a file that cannot grow whose
+    /// used space was not collected, cores needed in logical CPUs above a limit in cores they do not convert to, cores needed above the
+    /// logical CPUs of a server showing fewer logical CPUs than sockets, whose socket size in logical CPUs is not known, or an Azure SQL
+    /// Database's files or database size collected before the database now under that name was created): <see cref="Used"/> is 0 and is not a reading,
     /// <see cref="Crossed"/> is false and is not a verdict, and the summary's state is <see cref="PerfCastHeadroomState.NoData"/> with no
     /// today's use.
     /// </summary>

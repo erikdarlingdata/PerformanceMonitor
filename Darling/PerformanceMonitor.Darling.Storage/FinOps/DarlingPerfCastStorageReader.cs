@@ -114,6 +114,19 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
     /// samples oldest first. <paramref name="logger"/> takes the warning when the snapshot read fails open.</summary>
     public static async Task<List<StorageFileSeries>> GetFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
+        CancellationToken cancellationToken, ILogger? logger = null) =>
+        (await ReadFileSeriesAsync(dataSource, serverId, databaseName, asOfUtc, commandTimeoutSeconds, cancellationToken, logger)).Series;
+
+    /// <summary>The files <see cref="GetFileSeriesAsync"/> reads, and the databases the snapshot rule left out (#10651).</summary>
+    /// <param name="Series">The files kept, in database and file id order.</param>
+    /// <param name="DroppedDatabases">Every database with rows in the windows that the newest database states snapshot no longer
+    /// lists and none of whose rows is newer than it, in name order. Empty with no snapshot.</param>
+    public sealed record FileSeriesRead(List<StorageFileSeries> Series, IReadOnlyList<string> DroppedDatabases);
+
+    /// <summary><see cref="GetFileSeriesAsync"/> with the databases its snapshot rule left out, so a caller whose series is empty
+    /// because of that rule can say so rather than say no rows were collected (#10651).</summary>
+    public static async Task<FileSeriesRead> ReadFileSeriesAsync(
+        NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
         CancellationToken cancellationToken, ILogger? logger = null)
     {
         var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
@@ -199,27 +212,33 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
            (CurrentDatabaseScope.DroppedBeforeSnapshot). With no snapshot (none stored, older than its horizon, or an Azure SQL
            Database, where database_states is not collected) every database stays, as in the limits read. */
         var inventory = await CurrentDatabaseScope.ReadSnapshotAsync(dataSource, serverId, asOfUtc: asOf, logger: logger, cancellationToken: cancellationToken);
+        var dropped = new List<string>();
         if (inventory is not null)
         {
             var newest = series
                 .GroupBy(s => s.DatabaseName, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Max(s => s.DatabaseLatestUtc ?? s.LastSeenUtc ?? DateTime.MinValue), StringComparer.Ordinal);
+            dropped.AddRange(newest
+                .Where(n => CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, n.Key, n.Value))
+                .Select(n => n.Key)
+                .OrderBy(n => n, StringComparer.Ordinal));
             series = series.FindAll(s => !CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, s.DatabaseName, newest[s.DatabaseName]));
         }
 
-        return series
+        return new(series
             .OrderBy(s => s.DatabaseName, StringComparer.Ordinal)
             .ThenBy(s => s.FileId)
-            .ToList();
+            .ToList(), dropped);
     }
 
     /// <summary>Reads the series and projects it: the storage headroom for one server or one database. A file missing
-    /// from its own database's latest size collection is left out.</summary>
+    /// from its own database's latest size collection is left out. <paramref name="logger"/> takes the warning when the
+    /// database states snapshot read fails open.</summary>
     public static async Task<StorageHeadroomResult> ProjectAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int lookaheadDays,
-        decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken, ILogger? logger = null)
     {
-        var series = await GetFileSeriesAsync(dataSource, serverId, databaseName, asOfUtc, commandTimeoutSeconds, cancellationToken);
+        var series = await GetFileSeriesAsync(dataSource, serverId, databaseName, asOfUtc, commandTimeoutSeconds, cancellationToken, logger);
         return StorageHeadroomProjection.Project(
             series, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), lookaheadDays, dataMultiplier);
     }
