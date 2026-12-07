@@ -3279,7 +3279,7 @@ public sealed partial class DarlingWorker
             if (connection.State != System.Data.ConnectionState.Open)
             {
                 _logger.LogWarning(
-                    true
+                    healReleaseClosedSession
                         ? "Daily-child hole repair (#6070) did not run on this start because the session closed after a failed copy-lock release (#10645) - the next start runs it."
                         : "Daily-child hole repair (#6070) did not run on this start because the store session is no longer open - the next start runs it.");
             }
