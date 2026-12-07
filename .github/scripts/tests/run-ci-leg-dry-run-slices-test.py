@@ -126,9 +126,30 @@ if lite_reads:
     every = dry_run("all-legs", ["-LegCount", str(legs), "-Areas", "darling", "-AllLegs"], every_env)
 
 # The classes plan: one named Lite class over more legs than the weights file has classes of that name, so a leg's Lite slice is empty.
+def pick_lite_class(names, declared):
+    """#10667: the first of the sorted weights-file names whose class the test sources still declare. A built checkout lists its
+    classes from the assembly, so the first entry of a weights file that is a step behind (a class since renamed or deleted) names
+    no class there, and the leg fails for a reason that has nothing to do with the slices."""
+    return next((n for n in sorted(names) if re.split(r"[.+/]", n)[-1].split("`")[0] in declared), None)
+
+
+# A weights file whose first entry names a class that no longer exists still gives a class that does.
+check("a stale first Lite entry is passed over", pick_lite_class(["Lite.Tests.AaaGoneTests", "Lite.Tests.RealTests", "Lite.Tests.Outer+Inner"],
+                                                                 {"RealTests", "Inner"}) == "Lite.Tests.Outer+Inner",
+      f"picked {pick_lite_class(['Lite.Tests.AaaGoneTests', 'Lite.Tests.RealTests', 'Lite.Tests.Outer+Inner'], {'RealTests', 'Inner'})!r}")
+check("a weights file naming no declared class picks none", pick_lite_class(["Lite.Tests.GoneTests"], {"RealTests"}) is None)
+
+_lite_spec = importlib.util.spec_from_file_location("lite_shard_pack", os.path.join(scripts, "lite-shard-pack.py"))
+lite_pack = importlib.util.module_from_spec(_lite_spec)
+sys.dont_write_bytecode = True
+_lite_spec.loader.exec_module(lite_pack)
 with open(os.path.join(scripts, "lite-shard-weights.json"), encoding="utf-8") as f:
     lite_names = sorted(json.load(f)["classes"])
-named = re.split(r"[.+/]", lite_names[0])[-1]
+picked = pick_lite_class(lite_names, lite_pack.declared_class_names())
+if picked is None:
+    print("FAIL no class of lite-shard-weights.json is declared in the test sources")
+    sys.exit(1)
+named = re.split(r"[.+/]", picked)[-1]
 named_legs = sum(1 for n in lite_names if re.split(r"[.+/]", n)[-1] == named) + 1
 classes_temp, classes_env = temp_env()
 classes_run = dry_run("classes-plan", ["-LegCount", str(named_legs), "-Areas", "classes", "-OnlyLiteClasses", named, "-AllLegs"], classes_env)
