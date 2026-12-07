@@ -58,6 +58,7 @@ def first_byte_shard(name):
 def check(name, ok, detail=""):
     if not ok:
         failures.append(f"FAIL {name}: {detail}")
+    return ok
 
 
 def run(areas, *extra, scan=True):
@@ -250,27 +251,49 @@ def exercise(areas):
 
 
 # A pull request that adds only Darling test classes, none of which the weights table knows (#10859): no suite has a class to cut, so
-# pack-legs has nothing to pack. The plan must still be written, with empty legs, and a leg that reads it must place the class by the
-# packer's hash. The class is one whose four-byte hash and first-byte hash name different legs, so a first-byte placement fails here.
+# pack-legs has nothing to pack. The plan must still be written, with empty legs, and a leg that reads a plan with empty legs must place
+# the class by the packer's hash. A dry run lists the classes from the weights table, so a new class cannot be listed by a dry-run leg.
+# The leg side is therefore run on a real plan whose legs are emptied, which is the plan the first run writes for a class it does not know.
+# The class is one whose four-byte hash and first-byte hash name different legs, so a first-byte placement fails the leg check.
 def all_new_only():
-    name = next(n for n in (f"BrandNewClass{i}NoTableKnowsTests" for i in range(1000)) if hash_shard(n, LEGS) != first_byte_shard(n))
+    with open(os.path.join(scripts, "darling-shard-weights.json"), encoding="utf-8") as f:
+        known = next(c for c in json.load(f)["classes"] if hash_shard(c, LEGS) != first_byte_shard(c))
+    key = re.split(r"[.+/]", known)[-1]
     with tempfile.TemporaryDirectory() as folder:
-        plan_file = os.path.join(folder, "all-new-plan.json")
-        common = ["-LegCount", str(LEGS), "-Areas", "classes", "-DryRun", "-CollectionScanDir", scan_dir, "-OnlyDarlingClasses", name]
-        made = subprocess.run([pwsh, "-NoProfile", "-File", leg_script, *common, "-AllLegs", "-WriteLegPlan", plan_file], cwd=repo, capture_output=True, text=True, timeout=900)
-        check("a plan whose every pick is new is still written", made.returncode == 0 and os.path.isfile(plan_file), f"exit {made.returncode}: {(made.stdout + made.stderr)[-400:]}")
-        if not os.path.isfile(plan_file):
-            return
-        with ThreadPoolExecutor(max_workers=LEGS) as legs:
-            reads = list(legs.map(lambda k: subprocess.run([pwsh, "-NoProfile", "-File", leg_script, *common, "-Leg", str(k), "-LegPlanFile", plan_file],
-                                                           cwd=repo, capture_output=True, text=True, timeout=900), range(1, LEGS + 1)))
-        ran_on = []
-        for k, read in enumerate(reads, 1):
-            check(f"leg {k} reads a plan whose every pick is new", read.returncode == 0, f"exit {read.returncode}: {(read.stdout + read.stderr)[-400:]}")
-            if name in slice_and_parts(read.stdout)[0].get("darling", ()):
-                ran_on.append(k)
-        want = hash_shard(name, LEGS) + 1
-        check("a class new to a plan with no known class runs on the leg the packer's hash names", ran_on == [want], f"{name} ran on legs {ran_on}, the packer's hash names leg {want}")
+        def leg_run(k, only, plan_file):
+            return subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", str(LEGS), "-Areas", "classes", "-DryRun", "-CollectionScanDir", scan_dir,
+                                   "-OnlyDarlingClasses", only, "-Leg", str(k), "-LegPlanFile", plan_file], cwd=repo, capture_output=True, text=True, timeout=900)
+
+        def write_plan(only, name):
+            path = os.path.join(folder, name)
+            made = subprocess.run([pwsh, "-NoProfile", "-File", leg_script, "-LegCount", str(LEGS), "-Areas", "classes", "-DryRun", "-CollectionScanDir", scan_dir,
+                                   "-OnlyDarlingClasses", only, "-AllLegs", "-WriteLegPlan", path], cwd=repo, capture_output=True, text=True, timeout=900)
+            return made, path
+
+        # Every picked class is new: the plan is still written, and every Darling leg of it is empty.
+        made, new_path = write_plan("BrandNewClassNoTableKnowsTests", "all-new-plan.json")
+        check("a plan whose every pick is new is still written", made.returncode == 0 and os.path.isfile(new_path), f"exit {made.returncode}: {(made.stdout + made.stderr)[-400:]}")
+        if os.path.isfile(new_path):
+            with open(new_path, encoding="utf-8") as f:
+                check("every Darling leg of a plan whose every pick is new is empty", all(not leg for leg in json.load(f)["darling"]["legs"]))
+
+        # A plan that knows no class of the list: every leg places the class by the packer's hash.
+        made, path = write_plan(key, "known-plan.json")
+        if check("the plan for one class is written", made.returncode == 0 and os.path.isfile(path), f"exit {made.returncode}: {(made.stdout + made.stderr)[-400:]}"):
+            with open(path, encoding="utf-8") as f:
+                emptied = json.load(f)
+            emptied["darling"]["legs"] = [[] for _ in range(LEGS)]
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(emptied, f)
+            with ThreadPoolExecutor(max_workers=LEGS) as legs:
+                reads = list(legs.map(lambda k: leg_run(k, key, path), range(1, LEGS + 1)))
+            ran_on = []
+            for k, read in enumerate(reads, 1):
+                check(f"leg {k} reads a plan with no known class", read.returncode == 0, f"exit {read.returncode}: {(read.stdout + read.stderr)[-400:]}")
+                if known in slice_and_parts(read.stdout)[0].get("darling", ()):
+                    ran_on.append(k)
+            want = hash_shard(known, LEGS) + 1
+            check("a class a plan with empty legs does not know runs on the leg the packer's hash names", ran_on == [want], f"{known} ran on legs {ran_on}, the packer's hash names leg {want}")
 
 
 scan_holder = tempfile.TemporaryDirectory()
