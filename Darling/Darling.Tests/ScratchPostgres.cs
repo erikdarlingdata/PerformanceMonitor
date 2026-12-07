@@ -765,6 +765,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                 await using var unschedule = new NpgsqlCommand(
                     "SELECT alter_job(job_id, scheduled => false) FROM timescaledb_information.jobs", scratch);
                 await unschedule.ExecuteNonQueryAsync(cap.Token);
+                Console.Error.WriteLine($"DBGQ {DateTime.UtcNow:HH:mm:ss.fff} {databaseName} unscheduled");
             }
 
             await using var admin = PerformanceMonitor.Darling.Storage.PostgresTlsChainPolicy.CreateConnection(adminBuilder.ConnectionString);
@@ -774,7 +775,9 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             var emptyPolls = 0;
             while (!cap.IsCancellationRequested)
             {
-                emptyPolls = await JobWorkerCountAsync(admin, databaseName, cap.Token) == 0 ? emptyPolls + 1 : 0;
+                var dbgCount = await JobWorkerCountAsync(admin, databaseName, cap.Token);
+                Console.Error.WriteLine($"DBGQ {DateTime.UtcNow:HH:mm:ss.fff} {databaseName} workers={dbgCount}");
+                emptyPolls = dbgCount == 0 ? emptyPolls + 1 : 0;
                 if (emptyPolls >= 2)
                 {
                     return;
