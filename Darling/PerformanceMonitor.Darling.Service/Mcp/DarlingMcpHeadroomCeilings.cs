@@ -125,8 +125,9 @@ internal static class DarlingMcpHeadroomCeilings
         }
     }
 
-    /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing judged, so no crossing, split or consumer.</summary>
-    private static object Status(string state, string sentence) => new
+    /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing judged, so no crossing, split or consumer. The
+    /// saved projection's section (<see cref="DarlingMcpSavedCeilings"/>) answers its own states in this shape too.</summary>
+    internal static object Status(string state, string sentence) => new
     {
         state,
         nothing_to_recommend = false,
