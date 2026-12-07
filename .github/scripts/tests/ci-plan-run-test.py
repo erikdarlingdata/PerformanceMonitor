@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks for ci-plan-run.sh's changed-file list (#10828): a renamed file lists its old path as well as its new one, so a file
-moved out of a build input still counts as a change to that input. Only the push branch is checked: the pull request branch
-reads the files API through `gh --jq`, and a fake gh would need jq, which not every machine that runs the script tests has.
+moved out of a build input still counts as a change to that input. The pull request branch reads the files API through
+`gh --jq`: its check (#10838) puts a fake gh on PATH that prints the list the --jq filter would have produced, so it needs no jq.
 Run: python -I .github/scripts/tests/ci-plan-run-test.py"""
 import os
 import shutil
@@ -35,7 +35,9 @@ bash = find_bash()
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd, check=True,
+    # diff.renames and commit.gpgsign are set here so the machine's git config cannot change what the repository does.
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "diff.renames=true",
+                           "-c", "commit.gpgsign=false", *args], cwd=cwd, check=True,
                           capture_output=True, text=True).stdout.strip()
 
 
@@ -66,6 +68,43 @@ with tempfile.TemporaryDirectory() as tmp:
     git(repo, "commit", "-q", "-m", "move")
     pushed = run_plan(repo, {"EVENT_NAME": "push", "PUSH_FORCED": "false", "PUSH_BEFORE": before})
     check("a push that renames a file lists the old and the new path", pushed, ["docs/Widget.cs", "src/Widget.cs"])
+
+    # #10838: a pull request whose file list reaches the 3000-line cutoff still fails the path rules when it holds a deprecated/
+    # path. The plan reads the cut-off marker, so the rules run on the full list. A fake gh prints the filtered list.
+    pr_dir = os.path.join(tmp, "pr")
+    os.makedirs(os.path.join(pr_dir, ".github", "scripts"))
+    shutil.copy(os.path.join(here, "..", "ci-path-rules.py"), os.path.join(pr_dir, ".github", "scripts", "ci-path-rules.py"))
+    fake_bin = os.path.join(tmp, "bin")
+    os.makedirs(fake_bin)
+    fake_gh = os.path.join(fake_bin, "gh")
+    with open(fake_gh, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write('#!/usr/bin/env bash\ncat "$FAKE_GH_LIST"\n')
+    os.chmod(fake_gh, 0o755)
+
+    def run_pr(name, lines):
+        list_file = os.path.join(tmp, name + "-list.txt")
+        with open(list_file, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("".join(line + "\n" for line in lines))
+        env = dict(os.environ)
+        env.update({"BASE_REF": "dev", "HEAD_REF": "fix/1-x", "LABELS": "", "GITHUB_OUTPUT": os.path.join(pr_dir, "out.txt"),
+                    "GITHUB_REPOSITORY": "o/r", "PR_NUMBER": "1", "EVENT_NAME": "pull_request", "FAKE_GH_LIST": list_file,
+                    "PATH": fake_bin + os.pathsep + os.environ["PATH"]})
+        env.pop("DECIDE_ONLY", None)
+        done = subprocess.run([bash, script], cwd=pr_dir, env=env, capture_output=True, text=True)
+        return done.stdout + done.stderr
+
+    filler = ["src/File%d.cs" % i for i in range(2999)]
+    under = run_pr("under", filler[:100] + ["deprecated/Dashboard/Old.cs"])
+    check("a pull request under the cutoff that edits deprecated/ fails the path rules", "A frozen folder changed" in under, True)
+    for label, lines in (("last", filler + ["deprecated/Dashboard/Old.cs"]),
+                         ("first", ["deprecated/Dashboard/Old.cs"] + filler),
+                         ("mixed case", filler + ["Deprecated/Dashboard/Old.cs"])):
+        cut = run_pr("cut-" + label, lines)
+        check("a list at the 3000-line cutoff with a deprecated/ path (%s) still fails the path rules" % label,
+              "A frozen folder changed" in cut, True)
+    clean = run_pr("clean", filler + ["src/Last.cs"])
+    check("a list at the 3000-line cutoff with no deprecated/ path passes the path rules", "no rule broken" in clean, True)
+    check("the cutoff warning still fires", "Changed-file list may be cut" in clean, True)
 
 if failures:
     print("\n".join(failures))
