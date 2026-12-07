@@ -972,7 +972,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.False(half.Multiplier!.P95FitHolds);
         Assert.Equal(0.5, half.QueriesMultiplierApplied);
         var cores = Assert.Single(judged.Result!.Findings, f => f.Kind == SqlLimitKind.EditionCores && f.Subject == SqlLimitsEngine.CoresNeededSubject);
-        Assert.Equal("At today's queries, CPU needs 3 cores, within the 24 this edition can use.", cores.Sentence);
+        Assert.Equal("At today's queries, CPU needs 3 logical CPUs, within the 24 this edition can use.", cores.Sentence);
     }
 
     [Fact]
