@@ -47,7 +47,7 @@ public sealed class LegacyQueryStorePendingAnalyzeLockTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+                    connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10), lockTimeout: HeldChunkLockTimeout));
                 var cutOnce = (await MarkerAsync(connection, ct))!;
                 Assert.Equal(chunks[0].Start, cutOnce.AnalyzeCut);
 
@@ -100,13 +100,13 @@ public sealed class LegacyQueryStorePendingAnalyzeLockTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, null, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                    connection, null, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
                 Assert.Equal(chunks[0].Start, (await MarkerAsync(connection, ct))!.AnalyzeCut);
 
                 await using (var row = await HoldMarkerRowAsync(connectionString, ct))
                 {
                     Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                        connection, warned, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                        connection, warned, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
                 }
 
                 var cutWrite = (await MarkerAsync(connection, ct))!;
@@ -116,7 +116,7 @@ public sealed class LegacyQueryStorePendingAnalyzeLockTests
                 Assert.Equal(0, warned.CountAtLevel(LogLevel.Warning));
 
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, warned, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                    connection, warned, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
             }
 
             var skipped = (await MarkerAsync(connection, ct))!;
