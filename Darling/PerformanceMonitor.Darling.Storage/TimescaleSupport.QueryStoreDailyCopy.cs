@@ -886,8 +886,8 @@ LIMIT $3";
     /// (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>): it copies the marker's long day and ends with that commit, where every other
     /// pass leaves that day alone. In that pass <paramref name="afterBatch"/> is called only for the long day's own commit.
     /// <paramref name="lockTimeout"/> (#10711) is a test seam: production passes null and gets <see cref="QueryStoreDailyCopyLockTimeout"/>.
-    /// A test that holds a chunk on purpose passes a short one, so the cut it checks does not wait out 30 s. It is spliced into SQL,
-    /// so only a literal such as "1s" is passed.
+    /// A test that holds a chunk on purpose passes a short one, such as "1s", so the cut it checks does not wait out 30 s. It is
+    /// bound as a parameter of set_config, as the restore in the finally block is.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> CopyLegacyQueryStoreDailyAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
@@ -986,7 +986,7 @@ LIMIT $3";
 
             marker = underLock;
             priorLockTimeout = await ScalarAsync(connection, "SELECT current_setting('lock_timeout')", cancellationToken) as string ?? "0";
-            await ScalarAsync(connection, $"SELECT set_config('lock_timeout', '{lockTimeout ?? QueryStoreDailyCopyLockTimeout}', false)", cancellationToken);
+            await ScalarAsync(connection, "SELECT set_config('lock_timeout', $1, false)", cancellationToken, lockTimeout ?? QueryStoreDailyCopyLockTimeout);
             var outcome = await CopyUnderLockAsync(connection, logger, utcNow, marker, maxBatches, capSpent, afterBatch, beforeCommit, batchUnderWay, finish, finishSpan, cancellationToken, pass, longBatch);
             await RecordFinishedPassAsync(connection, logger, outcome.Outcome, outcome.Cause, outcome.Progressed, finish, pass, heal: marker?.IsDone == true);
             return outcome.Outcome;
