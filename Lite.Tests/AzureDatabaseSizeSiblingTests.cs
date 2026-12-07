@@ -201,11 +201,15 @@ public class AzureDatabaseSizeSiblingTests
     }
 
     /// <summary>
-    /// The final projection must still match <c>PayloadColumns</c> exactly — the collector writes by
-    /// position, and a table variable makes it easy to reorder one and not the other.
+    /// The final projection must still lead with <c>PayloadColumns</c> exactly. The collector writes by
+    /// position, and a table variable makes it easy to reorder one and not the other. #10597 appends two
+    /// columns after the payload columns, <c>service_objective</c> and <c>max_size_bytes</c>. They are not
+    /// payload columns on purpose: <c>PayloadColumns</c> is shared with Lite's DuckDB schema and positional
+    /// appender, <c>WritePayload</c> leaves them out, the reader takes them by ordinals 20 and 21 only when
+    /// <c>FieldCount</c> allows, and Darling stamps them onto the stored rows after its COPY.
     /// </summary>
     [Fact]
-    public void TheFinalProjectionMatchesThePayloadColumnsInOrder()
+    public void TheFinalProjectionLeadsWithThePayloadColumnsInOrder()
     {
         var final = AzureSql[AzureSql.LastIndexOf("FROM @database_sizes", StringComparison.Ordinal)..];
         var select = AzureSql[..AzureSql.LastIndexOf("FROM @database_sizes", StringComparison.Ordinal)];
@@ -214,7 +218,11 @@ public class AzureDatabaseSizeSiblingTests
         var projected = Regex.Matches(select, @"ds\.(\w+)").Select(m => m.Groups[1].Value).ToArray();
         var declared = DatabaseSizeStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
 
-        Assert.Equal(declared, projected);
+        string[] trailing = ["service_objective", "max_size_bytes"];
+
+        Assert.Equal(declared, projected.Take(declared.Length).ToArray());
+        Assert.Equal(trailing, projected.Skip(declared.Length).ToArray());
+        Assert.DoesNotContain(declared, name => trailing.Contains(name));
         Assert.NotEmpty(final);
     }
 }
