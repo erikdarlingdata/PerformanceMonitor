@@ -142,7 +142,7 @@ public sealed class StoreGrowthAlertLiveTests
            days) is not a count of days, and the text says what the figure is instead. */
         Assert.DoesNotContain("full in about", fired.DetailText);
         Assert.Contains("The store volume has 500 GB free. The days until it is full are left out", fired.DetailText);
-        Assert.Contains("Still taking in a change from the last 24 hours: the store, query_plan_dim.", fired.DetailText);
+        Assert.Contains("Still taking in a change: the store, query_plan_dim.", fired.DetailText);
     }
 
     [Fact]
