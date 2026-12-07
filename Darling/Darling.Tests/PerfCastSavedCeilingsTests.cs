@@ -228,6 +228,10 @@ public sealed class PerfCastSavedCeilingsTests
         /* Over 1x the hours cross, but they are still not the 1x hours live judged. */
         var over = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, queriesMultiplier: 1.5, reachedAtMultiplier: 1.0), "sqlserver", 16).Node);
         Assert.Equal(DarlingMcpSavedCeilings.StateHoursAtWhatIf, over.GetProperty("state").GetString());
+
+        /* A multiplier that shows 1.0 at two places is given in full, so it never reads as today's queries. */
+        var near = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, crossingPoint: 70, queriesMultiplier: 0.999, reachedAtMultiplier: 1.0), "sqlserver", 16).Node);
+        Assert.Contains("applied 0.999x queries", near.GetProperty("sentence").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>#10855 case 2: a save at 1x already at the limit today, and a what-if whose reach is with growth, keep their ceilings.</summary>
