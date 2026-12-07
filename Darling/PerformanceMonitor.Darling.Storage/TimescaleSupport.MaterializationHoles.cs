@@ -1709,7 +1709,7 @@ ORDER BY c.bucket";
                     "Materialization-hole repair (#4716): {Hourly}'s repaired range invalidated {Days} day(s) of {Daily} that it already held a bucket for ({FirstDay} to {LastDay}) — refreshed them so a partial day does not stand until the source ages out.",
                     closedView, refreshedDays.Count, daily, refreshedDays[0].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), refreshedDays[^1].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
 
-                refreshed.AddRange(await RefreshDependentDailiesAsync(connection, logger, disclosure, daily, kept, cancellationToken, dataSource));
+                refreshed.AddRange(await RefreshDependentDailiesAsync(connection, logger, disclosure, daily, refreshedDays, cancellationToken, dataSource));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
