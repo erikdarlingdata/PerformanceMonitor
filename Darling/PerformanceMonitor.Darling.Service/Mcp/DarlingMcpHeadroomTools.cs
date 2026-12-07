@@ -578,12 +578,10 @@ public sealed class DarlingMcpHeadroomTools
         var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
         try
         {
-            var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var (series, dropped) = await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken, logger);
             if (series.Count == 0)
             {
-                return (null, database is null
-                    ? $"No database file size rows in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected. The database_size_stats collector has not run in them."
-                    : $"No file size rows for database {database} in the {StorageHeadroomProjection.LongLineDays} days before {Format(asOf)}, so storage is not projected.", null);
+                return (null, EmptyStorageNote(database, dropped.Count, asOf), null);
             }
             var upper = upperAdded is null ? null : StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer, upperAdded);
             return (StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer, added), null, upper);
@@ -597,6 +595,27 @@ public sealed class DarlingMcpHeadroomTools
                 ? string.Create(CultureInfo.InvariantCulture, $"The storage read timed out after {McpCommandDeadlines.ReadSeconds} s, so storage is not shown.{cpu}")
                 : $"The storage read failed ({ex.GetType().Name}), so storage is not shown.{cpu}", null);
         }
+    }
+
+    /// <summary>#10651: why the storage read kept no file. <paramref name="droppedCount"/> databases had file size rows and the newest
+    /// database states snapshot no longer lists them, so the read left them out as dropped: the note says that, never that no rows were
+    /// collected. With none left out, no rows were read in the window.</summary>
+    internal static string EmptyStorageNote(string? database, int droppedCount, DateTime asOf)
+    {
+        var days = StorageHeadroomProjection.LongLineDays;
+        if (droppedCount > 0)
+        {
+            var snapshot = $"The newest database states snapshot at or before {Format(asOf)}";
+            return database is not null
+                ? $"{snapshot} no longer lists database {database}, so its file size rows are left out as a dropped database's and storage is not projected."
+                : droppedCount == 1
+                    ? $"{snapshot} no longer lists the one database with file size rows in the {days} days before it, so its rows are left out as a dropped database's and storage is not projected."
+                    : string.Create(CultureInfo.InvariantCulture, $"{snapshot} lists none of the {droppedCount:N0} databases with file size rows in the {days} days before it, so their rows are left out as dropped databases' and storage is not projected.");
+        }
+
+        return database is null
+            ? $"No database file size rows in the {days} days before {Format(asOf)}, so storage is not projected. The database_size_stats collector has not run in them."
+            : $"No file size rows for database {database} in the {days} days before {Format(asOf)}, so storage is not projected.";
     }
 
     /// <summary>#10525: the files in the order the storage section lists them. Files reaching a limit first, by date. Then every file that

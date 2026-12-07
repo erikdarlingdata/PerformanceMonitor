@@ -221,6 +221,16 @@ public static class CurrentDatabaseScope
     public static bool IsDropped(IReadOnlySet<string>? current, string? databaseName)
         => current is not null && databaseName is not null && !current.Contains(databaseName);
 
+    /// <summary>
+    /// #10651: true when <paramref name="snapshot"/> is known, does not list <paramref name="databaseName"/>, and the database's newest
+    /// collected row (<paramref name="newestRowAt"/>) is not newer than the snapshot. A row at the snapshot's own time is not newer. A
+    /// newer row keeps the database, because it may have been created since the snapshot. The one cutoff the PerfCast limits read
+    /// (<see cref="DarlingSqlLimitsReader"/>) and storage read (<see cref="FinOps.DarlingPerfCastStorageReader"/>) both apply, so one
+    /// <c>get_headroom_projection</c> answer never leaves a database out of one section and lists it in the other.
+    /// </summary>
+    public static bool DroppedBeforeSnapshot(Snapshot? snapshot, string? databaseName, DateTime newestRowAt)
+        => snapshot is not null && IsDropped(snapshot.Databases, databaseName) && !(newestRowAt > snapshot.TakenAt);
+
     /// <summary>The longest look-back <see cref="ReadDroppedAsync"/> reaches for an earlier snapshot naming a database: a ranking
     /// window older than this finds a drop only inside this span. Seven days is far beyond the 6-hour newest-snapshot horizon, so a
     /// database dropped during any ordinary ranking window is found, and it bounds the work to about 336 snapshots at 30 minutes
